@@ -486,6 +486,8 @@ sign_box() {
     for name in personal-information.calendars device.audio-input; do
         grep -q "$name" <<< "$entitlements" || die "Kuvo Helper lost its $name entitlement."
     done
+    [[ -n "$TEST" ]] || ./scripts/helper-requirement.sh "$helper" ||
+        die "this Kuvo Helper couldn't read the Keychain items of the Macs that run Kuvo."
     say "  signed Kuvo Helper ($APP_ID.box)"
     if [[ -z "$TEST" ]]; then
         ditto -c -k --keepParent "$work" "$R/tmp/mac-programs.zip"

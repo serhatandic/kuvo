@@ -69,7 +69,14 @@ else
     [[ ${FAIL:-} != release ]] || exit 1
     base64 < "$HOME/keys/release.pem"
 fi""")
-        executable(home/"bin/codesign", '[[ $1 == --dryrun || $2 == --dryrun ]] && [[ ${FAIL:-} != private ]]')
+        # (The Helper's own check signs a probe and verifies it, as for the real certificate.)
+        executable(home/"bin/codesign", """
+case "$*" in
+    *--dryrun*) [[ ${FAIL:-} != private ]] ;;
+    *--verify*-R=*'subject.OU] = C8Y523R7T5'*) [[ ${FAIL:-} != requirement ]] ;;
+    *--identifier\\ run.kuvo.code.box*) [[ ${FAIL:-} != private ]] ;;
+    *) exit 1 ;;
+esac""")
         executable(home/"bin/xcrun", """
 echo "$@" >> "$HOME/notary"
 if [[ $2 == submit ]]; then
@@ -105,7 +112,7 @@ exec "$TEST_SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.
         self.setup_tools("http://127.0.0.1:9999")
         ship = ["scripts/release.sh", "ship", VERSION]
         for missing, message in [("identity", "Developer ID"), ("private", "private key"),
-                                 ("notary", "notarization"), ("release", "release key"),
+                                 ("requirement", "Keychain items of the Macs"), ("notary", "notarization"), ("release", "release key"),
                                  ("sparkle", "Sparkle"), ("auth", "gh auth"), ("rights", "Contents"),
                                  ("scopes", "Contents"), ("latest-access", "Latest"),
                                  ("immutable", "Latest"), ("pc", "build PC")]:

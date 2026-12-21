@@ -63,6 +63,8 @@ preflight() {
         cp /usr/bin/true "$R/tmp/probe"
         codesign --force --dryrun --sign "$id" --timestamp=none "$R/tmp/probe" >/dev/null 2>&1 ||
             die "Can't use the Developer ID Application private key. Check access in the login Keychain."
+        ./scripts/helper-requirement.sh --identity "$id" ||
+            die "Kuvo Helper signed with this identity couldn't read the Keychain items of the Macs that run Kuvo."
         notary_credentials
         xcrun notarytool history "${NOTARY_ARGS[@]}" --output-format json </dev/null >/dev/null 2>&1 ||
             die "Apple couldn't verify notarization credentials (${KUVO_NOTARY_KEY_ID:-$NOTARY_PROFILE}). Check the credentials and connection."
