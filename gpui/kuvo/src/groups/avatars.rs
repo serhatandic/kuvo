@@ -8,7 +8,7 @@ use kuvo_box::areas::Look;
 use kuvo_box::group_chats::{GroupChatSummary, Member};
 use kuvo_box::groups::GroupMember;
 use kuvo_ui::bot::paint::paint_profile_bot_cutout;
-use kuvo_ui::bot::{Motion, Shape, State, seed_of};
+use kuvo_ui::bot::{Manner, Motion, Shape, State, seed_of};
 use kuvo_ui::{
     ActiveTheme, AvatarFrame, Icon, IconName, IconSize, icon::Mark,
     theme::{MEDIUM, radius, space},
@@ -134,7 +134,7 @@ pub fn faces(group: &str, places: Vec<Place>, row: Hsla, cx: &App) -> AnyElement
                 .child(format!("+{}", more.min(99)))
                 .into_any_element(),
             Place::Face { id, look } => {
-                let pose = Motion::settled_in(seed_of(&id), &look.face, State::Idle).pose(FACE);
+                let pose = Motion::settled_in(seed_of(&id), &look.face, State::Idle, Manner::Calm).pose(FACE);
                 let shape = Shape::of(&look.shape);
                 let halo = (ix < last).then_some((row, f32::from(HALO)));
                 at.left(px(ix as f32 * STEP))

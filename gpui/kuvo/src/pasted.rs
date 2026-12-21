@@ -169,9 +169,57 @@ pub fn utc_offset(seconds: i64) -> i64 {
     if found.is_null() { 0 } else { parts.tm_gmtoff as i64 }
 }
 
-#[cfg(not(unix))]
-pub fn utc_offset(_seconds: i64) -> i64 {
-    0
+/// How far this computer's clock is ahead of UTC at `seconds`, in seconds: Windows' own answer, by
+/// the rules of that moment's year, with summer time only where the computer keeps it.
+#[cfg(windows)]
+pub fn utc_offset(seconds: i64) -> i64 {
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::Time::SystemTimeToTzSpecificLocalTimeEx};
+    let Some(utc) = Wall::at(seconds) else { return 0 };
+    let utc = SYSTEMTIME {
+        wYear: utc.year,
+        wMonth: utc.month,
+        wDay: utc.day,
+        wHour: utc.hour,
+        wMinute: utc.minute,
+        wSecond: utc.second,
+        ..Default::default()
+    };
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: both times live through the call; no zone given means the computer's own.
+    if unsafe { SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut local) } == 0 {
+        return 0;
+    }
+    let local = Wall { year: local.wYear, month: local.wMonth, day: local.wDay, hour: local.wHour, minute: local.wMinute, second: local.wSecond };
+    local.seconds() - seconds
+}
+
+/// A date and time of day, as Windows takes and gives one.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Wall {
+    year: u16,
+    month: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+}
+
+#[cfg(any(windows, test))]
+impl Wall {
+    /// UTC's, `seconds` after 1970 began. None for a year Windows has no time for.
+    fn at(seconds: i64) -> Option<Self> {
+        let (year, month, day) = crate::time::civil(seconds.div_euclid(86_400));
+        let of_day = seconds.rem_euclid(86_400);
+        let year = u16::try_from(year).ok().filter(|year| (1601..=30_827).contains(year))?;
+        Some(Self { year, month: month as u16, day: day as u16, hour: (of_day / 3600) as u16, minute: (of_day % 3600 / 60) as u16, second: (of_day % 60) as u16 })
+    }
+
+    /// The seconds from 1970 to it, were it UTC's.
+    fn seconds(self) -> i64 {
+        let days = crate::time::day_number(self.year.into(), self.month.into(), self.day.into());
+        days * 86_400 + i64::from(self.hour) * 3600 + i64::from(self.minute) * 60 + i64::from(self.second)
+    }
 }
 
 #[cfg(test)]
@@ -249,6 +297,32 @@ mod tests {
         assert!(is_another_apps(&home.join("Library/Group Containers/group.com.apple.notes/x.png")));
         assert!(!is_another_apps(&home.join("Desktop/x.png")));
         assert!(!is_another_apps(&home.join("Library/Mobile Documents/com~apple~CloudDocs/x.png")), "iCloud Drive is yours");
+    }
+
+    #[test]
+    fn a_clock_three_hours_ahead_reads_three_hours_ahead_over_midnight_and_new_year() {
+        // 2026-12-31T22:30:15Z, which a clock in Istanbul shows as 01:30:15 the next year.
+        let at = 1_798_756_215;
+        assert_eq!(Wall::at(at), Some(Wall { year: 2026, month: 12, day: 31, hour: 22, minute: 30, second: 15 }));
+        let shown = Wall { year: 2027, month: 1, day: 1, hour: 1, minute: 30, second: 15 };
+        assert_eq!(shown.seconds() - at, 3 * 3600);
+        for at in [-1, 0, 951_782_400, 1_763_303_530, 4_102_444_799] {
+            assert_eq!(Wall::at(at).unwrap().seconds(), at);
+        }
+        assert_eq!(Wall::at(i64::MAX / 2), None);
+    }
+
+    /// Windows' own words for its zone, asked another way.
+    #[cfg(windows)]
+    #[test]
+    fn this_computers_clock_is_as_far_ahead_as_windows_says() {
+        use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        let mut zone = TIME_ZONE_INFORMATION::default();
+        // SAFETY: `zone` lives through the call.
+        let season = unsafe { GetTimeZoneInformation(&mut zone) };
+        let bias = zone.Bias + match season { 1 => zone.StandardBias, 2 => zone.DaylightBias, _ => 0 };
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64;
+        assert_eq!(utc_offset(now), -60 * i64::from(bias));
     }
 
     #[test]
