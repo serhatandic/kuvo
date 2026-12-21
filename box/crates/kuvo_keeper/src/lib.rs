@@ -4,6 +4,7 @@
 //! switches executable code. It records the trial and never restores a data snapshot.
 
 pub mod app;
+pub mod build_stamp;
 #[cfg(unix)]
 pub mod crontab;
 pub mod fleet;

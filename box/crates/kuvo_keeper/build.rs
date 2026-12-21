@@ -1,4 +1,4 @@
-// The release's independent keeper must carry the same build stamp as its resident.
+// The keeper and resident both link kuvo_keeper::build_stamp.
 fn main() {
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     if let Ok(commit) = std::env::var("GITHUB_SHA")
