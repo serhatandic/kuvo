@@ -355,6 +355,58 @@ When you use one of Kuvo's features.
 |---|---|
 | `feature` | one of `bot_created`, `wake_up_scheduled`, `watch_scheduled`, `work_queue_added`, `worktree_created`, `message_queued`, `message_steered`, `marketplace_installed`, `ask_aside` |
 
+### `room_opened`
+
+When a room is created.
+
+| Property | Values |
+|---|---|
+| `opener` | one of `user`, `bot` |
+
+### `room_started`
+
+When a room receives its purpose.
+
+### `room_member_added`
+
+When a member joins a room.
+
+| Property | Values |
+|---|---|
+| `kind` | one of `bot`, `existing_session`, `fresh_session` |
+
+### `room_waited`
+
+When a room waits for evidence or a missing participant.
+
+| Property | Values |
+|---|---|
+| `kind` | one of `work`, `unavailable` |
+
+### `room_closed`
+
+When a room ends.
+
+| Property | Values |
+|---|---|
+| `end` | one of `decided`, `open`, `stopped`, `incomplete` |
+
+### `room_result_note`
+
+When saving the result to the Work Queue changes status.
+
+| Property | Values |
+|---|---|
+| `status` | one of `saved`, `pending`, `failed` |
+
+### `room_work`
+
+When work proposed in a room changes status.
+
+| Property | Values |
+|---|---|
+| `status` | one of `proposed`, `started`, `refused` |
+
 ### `routine_started`
 
 When a bot's wake-up or scheduled run starts.

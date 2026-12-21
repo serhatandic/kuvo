@@ -9,6 +9,7 @@
     "browser": "The browser's data on a box (PROTOCOL.md, \"The browser\"): its history and site icons, the sites that keep data in it, and its settings. Every box keeps its own, in its `browser` folder, and they never leave it but in these answers.",
     "changes": "Changes: a project's changes on the box as git has them, for a client to show and parse, and staging, unstaging, discarding, committing and pushing them there, bringing a branch's work back (Merge into…, Create Pull Request), and the repository's branches and status.",
     "custom-auto": "The model-list settings kept by the agents service; running a turn on one is separate.",
+    "rooms": "Requires rooms. Times are Unix milliseconds. Host and member references use stable keys. Clients echo the room reference and reuse one operation ID per write across retries. Only the host confirms acceptance. The serving computer projects freshness, display words and allowed actions. Mutations require desktop or paired access.",
     "groups": "Group chats (PROTOCOL.md, \"Per area\"): those that live on the box asked, one chat's messages, who can be in one, and what a client does to them. The coding agents' bridge there runs them and answers (src/agents/groups/link.ts), and the box passes its answers on as they are: these are the shapes it answers in.",
     "integrations": "Integrations (PROTOCOL.md, \"Per area\"): Marketplace › Integrations, each box its own, from the catalog its Mac leaves in its `bin` (`integrations.json`), with how each is doing there.",
     "library": "The Library (PROTOCOL.md, \"Per area\"): what was handed over to you on each of your computers (a file an agent showed, a picture it generated, a file you attached), gathered by the box a client asks; an item's file and thumbnail; removing one from it. Times are seconds since 1970.",
@@ -718,6 +719,46 @@
     },
     "DELETE kuvo/agents/api/kuvo/auto/limits": {
       "area": "custom-auto"
+    },
+    "GET kuvo/rooms": {
+      "area": "rooms",
+      "description": "Merged summaries in display order, with each computer’s freshness and omissions. The host is fixed even if the leader moves."
+    },
+    "GET kuvo/rooms/stream": {
+      "area": "rooms",
+      "description": "NDJSON list snapshots. Start with a full list, then replace by sequence. Resubscribe on gaps."
+    },
+    "GET kuvo/rooms/candidates": {
+      "area": "rooms",
+      "description": "Visible candidates and eligibility from the directory. Checking, unavailable and older computers are explicit."
+    },
+    "GET kuvo/rooms/:id": {
+      "area": "rooms",
+      "description": "Pass host and optional after (exclusive public message sequence) in the query. Page through messages while more is true."
+    },
+    "GET kuvo/rooms/:id/events": {
+      "area": "rooms",
+      "description": "NDJSON detail with host and optional after. Begin with a snapshot. Merge rows by message sequence, retain them on updates without a page and resnapshot on a stream sequence gap."
+    },
+    "POST kuvo/rooms": {
+      "area": "rooms",
+      "description": "Create on the selected leader’s host with optional existing members. The room waits for the first user message."
+    },
+    "POST kuvo/rooms/:id/send": {
+      "area": "rooms",
+      "description": "Publish user text and ordered picker mentions. The first accepted message sets the purpose and goes to the leader."
+    },
+    "POST kuvo/rooms/:id/stop": {
+      "area": "rooms",
+      "description": "Stop even while waiting or recording. A pending receipt does not confirm a stop."
+    },
+    "POST kuvo/rooms/:id/viewed": {
+      "area": "rooms",
+      "description": "Advance the user’s read cursor through a displayed message sequence."
+    },
+    "POST kuvo/rooms/:id/start-work": {
+      "area": "rooms",
+      "description": "Request work from the exact saved proposal at the displayed revision. The host rechecks authority and destinations."
     },
     "GET kuvo/groups": {
       "area": "groups",

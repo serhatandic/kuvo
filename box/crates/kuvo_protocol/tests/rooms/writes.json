@@ -1,0 +1,6 @@
+[
+  {"action":"send","body":{"room":{"host":"keyA","id":"room_search"},"operation":"op_first","text":"What should be available offline?","mentions":[{"session":"ses_neon"},{"bot":"bot_mira"}]}},
+  {"action":"viewed","body":{"room":{"host":"keyA","id":"room_search"},"operation":"op_read","through":2}},
+  {"action":"stop","body":{"room":{"host":"keyA","id":"room_search"},"operation":"op_stop"}},
+  {"action":"start-work","body":{"room":{"host":"keyA","id":"room_search"},"operation":"op_work","resultId":"result_search","revision":9}}
+]
