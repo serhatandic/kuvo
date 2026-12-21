@@ -24,7 +24,8 @@ export class FakeBoat {
   /** What a create must send as its network: inbound only from boat unless set otherwise (none: boat's default, open both ways). */
   expectNetwork: object | undefined = { mode: "open", inbound: "boat-only" };
   exportBadDigest = false;
-  exportWrongHost = false;
+  /** Each chunk may come from a different bucket. Defaults to this stand-in. */
+  exportChunkOrigins: string[] = [];
   exportMissingBase = false;
   /** boat may give a chunk with no digest (its schema allows null). */
   exportNullDigest = false;
@@ -194,7 +195,7 @@ export class FakeBoat {
         .flatMap((generation) => [this.exportBytes.subarray(0,half),this.exportBytes.subarray(half)].map((bytes,index)=>({
           snapshotId:generation === last && !this.exportStaleNewest ? id : `${id}-${generation}`,generation,chunkIndex:index,r2Key:`chunks/${index}`,sizeBytes:bytes.length,
           sha256:this.exportNullDigest ? null : this.exportBadDigest ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex"),
-          signedUrl:`${this.exportWrongHost ? "https://wrong.test" : this.base}/export-chunks/${index}?sig=fixture`,
+          signedUrl:`${this.exportChunkOrigins[index] ?? this.base}/export-chunks/${index}?sig=fixture`,
         })));
       return reply(200, { ...sample("snapshot-download.200"), snapshotId: id, sandboxId, generation: last, chunks,
         inventory: { r2Key: "chains/x/inventory-0.json.zst", signedUrl: `${this.base}/export-inventory?sig=fixture` } });

@@ -39,7 +39,7 @@ export interface BoatConfig {
    * BOAT_INBOUND=open says otherwise. Open outbound either way (boat blocks port 25 in every mode).
    */
   inboundBoatOnly: boolean;
-  /** Hosts snapshot download links may point at; none: exports are refused. */
+  /** Exact hosts and numbered bucket patterns for snapshot links. Empty refuses all exports. */
   exportHosts: string[];
 }
 
@@ -222,7 +222,7 @@ export class BoatClient {
       const parsed = new URL(given);
       const standIn = !this.config.live && parsed.protocol === "http:" && parsed.origin === this.config.base.origin && parsed.hostname === "127.0.0.1";
       if (parsed.username || parsed.password || parsed.hash || !(parsed.protocol === "https:" || standIn)) throw new Error("Unexpected snapshot storage origin");
-      if (!this.config.exportHosts.includes(parsed.hostname.toLowerCase())) {
+      if (!this.config.exportHosts.some(rule => matchesExportHost(parsed.hostname, rule))) {
         // The host alone (never the signed link), so the owner can add it to BOAT_EXPORT_HOSTS.
         console.error(`Rental export refused: snapshot download host ${parsed.hostname} isn't in BOAT_EXPORT_HOSTS`);
         throw new Error("Unexpected snapshot storage origin");
@@ -431,7 +431,19 @@ function weeklySpend(db: Db): number {
 }
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost"]);
-const DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+const SHARD_PATTERN = /^([a-z0-9-]+)\*(\..+)$/;
+
+/** bucket*.domain permits only bucket.domain and bucket-<digits>.domain. */
+function matchesExportHost(hostname: string, rule: string): boolean {
+  const pattern = SHARD_PATTERN.exec(rule);
+  if (!pattern) return hostname === rule;
+  const prefix = pattern[1]!;
+  const dot = hostname.indexOf(".");
+  if (dot < prefix.length || dot > 63 || hostname.slice(dot) !== pattern[2]) return false;
+  return hostname.startsWith(prefix) && /^(?:-\d+)?$/.test(hostname.slice(prefix.length, dot));
+}
+
 const TEMPLATE = /^(?:[a-z0-9][a-z0-9-]{0,62}|bsh_[A-Za-z0-9_-]{4,120})$/;
 const RESERVED_TEMPLATES = new Set(["latest", "tree", "pull", "rm", "save", "current", "self", "new"]);
 
@@ -527,7 +539,12 @@ export function parseBoat(env: Record<string, string | undefined>): { config: Bo
 
   // Where snapshot downloads may point. Unset: exports are refused until it's set (the stand-in's own host locally).
   const exportHosts = (env.BOAT_EXPORT_HOSTS ?? (standIn ? base!.hostname : "")).split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
-  for (const host of exportHosts) if (!DOMAIN.test(host) && !(standIn && LOOPBACK.has(host))) problems.push(`BOAT_EXPORT_HOSTS: ${host} must be a host name`);
+  for (const host of exportHosts) {
+    const baseHost = host.replace(SHARD_PATTERN, "$1$2");
+    if (!DOMAIN.test(baseHost) && !(standIn && LOOPBACK.has(host))) {
+      problems.push(`BOAT_EXPORT_HOSTS: ${host} must be a host name or a bucket*.domain pattern`);
+    }
+  }
 
   if (problems.length || !base || !start) return { config: null, problem: problems.join("; ") };
   return { config: { live: !standIn, base, apiKey, accountKey, start, inboundBoatOnly: inbound !== "open", exportHosts }, problem: null };
