@@ -136,7 +136,7 @@ impl Items {
             for (_, range, number, title) in block {
                 let label = markdown::item_label(*number, if block.len() >= COMPACT_AT { "" } else { title });
                 out.push_str(&text[at..range.start]);
-                if markdown { out.push_str(&escaped(&label)); } else { out.push_str(&label); }
+                if markdown { out.push_str(&markdown::escaped(&label)); } else { out.push_str(&label); }
                 at = range.end;
             }
         }
@@ -171,16 +171,6 @@ impl Items {
     pub fn title(&self, number: u64) -> Option<&str> {
         self.numbered(number).map(|item| item.title.as_str())
     }
-}
-
-/// Markdown that reads as `text`: its punctuation escaped.
-fn escaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
-    for ch in text.chars() {
-        if ch.is_ascii_punctuation() { out.push('\\'); }
-        out.push(ch);
-    }
-    out
 }
 
 /// Opens item `id` in the Work Queue, picked, from whichever window the click was in.

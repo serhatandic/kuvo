@@ -36,6 +36,8 @@ pub(super) struct Chat {
     pub(super) selection: SelectionState,
     pub(super) rows: Vec<Row>,
     pub(super) transcript: FocusHandle,
+    /// Quote over a selection, and its reply box.
+    pub(super) quoting: crate::quote_reply::Quoting,
     pub(super) composer: Entity<Composer>,
     pub(super) computer: Option<String>,
     pub(super) files: HashMap<u64, Vec<kuvo_box::attachments::Said>>,
@@ -117,6 +119,7 @@ impl Chat {
             selection: SelectionState::new(),
             list: ChatListState::new(0, cx),
             transcript: cx.focus_handle().tab_stop(true),
+            quoting: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -124,7 +127,7 @@ impl Chat {
         Some(self.data.read(cx).detail.as_ref()?.summary.name.clone())
     }
     pub fn keep(&self, cx: &App) -> bool {
-        !self.message(cx).is_empty() || self.sending.is_some() || self.stopping.is_some() || self.starting.is_some() || self.error.is_some()
+        !self.message(cx).is_empty() || self.composer.read(cx).replying_to().is_some() || self.sending.is_some() || self.stopping.is_some() || self.starting.is_some() || self.error.is_some()
     }
     pub fn show(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.shown {
@@ -154,7 +157,7 @@ impl Chat {
                 && let Some(result) = &d.result
             {
                 if self.last_result.as_ref() != Some(&result.id) {
-                    announce(&format!("{}. {}", status, result.summary));
+                    announce(&format!("{}. {}", status, kuvo_ui::markdown::plain_text(&result.summary)));
                     self.last_result = Some(result.id.clone());
                 }
             } else if self.last_status.as_ref() != Some(&status) {
@@ -231,6 +234,10 @@ impl Chat {
     fn message(&self, cx: &App) -> String {
         let composer = self.composer.read(cx);
         let mut text = composer.text(cx);
+        let quotes = composer.quotes();
+        if !quotes.is_empty() {
+            text = kuvo_box::quoting::message(&quotes, &text);
+        }
         for path in composer.attached() {
             if !text.is_empty() {
                 text.push('\n');
@@ -606,6 +613,8 @@ impl Render for Chat {
             dock::dock("group-chat-dock", &self.list, over, footer, cx)
         };
         main.child(div().relative().flex_1().min_h_0().child(self.list.docked(body, dock)))
+            .children(self.selection_card(cx))
+            .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
             .into_any_element()
     }
 }

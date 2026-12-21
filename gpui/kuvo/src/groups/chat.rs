@@ -558,16 +558,13 @@ impl GroupChatView {
 
     /// What's selected, as it's copied.
     pub fn selected_text(&self) -> String {
-        let Some((start, end)) = self.selection.range() else { return String::new() };
-        let order = self.selection.order();
-        let rows = self.rows.iter().filter(|row| {
-            let at = selection::Spot::row_start(row.key().to_owned());
-            order.cmp(&at, &selection::Spot::row_start(start.unit.row.clone())) != Some(std::cmp::Ordering::Less)
-                && order.cmp(&at, &selection::Spot::row_start(end.unit.row.clone())) != Some(std::cmp::Ordering::Greater)
-        });
         let items = self.chat_references.items();
-        let text = selection::copy_text(&order, rows.map(|row| (SharedString::from(row.key().to_owned()), row_units(row, &self.open, items.as_deref()))), &start, &end);
-        kuvo_ui::markdown::plain_items(&text)
+        self.selection.text(&self.rows, Row::key, |row| row_units(row, &self.open, items.as_deref()), false)
+    }
+
+    fn clipboard_text(&self) -> String {
+        let items = self.chat_references.items();
+        self.selection.clipboard_text(&self.rows, Row::key, |row| row_units(row, &self.open, items.as_deref()))
     }
 
     /// Selects from the first `from` to the end of the first `to` after it (for shots and tests).
@@ -579,7 +576,7 @@ impl GroupChatView {
     }
 
     fn copy(&mut self, _: &selection::Copy, _: &mut Window, cx: &mut Context<Self>) {
-        selection::copy_to_clipboard(self.selected_text(), cx);
+        selection::copy_to_clipboard(self.clipboard_text(), cx);
     }
 
     /// Quote, over what's selected: a reply box opens under it; what's written there joins the
@@ -609,7 +606,7 @@ impl GroupChatView {
                 menu = menu.entry(MenuEntry::new("Copy Link").on_select(move |_, cx| selection::copy_to_clipboard(link.clone(), cx))).separator();
             }
             menu.entry(MenuEntry::new("Copy").shortcut(selection::COPY_KEYS).disabled(!has_selection).on_select(move |_, cx| {
-                let text = copy_view.read(cx).selected_text();
+                let text = copy_view.read(cx).clipboard_text();
                 selection::copy_to_clipboard(text, cx);
             }))
             .entry(MenuEntry::new("Quote").disabled(!has_selection).on_select(move |window, cx| quote_view.update(cx, |this, cx| this.quote_selection(window, cx))))
@@ -1000,7 +997,7 @@ impl Render for GroupChatView {
                 let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));
                 crate::composer::dock::dock("group-composer-stack", &self.list, over, crate::composer::dock::with_row(self.composer.clone(), row), cx)
             }))
-            .children(self.quoting.bar(&self.selection, &self.composer, None, std::rc::Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx)), None, cx))
+            .children(self.quoting.bar(&self.selection, &self.composer, None, Some(std::rc::Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx))), None, cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
     }
 }

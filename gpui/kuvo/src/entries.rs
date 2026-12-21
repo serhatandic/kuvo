@@ -527,6 +527,16 @@ pub fn message_body(
     }
 }
 
+/// Words `n` of `step`, of row `key`, as [`message_body`] draws them, for a view that sets a step's
+/// words out itself (a group chat's result); none where there are none. [`message_units`] has them.
+pub fn step_words(key: &str, step: &Step, n: usize, selection: &SelectionState, looks: &Looks) -> Option<AnyElement> {
+    let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.to_owned()), base);
+    match step.content.get(n)? {
+        Content::Text(text) if !text.trim().is_empty() => Some(words_block(step, n, text, &sel, looks)),
+        _ => None,
+    }
+}
+
 /// Row `ix` of a conversation, `key`: centred in a readable column and spaced from the next
 /// (`last`: the run under way, at the end, with more room under it).
 pub fn frame(ix: usize, key: &str, body: AnyElement, last: bool) -> AnyElement {
