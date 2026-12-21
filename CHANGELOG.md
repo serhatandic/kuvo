@@ -11,6 +11,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Marketplace shows search in Bots only when there are ready-made bots to search. Only Skills suggests pasting a link.
 - Bring Your Bots Over scrolls past the last bot’s details while the action bar stays in place. Closing it returns you to where you started, including your place in Marketplace.
+- Bots keep calm in lists: they breathe while they work, look up while they think and hop when they need you, for ten minutes at most. Point at one and it wakes up. On a bot’s own page they’re as lively as before, and finishing takes under three seconds instead of almost six.
+- Idle bots no longer jump a little as they blink.
 - Bots have larger, more colourful faces. Their last reply appears under their name unless they’re offline or need your attention.
 
 - Agents get background command results while they work. When an agent is idle, commands that finish together share one wake-up and leave your message queue clear.

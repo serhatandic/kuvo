@@ -1,9 +1,12 @@
 //! Bots drawn live, wherever they appear: a sidebar row, a conversation's header, a group chat, the
 //! Work Queue, the bot's page and its look picker.
 //!
-//! Each bot is one creature: one [`Motion`], kept here by the bot's id, that every copy on screen
-//! steps to the present and draws at its own size. So copies of one bot move together, even one
-//! drawn later, and no two bots agree (the motion is seeded by the id).
+//! Each bot is one creature, kept here by the bot's id. It has a calm [`Motion`] for its small
+//! copies and a lively one for its large ones ([`Manner`]), each made as a copy first needs it.
+//! Every copy on screen steps its motion to the present and draws it at its own size. So a bot's
+//! small copies move together, even one drawn later, and no two bots agree (the motion is seeded
+//! by the id). Pointing at a bot's row, or reaching it with the keyboard, wakes its calm motion
+//! ([`wakes`]).
 //!
 //! What a bot is doing is the box's (`bots.now.state`); a client only adds offline, when the bot's
 //! computer can't be reached. A state the box says is handed here ([`tell`]) as it's heard: a
@@ -18,22 +21,13 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, App, EntityId, Global, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, div, px};
+use gpui::{AnyElement, App, Context, Div, EntityId, FocusHandle, Global, HitboxBehavior, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window, canvas, div, px};
 use kuvo_box::areas::{Bot, BotNow, BotState, Look};
 use kuvo_box::bot_words::{Mark, MarkKind, Row};
 use kuvo_box::bots::Elsewhere;
 use kuvo_ui::{ActiveTheme, DotSize, Icon, IconName, IconSize, StatusDot, StyledType, TextRole, menu::Tooltip, theme::{APCA_FAINT, APCA_MARK, Colors, ensure_minimum_contrast}};
-use kuvo_ui::bot::{Motion, Shape, State, paint_bot, seed_of};
+use kuvo_ui::bot::{Manner, Motion, Shape, State, paint_bot, seed_of};
 use crate::dots::Dot;
-
-/// Only a read acknowledgement may wait for a reaction, never new work or a question.
-fn reaction_duration(state: State) -> f32 {
-    match state {
-        State::Done => kuvo_ui::bot::motion::CELEBRATION,
-        State::Blocked => kuvo_ui::bot::motion::ALERT_PERIOD,
-        _ => 0.,
-    }
-}
 
 /// How a bot is drawn for what the box says of it.
 pub fn state_of(now: &BotNow) -> State {
@@ -265,29 +259,25 @@ pub(crate) fn sidebar_avatar(id: &str, name: &str, face: AnyElement, mark: Optio
         .child(face).into_any_element()
 }
 
-/// One bot's motion and any read acknowledgement waiting for its reaction to finish.
-struct Creature {
+/// One of a bot's motions and any read acknowledgement waiting for its reaction to finish.
+struct Living {
     motion: Motion,
-    /// The saved face it moves with (its temperament).
-    face: String,
     last: Option<Instant>,
+    /// Only a read acknowledgement may wait for a reaction, never new work or a question.
     pending: Option<State>,
-    /// The views that drew it lately, told when its state changes.
-    viewers: HashSet<EntityId>,
 }
 
-impl Creature {
-    fn new(id: &str, face: &str, state: State) -> Self {
-        Creature { motion: Motion::settled_in(seed_of(id), face, state), face: face.to_owned(), last: None, pending: None, viewers: HashSet::new() }
-    }
-
+impl Living {
     /// Stepped to `now`, by all the time that passed (a long sleep settles it).
     fn catch_up(&mut self, now: Instant, reduced: bool) {
+        if self.last == Some(now) && self.motion.reduced() == reduced {
+            return;
+        }
         let dt = self.last.map_or(0., |last| now.saturating_duration_since(last).as_secs_f32());
         self.last = Some(now);
-        self.motion.reduced = reduced;
+        self.motion.set_reduced(reduced);
         self.motion.step(dt);
-        let dwell = reaction_duration(self.motion.state);
+        let dwell = self.motion.reaction();
         if self.pending.is_some() && (reduced || self.motion.since() >= dwell) {
             let state = self.pending.take().unwrap_or(State::Idle);
             // Drawn as the celebration ended: the change plays. Not drawn then (no copy was on
@@ -296,15 +286,17 @@ impl Creature {
         }
     }
 
-    fn apply(&mut self, state: State) {
+    fn apply(&mut self, told: Told, now: Instant) {
+        let state = told.state;
         // Back from offline (a reconnect, a computer reached again): settled in its state, never a
         // replay of what it did meanwhile.
         if self.motion.state == State::Offline && state != State::Offline {
             self.pending = None;
             self.motion.settle(state);
+            self.motion.held_for(told.held(now));
             return;
         }
-        if matches!(state, State::Idle | State::Asleep) && !self.motion.reduced && self.motion.since() < reaction_duration(self.motion.state) {
+        if matches!(state, State::Idle | State::Asleep) && !self.motion.reduced() && self.motion.since() < self.motion.reaction() {
             self.pending = Some(state);
             return;
         }
@@ -316,14 +308,81 @@ impl Creature {
     fn wait(&self, size: f32) -> f32 {
         let wait = self.motion.next_frame_in(size);
         match self.pending {
-            Some(_) => wait.min((reaction_duration(self.motion.state) - self.motion.since()).max(0.)),
+            Some(_) => wait.min((self.motion.reaction() - self.motion.since()).max(0.)),
             None => wait,
         }
     }
+}
 
-    /// The state actually on screen.
-    fn shown(&self) -> State {
-        self.motion.state
+/// The state a bot was last said to be in, and for how long.
+#[derive(Clone, Copy)]
+struct Told {
+    state: State,
+    /// How long it had been that way as it was told, and when that was.
+    held: Duration,
+    at: Instant,
+}
+
+impl Told {
+    fn held(&self, now: Instant) -> f32 {
+        (self.held + now.saturating_duration_since(self.at)).as_secs_f32()
+    }
+}
+
+/// One bot: its motion in each manner its copies have needed so far.
+struct Creature {
+    seed: u64,
+    /// The saved face it moves with (its temperament).
+    face: String,
+    calm: Option<Living>,
+    lively: Option<Living>,
+    /// Its row is pointed at, or has the keyboard's focus.
+    pointed: bool,
+    /// The views that drew it lately, told when its state changes.
+    viewers: HashSet<EntityId>,
+}
+
+impl Creature {
+    fn new(id: &str, face: &str) -> Self {
+        Creature { seed: seed_of(id), face: face.to_owned(), calm: None, lively: None, pointed: false, viewers: HashSet::new() }
+    }
+
+    fn livings(&mut self) -> impl Iterator<Item = &mut Living> {
+        self.calm.iter_mut().chain(self.lively.iter_mut())
+    }
+
+    /// Its motion in `manner`, stepped to `now`: one no copy needed before starts settled in what
+    /// the bot was `told` to be doing.
+    fn living(&mut self, manner: Manner, told: Told, now: Instant, reduced: bool) -> &mut Living {
+        let slot = match manner {
+            Manner::Calm => &mut self.calm,
+            Manner::Lively => &mut self.lively,
+        };
+        let living = slot.get_or_insert_with(|| {
+            let mut motion = Motion::settled_in(self.seed, &self.face, told.state, manner);
+            motion.held_for(told.held(now));
+            motion.point(self.pointed);
+            Living { motion, last: None, pending: None }
+        });
+        living.catch_up(now, reduced);
+        living
+    }
+
+    fn set_face(&mut self, face: &str) {
+        if self.face != face {
+            self.face = face.to_owned();
+            self.livings().for_each(|living| living.motion.set_face(face));
+        }
+    }
+
+    fn point(&mut self, on: bool) {
+        self.pointed = on;
+        self.livings().for_each(|living| living.motion.point(on));
+    }
+
+    /// The motion drawn last: the state on screen is the one it's in.
+    fn drawn(&self) -> Option<&Living> {
+        self.calm.iter().chain(&self.lively).max_by_key(|living| living.last)
     }
 }
 
@@ -340,7 +399,9 @@ pub(crate) fn sandbox_words(id: &str, cx: &App) -> Option<String> {
 #[derive(Default)]
 pub struct Faces {
     creatures: HashMap<String, Rc<RefCell<Creature>>>,
-    told: HashMap<String, State>,
+    told: HashMap<String, Told>,
+    /// The keyboard focus of rows that wake their bots, by the row.
+    focus: HashMap<String, FocusHandle>,
     pub(crate) sandboxes: SandboxBots,
     /// Views already scheduled on the display's next frame.
     asked: HashSet<EntityId>,
@@ -366,10 +427,8 @@ pub fn faces(cx: &mut App) -> Rc<RefCell<Faces>> {
 impl Faces {
     /// The state a bot is drawn in now: including a reaction still playing.
     pub fn shown(&self, id: &str) -> Option<State> {
-        match self.creatures.get(id) {
-            Some(creature) => Some(creature.borrow().shown()),
-            None => self.told.get(id).copied(),
-        }
+        let drawn = self.creatures.get(id).and_then(|creature| creature.borrow().drawn().map(|living| living.motion.state));
+        drawn.or_else(|| self.told.get(id).map(|told| told.state))
     }
 
     /// Whether any view waits on a frame or a timer for its bots.
@@ -378,25 +437,28 @@ impl Faces {
     }
 }
 
-/// What a bot is doing now, told as it's heard: a creature on screen plays the change at once (its
-/// views are asked to draw), one not drawn yet will start in it.
-pub fn tell(id: &str, state: State, cx: &mut App) {
+/// What a bot is doing now and for how long already, told as it's heard: a creature on screen plays
+/// the change at once (its views are asked to draw), one not drawn yet will start in it.
+pub fn tell(id: &str, state: State, held: Duration, cx: &mut App) {
     let now = cx.background_executor().now();
     let reduced = cx.reduce_motion();
+    let told = Told { state, held, at: now };
     let creature = {
         let faces = faces(cx);
         let mut faces = faces.borrow_mut();
-        if faces.told.get(id) == Some(&state) {
+        if faces.told.get(id).is_some_and(|told| told.state == state) {
             return;
         }
-        faces.told.insert(id.to_owned(), state);
+        faces.told.insert(id.to_owned(), told);
         faces.creatures.get(id).cloned()
     };
     let Some(creature) = creature else { return };
     let viewers: Vec<EntityId> = {
         let mut creature = creature.borrow_mut();
-        creature.catch_up(now, reduced);
-        creature.apply(state);
+        for living in creature.livings() {
+            living.catch_up(now, reduced);
+            living.apply(told, now);
+        }
         creature.viewers.drain().collect()
     };
     for view in viewers {
@@ -404,12 +466,94 @@ pub fn tell(id: &str, state: State, cx: &mut App) {
     }
 }
 
-/// The pose bot `id`'s creature is in as its copies last drew it, at `size` points (none before
-/// it's drawn): for the tests and the cost's measure, which look at what's drawn.
+/// The pose bot `id`'s creature is in as its copies of this size last drew it, at `size` points
+/// (none before one is drawn): for the tests and the cost's measure, which look at what's drawn.
 pub fn pose_of(id: &str, size: f32, cx: &mut App) -> Option<kuvo_ui::bot::Pose> {
     let creature = faces(cx).borrow().creatures.get(id).cloned()?;
-    let pose = creature.borrow().motion.pose(size);
-    Some(pose)
+    let creature = creature.borrow();
+    let living = match Manner::at(size) {
+        Manner::Calm => creature.calm.as_ref(),
+        Manner::Lively => creature.lively.as_ref(),
+    };
+    living.map(|living| living.motion.pose(size))
+}
+
+/// How long a row is pointed at before its bot stirs: sweeping down a list wakes no one.
+const NOTICE: Duration = Duration::from_millis(120);
+
+/// A bot's row under the pointer or the keyboard's focus. Kept as the row's own state, so a row
+/// that goes away while it's pointed at lets its bot rest.
+struct Pointing {
+    id: String,
+    faces: Rc<RefCell<Faces>>,
+    over: bool,
+    waking: Option<Task<()>>,
+}
+
+impl Pointing {
+    fn over(&mut self, over: bool, cx: &mut Context<Self>) {
+        if self.over == over {
+            return;
+        }
+        self.over = over;
+        self.waking = Some(cx.spawn(async move |this, cx| {
+            if over {
+                cx.background_executor().timer(NOTICE).await;
+            }
+            this.update(cx, |this, cx| this.point(over, cx)).ok();
+        }));
+    }
+
+    fn point(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(creature) = self.faces.borrow().creatures.get(&self.id).cloned() else { return };
+        let mut creature = creature.borrow_mut();
+        if creature.pointed == on {
+            return;
+        }
+        let (now, reduced) = (cx.background_executor().now(), cx.reduce_motion());
+        creature.livings().for_each(|living| living.catch_up(now, reduced));
+        creature.point(on);
+        for view in creature.viewers.drain() {
+            App::notify(cx, view);
+        }
+    }
+}
+
+impl Drop for Pointing {
+    fn drop(&mut self) {
+        if let Ok(faces) = self.faces.try_borrow()
+            && let Some(creature) = faces.creatures.get(&self.id)
+            && let Ok(mut creature) = creature.try_borrow_mut()
+            && creature.pointed
+        {
+            creature.point(false);
+        }
+    }
+}
+
+/// A row that wakes the bot `id` while it's pointed at, or while it has the keyboard's `focus`.
+pub(crate) fn wakes(row: Stateful<Div>, id: &str, focus: Option<FocusHandle>) -> Stateful<Div> {
+    let id = id.to_owned();
+    row.relative().child(
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, cx| {
+                let focused = window.last_input_was_keyboard() && focus.is_some_and(|focus| focus.is_focused(window));
+                let over = hitbox.is_hovered(window) || focused;
+                let pointing = window.use_keyed_state("wakes", cx, |_, cx| Pointing { faces: faces(cx), id, over: false, waking: None });
+                pointing.update(cx, |pointing, cx| pointing.over(over, cx));
+            },
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+/// The keyboard focus of the row `key`, the same each time it's drawn.
+pub(crate) fn focus_of(key: &str, cx: &mut App) -> FocusHandle {
+    let faces = faces(cx);
+    let mut faces = faces.borrow_mut();
+    faces.focus.entry(key.to_owned()).or_insert_with(|| cx.focus_handle().tab_stop(true).tab_index(0)).clone()
 }
 
 /// A bot's face, live, `size` points square: the creature of the bot `id` (or of any key a picker
@@ -428,23 +572,19 @@ pub fn bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
                     let reduced = cx.reduce_motion();
                     let tone = cx.theme().colors.art.bot;
                     let view = window.current_view();
-                    let creature = {
+                    let (creature, told) = {
                         let faces = faces(cx);
                         let mut faces = faces.borrow_mut();
-                        let told = faces.told.get(&id).copied().unwrap_or(State::Idle);
-                        faces.creatures.entry(id.clone()).or_insert_with(|| Rc::new(RefCell::new(Creature::new(&id, &look.face, told)))).clone()
+                        let told = faces.told.get(&id).copied().unwrap_or(Told { state: State::Idle, held: Duration::ZERO, at: now });
+                        let creature = faces.creatures.entry(id.clone()).or_insert_with(|| Rc::new(RefCell::new(Creature::new(&id, &look.face))));
+                        (creature.clone(), told)
                     };
                     let (pose, wait) = {
                         let mut creature = creature.borrow_mut();
-                        if creature.last != Some(now) || creature.motion.reduced != reduced {
-                            creature.catch_up(now, reduced);
-                        }
-                        if creature.face != look.face {
-                            creature.face = look.face.clone();
-                            creature.motion.set_face(&look.face);
-                        }
+                        creature.set_face(&look.face);
                         creature.viewers.insert(view);
-                        (creature.motion.pose(side), creature.wait(side))
+                        let living = creature.living(Manner::at(side), told, now, reduced);
+                        (living.motion.pose(side), living.wait(side))
                     };
                     paint_bot(bounds, Shape::of(&look.shape), &look.color, &pose, &tone, window);
                     if wait == 0. {
@@ -466,7 +606,8 @@ pub fn still_bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
 
 /// A settled avatar with no frame or motion scheduling.
 pub fn still_avatar(id: &str, look: &Look, state: State, size: Pixels) -> AnyElement {
-    let mut pose = Motion::settled_in(seed_of(id), &look.face, state).pose(f32::from(size));
+    let size_pt = f32::from(size);
+    let mut pose = Motion::settled_in(seed_of(id), &look.face, state, Manner::at(size_pt)).pose(size_pt);
     pose.still = true;
     let shape = Shape::of(&look.shape);
     let color = look.color.clone();

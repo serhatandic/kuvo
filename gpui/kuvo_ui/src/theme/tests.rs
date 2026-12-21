@@ -400,7 +400,7 @@ fn a_white_primary_darkens_under_the_pointer_and_more_pressed() {
 #[test]
 fn an_offline_bot_face_still_shows_on_every_surface() {
     use crate::bot::look::{Shape, body, hue};
-    let offline = crate::bot::Motion::settled_in(1, "calm", crate::bot::State::Offline).pose(28.);
+    let offline = crate::bot::Motion::settled_in(1, "calm", crate::bot::State::Offline, crate::bot::Manner::Calm).pose(28.);
     let colours = ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite"];
     let mut faint = Vec::new();
     for theme in themes() {

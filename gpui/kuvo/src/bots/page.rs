@@ -739,8 +739,8 @@ pub(super) fn model_mark(provider: &str, size: IconSize) -> Option<AnyElement> {
 }
 
 pub(super) fn profile_face(id: &str, look: &Look, size: gpui::Pixels) -> AnyElement {
-    use kuvo_ui::bot::{Motion, Shape, State, paint_bot, seed_of};
-    let pose = Motion::settled_in(seed_of(id), &look.face, State::Idle).pose(f32::from(size));
+    use kuvo_ui::bot::{Manner, Motion, Shape, State, paint_bot, seed_of};
+    let pose = Motion::settled_in(seed_of(id), &look.face, State::Idle, Manner::at(f32::from(size))).pose(f32::from(size));
     let shape = Shape::of(&look.shape);
     let color = look.color.clone();
     gpui::canvas(

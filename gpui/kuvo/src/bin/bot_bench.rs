@@ -1,5 +1,5 @@
 //! Measures what live bots cost in the app: the real window, its Bots sidebar full (ten bots at
-//! 28 pt) beside a bot's conversation of 500 messages (its 22 pt header) or its page (64 pt), on the stand-in box,
+//! 40 pt) beside a bot's conversation of 500 messages (its 22 pt header) or its page (64 pt), on the stand-in box,
 //! drawn offscreen with the Mac's own text system. A minute of the test clock at 60 Hz (and one at
 //! 120 Hz), a frame delivered each tick: the window is drawn only on a tick where a bot asked for a
 //! frame or a bot's timer woke. Prints a table: frames drawn, the longest still gap, and the CPU
@@ -68,16 +68,21 @@ fn main() -> anyhow::Result<()> {
         kuvo::bind_keys(cx);
     });
     let idle = json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW });
-    let scenarios: [(&str, Option<(&str, serde_json::Value)>, Shows, bool, u32); 6] = [
-        ("All idle", None, Shows::Chat, false, 60),
-        ("One working", Some(("bot_release", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }))), Shows::Chat, false, 60),
-        ("One working, 120 Hz display", Some(("bot_release", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }))), Shows::Chat, false, 120),
-        ("One thinking (Orbit)", Some(("bot_release", json!({ "working": 1, "asking": 0, "thinking": 1, "state": "thinking", "since": NOW }))), Shows::Chat, false, 60),
-        ("One asleep, on its 64 pt page", Some(("bot_release", json!({ "working": 0, "asking": 0, "state": "asleep", "since": NOW }))), Shows::Page, false, 60),
-        ("All idle, Reduce Motion", None, Shows::Chat, true, 60),
+    let mixed = [("bot_release", "working"), ("bot_mira", "thinking"), ("bot_ada", "needsYou"), ("bot_bo", "asleep"), ("bot_cleo", "blocked"), ("bot_dex", "working")];
+    let scenarios: [(&str, &[(&str, &str)], Shows, bool, u32); 10] = [
+        ("All idle", &[], Shows::Chat, false, 60),
+        ("One working", &[("bot_release", "working")], Shows::Chat, false, 60),
+        ("One working, 120 Hz display", &[("bot_release", "working")], Shows::Chat, false, 120),
+        ("One thinking", &[("bot_release", "thinking")], Shows::Chat, false, 60),
+        ("One needs you", &[("bot_release", "needsYou")], Shows::Chat, false, 60),
+        ("One blocked", &[("bot_release", "blocked")], Shows::Chat, false, 60),
+        ("A mix: 2 working, thinking, needs you, asleep, blocked, 4 idle", &mixed, Shows::Chat, false, 60),
+        ("The same mix, 120 Hz display", &mixed, Shows::Chat, false, 120),
+        ("One asleep, on its 64 pt page", &[("bot_release", "asleep")], Shows::Page, false, 60),
+        ("All idle, Reduce Motion", &[], Shows::Chat, true, 60),
     ];
-    println!("| Scenario | Frames drawn in 60 s | Longest still gap | Draw (CPU) avg / p95 / max |\n|---|---|---|---|");
-    for (label, change, shows, reduced, hz) in scenarios {
+    println!("| Scenario | Frames drawn in 60 s | Longest still gap | Draw (CPU) avg / p95 / max | CPU a minute |\n|---|---|---|---|---|");
+    for (label, changes, shows, reduced, hz) in scenarios {
         let stand_in = StandIn::at(Replies::Never, NOW);
         for (id, name, color, shape) in MORE {
             stand_in.add_bot(id, name, json!({ "color": color, "shape": shape, "face": "calm" }));
@@ -85,8 +90,9 @@ fn main() -> anyhow::Result<()> {
         for bot in ["bot_mira", "bot_inbox", "bot_release", "bot_docs"] {
             stand_in.set_bot_now(bot, idle.clone());
         }
-        if let Some((bot, now)) = &change {
-            stand_in.set_bot_now(bot, now.clone());
+        for (bot, state) in changes {
+            let (working, asking) = (usize::from(matches!(*state, "working" | "thinking")), usize::from(*state == "needsYou"));
+            stand_in.set_bot_now(bot, json!({ "working": working, "asking": asking, "state": state, "since": NOW }));
         }
         cx.update(|cx| cx.set_reduce_motion(reduced));
         let client = BoxClient::new(stand_in);
@@ -158,7 +164,7 @@ fn main() -> anyhow::Result<()> {
         let avg = if times.is_empty() { 0. } else { times.iter().sum::<f64>() / times.len() as f64 };
         let p95 = times.get(times.len().saturating_sub(1) * 95 / 100).copied().unwrap_or(0.);
         let max = times.last().copied().unwrap_or(0.);
-        println!("| {label} | {} ({:.1}/s) | {:.1} s | {avg:.2} / {p95:.2} / {max:.2} ms |", times.len(), times.len() as f64 / 60., longest as f64 / hz as f64);
+        println!("| {label} | {} ({:.1}/s) | {:.1} s | {avg:.2} / {p95:.2} / {max:.2} ms | {:.0} ms |", times.len(), times.len() as f64 / 60., longest as f64 / hz as f64, times.iter().sum::<f64>());
         cx.update_window(any, |_, window, _| window.remove_window())?;
         cx.run_until_parked();
     }
