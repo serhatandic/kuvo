@@ -1,9 +1,6 @@
-//! The bots' look (Pebble): soft solid bodies in one even family of colours, with ink eyes in a
-//! deep shade of each bot's own colour. The bodies and colours go by the box's names
-//! (`kuvo/bots/templates`' `looks`); one a newer box names that this doesn't know is drawn round
-//! and graphite.
+//! Playful faces. Unknown shapes and colours from newer computers fall back to round and graphite.
 
-use std::f32::consts::{PI, TAU};
+use kurbo::{BezPath, ParamCurve, ParamCurveArclen};
 use std::sync::OnceLock;
 
 use gpui::{Hsla, Rgba};
@@ -45,110 +42,73 @@ impl Shape {
     }
 }
 
-/// How many points every outline has, so any outline morphs into any other point by point.
-pub(crate) const OUTLINE: usize = 120;
-
-fn superellipse(t: f32, n: f32, a: f32, b: f32) -> (f32, f32) {
-    let (s, c) = t.sin_cos();
-    let e = 2. / n;
-    (a * c.signum() * c.abs().powf(e), b * s.signum() * s.abs().powf(e))
-}
-
-/// A radial outline: r(θ), θ from the top, clockwise.
-pub(crate) fn radial(r: impl Fn(f32) -> f32) -> Vec<(f32, f32)> {
-    (0..OUTLINE)
-        .map(|i| {
-            let th = TAU * i as f32 / OUTLINE as f32;
-            let r = r(th);
-            (r * th.sin(), -r * th.cos())
-        })
-        .collect()
-}
-
-/// Smooths an outline's corners by averaging each point with its neighbours.
-pub(crate) fn soften(points: Vec<(f32, f32)>, passes: usize) -> Vec<(f32, f32)> {
-    let mut p = points;
-    let n = p.len();
-    for _ in 0..passes {
-        p = (0..n)
-            .map(|i| {
-                let a = p[(i + n - 1) % n];
-                let b = p[i];
-                let c = p[(i + 1) % n];
-                ((a.0 + 2. * b.0 + c.0) / 4., (a.1 + 2. * b.1 + c.1) / 4.)
-            })
-            .collect();
-    }
-    p
+/// Artwork in a 100-unit square. The tilt belongs to the contour. Gaze is
+/// positioned independently in the resulting, centred frame.
+struct Artwork {
+    path: &'static str,
+    tilt: f32,
+    gaze: f32,
+    dx: f32,
+    dy: f32,
 }
 
 impl Shape {
-    /// The body's outline, about the centre, at most 1 across in each direction (worked out once).
-    /// Every body covers the same area, so none looks bigger than another in a list: a round body
-    /// reads larger than a hexagon in the same square, so each is scaled to the same optical size.
+    fn artwork(self) -> Artwork {
+        let (path, tilt, gaze, dx, dy) = match self {
+            Self::Round => ("M0 -50 A50 50 0 1 1 0 50 A50 50 0 1 1 0 -50Z", 0., -19., 9., -8.),
+            Self::Squircle => ("M-46 -20 Q-46 -44 -25 -44 H14 Q22 -44 28 -38 L40 -24 Q46 -17 46 -6 V24 Q46 44 27 44 H-27 Q-46 44 -46 24 Z", -13., -15., 6., -3.),
+            Self::Pebble => ("M-49 0 C-45 -36 -7 -59 27 -46 C57 -35 54 -6 35 5 C15 16 28 33 8 45 C-22 63 -54 39 -49 0Z", -7., 16., -9., -7.),
+            Self::Gem => ("M-47 -8 Q-50 -14 -45 -20 L-23 -43 Q-19 -47 -12 -47 H21 Q27 -47 31 -42 L48 -15 Q51 -10 46 -3 L10 45 Q2 56 -7 47 Z", 9., 11., -5., -8.),
+            Self::Bloom => ("M-15 -34 C-7 -57 17 -56 20 -33 C42 -44 55 -22 38 -6 C61 5 48 30 29 25 C31 49 6 57 -3 35 C-16 57 -39 43 -33 22 C-57 24 -59 -4 -38 -10 C-52 -28 -33 -47 -15 -34Z", -9., -16., 5., -3.),
+            Self::Loaf => ("M-52 7 C-52 -21 -27 -46 -4 -30 C17 -53 50 -34 52 0 C56 28 38 40 15 40 H-21 Q-52 40 -52 7Z", -8., -9., 4., 1.),
+            Self::Capsule => ("M-32 -17 A32 32 0 0 1 32 -17 V17 A32 32 0 0 1 -32 17 Z", 24., 21., -3., -6.),
+            Self::Dome => ("M-49 26 C-44 -4 -19 -49 3 -49 C24 -49 44 1 49 27 Q53 44 34 44 H-34 Q-53 44 -49 26Z", -6., -12., 3., 7.),
+        };
+        Artwork { path, tilt, gaze, dx, dy }
+    }
+
+    pub(super) fn gaze(self, color: &str) -> (f32, f32, f32) {
+        let a = self.artwork();
+        if self == Self::Round && color == "indigo" {
+            (0.28, -0.14, a.dy / 50.)
+        } else {
+            (a.gaze.to_radians(), a.dx / 50., a.dy / 50.)
+        }
+    }
+
     pub fn outline(self) -> &'static [(f32, f32)] {
-        static OUTLINES: OnceLock<Vec<Vec<(f32, f32)>>> = OnceLock::new();
-        let all = OUTLINES.get_or_init(|| Shape::ALL.into_iter().map(|shape| optical(shape.make_outline())).collect());
-        &all[Shape::ALL.iter().position(|shape| *shape == self).unwrap_or(0)]
+        static OUTLINES: OnceLock<[Vec<(f32, f32)>; 8]> = OnceLock::new();
+        &OUTLINES.get_or_init(|| Self::ALL.map(Self::make_outline))[self as usize]
     }
 
+    // Sample at equal distances, then centre and fit the rotated bounds.
     fn make_outline(self) -> Vec<(f32, f32)> {
-        // Every outline starts at the top and runs clockwise, so they morph into each other.
-        let param = |f: &dyn Fn(f32) -> (f32, f32)| -> Vec<(f32, f32)> { (0..OUTLINE).map(|i| f(-PI / 2. + TAU * i as f32 / OUTLINE as f32)).collect() };
-        match self {
-            Shape::Round => param(&|t| superellipse(t, 2., 0.97, 0.97)),
-            Shape::Squircle => param(&|t| superellipse(t, 4.2, 0.92, 0.92)),
-            Shape::Pebble => param(&|t| {
-                let (x, y) = superellipse(t, 2.25, 0.98, 0.9);
-                (x * (1. + 0.09 * y), y + 0.04)
-            }),
-            Shape::Gem => {
-                let hex = radial(|th| {
-                    let k = PI / 3.;
-                    let a = (th + k / 2.).rem_euclid(k) - k / 2.;
-                    0.99 * (k / 2.).cos() / a.cos()
-                });
-                soften(hex, 7)
+        let art = self.artwork();
+        let path = BezPath::from_svg(art.path).expect("bot outline");
+        let (sin, cos) = art.tilt.to_radians().sin_cos();
+        const N: usize = 240;
+        let step = path.segments().map(|seg| seg.arclen(0.001)).sum::<f64>() / N as f64;
+        let mut points = Vec::with_capacity(N);
+        let (mut l, mut t, mut r, mut b) = (0f32, 0f32, 0f32, 0f32);
+        let mut at = 0.;
+        for seg in path.segments() {
+            let len = seg.arclen(0.001);
+            while at < len && points.len() < N {
+                let p = seg.eval(seg.inv_arclen(at, 0.001));
+                let (x, y) = (p.x as f32 * cos - p.y as f32 * sin, p.x as f32 * sin + p.y as f32 * cos);
+                (l, t, r, b) = (l.min(x), t.min(y), r.max(x), b.max(y));
+                points.push((x, y));
+                at += step;
             }
-            Shape::Bloom => radial(|th| 0.9 * (1. + 0.065 * (6. * th).cos())),
-            Shape::Loaf => param(&|t| {
-                let (x, y) = superellipse(t, 3.4, 1.0, 0.8);
-                (x, y + 0.1)
-            }),
-            Shape::Capsule => param(&|t| superellipse(t, 2.7, 0.8, 1.0)),
-            Shape::Dome => param(&|t| {
-                let top = t.sin() < 0.;
-                let (x, y) = if top { superellipse(t, 2.3, 0.98, 1.0) } else { superellipse(t, 7., 0.98, 0.72) };
-                (x, y + 0.1)
-            }),
+            at -= len;
         }
-    }
-
-    /// How high the eyes sit on the body: a little above its middle. Their size and spacing are
-    /// the same on every body, so bots differ by silhouette and colour, never by their eyes.
-    pub(crate) fn eye_height(self) -> f32 {
-        match self {
-            Shape::Loaf | Shape::Dome => 0.02,
-            Shape::Pebble => -0.02,
-            Shape::Capsule => -0.08,
-            _ => -0.05,
+        let scale = 2. / (r - l).max(b - t);
+        for (x, y) in &mut points {
+            *x = (*x - (l + r) / 2.) * scale;
+            *y = (*y - (t + b) / 2.) * scale;
         }
+        points
     }
-}
-
-/// The area every body covers: a disc of radius 0.86 (in the body's own units).
-const OPTICAL_AREA: f32 = PI * 0.86 * 0.86;
-
-/// `points` scaled about the centre to cover [`OPTICAL_AREA`], never past the square they're in.
-fn optical(points: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
-    let n = points.len();
-    let area = (0..n).map(|i| {
-        let (a, b) = (points[i], points[(i + 1) % n]);
-        a.0 * b.1 - b.0 * a.1
-    }).sum::<f32>().abs() / 2.;
-    let extent = points.iter().fold(0f32, |most, (x, y)| most.max(x.abs()).max(y.abs()));
-    let k = (OPTICAL_AREA / area).sqrt().min(0.99 / extent);
-    points.into_iter().map(|(x, y)| (x * k, y * k)).collect()
 }
 
 /// OKLCH to sRGB, so the palette's colours are even in lightness by construction.
@@ -185,36 +145,31 @@ pub fn hue(name: &str) -> Option<f32> {
     })
 }
 
-/// What a bot is painted with, for a colour and the appearance. `colored` below 1 fades it towards
-/// the theme's offline tone (offline);
-/// `alpha` fades it.
-#[derive(Clone, Copy, Debug)]
-pub struct Paints {
-    pub body_top: Hsla,
-    pub body_bottom: Hsla,
-    pub eye: Hsla,
+/// The picker and the face share the same palette. Sky on Loaf is bluer.
+pub fn face_fill(shape: Shape, color: &str, tone: &BotTone) -> Hsla {
+    body(shape, color, tone, 1.)
 }
 
-pub fn paints(color: &str, tone: &BotTone, colored: f32, alpha: f32) -> Paints {
-    let (h, chroma_scale, grey) = match hue(color) {
-        Some(h) => (h, 1., false),
-        None => (255., 0.12, true),
+pub(crate) fn body(shape: Shape, color: &str, tone: &BotTone, colored: f32) -> Hsla {
+    use crate::theme::{APCA_MARK, ensure_minimum_contrast};
+    let index = match color {
+        "mint" => 0,
+        "sky" if shape == Shape::Loaf => 10,
+        "sky" => 1,
+        "indigo" => 2,
+        "violet" => 3,
+        "pink" => 4,
+        "coral" => 5,
+        "orange" => 6,
+        "amber" => 7,
+        "lime" => 8,
+        _ => 9,
     };
-    let k = colored.clamp(0., 1.);
-    // Offline fades towards the theme's offline tone.
-    let mix = |l: f32, c: f32, off_l: f32| (l * k + off_l * (1. - k), c * chroma_scale * k);
-    // At the theme's lightness and chroma (muted, all at one lightness); the eyes a soft deep
-    // shade of the bot's own colour, not black.
-    let (l, c) = (tone.body_lightness, tone.body_chroma);
-    let l = if grey { l - 0.08 } else { l };
-    let off = tone.offline_lightness;
-    let (lt, ct) = mix(l + 0.02, c, off);
-    let (lb, cb) = mix(l - 0.03, c * 1.06, off - 0.03);
-    let (le, ce) = mix(tone.eye_lightness, tone.eye_chroma, tone.eye_offline_lightness);
-    Paints { body_top: oklch(lt, ct, h, alpha), body_bottom: oklch(lb, cb, h, alpha), eye: oklch(le, ce, h, alpha) }
-}
-
-/// A colour's swatch, as a picker shows it: the body's own colour.
-pub fn swatch(color: &str, tone: &BotTone) -> Hsla {
-    paints(color, tone, 1., 1.).body_top
+    let mut paint = tone.palette[index];
+    if colored < 1. {
+        let h = hue(color);
+        let offline = oklch(tone.offline_lightness, if h.is_some() { 0.024 } else { 0.007 }, h.unwrap_or(255.), 1.);
+        paint = paint.blend(offline.opacity(1. - colored));
+    }
+    ensure_minimum_contrast(paint, tone.selected_row, APCA_MARK)
 }

@@ -125,6 +125,8 @@ impl Default for Catalog {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct BotActivity {
     pub session: String,
+    #[serde(default, rename = "lastReply", skip_serializing_if = "Option::is_none")]
+    pub last_reply: Option<String>,
     /// The name of a bot here, for the menu announcements (not sent with its activity).
     #[serde(default, skip_serializing)]
     pub name: Option<String>,

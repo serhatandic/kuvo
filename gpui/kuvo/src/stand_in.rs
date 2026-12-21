@@ -1893,6 +1893,13 @@ impl StandIn {
         self.state().bots_unworded = true;
     }
 
+    /// A plain preview on the next list, here or on another computer.
+    pub fn set_bot_reply(&self, bot: &str, words: &str) {
+        let mut state = self.state();
+        state.bots.last_replies.insert(bot.to_owned(), words.to_owned());
+        state.sync_bots();
+    }
+
     /// What `bot` is doing now, as its box says it (`bots.now`): those following the bots hear it.
     pub fn set_bot_now(&self, bot: &str, now: Value) {
         let mut state = self.state();

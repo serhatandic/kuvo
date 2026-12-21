@@ -65,6 +65,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `ring`: a share as a ring.
 - `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
+- `bot_lines` lays out the name, computer, subtitle and status mark beside a bot face.
 - `Avatar`, `AvatarFrame`: someone or something with no face of its own; the frame that holds a face. Bot faces are in `bot`.
 - `Chip`: a short tag (filter, status, label, a file in the composer); `FilterChip` filters a list.
 - `QuoteChip`: what's quoted in a message being written, above its field.

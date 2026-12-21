@@ -157,6 +157,9 @@ impl Elsewhere {
             let mut now = json!(activity.now);
             super::now::at_work_first(&mut now);
             said.insert("now".into(), now);
+            if let Some(reply) = &activity.last_reply {
+                said.insert("lastReply".into(), json!(reply));
+            }
             if let Some(paused) = activity.paused {
                 said.insert("paused".into(), json!(paused));
             }
@@ -171,6 +174,36 @@ impl Elsewhere {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_crosses_the_existing_peer_list_and_both_bot_routes() {
+        use kuvo_protocol::routes::{get_kuvo_bots, get_kuvo_bots_events};
+        let now = json!({"working":0,"asking":0,"state":"idle","since":5});
+        let activity: BotActivity = serde_json::from_value(json!({
+            "session":"ses_far","now":now,"lastReply":"The backup finished."
+        })).unwrap();
+        let remote = Elsewhere {
+            id: "bot_far1".into(), session: "ses_far".into(), name: "Far".into(),
+            look: None, job: None, key: "key_studio".into(), computer: "Studio".into(),
+            kind: ComputerKind::Mac, deletes: Vec::new(), standing: Standing::Live,
+            activity: Some(serde_json::from_value(json!(activity)).unwrap()),
+            unfinished: false, primary_setup: None, primary_onboarding_done: None,
+        };
+        let mut row = remote.said();
+        kuvo_protocol::bot_words::word(&mut row, true, 10.);
+        let list = json!({"bots":[{
+            "id":"bot_home","session":"ses_home","name":"Home","job":"","jobDetails":"",
+            "look":{"color":"sky","shape":"round","face":"calm"},"paused":false,
+            "watching":0,"agents":false,"folder":"bots/home","deletes":[],
+            "lastReply":"All done."
+        }],"elsewhere":[row]});
+        let get: get_kuvo_bots::Status200 = serde_json::from_value(list.clone()).unwrap();
+        let event: get_kuvo_bots_events::Status200 = serde_json::from_value(list).unwrap();
+        for copy in [json!(get), json!(event)] {
+            assert_eq!(copy["bots"][0]["lastReply"], "All done.");
+            assert_eq!(copy["elsewhere"][0]["lastReply"], "The backup finished.");
+        }
+    }
 
     /// Another computer's bot at work that its box (beta.61) says is blocked, as it ranked a
     /// failed session above work: at work here (#5678). One really stopped stays stopped.

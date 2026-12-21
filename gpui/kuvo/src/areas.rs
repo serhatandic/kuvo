@@ -21,7 +21,7 @@ use kuvo_box::work_queue::QueueSaid;
 use kuvo_box::bots::{BotsSaid, Elsewhere, Held, Refused};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, Icon, LoadingLabel, IconSize, StyledType, TextRole,
-    row::{NavRow, SectionHeader},
+    row::{NavRow, SectionHeader, bot_lines},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, Tooltip},
     small::status_words,
     theme::{APCA_FAINT, APCA_MARK, APCA_MUTED, ensure_minimum_contrast, radius, space},
@@ -1180,7 +1180,11 @@ impl AreaView {
         let Some(bots) = ready(&self.bots) else { return rows };
         for bot in bots.chief_first() {
             let mark = SidebarMark::of(bot, self.has_fresh_bots());
-            let tooltip = mark.as_ref().map_or_else(|| bot.name.clone(), |mark| mark.tooltip(&bot.name));
+            let tooltip = if let Some(reply) = bot.last_reply.as_deref().filter(|_| self.has_fresh_bots()) {
+                format!("{} · {reply}", bot.name)
+            } else {
+                mark.as_ref().map_or_else(|| bot.name.clone(), |mark| mark.tooltip(&bot.name))
+            };
             let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
             let face = bot_face(&bot.id, &bot.look, COMPACT_FACE);
             rows.push(self.avatar_row(format!("bot:{}", bot.id), &bot.id, tooltip, face, gutter, None, cx));
@@ -1196,6 +1200,8 @@ impl AreaView {
             let mark = SidebarMark::elsewhere(listed).filter(|_| status.is_none());
             let tooltip = if let Some(status) = status {
                 format!("{} · {}", there.name, status.words)
+            } else if let Some(reply) = listed.last_reply.as_deref().filter(|_| self.has_fresh_bots()) {
+                format!("{} · {} · {reply}", there.name, there.computer)
             } else if there.waiting && state == State::Offline {
                 format!("{} · Waiting for {}", there.name, there.computer)
             } else if there.refused && state == State::Offline {
@@ -1413,8 +1419,9 @@ impl AreaView {
             let fresh = self.has_fresh_bots();
             let status = SidebarMark::of(bot, fresh);
             let detail_color = status.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
+            let reply = bot.last_reply.as_deref().filter(|_| fresh);
             let line = said_line(bot.line.as_ref(), bot.row(), fresh, self.now());
-            let detail = if let Some(line) = line.as_ref().filter(|line| line.waking) {
+            let detail = if let Some(line) = line.as_ref().filter(|line| line.waking && reply.is_none()) {
                 let muted = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
                 let dot = row_bg.map_or(c.accent, |bg| ensure_minimum_contrast(c.accent, bg, APCA_MARK));
                 div().flex().items_center().gap(space::S1).text_role(TextRole::RowDetail)
@@ -1424,12 +1431,13 @@ impl AreaView {
             } else {
                 // What it's doing as the box last said, while the box can't be heard (restarting,
                 // reconnecting): kept, faint as last received, never swapped for its job and back.
-                let (words, waiting) = match line.map(line_parts) {
+                let (words, waiting) = match (reply, line.map(line_parts)) {
+                    (Some(reply), _) => (reply.to_owned(), None),
                     // (Chief, your main bot: "Main" says what it is, its long job left to its page.)
-                    Some(parts) if main => main_words(parts),
-                    None if main => main_words((String::new(), None)),
-                    Some(parts) => parts,
-                    None => (bot.job.clone(), None),
+                    (_, Some(parts)) if main => main_words(parts),
+                    (_, None) if main => main_words((String::new(), None)),
+                    (_, Some(parts)) => parts,
+                    (_, None) => (bot.job.clone(), None),
                 };
                 let (waiting, detail_color) = if fresh {
                     (waiting, row_bg.map_or(detail_color, |bg| ensure_minimum_contrast(detail_color, bg, APCA_MUTED)))
@@ -1451,6 +1459,7 @@ impl AreaView {
             };
             let avatar = crate::bot_face::sidebar_avatar(&bot.id, &bot.name, face, status.as_ref());
             let trailing = status.as_ref().map(|mark| mark.trailing(&bot.id, &c, row_bg, cx));
+            let computer = bot_location(bot.machine.as_deref(), main && reply.is_some());
             let detail = move_status.unwrap_or_else(|| detail.into_any_element());
             let row = div()
                     .id(SharedString::from(selector.clone()))
@@ -1467,8 +1476,7 @@ impl AreaView {
                     .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
                     .on_click(self.row_click(key.clone(), cx))
                     .child(avatar)
-                    .child(two_lines(bot.name.clone(), detail, &c))
-                    .children(trailing);
+                    .child(bot_lines(&bot.id, bot.name.clone(), computer.as_deref(), detail, trailing, selected, cx));
             // (One whose making never finished only goes: it doesn't move.)
             rows.push(if bot.unfinished { row.into_any_element() } else { self.move_menu(&key, row, target, None) });
         }
@@ -1484,7 +1492,16 @@ impl AreaView {
                 // What waits for it or was refused; else what it's doing, as its computer last
                 // said, with where it lives after it ("1 at work · lab").
                 let status = self.sandbox_bots.get(&listed.id);
-                let (line, waiting, away) = if let Some(status) = status {
+                let reply = listed.last_reply.as_deref().filter(|_| self.has_fresh_bots() && status.is_none());
+                let mark = SidebarMark::elsewhere(listed).filter(|_| status.is_none());
+                let offline = mark.as_ref().filter(|_| listed.away && !there.waiting && !there.refused);
+                let location = (reply.is_some() || offline.is_some()).then_some(there.computer.as_str());
+                let computer = bot_location(location, location.is_some() && bots.is_chief(&there.id));
+                let (line, waiting, away) = if let Some(offline) = offline {
+                    (offline.words().to_owned(), None, self.away_words(listed).filter(|s| !s.is_empty()))
+                } else if let Some(reply) = reply {
+                    (reply.to_owned(), None, None)
+                } else if let Some(status) = status {
                     (status.words.clone(), None, None)
                 } else {
                     let (line, waiting) = said_line(listed.line.as_ref(), listed.row(), self.has_fresh_bots(), self.now()).map(line_parts).unwrap_or_default();
@@ -1499,7 +1516,6 @@ impl AreaView {
                     Some(look) => bot_face(&there.id, look, px(BOT_FACE)),
                     None => kuvo_ui::AvatarFrame::blank(px(BOT_FACE)).into_any_element(),
                 };
-                let mark = SidebarMark::elsewhere(listed).filter(|_| status.is_none());
                 let raw_detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
                 let there_row_bg = selected.then(|| c.sidebar.blend(selected_bg));
                 let detail_color = there_row_bg.map_or(raw_detail_color, |bg| ensure_minimum_contrast(raw_detail_color, bg, APCA_MUTED));
@@ -1535,8 +1551,7 @@ impl AreaView {
                         .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
                         .on_click(self.row_click(key.clone(), cx))
                         .child(avatar)
-                        .child(two_lines(there.name.clone(), detail, &c))
-                        .children(trailing);
+                        .child(bot_lines(&there.id, there.name.clone(), computer.as_deref(), detail, trailing, selected, cx));
                 let row = match RemoteSource::of(listed).filter(|_| !there.unfinished) {
                     Some(source) => self.move_menu(&key, row, target, Some(source)),
                     None => row.into_any_element(),
@@ -1683,6 +1698,15 @@ fn said_line(said: Option<&Line>, row: bot_words::Row<'_>, fresh: bool, at: f64)
     if last.waking { last.kept.map(|words| Line { words, ..Line::default() }) } else { Some(last) }
 }
 
+/// Keep Chief's role beside its computer when the reply fills the second line.
+fn bot_location(computer: Option<&str>, main: bool) -> Option<String> {
+    if main {
+        Some(main_words((computer.unwrap_or_default().to_owned(), None)).0)
+    } else {
+        computer.map(str::to_owned)
+    }
+}
+
 /// Chief's row's line: "Main", before what it's doing where there's anything to say.
 fn main_words((words, waiting): (String, Option<std::ops::Range<usize>>)) -> (String, Option<std::ops::Range<usize>>) {
     if words.is_empty() {
@@ -1709,19 +1733,6 @@ const COMPACT_FACE: Pixels = px(36.);
 
 pub(crate) fn unknown_bot_look() -> Look {
     Look { color: "graphite".into(), shape: "round".into(), face: "calm".into() }
-}
-
-/// A two-line row's words: its name over the line under it, set as the type ramp says
-/// (`TextRole::RowTitle` over `RowDetail`).
-pub(crate) fn two_lines(name: impl Into<SharedString>, detail: impl IntoElement, c: &kuvo_ui::theme::Colors) -> AnyElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .child(div().min_w_0().truncate().text_role(TextRole::RowTitle).text_color(c.text).child(name.into()))
-        .child(detail)
-        .into_any_element()
 }
 
 /// A look's colour, by its name (graphite for one this doesn't know).

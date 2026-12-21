@@ -141,7 +141,7 @@ impl BotsView {
                 .focus_visible(|s| s.border_color(c.accent))
                 .tooltip(move |_, cx| Tooltip::new(named.clone()).build(cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.act(Act::FormColor(picked.clone()), cx)))
-                .child(div().size(px(18.)).rounded(radius::PILL).bg(kuvo_ui::bot::swatch(color, &tone)))
+                .child(div().size(px(18.)).rounded(radius::PILL).bg(kuvo_ui::bot::face_fill(kuvo_ui::bot::Shape::of(&look.shape), color, &tone)))
         });
         let shapes = looks.shapes.iter().map(|shape| {
             let on = *shape == look.shape;

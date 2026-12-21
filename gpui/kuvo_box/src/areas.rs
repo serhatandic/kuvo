@@ -315,6 +315,9 @@ pub struct Bot {
     /// What it's doing now.
     #[serde(default)]
     pub now: BotNow,
+    /// Plain subtitle when the bot's last reply takes priority over activity.
+    #[serde(default, rename = "lastReply", deserialize_with = "lenient")]
+    pub last_reply: Option<String>,
     /// That in its box's words, and the mark beside its name. None: nothing to say or mark, or a
     /// box from before it worded them.
     #[serde(default, deserialize_with = "lenient")]
