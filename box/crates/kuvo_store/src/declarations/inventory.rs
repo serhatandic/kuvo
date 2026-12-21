@@ -848,6 +848,30 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    // The opening computer remains the writer even if the leader moves.
+    // Both paths are inside the ordinary home wipe boundary. The same
+    // selectors capture them for a verified pre-wipe export. On recovery
+    // keep even closed rooms away from live readers (pending deliveries).
+    DataDeclaration {
+        kind: "rooms",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Storage(&[Location::bytes("home/rooms/room_*/room.json")]),
+        restore: Restore::NeedsFreshApproval,
+        families: &["Rooms"],
+        shared: None,
+        external: None,
+    },
+    DataDeclaration {
+        kind: "roomPeerJournals",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Storage(&[Location::bytes("home/rooms/peer/*.json")]),
+        restore: Restore::NeedsFreshApproval,
+        families: &["Rooms"],
+        shared: None,
+        external: None,
+    },
     DataDeclaration {
         kind: "groupTranscript",
         owner: Authority::Fixed(Owner::GroupHost),

@@ -1,5 +1,6 @@
 //! Hidden contract. Advertising a capability, mounting routes and registering
 //! tools belong to the resident integration. No legacy group or seat fallback.
+pub mod store;
 pub mod types;
 pub use types::*;
 
