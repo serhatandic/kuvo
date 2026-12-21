@@ -1,0 +1,11 @@
+{
+  "kuvo":1,
+  "delivery":"delivery_receipt",
+  "body":{
+    "kind":"receipt","request":"delivery_say",
+    "receipt":{
+      "operation":"op_say","room":{"host":"keyA","id":"room_search"},"revision":5,
+      "outcome":{"kind":"said","sequence":2}
+    }
+  }
+}

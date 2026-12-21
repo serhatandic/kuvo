@@ -36,6 +36,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Bot text and ownership markers | `makeBot` | `machine/bots/bot_*/MEMORY.md` | Preserved bot memory |
 | Wake-ups and watches | `seedRoutine` | `machine/wakes/ses_golden/wakes/*` | Preserved schedule |
 | Group chats and bridge delivery | `GroupStore.saveGroup`, `saveMessages` | `machine/groups/grp_golden/*.json` | Preserved group and transcript |
+| Rooms | Synthetic waiting room and future delivery journal | `machine/rooms/*/*.json` | Preserved room and journal |
 | Projects and worktrees | `changeProjects`, Git, `updateWorktrees` | `machine/box/worktrees.json` | Preserved worktree and project list |
 | Git preferences and backups | `moveGitSettings`, Git | `machine/box/git.json` | Preserved migration settings |
 | Artifacts | `ArtifactStore.shown` | `machine/agents/artifacts/copies/*/*` | Preserved file copy |
@@ -57,6 +58,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Usage settings | `UsageSettings.take` | `machine/agents/usage/settings.json` | Preserved scoped usage preferences |
 | Insights SQLite | `InsightsStore.write` | `machine/agents/usage/insights.sqlite` | Schema and saved row |
 | Private feedback | Synthetic local draft | `machine/run/feedback/local.json` | Preserved unsent draft |
+| Tray visibility | Synthetic native tray preference | `machine/run/tray.json` | Preserved visibility setting |
 | Browser tabs | Synthetic verified tab | `machine/run/pages.json` | Preserved tab address |
 | Deleted browser downloads | Synthetic recovery index | `machine/run/deleted-downloads-v1.json` | Preserved recovery index |
 | Browser profile | Synthetic Chromium Preferences input | `machine/browser/profile/Default/Preferences` | Preserved external profile |

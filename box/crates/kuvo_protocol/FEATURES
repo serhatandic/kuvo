@@ -237,6 +237,7 @@ remove-kuvo
 rental.export
 rental.export.file
 rental.guest
+rooms
 sandbox
 sandbox.asks
 sandbox.check

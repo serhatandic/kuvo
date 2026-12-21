@@ -1,0 +1,26 @@
+{
+  "sequence":12,
+  "summary":{
+    "room":{"host":"keyA","id":"room_search"},"hostName":"Studio","leader":"bot_ivy",
+    "name":"Offline search","revision":9,"state":"closed","end":"decided",
+    "activityAt":1800000500000,"activity":"Start with titles and tags.","timeWords":"Now",
+    "unread":true,"freshness":"fresh"
+  },
+  "purpose":"What should be available offline?",
+  "members":[
+    {"person":{"member":{"bot":"bot_ivy"},"name":"Ivy","computer":{"key":"keyA","name":"Studio","freshness":"fresh"}},"admission":"joined","available":true},
+    {"person":{"member":{"session":"ses_neon"},"name":"Neon","computer":{"key":"keyB","name":"Atlas","freshness":"fresh"}},"admission":"joined","available":true}
+  ],
+  "status":"Decided",
+  "page":{"after":2,"through":3,"more":false,"messages":[
+    {"sequence":3,"at":1800000500000,"timeWords":"Now","kind":"result","text":"Start with titles and tags.","resultId":"result_search"}
+  ]},
+  "result":{
+    "id":"result_search","end":"decided","fallback":false,"summary":"Start with titles and tags.",
+    "decided":[{"point":"p1","text":"Index titles and tags.","why":"Both are available offline.","recommendation":false,"cites":{"messages":[2],"evidence":["check_index"]}}],
+    "open":[],"tasks":[{"id":"task_search","member":{"session":"ses_neon"},"task":"Build local search.","dependsOn":[],"status":"proposed","words":"Proposed"}],
+    "note":{"item":"item_search","number":418,"status":"pending","words":"Waiting to save to #418"}
+  },
+  "deliveries":[{"operation":"op_first","room":{"host":"keyA","id":"room_search"},"revision":2,"status":"accepted","sequence":1}],
+  "actions":{"send":false,"stop":false,"viewed":true,"startWork":true}
+}

@@ -1,0 +1,34 @@
+[
+  {"name":"room_open","arguments":{
+    "name":"Offline search","purpose":"What should be available offline?","item":418,
+    "members":[{"session":"ses_neon"},{"fresh":{"title":"Astra","computer":"Atlas","model":"local-small","chat":true}},{"bot":"bot_mira"}]
+  }},
+  {"name":"room_plan","arguments":{"points":[{
+    "id":"p1","question":"Can we search without Wi-Fi?",
+    "sources":[{"id":"storage","role":"Search implementation","member":{"session":"ses_neon"}},{"id":"review","role":"Travel study"}]
+  }]}},
+  {"name":"room_add","arguments":{
+    "additions":[{"member":{"bot":"bot_ray"},"need":{"point":"p1","stage":"gather","source":"review"}}],
+    "floor":{"point":"p1","member":{"session":"ses_neon"},"question":"What is indexed locally?","needs":[{"point":"p1","stage":"gather","source":"storage"}]}
+  }},
+  {"name":"room_say","arguments":{"text":"Titles and tags are stored locally.","replyTo":1}},
+  {"name":"room_read","arguments":{"room":{"host":"keyA","id":"room_search"},"after":1}},
+  {"name":"room_request_floor","arguments":{
+    "room":{"host":"keyA","id":"room_search"},"point":"p1","reason":"I have the travel study.",
+    "need":{"point":"p1","stage":"gather","source":"review"}
+  }},
+  {"name":"room_floor","arguments":{
+    "point":"p1","member":{"bot":"bot_ray"},"question":"Does the study need body search?",
+    "needs":[{"point":"p1","stage":"gather","source":"review"}]
+  }},
+  {"name":"room_pass","arguments":{}},
+  {"name":"room_wait","arguments":{
+    "need":{"point":"p1","stage":"propose","source":"storage"},
+    "operation":{"computer":"keyB","event":"check_index"},"neededBy":1800000600000
+  }},
+  {"name":"room_finish","arguments":{
+    "summary":"Start with titles and tags.",
+    "decided":[{"point":"p1","text":"Index titles and tags.","why":"Both are available offline.","recommendation":true,"cites":{"messages":[2],"evidence":["check_index"]}}],
+    "open":[],"assignments":[{"member":{"session":"ses_neon"},"task":"Build local search."}],"go":false
+  }}
+]

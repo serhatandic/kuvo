@@ -24,6 +24,7 @@ mod queue_edit;
 mod queue_preferences;
 mod queue_words;
 mod rental_export;
+mod rooms;
 mod session_prs;
 mod marketplace_fleet;
 mod vault_backup;
@@ -338,6 +339,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     queue_preferences::extend(&mut answers)?;
     queue_words::extend(&mut answers)?;
     rental_export::extend(&mut answers)?;
+    rooms::extend(&mut answers)?;
     marketplace_fleet::extend(&mut answers)?;
     vault_backup::extend(&mut answers)?;
     vault_import::extend(&mut answers)?;

@@ -42,6 +42,7 @@ How to read the "Rule" column:
 | Bot text and ownership markers | `bots/<id>/{MEMORY.md,memory/,memory-brought,memory-sort,notes.md,session,directory,via}`, workspace, skills | Folder. User Markdown and workspace files are external: the user and their tools own those bytes. |
 | Wake-ups and watches | `wakes/`, bot schedules, `wakes.json` | Folder. The box and the shell keeper both read them. |
 | Group chats and bridge delivery | `groups/<id>/{group,messages}.json`, `pending-memory.json`, `agents/{peer-memory,peer-turns,peer-outbox,peer-work}.json` | `group.json` and group settings carry `kuvo:1`; the reader skips newer records. Transcripts and peer spools are unmarked. Group turn prompts may carry `metadata.kuvo.groupPass`, `groupHandout` and `groupHandoutMembers`. A pending hand-out in `group.json` keeps its stable task IDs until published; `handoutTurn` on the group message makes publication replayable. Turn records optionally identify the round’s user message. Peer results add optional `passed` and `handout`. These are additive fields; older readers ignore them. |
+| Rooms | `rooms/room_*/room.json`, `rooms/peer/*.json` | Independent `kuvo:1` records. The original host owns its room and each computer owns its journals. Both are backed up and held for review on restore. See [Rooms](#rooms). |
 | Projects and worktrees | `box/{projects,worktrees,found-folders,folders,placements,bring-backs}.json`, Git worktrees | v1. The project list checks its `version:1`; worktree records and first-seen paths write v1; the rehome folder list has a v1 header entry older readers skip. A project's optional `copyEnv` and `placedFrom` are ignored by older readers. `placements.json` (projects put here from another computer) carries `formatVersion:1`; a newer or damaged one is left untouched and nothing is placed until it's readable. The optional `placed.envFiles` holds local digests of shared configuration separately from working files. The optional `placed.keptEnv` names the files kept locally on the last refresh. Older readers skip both fields. Without a digest, differing local files stay untouched. A placement's optional `sessions`, `pulling`, `bringing`, `brought` and `bringBack` are skipped by older readers. `bring-backs.json` (changes brought back to this computer onto a branch, the last per computer and folder) carries `formatVersion:1`; a newer or unreadable history is left untouched. `box/packs/` (packs made for another computer, gone after a day) and `.kuvo-placing-<id>/` beside a reserved project folder (a first clone or copy being prepared and gathered on the same volume, with its moved marker) and `box/bring-backs/<id>/` (what's being pulled) are working folders, never read across versions. Git owns the worktree layout. |
 | Git preferences and backups | `box/git.json`, per-repository backup objects and refs | v1 migration record. Git objects and refs are external. Settings embedded in engine configuration follow its schema. |
 | Artifacts | artifact index and content-addressed copies; the Library index and thumbnails | v1 on the append-only index, its compacted lines, the storage budget and the Library log. The loader refuses unsupported lines before compaction or cleanup. Thumbnails are rebuilt from the files; content keeps its own format. |
@@ -96,6 +97,7 @@ The route schema in `box/crates/kuvo_protocol` is the route index; `box/test/fix
 | Signed document payloads | Peers, phones, personalities: signed v1 plus revision `n`. Unknown schemas are rejected and signed bytes are forwarded unchanged. |
 | Document exchange | digest/give/ask/part and phone resync inherit peer mail v1. Readers compare digests, verify parts and authenticate the finished document. With `line.activity-revisions`, `docs.same` on activity carries base64url SHA-256 of the compact JSON `docs.have` array in order. An exact match repeats the comparison against current local documents. The receiver keeps inventories in memory and requests `docs.ask: true` for a fresh `have` on a mismatch or after restart. A reconnecting main asks members for their inventories. With `line.copy-deltas`, `docs.replicaDelta` can carry a copy delta over the original signed setup JSON and the new signature `s`. The receiver verifies the reconstructed document as usual and reports its current inventory if it cannot reconstruct it. Earlier peers still exchange full inventories and signed documents. |
 | Work Queue peer exchange | Summaries, asks, claims, forwarding, handoff records and receipts inherit peer mail v1. Unknown subkinds do nothing. With `line.activity-revisions`, after the initial position exchange the main can include `copyAt` with `check: true` on activity. A member behind asks for changes and one ahead reports `copyHas`. Earlier peers keep the periodic `copyAt` and `copyState` exchange. During takeover, an optional `digest: true` on `copyState` requests a `copyHas.digest` (base64url SHA-256 of the complete rows ordered by ID with sorted object keys). Only a verified copy at the same position can replace a transfer. A missing digest keeps the whole-copy exchange. |
+| Rooms peer mail | Both computers must advertise `rooms.v1`. Authenticated peer mail v1 carries `{kuvo:1,delivery,body}`. The sender keeps one delivery ID through retry and the destination binds it to that sender and payload. Directory, read/detail, client command, invitation/start, grant, action, receipt, delivery, cancel, settlement and result use separate kinds. Reject unknown versions and kinds before any effect. A room never uses a group seat. |
 | Agent seat mail | turn/state/result/steer/stop/drop/work/held/report/memory via `seat` inherit peer mail v1. Receivers dispatch by seat kind. |
 | Usage and Insights peer mail | Limits, plan reset, usage history and settings, Insights pull/page inherit peer mail v1. The optional usage heartbeat field `check` requests the other digest and Insights cursor. The optional `fallbackRevision` covers fallback price flags omitted from the legacy digest. A peer advertising `line.usage-fallback-revision` checks both values on startup and uses the existing `ask` for a missing or changed copy. Older peers ignore these fields and receive the complete history on first contact. Insights resume at the receiver’s saved cursor after a reconnect, with one outstanding page per peer. |
 | Fleet release mail | want/metadata/none/part inherit peer mail v1. The embedded release manifest is verified (`box/1` or `box/2`, and signature) before any part is taken. |
@@ -130,6 +132,44 @@ The first effectful reader of a socket, command, signed envelope or archive chec
 - **Move evidence.** A bundle with replay evidence is manifest v3, and a single handoff with evidence uses the `evidenceHand` message, so old readers refuse or withhold it. Fences are durable before the held move is acknowledged and may outlive a canceled move. A conflicting independent decision blocks arrival.
 - **Submission discovery.** Receipt paging uses a machine-local, rebuildable SQLite index of addresses (no payloads or decisions), outside backups. Canonical records are reopened to verify authority, digest and outcome. While evidence is still indexing, a move holds and discovery returns a partial page; a missing responder or issuer change keeps the answer incomplete and the reader retries the same position. Discovery never dispatches the original operation.
 - **Relay reservations.** The reader adopts an unmarked reservation only when it matches the source and point, and keeps future journals and partial bytes.
+
+## Rooms
+
+The [room types](../../box/crates/kuvo_work/src/rooms/types.rs) define the sealed
+`rooms/<id>/room.json` document. It has its own `kuvo:1` marker. The host alone
+replaces the entire document atomically before dispatch. A room ID starts with
+`room_` and stays paired with the creating computer’s key even when the leader
+moves. Previous builds ignore this directory. No group file or layout step changes.
+
+- The host supplies `room:{host,id}`, `creator`, leader bot ID, `name`, optional
+  `item:{id,number}`, optional `purpose`, `createdAt`, `updatedAt`, `revision` and
+  `state`. Times are Unix milliseconds. The first accepted user message and
+  purpose commit together. A bot opening supplies both name and purpose.
+- Ordered `members` keep requested specs, attribution, admission receipts,
+  availability, answer deadlines and per-member read cursors. The host reserves
+  session IDs before provisioning. The destination confirms each admission.
+- The actor saves `agenda` with each point’s stage, stable needs, bindings,
+  settlements, findings, objections and decision. Resolution freezes objections.
+  Each can receive one answer and one rebuttal by its original author.
+- `messages` holds public rows in host sequence order, with references for
+  attachments. `viewedThrough` tracks the user. `mentions` preserves picker order.
+  `grant` fences one live prompt by room, revision, grant ID, member, computer,
+  conversation, prompt and deadline. `requests` tracks hands raised. `checks`
+  keeps pending and settled evidence bindings with their deadlines.
+- The host commits closure, the single immutable `result`, its message,
+  `tasks` with stable IDs, `outbox` and `receipts` in one replacement.
+  Each operation receipt binds origin, ID, request digest and response.
+  A changed request under the same key conflicts. Delivery progress and task
+  reports may change after closure.
+
+Each computer keeps sealed `rooms/peer/` journals with a separate `kuvo:1`,
+peer key, direction, mail, digest and acknowledgement. Readers and writers
+refuse unknown versions of either file without rewriting the bytes. Restored
+rooms and journals stay under `backup/recovered/<point>/home/rooms/` for review,
+including closed rooms whose deliveries may still be pending. They cannot
+dispatch work from there. The ordinary home wipe covers the entire directory.
+The peer journal filename is the lowercase hex SHA-256 digest of the compact
+JSON array `[peer,direction,delivery]`. Retries may only advance the acknowledgement.
 
 ## Notes and offline edits
 

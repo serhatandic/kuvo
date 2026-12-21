@@ -10,6 +10,7 @@ pub mod elicitation;
 pub mod feedback;
 pub mod gate;
 pub mod release_version;
+pub mod rooms;
 pub mod update_menu;
 #[doc(hidden)]
 pub mod json;

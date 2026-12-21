@@ -1,0 +1,22 @@
+{
+  "kuvo":1,"delivery":"directory_12",
+  "body":{
+    "kind":"directory",
+    "list":{
+      "sequence":12,
+      "computers":[{"key":"keyA","name":"Studio","freshness":"fresh"}],
+      "rooms":[{
+        "room":{"host":"keyA","id":"room_wait"},"hostName":"Studio","leader":"bot_ivy",
+        "name":"New Room","revision":1,"state":"awaitingPurpose","activityAt":1800000000000,
+        "activity":"Waiting for your first message","timeWords":"Now","unread":false,"freshness":"fresh"
+      }]
+    },
+    "candidates":{
+      "computers":[{"key":"keyA","name":"Studio","freshness":"fresh"}],
+      "candidates":[{
+        "person":{"member":{"bot":"bot_ivy"},"name":"Ivy","job":"Plan releases","computer":{"key":"keyA","name":"Studio","freshness":"fresh"}},
+        "canLead":true,"canJoin":true
+      }]
+    }
+  }
+}

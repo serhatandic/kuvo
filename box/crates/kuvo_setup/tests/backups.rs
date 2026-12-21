@@ -1578,3 +1578,37 @@ fn a_backup_taken_while_the_queue_changes_restores_it_as_it_was() {
         assert_eq!(fs::metadata(home.join(&name)).unwrap().nlink(), 1, "{name}");
     }
 }
+
+#[tokio::test]
+async fn a_wipe_backup_holds_rooms_and_peer_delivery_for_review() {
+    use kuvo_setup::backup::WipeExport;
+    let scratch = tempfile::tempdir().unwrap();
+    let home = directory(scratch.path(), "source");
+    let target = directory(scratch.path(), "target");
+    let disk = directory(scratch.path(), "disk");
+    let source = Source::generate().unwrap();
+    let id = PointId::generate(Reason::Wipe, AT).unwrap();
+    let key = RecoveryKey::generate().unwrap();
+    let store = DiskStore::open(&disk, &home, &source).unwrap();
+    let room = "rooms/room_wait/room.json";
+    let journal = "rooms/peer/entry.json";
+    write(&home, "folder-version.json", br#"{"version":23}"#);
+    write(&home, room, include_bytes!("../../kuvo_work/tests/rooms/waiting.json"));
+    // A newer journal must survive backup and restore as opaque data too.
+    write(&home, journal, br#"{"kuvo":2,"future":"delivery"}"#);
+    write(&home, "rooms/peer/.kuvo-write-draft", b"unpublished");
+    let backup = service(&home);
+    backup.export_before_wipe(&store, WipeExport {
+        source: &source, id: &id, at: AT, key: &key, projects: &[], attachment_hashes: None,
+    }, &authority(), || Ok(())).unwrap();
+    backup.verify_for_wipe(&store, &source, &key, &id, || Ok(())).unwrap();
+    let result = service(&target).restore(&store, &source, &key, &id, &authority()).unwrap();
+    assert_eq!(result.held, [format!("home/{room}"), format!("home/{journal}")]);
+    for name in [room, journal] {
+        assert!(!target.join(name).exists());
+        assert_eq!(
+            fs::read(target.join(format!("backup/recovered/{id}/home/{name}"))).unwrap(),
+            fs::read(home.join(name)).unwrap()
+        );
+    }
+}
