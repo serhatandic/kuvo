@@ -1,5 +1,5 @@
-//! Hidden contract. Advertising a capability, mounting routes and registering
-//! tools belong to the resident integration. No legacy group or seat fallback.
+//! The resident binds room storage, peer mail, routes, tools and the single
+//! writer for each room. Legacy group conversations keep their own protocol.
 pub mod store;
 pub mod types;
 pub mod voice;
@@ -130,6 +130,7 @@ pub mod runner;
 pub mod work;
 mod news;
 mod peer;
+pub mod resident;
 pub mod routes;
 pub mod service;
 mod view;

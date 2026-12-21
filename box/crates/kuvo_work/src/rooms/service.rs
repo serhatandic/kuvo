@@ -15,20 +15,25 @@ pub(super) struct Inner {
     pub store: Arc<dyn RoomStore>,
     pub actor: Arc<dyn RoomActor>,
     pub voice: Arc<dyn Voice>,
+    pub native: Option<Arc<resident::Native>>,
     pub network: peer::Network,
     pub news: news::News,
     watching: Mutex<HashSet<RoomRef>>,
 }
 
 /// A weak return path lets the resident shut down while a room is asleep.
-struct Effects(Weak<Inner>, Arc<dyn Dispatch>);
+struct Effects(Weak<Inner>, Option<Arc<dyn Dispatch>>);
 impl Dispatch for Effects {
     fn deliver(&self, room: Arc<Room>, delivery: Delivery) -> Pending<'_, ()> {
         Box::pin(async move {
             let rooms = Rooms(self.0.upgrade().ok_or(RoomError::Unsupported)?);
             match delivery.effect {
                 Effect::Note(_) | Effect::Observe(_) | Effect::Task(_) => {
-                    self.1.deliver(room, delivery).await
+                    if let Some(other) = &self.1 {
+                        other.deliver(room, delivery).await
+                    } else {
+                        rooms.native_effect(room, delivery).await
+                    }
                 }
                 _ => rooms.effect(room, delivery).await,
             }
@@ -69,30 +74,52 @@ impl Rooms {
         other: Arc<dyn Dispatch>,
         build: impl FnOnce(Arc<dyn Dispatch>) -> Arc<dyn RoomActor>,
     ) -> Reply<Self> {
+        let rooms = Self::build(reader, relay, store, voice, None, Some(other), build)?;
+        rooms.resume().await?;
+        Ok(rooms)
+    }
+
+    pub(super) fn build(
+        reader: Reader,
+        relay: Option<RelayHandle>,
+        store: Arc<dyn RoomStore>,
+        voice: Arc<dyn Voice>,
+        native: Option<Arc<resident::Native>>,
+        other: Option<Arc<dyn Dispatch>>,
+        build: impl FnOnce(Arc<dyn Dispatch>) -> Arc<dyn RoomActor>,
+    ) -> Reply<Self> {
         let journals = store.journals()?;
-        let ids = store.list()?;
         let rooms = Self(Arc::new_cyclic(move |weak| {
             let actor = build(Arc::new(Effects(weak.clone(), other)));
             Inner {
                 reader,
                 store,
                 voice,
+                native,
                 actor,
                 network: peer::Network::new(relay, journals),
                 news: news::News::default(),
                 watching: Mutex::default(),
             }
         }));
+        Ok(rooms)
+    }
+
+    pub(super) async fn resume(&self) -> Reply<()> {
+        let rooms = self;
+        let ids = rooms.0.store.list()?;
         rooms.listen();
         for id in ids {
             let room = RoomRef {
                 host: rooms.here(),
                 id,
             };
-            rooms.submit(room, Command::Resume).await?;
+            rooms.submit(room.clone(), Command::Resume).await?;
+            if rooms.0.native.is_some() {
+                rooms.resume_tasks(&rooms.0.actor.watch(&room)?.borrow())?;
+            }
         }
-        rooms.recover()?;
-        Ok(rooms)
+        rooms.recover()
     }
     pub fn here(&self) -> String {
         self.0.reader.view().roster.local().id
@@ -112,6 +139,7 @@ impl Rooms {
         if room.host != self.here() {
             return Err(RoomError::Missing);
         }
+        let _verified = self.prepare_work(&room, &c).await?;
         let outcome = self.0.actor.submit(room.clone(), c, self.now()).await?;
         let mut watching = self.0.watching.lock().unwrap();
         if !watching.contains(&room) {
@@ -234,6 +262,44 @@ impl Rooms {
         }
     }
 
+    // Starting a session can finish before its owner publishes the new
+    // directory row. Wait on directory changes, bounded by the admission.
+    pub(super) async fn admitted(
+        &self,
+        invitation: &Invitation,
+        receipt: AdmissionReceipt,
+        fresh: bool,
+    ) -> Reply<()> {
+        if fresh && receipt.status == Admission::Joined {
+            let mut reader = self.0.reader.clone();
+            let MemberId::Session(id) = &invitation.member else {
+                return Err(RoomError::Conflict);
+            };
+            let spec = MemberSpec::Session(id.clone());
+            let available = async {
+                loop {
+                    if let Ok(member) =
+                        view::resolve(&reader, &invitation.room, &spec, &invitation.operation)
+                        && member.unavailable.is_none()
+                        && member.admission.computer == receipt.computer
+                        && member.admission.conversation == receipt.conversation
+                    {
+                        break;
+                    }
+                    if reader.changed().await.is_err() {
+                        break;
+                    }
+                }
+            };
+            let remaining = invitation.answer_by.saturating_sub(self.now());
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_millis(remaining), available).await;
+        }
+        self.submit(invitation.room.clone(), Command::Admitted(receipt))
+            .await?;
+        Ok(())
+    }
+
     pub(super) async fn effect(&self, room: Arc<Room>, delivery: Delivery) -> Reply<()> {
         let body = match delivery.effect.clone() {
             Effect::Admit(invitation) => {
@@ -252,14 +318,20 @@ impl Rooms {
                 }
                 let peer = invitation.computer.clone();
                 if peer == self.here() {
-                    let receipt = self.0.voice.admit(invitation, fresh).await?;
-                    self.submit(room.room.clone(), Command::Admitted(receipt))
-                        .await?;
-                    return Ok(());
+                    let starting = fresh.is_some();
+                    let receipt = self.0.voice.admit(invitation.clone(), fresh).await?;
+                    return self.admitted(&invitation, receipt, starting).await;
                 }
                 let mail = match fresh {
                     None => MailKind::Invite { invitation },
-                    Some(fresh) => MailKind::Start { invitation, fresh },
+                    Some(fresh) => {
+                        if let Some(native) = &self.0.native
+                            && !self.queued(&peer, &digest(&("effect", &room.room, &delivery.id))?)
+                        {
+                            native.work.reserve_remote_room_start(&invitation).await?;
+                        }
+                        MailKind::Start { invitation, fresh }
+                    }
                 };
                 (peer, mail)
             }
@@ -275,6 +347,13 @@ impl Rooms {
                 if grant.key.computer == self.here() {
                     let key = grant.key.clone();
                     if delivery.status == DeliveryStatus::Pending {
+                        if grant.kind == GrantKind::Plan && key.member == room.leader_id() {
+                            // The silent opening card and the result share one stable ID.
+                            self.0
+                                .voice
+                                .inform(room.room.clone(), key.member.clone(), None)
+                                .await?;
+                        }
                         let through = page.through;
                         self.0.voice.prompt(grant, page).await?;
                         self.submit(
@@ -340,7 +419,7 @@ impl Rooms {
         Ok(())
     }
 
-    async fn confirm(&self, room: &RoomRef, mut delivery: Delivery) -> Reply<()> {
+    pub(super) async fn confirm(&self, room: &RoomRef, mut delivery: Delivery) -> Reply<()> {
         delivery.status = DeliveryStatus::Accepted;
         self.submit(room.clone(), Command::Delivery(delivery))
             .await?;
@@ -494,13 +573,15 @@ pub fn member(
     let mut member = view::resolve(reader, room, spec, operation)?;
     // A new remote pick needs an admission. At the next grant, the same
     // operation is an ownership refresh of an already admitted member.
+    // When an admission and its reserved floor commit together, the
+    // actor already checked Joined but disk still holds the invitation.
     if member.admission.status == Admission::Pending {
         match store.load(&room.id) {
             Ok(saved)
                 if saved.room == *room
                     && saved.members.iter().any(|m| {
                         m.admission.operation == operation
-                            && m.admission.status == Admission::Joined
+                            && (m.admission.status == Admission::Joined || m.answer_by.is_some())
                             && m.admission.member == member.admission.member
                     }) =>
             {

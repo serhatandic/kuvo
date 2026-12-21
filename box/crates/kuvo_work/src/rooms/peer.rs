@@ -240,6 +240,25 @@ impl Rooms {
                 .collect::<Vec<_>>();
             (pending, grants)
         };
+        let started = {
+            let b = self.0.network.book.lock().unwrap();
+            b.received
+                .values()
+                .filter_map(|j| {
+                    if let MailKind::StartTask { part } = &j.mail.body
+                        && b.sent
+                            .get(&(j.peer.clone(), format!("reply_{}", j.mail.delivery)))
+                            .is_some_and(|answer| matches!(answer.mail.body, MailKind::Ack { .. }))
+                    {
+                        return Some(part.clone());
+                    }
+                    None
+                })
+                .collect::<Vec<_>>()
+        };
+        for part in started {
+            self.follow_task(part)?;
+        }
         pending.sort_by_key(|(_, m)| !priority(&m.body));
         for (peer, mail) in pending {
             self.retry(peer, mail)
@@ -316,6 +335,19 @@ impl Rooms {
                     next = None
                 }
                 if ready && next.is_none() {
+                    if let MailKind::Invite { invitation } | MailKind::Start { invitation, .. } =
+                        &mail.body
+                        && (invitation.answer_by <= rooms.now()
+                            || rooms.0.actor.watch(&invitation.room).is_ok_and(|rx| {
+                                !rx.borrow().members.iter().any(|m| {
+                                    m.admission.operation == invitation.operation
+                                        && m.answer_by.is_some()
+                                })
+                            }))
+                    {
+                        let _ = rooms.mark_sent(&key);
+                        break;
+                    }
                     if let MailKind::Grant { grant, .. } = &mail.body
                         && (grant.answer_by <= rooms.now()
                             || view::owner(&reader, &grant.key.member)
@@ -373,19 +405,20 @@ impl Rooms {
         id: &str,
         wait: Duration,
     ) -> Reply<Option<MailKind>> {
+        match tokio::time::timeout(wait, self.wait_for_reply(peer, id)).await {
+            Ok(reply) => reply.map(Some),
+            Err(_) => Ok(None),
+        }
+    }
+
+    pub(super) async fn wait_for_reply(&self, peer: &str, id: &str) -> Reply<MailKind> {
         let mut changed = self.0.network.changed.subscribe();
         let key = (peer.to_owned(), format!("reply_{id}"));
-        let until = tokio::time::Instant::now() + wait;
         loop {
             if let Some(reply) = self.0.network.book.lock().unwrap().received.get(&key) {
-                return Ok(Some(reply.mail.body.clone()));
+                return Ok(reply.mail.body.clone());
             }
-            if tokio::time::timeout_at(until, changed.changed())
-                .await
-                .is_err()
-            {
-                return Ok(None);
-            }
+            changed.changed().await.map_err(|_| RoomError::Missing)?;
         }
     }
 
@@ -529,6 +562,11 @@ impl Rooms {
             b.sent.insert(response, answer);
             reply
         };
+        if let MailKind::StartTask { part } = &mail.body
+            && matches!(reply.body, MailKind::Ack { .. })
+        {
+            self.follow_task(part.clone())?;
+        }
         let sent = self.send(&sender, &reply).await;
         if let MailKind::Delivered { key, .. } = reply.body {
             self.follow(key)?
@@ -567,7 +605,7 @@ impl Rooms {
                     && receipt.member.as_ref() == Some(&invitation.member)
                     && receipt.computer.as_deref() == Some(sender) =>
             {
-                self.submit(room.clone(), Command::Admitted(receipt.clone()))
+                self.admitted(invitation, receipt.clone(), matches!(request, Start { .. }))
                     .await?;
             }
             (Grant { grant, page }, Delivered { key, through })
@@ -582,8 +620,15 @@ impl Rooms {
                 )
                 .await?;
             }
-            (Cancel { .. } | Result { .. } | Settle { .. }, Ack { delivery }) if delivery == id => {
-            }
+            (
+                Cancel { .. }
+                | Result { .. }
+                | Settle { .. }
+                | CheckTask { .. }
+                | StartTask { .. }
+                | TaskReport { .. },
+                Ack { delivery },
+            ) if delivery == id => {}
             (_, Refused { delivery, .. }) if delivery == id => {
                 if let Invite { invitation } | Start { invitation, .. } = &request {
                     let Refused { reason, .. } = &reply.body else {
@@ -700,6 +745,55 @@ impl Rooms {
                     },
                 )
                 .await?;
+                Ok(ack)
+            }
+            CheckTask { part } | StartTask { part } => {
+                // Work must refer to the exact immutable result already
+                // committed by this host and delivered to this member.
+                let known = {
+                    let book = self.0.network.book.lock().unwrap();
+                    let received = || book.received.values().filter(|j| j.peer == sender);
+                    let invited = received().any(|j| match &j.mail.body {
+                        Invite { invitation } | Start { invitation, .. } => {
+                            invitation.room == part.room
+                                && invitation.leader == part.leader
+                                && invitation.member == part.assignment.member
+                        }
+                        _ => false,
+                    });
+                    if !invited {
+                        return Err(RoomError::Conflict);
+                    }
+                    received().any(|j| {
+                        let Result {
+                            room,
+                            member,
+                            result,
+                        } = &j.mail.body
+                        else {
+                            return false;
+                        };
+                        room == &part.room
+                            && member == &part.assignment.member
+                            && result.id == part.result
+                            && !result.fallback
+                            && result.assignments.iter().enumerate().any(|(i, a)| {
+                                a == &part.assignment
+                                    && part.task == format!("{}_task_{i}", result.id)
+                            })
+                    })
+                };
+                if !known {
+                    return Err(RoomError::Unavailable(
+                        "Waiting for the saved result.".into(),
+                    ));
+                }
+                self.receive_task(sender, part, matches!(mail.body, StartTask { .. }))
+                    .await?;
+                Ok(ack)
+            }
+            TaskReport { room, task, status } => {
+                self.report_task(sender, room, task, *status).await?;
                 Ok(ack)
             }
             Result {

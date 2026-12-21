@@ -182,6 +182,22 @@ impl StartLink {
         Self(writer, Default::default())
     }
 
+    /// Pin a visible number to its stable ID once. Later note delivery uses
+    /// the ID even if the displayed number changes while the room is open.
+    pub(crate) fn room_item(&self, session: &str, number: u64) -> crate::rooms::Reply<crate::rooms::ItemLink> {
+        use crate::rooms::{ItemLink, RoomError};
+        let writer = &self.0;
+        let pending = || RoomError::Unavailable("The Work Queue isn’t ready yet.".into());
+        writer.store.check_ready().map_err(|_| pending())?;
+        writer.admit(session).map_err(|_| pending())?;
+        let all = writer.store.items().map_err(|_| pending())?;
+        let item = writer.refs.parse(&number.to_string())
+            .and_then(|key| writer.refs.find(&all, &key))
+            .filter(|item| item.removed.is_none())
+            .ok_or(RoomError::Missing)?;
+        Ok(ItemLink { id: item.id.clone(), number })
+    }
+
     /// An assignment is independent evidence only for its actual work.
     /// A session link, note, suggested assignee or an agent writing a new
     /// task during this turn cannot supply the user's authorization.

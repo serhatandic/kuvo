@@ -47,6 +47,21 @@ fn reference(call: &RouteCall<()>) -> Result<(RoomRef, u64), Refusal> {
 }
 
 pub fn register(routes: &mut Registry, service: Arc<dyn RoomService>, here: String) {
+    register_resident(routes, Ok(service), here);
+}
+
+/// A held or newer on-disk family must not take down other resident
+/// services or imply an empty room list. Keep all ten routes explicit.
+pub fn register_resident(
+    routes: &mut Registry,
+    service: Reply<Arc<dyn RoomService>>,
+    here: String,
+) {
+    let service = service.map_err(|error| {
+        eprintln!("Couldn’t start Rooms. {error}");
+        "Rooms couldn’t open their saved conversations on this computer."
+    });
+    let unavailable = |message| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, message);
     macro_rules! write {
         ($route:ident,$action:ident) => {{
             let service = service.clone();
@@ -62,7 +77,11 @@ pub fn register(routes: &mut Registry, service: Arc<dyn RoomService>, here: Stri
                         return Err(refusal(RoomError::Conflict));
                     }
                     Ok(RouteReply::json::<200>(
-                        service.client(here, command).await.map_err(refusal)?,
+                        service
+                            .map_err(unavailable)?
+                            .client(here, command)
+                            .await
+                            .map_err(refusal)?,
                     ))
                 }
             });
@@ -78,7 +97,11 @@ pub fn register(routes: &mut Registry, service: Arc<dyn RoomService>, here: Stri
         let picker = picker.clone();
         async move {
             Ok(RouteReply::json::<200>(
-                picker.candidates().await.map_err(refusal)?,
+                picker
+                    .map_err(unavailable)?
+                    .candidates()
+                    .await
+                    .map_err(refusal)?,
             ))
         }
     });
@@ -88,6 +111,7 @@ pub fn register(routes: &mut Registry, service: Arc<dyn RoomService>, here: Stri
             routes.register::<$route::Spec, _, _>(Access::Any, move |$call| {
                 let $svc = source.clone();
                 async move {
+                    let $svc = $svc.map_err(unavailable)?;
                     let rx = $watch.map_err(refusal)?;
                     Ok(RouteReply::json::<200>(rx.borrow().as_ref().clone()))
                 }
@@ -96,6 +120,7 @@ pub fn register(routes: &mut Registry, service: Arc<dyn RoomService>, here: Stri
             routes.register::<$stream::Spec, _, _>(Access::Any, move |$call| {
                 let $svc = source.clone();
                 async move {
+                    let $svc = $svc.map_err(unavailable)?;
                     let mut rx = $watch.map_err(refusal)?;
                     Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                         loop {

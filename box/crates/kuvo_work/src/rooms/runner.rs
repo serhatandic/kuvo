@@ -168,6 +168,7 @@ impl Actor {
     }
     fn save(&self, room: Room, previous: Option<u64>) -> Reply<()> {
         self.store.save(&room, previous)?;
+        news::committed(self.current().as_deref(), &room);
         let mut snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tx) = snapshot.as_ref() {
             tx.send_replace(Arc::new(room));

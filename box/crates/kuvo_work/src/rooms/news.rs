@@ -186,7 +186,19 @@ impl Rooms {
                     let Ok(detail) = view::detail(&rx.borrow_and_update(), &reader, after) else {
                         break;
                     };
-                    update(&tx, detail);
+                    // A background directory publication can change relative
+                    // time labels. Only room or membership changes need a frame.
+                    let unchanged = {
+                        let old = tx.borrow();
+                        old.summary.revision == detail.summary.revision
+                            && old.summary.host_name == detail.summary.host_name
+                            && old.members == detail.members
+                            && old.wait == detail.wait
+                            && old.actions == detail.actions
+                    };
+                    if !unchanged {
+                        update(&tx, detail);
+                    }
                 }
             });
             return Ok(out);
@@ -649,4 +661,96 @@ fn update(tx: &watch::Sender<Arc<RoomDetail>>, mut detail: RoomDetail) {
         *old = Arc::new(detail);
         true
     });
+}
+
+/// Called directly after the host seals a transition. Watches may coalesce
+/// several revisions or replay a snapshot on restart, so they can't count it.
+pub(super) fn committed(before: Option<&Room>, room: &Room) {
+    use kuvo_telemetry::{catalog::*, record};
+    if before.is_none() {
+        record(RoomOpened {
+            opener: Some(match room.creator {
+                Creator::User => RoomOpener::User,
+                Creator::Bot(_) => RoomOpener::Bot,
+            }),
+        });
+    }
+    if room.purpose.is_some() && before.is_none_or(|old| old.purpose.is_none()) {
+        record(RoomStarted {});
+    }
+    for m in &room.members {
+        let prior = before.and_then(|old| {
+            old.members
+                .iter()
+                .find(|v| v.admission.operation == m.admission.operation)
+        });
+        if m.admission.status == Admission::Joined
+            && prior.is_none_or(|old| old.admission.status != Admission::Joined)
+        {
+            record(RoomMemberAdded {
+                kind: Some(match m.spec {
+                    MemberSpec::Bot(_) => RoomMemberKind::Bot,
+                    MemberSpec::Session(_) => RoomMemberKind::ExistingSession,
+                    MemberSpec::Fresh(_) => RoomMemberKind::FreshSession,
+                }),
+            });
+        }
+        if m.unavailable.is_some() && prior.is_none_or(|old| old.unavailable.is_none()) {
+            record(RoomWaited {
+                kind: Some(RoomWaitKind::Unavailable),
+            });
+        }
+    }
+    if room.state == RoomState::WaitingForEvidence
+        && before.is_none_or(|old| old.state != room.state)
+    {
+        record(RoomWaited {
+            kind: Some(RoomWaitKind::Work),
+        });
+    }
+    if room.state == RoomState::Closed && before.is_none_or(|old| old.state != room.state) {
+        record(RoomClosed {
+            end: Some(match room.result.as_ref().map(|r| r.end) {
+                Some(EndKind::Decided) => RoomEnd::Decided,
+                Some(EndKind::Open) => RoomEnd::Open,
+                Some(EndKind::Incomplete) => RoomEnd::Incomplete,
+                _ => RoomEnd::Stopped,
+            }),
+        });
+    }
+    let note = |room: &Room| {
+        room.outbox
+            .iter()
+            .find(|d| matches!(d.effect, Effect::Note(_)))
+            .map(|d| d.status)
+    };
+    if let Some(status) = note(room)
+        && Some(status) != before.and_then(note)
+    {
+        record(RoomResultNote {
+            status: Some(match status {
+                DeliveryStatus::Pending => RoomNoteStatus::Pending,
+                DeliveryStatus::Accepted => RoomNoteStatus::Saved,
+                DeliveryStatus::Failed => RoomNoteStatus::Failed,
+            }),
+        });
+    }
+    for t in &room.tasks {
+        if before.is_some_and(|r| {
+            r.tasks
+                .iter()
+                .any(|old| old.id == t.id && old.status == t.status)
+        }) {
+            continue;
+        }
+        let status = match t.status {
+            super::TaskStatus::Proposed => RoomWorkStatus::Proposed,
+            super::TaskStatus::Started => RoomWorkStatus::Started,
+            super::TaskStatus::Refused => RoomWorkStatus::Refused,
+            _ => continue,
+        };
+        record(RoomWork {
+            status: Some(status),
+        });
+    }
 }
