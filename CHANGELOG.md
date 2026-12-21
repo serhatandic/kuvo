@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When a computer restarts, conversations and bot chats keep the model name and effort while Kuvo checks which models are available again.
 - Kuvo clears a stray test bot and lets you choose a real bot with the same name in the Vault.
 
 - While Kuvo summarizes a conversation, the message appears only once, beside the spinner.

@@ -1725,20 +1725,22 @@ impl ConversationView {
                 self.find_shown_files();
                 self.read_shown_files(cx);
                 self.open_panel_shows(cx);
-                if current {
-                    self.composer.update(cx, |composer, cx| {
+                self.composer.update(cx, |composer, cx| {
+                    if current {
                         composer.set_running(running, cx);
                         composer.set_turn(turn);
                         composer.set_place(place, cx);
-                        if read_models || returned || first && composer.reads() {
-                            composer.read_models(cx);
-                        }
-                        if returned || composer.reads() && (first || read_models) {
-                            composer.read_approval(cx);
-                            composer.read_context(cx);
-                        }
-                    });
-                }
+                    }
+                    // The model list can change while the transcript is a saved copy.
+                    // Ask its computer separately so a failed read retires the old choices.
+                    if read_models || returned || first && composer.reads() {
+                        composer.read_models(cx);
+                    }
+                    if current && (returned || composer.reads() && (first || read_models)) {
+                        composer.read_approval(cx);
+                        composer.read_context(cx);
+                    }
+                });
             }
             ConversationUpdate::Failed(error) => {
                 self.cached = self.read;
