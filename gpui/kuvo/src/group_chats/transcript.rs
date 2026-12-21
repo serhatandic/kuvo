@@ -230,12 +230,13 @@ impl Chat {
             return div().into_any_element();
         };
         let selector = row.key.clone();
-        entries::frame(i, &row.key, div().debug_selector(move || selector).child(body).into_any_element(), false)
+        entries::frame(i, &row.key, div().debug_selector(move || selector).child(body).into_any_element(), row.key == STATUS)
     }
 
     pub(super) fn transcript(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
-        let list = chat_list(&self.list, move |i, _, cx| view.read(cx).row(i, &view, compact, cx)).bottom_space(S3);
+        let list = chat_list(&self.list, move |i, _, cx| view.read(cx).row(i, &view, compact, cx));
+        let list = if self.rows.last().is_some_and(|row| row.key == STATUS) { list } else { list.bottom_space(S3) };
         let scroll = self.list.clone();
         dock::transcript(
             "group-chat-transcript",

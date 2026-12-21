@@ -1,4 +1,4 @@
-//! A group chat's row in the Bots sidebar starts with its bots' faces: up to three, overlapping
+//! A group chat's row in the Bots sidebar starts with its members' faces: up to three, overlapping
 //! left to right in the chat's own member order (the left-most on top), and "+N" in the third
 //! place when there are more. The faces always take the same width, so every chat's name starts
 //! at the same x. Faces are drawn at rest, never animated.
@@ -9,7 +9,10 @@ use kuvo_box::group_chats::{GroupChatSummary, Member};
 use kuvo_box::groups::GroupMember;
 use kuvo_ui::bot::paint::paint_profile_bot_cutout;
 use kuvo_ui::bot::{Motion, Shape, State, seed_of};
-use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, theme::{MEDIUM, radius}};
+use kuvo_ui::{
+    ActiveTheme, AvatarFrame, Icon, IconName, IconSize, icon::Mark,
+    theme::{MEDIUM, radius, space},
+};
 
 use crate::areas::{Bots, unknown_bot_look};
 
@@ -22,15 +25,15 @@ const MORE_AT: f32 = STEP + FACE - 3.;
 /// The faces' width, the same for every chat: three faces, or two and "+N".
 pub const WIDTH: Pixels = px(MORE_AT + FACE);
 /// The row's colour drawn around a face that overlaps the next, so the two read apart.
-const HALO: f32 = 1.6;
+const HALO: Pixels = space::S0_5;
 
 /// One place in a chat's faces.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Place {
     Face { id: String, look: Look },
-    /// How many bots more than the faces shown.
+    /// How many members more than the faces shown.
     More(usize),
-    Session(String),
+    Session { id: String, provider: Option<String> },
 }
 
 /// A chat's places, in its member order: every member's face up to three; past that, two faces
@@ -43,7 +46,10 @@ pub fn participants(chat: &GroupChatSummary, bots: &Bots) -> Vec<Place> {
     let leader = bot(&chat.leader, None, bots);
     let others = chat.other_members.iter().flatten().map(|member| match member {
         Member::Bot(m) => bot(&m.bot, None, bots),
-        Member::Session(m) => Place::Session(m.session.clone()),
+        Member::Session(m) => Place::Session {
+            id: m.session.clone(),
+            provider: chat.session_providers.as_ref().and_then(|providers| providers.get(&m.session)).cloned(),
+        },
     });
     stack(std::iter::once(leader).chain(others))
 }
@@ -67,6 +73,29 @@ fn bot(id: &str, look: Option<&Look>, bots: &Bots) -> Place {
     Place::Face {id: id.to_owned(), look}
 }
 
+/// The same session badge in both stacks, the roster and message bylines.
+/// Keep the artwork in the visible part of a disc tucked under the previous face.
+pub(crate) fn session_face(id: &str, provider: Option<&str>, size: Pixels, stacked: bool, ring: Option<Hsla>, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let mut badge = AvatarFrame::new(size).edge();
+    if let Some((service, path, color)) = provider.and_then(crate::work_bars::session_mark) {
+        let mark = Mark::new(path).color(color.unwrap_or(c.text));
+        let slot = if stacked { "stack" } else { "session" };
+        badge = badge.selector(format!("group-{slot}-{id}-{service}"));
+        badge = if stacked {
+            badge.child(div().relative().left(space::S1).child(mark.icon_size(IconSize::Indicator)))
+        } else {
+            badge.child(mark.in_tile(size))
+        };
+    } else {
+        badge = badge.child(Icon::new(IconName::Message).size(IconSize::XSmall).color(c.icon));
+    }
+    match ring {
+        Some(row) => div().absolute().left(-HALO).top(-HALO).child(badge.ring(row)).into_any_element(),
+        None => badge.into_any_element(),
+    }
+}
+
 /// Sidebar and title bar share the same stack, ringed in the surface behind it.
 pub fn faces(group: &str, places: Vec<Place>, row: Hsla, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
@@ -81,10 +110,13 @@ pub fn faces(group: &str, places: Vec<Place>, row: Hsla, cx: &App) -> AnyElement
         let at = div().absolute().top_0().size(px(FACE));
         let group = group.to_owned();
         match place {
-            Place::Session(id) => at.left(px(ix as f32 * STEP))
-                .debug_selector(move || format!("group-{group}-face-{id}"))
-                .child(kuvo_ui::AvatarFrame::new(px(FACE)).disc().child(Icon::new(IconName::Message).size(IconSize::Nav).color(c.icon)))
-                .into_any_element(),
+            Place::Session { id, provider } => {
+                let badge = session_face(&id, provider.as_deref(), px(FACE), ix > 0, (ix < last).then_some(row), cx);
+                at.left(px(ix as f32 * STEP))
+                    .debug_selector(move || format!("group-{group}-face-{id}"))
+                    .child(badge)
+                    .into_any_element()
+            }
             Place::More(more) => at
                 .left(px(MORE_AT))
                 .pl(px(2.))
@@ -104,7 +136,7 @@ pub fn faces(group: &str, places: Vec<Place>, row: Hsla, cx: &App) -> AnyElement
             Place::Face { id, look } => {
                 let pose = Motion::settled_in(seed_of(&id), &look.face, State::Idle).pose(FACE);
                 let shape = Shape::of(&look.shape);
-                let halo = (ix < last).then_some((row, HALO));
+                let halo = (ix < last).then_some((row, f32::from(HALO)));
                 at.left(px(ix as f32 * STEP))
                     .debug_selector(move || format!("group-{group}-face-{id}"))
                     .child(
@@ -136,7 +168,7 @@ mod tests {
         places
             .iter()
             .map(|place| match place {
-                Place::Face { id, .. } | Place::Session(id) => id.clone(),
+                Place::Face { id, .. } | Place::Session { id, .. } => id.clone(),
                 Place::More(more) => format!("+{more}"),
             })
             .collect()

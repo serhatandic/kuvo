@@ -2569,9 +2569,10 @@ pub(crate) fn working_space() -> gpui::Pixels {
 }
 
 /// The words supplied for a running compaction, or the ordinary working row.
-fn working(title: &str, cx: &App) -> AnyElement {
+pub(crate) fn working(title: &str, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     TextRow::truncated("working-row", title.to_owned())
+        .debug_selector("working-row")
         .hug()
         .gap(space::S1_5)
         .text_size(TypeSize::Small)

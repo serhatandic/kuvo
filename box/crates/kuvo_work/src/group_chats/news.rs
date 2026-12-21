@@ -124,6 +124,14 @@ impl GroupChats {
                 }
             }
         }
+        drop(state);
+        // Only the client view gets provider marks. Older peers reject
+        // unfamiliar fields, and already share session agents in setup lists.
+        if merged {
+            for row in &mut group_chats {
+                view::session_faces(row, &self.0.reader);
+            }
+        }
         group_chats.sort_by_key(|r| {
             (
                 r.state == GroupChatState::Closed && !r.unread,
@@ -239,11 +247,19 @@ impl GroupChats {
         &self,
         group_chat: GroupChatRef,
         after: u64,
+        for_client: bool,
     ) -> Reply<watch::Receiver<Arc<GroupChatDetail>>> {
         let mut reader = self.0.reader.clone();
         if group_chat.host == self.here() {
             let mut rx = self.0.actor.watch(&group_chat)?;
-            let initial = view::detail(&rx.borrow_and_update(), &reader, after)?;
+            let project = move |chat: &GroupChat, reader: &kuvo_peers::setup_lists::Reader| {
+                let mut detail = view::detail(chat, reader, after)?;
+                if for_client {
+                    view::detail_faces(&mut detail, reader);
+                }
+                Ok::<_, GroupChatError>(detail)
+            };
+            let initial = project(&rx.borrow_and_update(), &reader)?;
             let (tx, out) = watch::channel(Arc::new(initial));
             tokio::spawn(async move {
                 loop {
@@ -252,7 +268,7 @@ impl GroupChats {
                         r=rx.changed()=>if r.is_err(){break},
                         r=reader.changed()=>if r.is_err(){break},
                     }
-                    let Ok(detail) = view::detail(&rx.borrow_and_update(), &reader, after) else {
+                    let Ok(detail) = project(&rx.borrow_and_update(), &reader) else {
                         break;
                     };
                     // A background directory publication can change relative
@@ -299,6 +315,9 @@ impl GroupChats {
                     _ => return Ok(None),
                 }
             };
+            if for_client {
+                view::detail_faces(&mut detail, &group_chats.0.reader);
+            }
             for receipt in group_chats.deliveries(&group_chat) {
                 if !detail
                     .deliveries
@@ -636,7 +655,7 @@ impl GroupChats {
         let mut cursor = None;
         let mut dirty = true;
         let mut detail = match target {
-            Some((group_chat, after)) => Some(self.details(group_chat, after).await),
+            Some((group_chat, after)) => Some(self.details(group_chat, after, false).await),
             None => None,
         };
         loop {

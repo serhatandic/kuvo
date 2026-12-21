@@ -35,7 +35,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     }});
     let person = json!({"object":{
         "member":member,"name":"string","computer":computer,"model?":"string",
-        "conversation?":"string","job?":"string",
+        "conversation?":"string","job?":"string","provider?":"string",
         "look?":{"object":{"color":"string","shape":"string","face":"string"}}
     }});
     let candidates = json!({"object":{
@@ -47,7 +47,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // end, activity, unread and attention. Host location stays fixed on moves.
     let summary = json!({"object":{
         "groupChat":group_chat,"hostName":"string","leader":"string","name":"string",
-        "otherMembers?":{"list":member},
+        "otherMembers?":{"list":member},"sessionProviders?":{"map":"string"},
         "revision":"number","state":state,"end?":end,"activityAt":"number",
         "activity":"string","timeWords":"string","unread":"bool","attention?":"string",
         "freshness":freshness,"notice?":"string"

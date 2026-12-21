@@ -276,7 +276,7 @@ fn face(p: &Person, size: Pixels, cx: &App) -> AnyElement {
     match (&p.member, bot_look(p)) {
         (Member::Bot(id), Some(look)) => crate::areas::bot_face(&id.bot, &look, size),
         (Member::Bot(_), _) => AvatarFrame::blank(size).into_any_element(),
-        _ => AvatarFrame::new(size).disc().child(icon(I::Message, cx)).into_any_element(),
+        (Member::Session(s), _) => crate::groups::avatars::session_face(&s.session, p.provider.as_deref(), size, false, None, cx),
     }
 }
 fn role(p: &Person) -> String {

@@ -293,6 +293,7 @@ struct State {
     /// Its group chats, and those following one (`kuvo/groups/<id>/events`): the chat, and where
     /// its lines go.
     groups: groups::Groups,
+    live_group_chat: Option<Value>,
     group_followers: HashMap<u64, (String, Sender<String>)>,
     /// Those following the chats' list (`kuvo/groups/events`).
     groups_followers: HashMap<u64, Sender<String>>,
@@ -2083,6 +2084,35 @@ impl StandIn {
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.inner.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// A bot and a session discussing a question across two computers.
+    pub fn live_group_chat(&self) {
+        let mut detail: Value = serde_json::from_str(include_str!("../../../box/crates/kuvo_protocol/tests/group_chats/detail.json")).unwrap();
+        detail.as_object_mut().unwrap().remove("result");
+        detail["deliveries"] = json!([]);
+        let summary = &mut detail["summary"];
+        summary.as_object_mut().unwrap().remove("end");
+        summary["leader"] = "bot_mira".into();
+        summary["otherMembers"] = json!([{"session":"ses_neon"}]);
+        summary["sessionProviders"] = json!({"ses_neon":"codex"});
+        summary["state"] = "discussing".into();
+        summary["unread"] = false.into();
+        let leader = &mut detail["members"][0]["person"];
+        leader["member"] = json!({"bot":"bot_mira"});
+        leader["name"] = "Mira".into();
+        leader["look"] = json!({"color":"sky","shape":"round","face":"calm"});
+        detail["members"][1]["person"]["provider"] = "codex".into();
+        detail["speaker"] = json!({"session":"ses_neon"});
+        detail["status"] = "Neon is answering…".into();
+        detail["actions"] = json!({"send":true,"stop":true,"viewed":false,"startWork":false});
+        detail["page"] = json!({"after":0,"through":3,"more":false,"messages":[
+            {"sequence":1,"at":123,"timeWords":"10:14","kind":"user","text":"What should people be able to find without Wi-Fi?"},
+            {"sequence":2,"at":124,"timeWords":"10:15","kind":"speech","author":{"session":"ses_neon"},"text":"We already save titles and tags on this computer."},
+            {"sequence":3,"at":125,"timeWords":"10:16","kind":"question","author":{"bot":"bot_mira"},"text":"Neon, can we search both without a connection?"}
+        ]});
+        detail["summary"]["activity"] = detail["page"]["messages"][2]["text"].clone();
+        self.state().live_group_chat = Some(detail);
     }
 
     /// Its group chats can't be reached now (503), or can again.
@@ -4575,6 +4605,10 @@ impl StandIn {
                     { "group": "Work Queue", "title": "Items like an issue tracker's", "body": "Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments." },
                 ] },
             })),
+            ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
+                answer(200, json!({"sequence":1,"computers":[chat["members"][0]["person"]["computer"]],"groupChats":[chat["summary"]]}))
+            }
+            ("GET", ["kuvo", "group_chats", "group_chat_search"]) if let Some(chat) = &state.live_group_chat => answer(200, chat.clone()),
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
@@ -4587,6 +4621,7 @@ impl StandIn {
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);
                 }
+                if state.live_group_chat.is_some() { features.push(kuvo_box::group_chats::FEATURE); }
                 features.push("box.tray");
                 features.extend(state.queue.features());
                 if state.output_kind_filter { features.push("outputs.kind"); }

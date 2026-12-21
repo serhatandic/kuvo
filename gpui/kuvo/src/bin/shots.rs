@@ -1016,6 +1016,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-narrow", width: 550., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_narrow) },
     Screen { slug: "bot-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
+    // A session answering its group chat's leader, including both member stacks.
+    Screen { slug: "group-chat-live", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     // Group chats (`kuvo/src/groups`): one mid-discussion, "@" offering its bots, one paused with
     // a wrap-up and a bot that left, an empty one, its editor and deletion.
     Screen { slug: "group-chat", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
@@ -1951,6 +1953,9 @@ fn bots_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<BotsView> {
 /// The group chats' view.
 fn groups_view(workspace: &Workspace, cx: &Context<Workspace>) -> gpui::Entity<GroupsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).groups().cloned()).expect("Bots")
+}
+fn group_chat_live(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "group_chat:group_chat_search:keyA", window, cx);
 }
 fn group_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "group:grp_launch", window, cx);
@@ -5741,6 +5746,7 @@ fn main() -> anyhow::Result<()> {
                     _ => {}
                 }
             },
+            "group-chat-live" => stand_in.live_group_chat(),
             "group-busy" => stand_in.group_busy("grp_launch", "bot_docs", false),
             "bot-unfinished-elsewhere" => stand_in.set_bot_unfinished("bot_wren"),
             "bot-unfinished-here" => stand_in.set_bot_unfinished("bot_docs"),
@@ -7739,6 +7745,10 @@ fn main() -> anyhow::Result<()> {
                 cx.advance_clock(std::time::Duration::from_millis(550));
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
+            }
+            // Catch the working label at the bright part of its pulse.
+            if screen.slug == "group-chat-live" {
+                cx.advance_clock(std::time::Duration::from_millis(350));
             }
             // A menu or card that just opened is shown fully in, not on the first frame of its
             // entry motion: its clock is the executor's, moved on by just the motion's length.
