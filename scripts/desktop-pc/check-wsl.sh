@@ -18,7 +18,15 @@ trap cleanup EXIT
 cat >"$HOME/tools/crontab" <<'CRON'
 #!/bin/sh
 table="$(dirname "$0")/table"
-case "$1" in -l) [ -f "$table" ] || exit 1; cat "$table" ;; -) cat > "$table" ;; esac
+case "$1" in
+    -l)
+        if [ ! -f "$table" ]; then
+            echo "no crontab for $(id -un)" >&2
+            exit 1
+        fi
+        cat "$table" ;;
+    -) cat > "$table" ;;
+esac
 CRON
 chmod +x "$HOME/tools/crontab"
 cp "$media/Kuvo-linux-x86_64.tar.gz" "$work/site/"
