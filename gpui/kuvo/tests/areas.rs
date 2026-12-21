@@ -970,7 +970,10 @@ fn resizable_sidebar_switches_to_avatars_below_the_threshold(cx: &mut TestAppCon
     assert!(bounds(cx, "bot-bot_mira").is_none());
     assert!(bounds(cx, "bot-avatar-at-work").is_some());
     assert!(bounds(cx, "bot-avatar-needs-you").is_some());
-    assert!(bounds(cx, "group-grp_launch").is_none());
+    // The compact sidebar keeps group chats as buttons below the bot faces.
+    let group = bounds(cx, "group-grp_launch").expect("compact group chat button");
+    assert_eq!(group.size.width, group.size.height);
+    assert!(bounds(cx, "group-grp_launch-when-12m").is_none());
     let mira = bounds(cx, "bot-avatar-bot:bot_mira").unwrap();
     let inbox = bounds(cx, "bot-avatar-bot:bot_inbox").unwrap();
     assert_eq!(mira.size.width, px(48.));
@@ -1218,6 +1221,27 @@ fn compact_sidebar_selection_follows_the_open_sessions_bot(cx: &mut TestAppConte
     click(cx, "sidebar-search-result-ses_limits");
     assert!(bounds(cx, "bot-avatar-bot:bot_mira-selected").is_none());
     assert!(bounds(cx, "bot-avatar-bot:bot_inbox-selected").is_none());
+}
+
+#[gpui::test]
+fn compact_sidebar_has_the_same_local_and_remote_reply_on_hover(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_reply("bot_release", "All checks passed.");
+    stand_in.set_bot_reply("bot_wren", "The backup finished.");
+    let (_, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    drag_sidebar(cx, -210.);
+    for (row, words) in [
+        ("bot:bot_release", "Release Captain · All checks passed."),
+        ("elsewhere:bot_wren", "Wren · lab · The backup finished."),
+    ] {
+        let avatar = bounds(cx, &format!("bot-avatar-{row}")).unwrap();
+        cx.simulate_mouse_move(avatar.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(bounds(cx, &format!("tooltip-{words}")).is_some(), "{words}");
+    }
 }
 
 #[gpui::test]

@@ -2601,6 +2601,28 @@ fn status_marks_sit_in_trailing_column_without_covering_bot_faces(cx: &mut TestA
     );
 }
 
+#[gpui::test]
+fn bot_rows_show_the_last_reply_below_the_name_unless_attention_is_needed(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_reply("bot_release", "I checked the release.");
+    stand_in.set_bot_reply("bot_wren", "The backup finished.");
+    stand_in.set_bot_now("bot_wren", json!({"state":"working","working":1}));
+    stand_in.set_bot_reply("bot_mira", "Older reply");
+    stand_in.set_bot_reply("bot_scout", "Older reply");
+    stand_in.set_bot_reply("bot_docs", "Older reply");
+    stand_in.set_bot_now("bot_docs", json!({"state":"blocked","blocked":1,"blockedBy":"limit"}));
+    let (_, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    for line in ["bot_release-I checked the release.", "bot_wren-The backup finished.",
+        "bot_mira-1 at work, 1 waiting on you", "bot_scout-Waiting for studio-mini", "bot_docs-Hit a usage limit"] {
+        assert!(shown(cx, &format!("bot-line-{line}")), "{line}");
+    }
+    let computer = bounds(cx, "bot-computer-bot_wren-lab").unwrap();
+    let dot = bounds(cx, "bot-avatar-at-work").unwrap();
+    assert!(computer.center().y < dot.center().y);
+    assert!(bounds(cx, "bot-line-bot_wren-The backup finished.").unwrap().right() <= dot.left());
+}
+
 /// What each bot's row says, here and on your other computers, is its box's words; one from before
 /// it worded them reads the same (COMPAT(2027-03-11)).
 #[gpui::test]

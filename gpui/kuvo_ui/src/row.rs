@@ -359,6 +359,33 @@ impl RenderOnce for NavRow {
     }
 }
 
+/// The two lines beside a bot face. Keep room for both the name and
+/// the computer, and let the detail yield to the status mark below it.
+pub fn bot_lines(
+    id: &str,
+    name: String,
+    computer: Option<&str>,
+    detail: AnyElement,
+    mark: Option<AnyElement>,
+    selected: bool,
+    cx: &App,
+) -> Div {
+    let c = &cx.theme().colors;
+    let bg = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
+    let computer = computer.filter(|name| !name.is_empty()).map(|name| {
+        let selector = format!("bot-computer-{id}-{name}");
+        div().debug_selector(move || selector).flex_none().max_w(relative(0.42)).truncate()
+            .text_role(TextRole::Meta).text_size(crate::theme::scaled(px(11.)))
+            .text_color(ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED))
+            .child(name.to_owned())
+    });
+    let line = || div().flex().items_center().min_w_0().gap(space::S1);
+    div().flex_1().min_w_0().flex().flex_col()
+        .child(line().child(div().flex_1().min_w_0().truncate().text_role(TextRole::RowTitle).semibold()
+            .text_color(ensure_minimum_contrast(c.text, bg, APCA_BODY)).child(name)).children(computer))
+        .child(line().child(div().flex_1().min_w_0().child(detail)).children(mark))
+}
+
 /// The height of a row with columns, before the text size picked ([`crate::theme::scaled`]).
 pub const COLUMN_ROW: Pixels = px(32.);
 /// The height of a [`ColumnRowHeight::Dense`] row: a line of a tree or another tightly packed list.

@@ -29,6 +29,7 @@ pub struct Bots {
     stopped_work: std::collections::HashSet<String>,
     work_overrides: HashMap<String, Vec<Value>>,
     pub bots: Vec<Value>,
+    pub last_replies: HashMap<String, String>,
     pub held: Vec<Value>,
     pub refused: Vec<Value>,
     /// The bots of your other computers, as each last told this box: a change to one is held for
@@ -179,6 +180,7 @@ impl Bots {
                     wren
                 },
             ],
+            last_replies: HashMap::new(),
             memory: HashMap::new(),
             made: HashMap::new(),
             edited_personality: None,
@@ -316,6 +318,13 @@ impl Bots {
             ("GET", ["kuvo", "bots"]) => {
                 // The lists, empty too; none of the three while it can't check its seals (as a box does).
                 let mut said = if self.unsealed { json!({ "bots": self.listed() }) } else { json!({ "bots": self.listed(), "held": self.held, "refused": self.refused, "elsewhere": self.elsewhere_said() }) };
+                for key in ["bots", "elsewhere"] {
+                    for row in said.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+                        if let Some(reply) = row["id"].as_str().and_then(|id| self.last_replies.get(id)) {
+                            row["lastReply"] = json!(reply);
+                        }
+                    }
+                }
                 if let Some(primary) = &self.primary {
                     let name = self.bots.iter().chain(&self.elsewhere).find(|bot| bot["id"] == json!(primary.bot)).and_then(|bot| bot["name"].as_str()).unwrap_or("Chief").to_owned();
                     said["primaryBot"] = json!(primary.bot);
