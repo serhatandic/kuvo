@@ -2722,11 +2722,11 @@ fn pictures_shown_after_a_command_open_in_the_viewer(cx: &mut TestAppContext) {
     assert!(bounds(cx, "picture-viewer").is_none());
 }
 
-/// A subagent's line under its conversation spins only while its box says it's at work (#5606):
-/// one only holding a command it left running is `running` and not at work, so it neither spins
+/// A subagent's line under its conversation has the at-work dot only while its box says it's at work (#5606):
+/// one only holding a command it left running is `running` and not at work, so it neither has it
 /// nor is listed under its conversation unless that's open (where it shows still).
 #[gpui::test]
-fn a_subagents_line_spins_only_while_its_box_says_its_at_work(cx: &mut TestAppContext) {
+fn a_subagents_line_is_marked_at_work_only_while_its_box_says_its_at_work(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_facts("ses_signup", |facts| facts["subagents"] = json!(["ses_sub"]));
     let at_work = |at_work: bool| move |facts: &mut serde_json::Value| {
@@ -2739,7 +2739,7 @@ fn a_subagents_line_spins_only_while_its_box_says_its_at_work(cx: &mut TestAppCo
         workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
         cx.run_until_parked();
     };
-    assert!(bounds(cx, "spin-subagent-ses_sub").is_some(), "at work: it spins under its conversation");
+    assert!(bounds(cx, "at-work-subagent-ses_sub").is_some(), "at work: its dot, under its conversation");
 
     // Only holding a command it left running: not at work, so not listed.
     stand_in.set_facts("ses_sub", at_work(false));
@@ -2749,7 +2749,7 @@ fn a_subagents_line_spins_only_while_its_box_says_its_at_work(cx: &mut TestAppCo
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
     cx.run_until_parked();
     assert!(bounds(cx, "session-subagent-ses_sub").is_some());
-    assert!(bounds(cx, "spin-subagent-ses_sub").is_none(), "it doesn't spin for a command it only left running");
+    assert!(bounds(cx, "at-work-subagent-ses_sub").is_none(), "no dot for a command it only left running");
 }
 
 #[gpui::test]

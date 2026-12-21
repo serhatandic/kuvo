@@ -13,8 +13,9 @@ use kuvo_box::follow::{Follow, Followed, Timing};
 use kuvo_box::subagents::{Ended, Subagents};
 use kuvo_box::{BoxClient, ConversationUpdate};
 use kuvo_ui::selection::SelectionState;
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, NavRow, SectionHeader, StyledType, TypeSize, small::status_dot, theme::space};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, NavRow, SectionHeader, StyledType, TypeSize, theme::space};
 
+use crate::dots::Dot;
 use crate::entries::{self, Around, Entry, Fold};
 
 use super::{Load, run};
@@ -136,6 +137,7 @@ impl SubagentsView {
             .active
             .iter()
             .map(|active| {
+                let dot = if active.asking { Dot::NeedsYou } else { Dot::AtWork };
                 let trailing = div()
                     .flex()
                     .flex_none()
@@ -143,8 +145,8 @@ impl SubagentsView {
                     .gap(space::S1_5)
                     .text_ui(TypeSize::Caption)
                     .text_color(if active.asking { c.warning_text } else { c.text_faint })
-                    .child(status_dot(if active.asking { c.warning } else { c.success }))
-                    .child(if active.asking { "Waiting for you" } else { "Working" })
+                    .child(dot.row(cx))
+                    .child(div().debug_selector(move || format!("subagent-said-{}", dot.words())).child(dot.words()))
                     .into_any_element();
                 self.row(active.session.clone(), &active.title, trailing, cx)
             })

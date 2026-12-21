@@ -66,7 +66,7 @@ impl SidebarMark {
 
     /// Something in the Bots area that waits on you.
     pub(crate) fn needs_you() -> Self {
-        Self(Mark { kind: MarkKind::NeedsYou, words: "Waiting on you".into(), short: None })
+        Self(Mark { kind: MarkKind::NeedsYou, words: Dot::NeedsYou.words().into(), short: None })
     }
 
     // COMPAT(2027-03-11): a box from before `mark` leaves it out. Goes with the app's other old-box fallbacks.
@@ -134,7 +134,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(StatusDot::new(on_row(colors.success, APCA_MARK)).halo())
+                .child(row_bg.map_or_else(|| Dot::AtWork.row(cx), |bg| Dot::AtWork.row_on(bg, cx)))
                 .into_any_element(),
             MarkKind::Wake => div()
                 .debug_selector(|| "bot-avatar-wake".into())
@@ -194,17 +194,17 @@ impl SidebarMark {
             MarkKind::NeedsYou => div()
                 .debug_selector(|| "bot-avatar-needs-you".into())
                 .flex_none()
-                .child(Dot::NeedsYou.row(cx))
+                .child(Dot::NeedsYou.small(cx))
                 .into_any_element(),
             MarkKind::Unread => div()
                 .debug_selector(|| "bot-avatar-unread".into())
                 .flex_none()
-                .child(Dot::New.row(cx))
+                .child(Dot::New.small(cx))
                 .into_any_element(),
             MarkKind::AtWork => div()
                 .debug_selector(|| "bot-avatar-at-work".into())
                 .flex_none()
-                .child(StatusDot::new(colors.success).size(DotSize::XSmall).halo())
+                .child(Dot::AtWork.small(cx))
                 .into_any_element(),
             MarkKind::Wake => div()
                 .debug_selector(|| "bot-avatar-wake".into())

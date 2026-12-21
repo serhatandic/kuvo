@@ -658,9 +658,9 @@ mod tests {
         };
         assert_eq!(words(vec![])["words"], json!([]));
         assert_eq!(words(vec![row(State::Working, Some(true)), row(State::Asking, Some(true))])["words"], json!([]), "only subagents");
-        assert_eq!(words(vec![row(State::Working, None), row(State::Working, None)])["words"], json!([{ "text": "2 working" }]));
+        assert_eq!(words(vec![row(State::Working, None), row(State::Working, None)])["words"], json!([{ "text": "2 at work" }]));
         let mixed = words(vec![row(State::Working, None), row(State::Asking, None), row(State::Working, Some(true))]);
-        assert_eq!(mixed["words"], json!([{ "text": "1 waiting for you", "short": "1 waiting", "attention": true }, { "text": " · 1 working" }]));
+        assert_eq!(mixed["words"], json!([{ "text": "1 waiting on you", "short": "1 waiting", "attention": true }, { "text": " · 1 at work" }]));
         assert_eq!((&mixed["working"], &mixed["asking"], mixed["sessions"].as_array().map(Vec::len)), (&json!(2), &json!(1), Some(3)), "its counts and rows stay");
         // (As the route's own type takes it: a field it doesn't list is refused.)
         typed::<one::Status200>(json!({ "commands": [], "subagents": [], "activity": mixed })).map_err(|_| "off the route's shape").unwrap();

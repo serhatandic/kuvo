@@ -19,9 +19,9 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole,
     menu::ContextMenuArea,
     row::{NAV_ROW_HEIGHT, NavRow, SectionHeader},
-    small::{Chip, spinner, status_dot},
+    small::{Chip, status_dot},
     theme::{
-        APCA_FAINT, APCA_MARK, APCA_MUTED, ensure_minimum_contrast, radius, space,
+        APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space,
     },
 };
 
@@ -616,12 +616,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             } else if collapsed && unread_hidden_under(workspace, directory) {
                 Some(hidden_unread_mark(format!("project-unread-{name}"), cx))
             } else if collapsed && working > 0 {
-                Some(
-                    div()
-                        .debug_selector(move || format!("project-working-{name}"))
-                        .child(spinner(SharedString::from(format!("project-spin-{directory}")), IconSize::Nav, c.text_muted))
-                        .into_any_element(),
-                )
+                Some(Dot::AtWork.mark(format!("project-working-{name}"), None, cx))
             } else {
                 None
             };
@@ -913,10 +908,12 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
             Some(SharedString::from(stalled.words().to_owned())),
         )
     } else if running {
-        let means = quiet.map_or_else(|| SharedString::from("At work"), SharedString::from);
-        (spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, on_row(c.text_muted, APCA_MUTED)).into_any_element(), Some(means))
+        let means = quiet.map_or_else(|| SharedString::from(Dot::AtWork.words()), SharedString::from);
+        let selector = format!("at-work-{section}-{id}");
+        let dot = row_bg.map_or_else(|| Dot::AtWork.row(cx), |bg| Dot::AtWork.row_on(bg, cx));
+        (div().debug_selector(move || selector).child(dot).into_any_element(), Some(means))
     } else if asked {
-        (row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx)), Some("Waiting on you".into()))
+        (row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx)), Some(Dot::NeedsYou.words().into()))
     } else if unread && !selected {
         (row_bg.map_or_else(|| Dot::New.row(cx), |bg| Dot::New.row_on(bg, cx)), Some("New reply".into()))
     } else if pinned {
@@ -934,7 +931,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
             .into_any_element(),
         None => leading,
     };
-    // How long it's been still; at work it says no time (its spinner says it works).
+    // How long it's been still; at work it says no time (its dot says it works).
     let still = facts.as_ref().and_then(Facts::still_since).map(|since| time::relative(since, workspace.now(), time::Direction::Past).short);
     let when = match &on {
         Some(on) if on.updating => "Updating…".to_owned(),

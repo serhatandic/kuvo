@@ -79,7 +79,7 @@ test("the subagent panel lists active and finished work and follows it as a chil
       { session: "ses_stopped", title: "Look for flaky tests", started: base + 150, ended: base + 250, ...oldWords, state: "stopped" },
     ],
     // The Activity card's heading over them and its one row.
-    words: [{ text: "1 working" }], rowWords: [{ text: "4 done" }],
+    words: [{ text: "1 at work" }], rowWords: [{ text: "4 done" }],
   };
   const reply = await request(record, "GET", route, undefined, headers);
   assert.equal(reply.status, 200, reply.text);
@@ -138,7 +138,7 @@ test("the subagent panel lists a foreground child at work while its parent waits
     return now.active.includes(child) && !now.done.includes(child) && now;
   }, "The running foreground child was not listed at work");
   // (None done yet: the row says what the heading does.)
-  assert.deepEqual([running.words, running.row], [[{ text: "1 working" }], [{ text: "1 working" }]]);
+  assert.deepEqual([running.words, running.row], [[{ text: "1 at work" }], [{ text: "1 at work" }]]);
   claude.go("foreground-finish");
   await claude.idles(parent);
   const ended = await until(async () => {

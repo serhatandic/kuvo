@@ -39,9 +39,9 @@ impl ActivityCard {
             Section::Sessions => {
                 let line = bars.background.sessions_line(now);
                 let dot = match line.mark.as_deref().filter(|_| !bars.background_failed) {
-                    Some("waiting") => Some(StatusDot::new(c.warning).size(kuvo_ui::DotSize::Small)),
-                    Some("failed") => Some(StatusDot::new(c.danger).size(kuvo_ui::DotSize::Small)),
-                    Some("working") => Some(StatusDot::new(c.success).size(kuvo_ui::DotSize::Small).halo()),
+                    Some("waiting") => Some(Dot::NeedsYou.row(cx)),
+                    Some("failed") => Some(StatusDot::new(c.danger).size(kuvo_ui::DotSize::Small).into_any_element()),
+                    Some("working") => Some(Dot::AtWork.row(cx)),
                     _ => None,
                 };
                 (line.count > 0).then(|| self.said(blank(), &line)).map(|said| match dot {
@@ -193,7 +193,6 @@ impl ActivityCard {
     /// that it failed or that its computer is away, and `ended` for one that ended. Its stop takes
     /// that place while you point at it.
     pub(super) fn session_entry(&self, bars: &WorkBars, session: &SessionRow, ended: Option<String>, cx: &Context<Self>) -> SummaryEntry {
-        let c = &cx.theme().colors;
         let id = session.id.clone();
         let selector = format!("activity-session-{id}");
         let (value, voice) = match session.standing() {
@@ -218,7 +217,7 @@ impl ActivityCard {
         SummaryEntry::new(selector.clone(), session.title.clone())
             .lead(Some(self.avatar(bars, session, cx)))
             .value(value, voice)
-            .dot((session.standing() == Standing::Waiting).then_some(c.warning))
+            .dot((session.standing() == Standing::Waiting).then(|| Dot::NeedsYou.color(cx)))
             .action(stop)
             .ended(session.standing() == Standing::Ended)
             .away(session.standing() == Standing::Away)

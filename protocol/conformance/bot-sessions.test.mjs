@@ -1181,7 +1181,7 @@ test("waiting question news and answered session steps are exact on both compute
         const row = change.value.activity?.sessions?.find(row=>row.session==="ses_child"&&row.state==="asking");
         if (!row) continue;
         // The heading over the lead's sessions, as the box words it: whole, and for a narrow card.
-        assert.deepEqual(change.value.activity.words, [{ text: "1 waiting for you", short: "1 waiting", attention: true }]);
+        assert.deepEqual(change.value.activity.words, [{ text: "1 waiting on you", short: "1 waiting", attention: true }]);
         return row;
       }
     };

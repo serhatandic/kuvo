@@ -325,7 +325,7 @@ fn an_answered_ask_leaves_needs_you_as_the_box_says(cx: &mut TestAppContext) {
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.waiting().sessions), 1);
 }
 
-/// A project's badge and spinner are the box's sums (`projects[<dir>].{asking, working}`): how
+/// A project's dots are the box's sums (`projects[<dir>].{asking, working}`): how
 /// many of its sessions wait on you, else (folded) whether any is at work.
 #[gpui::test]
 fn a_project_shows_the_boxs_sums_of_who_waits_and_who_works(cx: &mut TestAppContext) {
@@ -333,14 +333,14 @@ fn a_project_shows_the_boxs_sums_of_who_waits_and_who_works(cx: &mut TestAppCont
     let (workspace, cx) = open(cx, stand_in.clone());
     assert!(bounds(cx, "project-asking-API").is_some() && bounds(cx, "project-asking-Website").is_some());
     assert!(bounds(cx, "project-asking-Mobile").is_none());
-    // The CMS question is answered: Website has one at work and none waiting. Folded, it spins.
+    // The CMS question is answered: Website has one at work and none waiting. Folded, it says so.
     stand_in.set_facts("ses_cms", |facts| {
         facts.as_object_mut().unwrap().remove("asked");
     });
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert!(bounds(cx, "project-asking-Website").is_none());
-    assert!(bounds(cx, "project-working-Website").is_none(), "open, its own session's row spins");
+    assert!(bounds(cx, "project-working-Website").is_none(), "open, its own session's row says it");
     click(cx, "project-Website");
     assert!(bounds(cx, "project-working-Website").is_some());
     // The one at work stops to ask: it waits, and isn't counted at work.

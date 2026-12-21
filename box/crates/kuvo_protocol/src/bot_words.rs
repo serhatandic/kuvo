@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::display_words::age;
+use crate::display_words::{AT_WORK, WAITING_ON_YOU, age};
 
 /// What a bot with no name is refused with.
 pub const NEEDS_NAME: &str = "A bot needs a name.";
@@ -128,7 +128,7 @@ impl Doing<'_> {
                 return Some((quiet(format!("Last active {}", last.words)), last.changes_at));
             }
             (working, 0) => quiet(format!("{working} at work")),
-            (0, _) => Line { waiting: Some("Waiting on you".into()), ..quiet("Waiting on you".into()) },
+            (0, _) => Line { waiting: Some(WAITING_ON_YOU.into()), ..quiet(WAITING_ON_YOU.into()) },
             (working, asking) => {
                 let waiting = format!("{asking} waiting on you");
                 Line { words: format!("{working} at work, {waiting}"), waiting: Some(waiting), ..Line::default() }
@@ -139,11 +139,11 @@ impl Doing<'_> {
 
     fn mark(&self) -> Option<Mark> {
         let (kind, words) = if self.asking > 0 || self.state == "needsYou" {
-            (MarkKind::NeedsYou, "Waiting on you")
+            (MarkKind::NeedsYou, WAITING_ON_YOU)
         } else if self.state == "blocked" {
             (MarkKind::Blocked, "Blocked")
         } else if self.working > 0 || matches!(self.state, "working" | "thinking") {
-            (MarkKind::AtWork, "At work")
+            (MarkKind::AtWork, AT_WORK)
         } else if self.state == "done" {
             // It finished something you haven't opened yet.
             (MarkKind::Unread, "New reply")

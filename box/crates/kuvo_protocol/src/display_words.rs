@@ -24,6 +24,11 @@ pub fn listed(names: &[&str]) -> String {
     }
 }
 
+/// What something at work is called wherever it shows, beside its green dot.
+pub const AT_WORK: &str = "At work";
+/// What waits on you (a question, a permission) is called wherever it shows, beside its amber dot.
+pub const WAITING_ON_YOU: &str = "Waiting on you";
+
 const MINUTE: f64 = 60_000.;
 const HOUR: f64 = 60. * MINUTE;
 const DAY: f64 = 24. * HOUR;
@@ -231,7 +236,7 @@ pub fn size_fields(row: &mut Value) {
 /// One piece of a line of counts, the pieces drawn in order, one right after the other.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct CountPiece {
-    /// "1 waiting for you", " · 3 working".
+    /// "1 waiting on you", " · 3 at work".
     pub text: String,
     /// The same where there's little room ("1 waiting"); none where it says it no shorter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,17 +260,17 @@ impl CountPiece {
     }
 }
 
-/// How many wait on you and work, what waits on you first: "1 waiting for you · 3 working". Nothing
+/// How many wait on you and work, what waits on you first: "1 waiting on you · 3 at work". Nothing
 /// where none do.
 pub fn at_work(working: usize, asking: usize) -> Vec<CountPiece> {
     let waiting = (asking > 0).then(|| CountPiece {
-        text: format!("{asking} waiting for you"),
+        text: format!("{asking} waiting on you"),
         short: Some(format!("{asking} waiting")),
         attention: true,
         failed: false,
     });
     let between = if asking > 0 { " · " } else { "" };
-    let working = (working > 0).then(|| CountPiece::quiet(format!("{between}{working} working")));
+    let working = (working > 0).then(|| CountPiece::quiet(format!("{between}{working} at work")));
     waiting.into_iter().chain(working).collect()
 }
 
@@ -304,9 +309,9 @@ mod tests {
     fn counts_say_what_waits_on_you_first_and_shorter_in_a_narrow_place() {
         for (working, asking, wide, narrow) in [
             (0, 0, ("", vec![]), ("", vec![])),
-            (2, 0, ("2 working", vec![]), ("2 working", vec![])),
-            (0, 3, ("3 waiting for you", vec!["3 waiting for you"]), ("3 waiting", vec!["3 waiting"])),
-            (2, 1, ("1 waiting for you · 2 working", vec!["1 waiting for you"]), ("1 waiting · 2 working", vec!["1 waiting"])),
+            (2, 0, ("2 at work", vec![]), ("2 at work", vec![])),
+            (0, 3, ("3 waiting on you", vec!["3 waiting on you"]), ("3 waiting", vec!["3 waiting"])),
+            (2, 1, ("1 waiting on you · 2 at work", vec!["1 waiting on you"]), ("1 waiting · 2 at work", vec!["1 waiting"])),
         ] {
             let pieces = at_work(working, asking);
             assert_eq!(line(&pieces, true), (wide.0.to_owned(), wide.1), "{working} working, {asking} asking, wide");
@@ -327,8 +332,8 @@ mod tests {
     fn a_count_piece_says_on_the_wire_only_what_it_has() {
         let pieces = at_work(2, 1);
         let sent = serde_json::json!([
-            { "text": "1 waiting for you", "short": "1 waiting", "attention": true },
-            { "text": " · 2 working" },
+            { "text": "1 waiting on you", "short": "1 waiting", "attention": true },
+            { "text": " · 2 at work" },
         ]);
         assert_eq!(serde_json::to_value(&pieces).unwrap(), sent);
         assert_eq!(serde_json::from_value::<Vec<CountPiece>>(sent).unwrap(), pieces);

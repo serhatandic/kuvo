@@ -152,7 +152,7 @@ impl Work {
                 None => json!(ended_state(work, facts, &stopped[*id])),
             };
             if state.as_ref().is_some_and(|state| state == "asking") {
-                row["asks"] = json!(asks.get(*id).map_or("Waiting for you", String::as_str));
+                row["asks"] = json!(asks.get(*id).map_or(kuvo_protocol::display_words::WAITING_ON_YOU, String::as_str));
             }
             sessions.push(row);
         }

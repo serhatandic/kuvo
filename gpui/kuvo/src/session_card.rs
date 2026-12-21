@@ -19,6 +19,7 @@ use kuvo_ui::{
     theme::{APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space},
 };
 
+use crate::dots::Dot;
 use crate::session_menu::session_from_row_key;
 use crate::workspace::Workspace;
 
@@ -241,15 +242,14 @@ fn state_word(state: PullState) -> Option<&'static str> {
     }
 }
 
-/// The glyph and colour of a session with no pull request to say where it stands.
-fn state_mark(running: bool, asked: bool, cx: &App) -> (IconName, Hsla) {
-    let c = &cx.theme().colors;
-    if asked {
-        (IconName::Question, c.warning)
-    } else if running {
-        (IconName::Activity, c.accent)
+/// How a session stands, as its dot says it: none for one that's still.
+fn standing(seen: &Seen) -> Option<Dot> {
+    if seen.asked {
+        Some(Dot::NeedsYou)
+    } else if seen.running {
+        Some(Dot::AtWork)
     } else {
-        (IconName::Message, c.text_muted)
+        None
     }
 }
 
@@ -264,16 +264,13 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
     let c = theme.colors.clone();
     let display = seen.pull.and_then(|pull| pull.display.as_ref());
     let pull_state = display.map(|display| display.state);
-    let session_state = if seen.asked {
-        "Waiting on you"
-    } else if seen.running {
-        "At work"
-    } else {
-        "Idle"
-    };
-    let (state_glyph, state_tint) = match pull_state.and_then(glyph) {
-        Some(shade) => (shade, tint(pull_state.unwrap_or(PullState::Unknown), cx)),
-        None => state_mark(seen.running, seen.asked, cx),
+    let standing = standing(&seen);
+    let session_state = standing.map_or("Idle", Dot::words);
+    // (Its pull request's glyph; with none, its dot, or a quiet speech mark where it's still.)
+    let (state_glyph, state_tint) = match (pull_state.and_then(glyph), standing) {
+        (Some(shade), _) => (Some(shade), tint(pull_state.unwrap_or(PullState::Unknown), cx)),
+        (None, Some(dot)) => (None, dot.color(cx)),
+        (None, None) => (Some(IconName::Message), c.text_muted),
     };
     let tile_bg = c.elevated.blend(state_tint.opacity(0.16));
     let glyph_color = ensure_minimum_contrast(state_tint, tile_bg, APCA_MARK);
@@ -316,7 +313,11 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
                 .size(px(32.))
                 .rounded(radius::NAV)
                 .bg(tile_bg)
-                .child(Icon::new(state_glyph).size(IconSize::Card).color(glyph_color)),
+                .map(|tile| match (state_glyph, standing) {
+                    (Some(shade), _) => tile.child(Icon::new(shade).size(IconSize::Card).color(glyph_color)),
+                    (None, Some(dot)) => tile.child(dot.row_on(tile_bg, cx)),
+                    (None, None) => tile,
+                }),
         )
         .child(
             div()

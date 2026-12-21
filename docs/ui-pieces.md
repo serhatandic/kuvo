@@ -56,11 +56,11 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 ## Marks and small pieces
 
 - `Icon`, `IconName`, `IconSize`; `Mark`: a provider's or service's logo, the one way it's drawn.
-- `StatusDot`, `status_dot`: a state that's still going (running, needs you, idle).
+- `StatusDot`, `status_dot`: a state that's still going. What's at work, waits on you or is new takes its colour, size and words from the app's `dots.rs` (green, amber, blue), never picked on a screen.
 - `StatusMark`: how one thing ended, a check or a cross on a tint (a bot brought in, a failed one).
 - `check_mark`: a checklist item, to do or done.
 - `point`: a point an offer makes (a plan, a way to add a computer), a small check before its words.
-- `spinner`, `turning`: work under way.
+- `spinner`, `turning`: Kuvo itself is busy (loading, saving). An agent at work has the green dot, which stays still.
 - `Meter` shows how full something is, as a bar or in steps.
 - `UsageTrack` is the one row a usage card draws for every limit: its name, what it says beside it, the share used (a dash when that isn't known) and the bar under them, always the same height. Give it a `limits::LimitSlider` where a pause can be set.
 - `limits::LimitSlider` is a bar with a limit to drag over a measured value: a thin mark where one is set, a round handle under the pointer or the keyboard. Its owner says the limit in words while it's pointed at or dragged.
