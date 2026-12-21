@@ -76,9 +76,13 @@ start_helper() {
   [ -f "$R/off" ] && return 0
   is "$(awk '{print $2}' "$R/machine-keeper" 2>/dev/null)" 'Kuvo Helper keep-machine' && return 0
   domain="gui/$(id -u)"; label=run.kuvo.code.machine
-  ctl=/bin/launchctl
-  [ -z "${KUVO_TEST_UNINSTALL_TOOLS-}" ] || ctl="$KUVO_TEST_UNINSTALL_TOOLS/launchctl"
-  "$ctl" kickstart "$domain/$label" || "$ctl" bootstrap "$domain" "$HOME/Library/LaunchAgents/$label.plist"
+  launchd kickstart "$domain/$label" || launchd bootstrap "$domain" "$HOME/Library/LaunchAgents/$label.plist"
+}
+# The account's own jobs only: a home that isn't the account's (a test's) never reaches them.
+launchd() {
+  if [ -n "${KUVO_TEST_UNINSTALL_TOOLS-}" ]; then "$KUVO_TEST_UNINSTALL_TOOLS/launchctl" "$@"; return; fi
+  eval "account=~$(id -un)"
+  [ "$HOME" -ef "$account" ] && /bin/launchctl "$@"
 }
 # Rust owns its worker environment. Leave the beta's saved launch file on disk,
 # for migration and older readers, but never export it.
@@ -175,6 +179,12 @@ keeper_path() {
 
 keeper_verb() { is "$1" "kuvo-start $2" || is "$1" "kuvo-start-keeper $2"; }
 previous() { cat "$R/previous" 2>/dev/null; }
+# Whether a guard already watches the trial of release $1 under keeper $2 (a Mac's own Kuvo).
+guarded() {
+  local tried count at under by
+  read -r tried count at under by 2>/dev/null <"$R/update-trial" &&
+    [ "$tried" = "$1" ] && [ "$under" = "$2" ] && [ "$by" != "$$" ] && keeper_verb "$by" start-guard
+}
 switch_waiting() {
   [ -f "$R/previous" ] || return 1
   local owner
@@ -400,7 +410,7 @@ keep)
       KUVO_HOME="$K" "$rescue" keep rescue >>"$R/keeper-updates.log" 2>&1 </dev/null &
     fi
     if [ -n "$selected" ] && [ -f "$R/previous" ] && [ "$(previous)" != "$selected" ] &&
-      ! keeper_verb "${guard-}" start-guard; then
+      ! keeper_verb "${guard-}" start-guard && ! guarded "$selected" "$$"; then
       sh "$(keeper_path)" start-guard "$selected" "$$" >>"$R/update-start.log" 2>&1 </dev/null &
       guard=$!
     fi
@@ -504,6 +514,11 @@ stop)
   trap 'trap "" HUP INT TERM; unlock' EXIT
   unlock
   echo "Kuvo selected the new release." >&2
+  # The Helper from before can leave, and its keeper with it, before that keeper's next round would
+  # start the guard. So on a Mac's own box the switch does. (Not on the way from a beta before Rust.)
+  if own_mac && rust_target "$old"; then
+    "$S" sh "$(keeper_path)" start-guard "$target" "$(cat "$R/box.pid" 2>/dev/null)" >>"$R/update-start.log" 2>&1 </dev/null &
+  fi
   exec sh "$(keeper_path)" start --switch
   ;;
 switch-engine)
@@ -535,17 +550,85 @@ start-guard)
   deadline=$((started_at + 120))
   # Use the trial clock for the log, as for the failure record below.
   echo "$started_at Checking Kuvo $version ($digest)." >&2
-  still_selected() {
-    [ "$(cat "$R/box.pid" 2>/dev/null)" = "$keeper" ] && { is "$keeper" "$K/bin/kuvo-start" || is "$keeper" "$K/bin/.kuvo-start-keeper"; } &&
-      [ "$(previous)" = "$old" ] && [ "$(bin_target)" = "$selected" ]
+  # A Mac's keys are its Kuvo Helper's to read, and the Helper from before the update runs on for some
+  # seconds after the switch: only a resident the selected release's own Helper started, which has read
+  # them, confirms it. (Not on the way from a beta before Rust, which there's no going back to.)
+  own_helper=
+  if own_mac && { rust_manifest "$K/${old%/bin}/box.json" 2>/dev/null || rust_manifest "$K/$old/.kuvo-release.json" 2>/dev/null; }; then
+    own_helper=--own-helper; domain="gui/$(id -u)"
+    ! guarded "$selected" "$keeper" || exit 0
+    # A Helper that keeps ending soon after it starts brings a new keeper each time, and so a new
+    # trial: the sixth in a row, none of which had its two minutes, gets no more time.
+    tries=1
+    if read -r tried count at under by 2>/dev/null <"$R/update-trial" && [ "$tried" = "$selected" ]; then
+      case "$count$at" in
+      '' | *[!0-9]*) ;;
+      *) [ $((started_at - at)) -ge 120 ] || tries=$((count + 1)) ;;
+      esac
+    fi
+    echo "$selected $tries $started_at $keeper $$" >"$R/update-trial"
+    [ "$tries" -le 5 ] || deadline=$started_at
+  fi
+  keeper_runs() { is "$keeper" "$K/bin/kuvo-start" || is "$keeper" "$K/bin/.kuvo-start-keeper"; }
+  # Whether the Helper that started the keeper is there still. (A keeper can also be here without one:
+  # the switch starts it where the Helper from before has left already.)
+  helper_runs() {
+    keeper_runs && is "$(ps -o ppid= -p "$keeper" 2>/dev/null | tr -d ' ')" 'Kuvo Helper.app/Contents/MacOS/Kuvo Helper'
   }
-  reason="No resident answered"
-  while still_selected && [ "$(date +%s)" -lt "$deadline" ]; do
+  # On a Mac's own box the keeper leaves with the Helper that started it, and the selected release's
+  # Helper brings the next, which takes the trial over (`box.pid`). Until then the trial is still
+  # this guard's: that Helper may never start. Kuvo turned off or stopped is no verdict.
+  still_selected() {
+    [ "$(cat "$R/box.pid" 2>/dev/null)" = "$keeper" ] &&
+      [ "$(previous)" = "$old" ] && [ "$(bin_target)" = "$selected" ] &&
+      { keeper_runs || { [ -n "$own_helper" ] && [ ! -e "$R/off" ] && [ ! -e "$R/paused" ]; }; }
+  }
+  reason="No resident answered"; keys=; refused=; seen=$started_at; asked=$started_at; away=; called=
+  while still_selected && now=$(date +%s); do
+    if [ -n "$own_helper" ]; then
+      # The time a Mac slept isn't the release's.
+      slept=$((now - seen - 15)); seen=$now
+      [ "$slept" -le 0 ] || deadline=$((deadline + slept))
+      # Whether its Helper can read this Mac's keys. While the Keychain is locked no release could, so
+      # the trial waits for as long as that lasts, then has its time again.
+      if [ $((now - asked)) -ge 10 ]; then
+        asked=$now; refused=
+        said=$(rust_command helper keys 2>&1 >/dev/null </dev/null); can=$?
+        case $can in
+        0) keys= ;;
+        3)
+          deadline=$((now + 120))
+          [ "$keys" = "$said" ] || echo "$now $said. The trial waits until it's unlocked." >&2
+          keys=$said
+          ;;
+        *)
+          keys=$(printf '%s' "$said" | tr '\r\n' '  ' | cut -c 1-1000)
+          [ "$can" -ne 4 ] || refused=1
+          ;;
+        esac
+      fi
+      # Half a minute without a Helper: launchd would have started a Helper that crashed or left for
+      # this one again by now, but not one that was quit. So it's started once, with two minutes of
+      # its own, before it's said not to start. While nobody is signed in, no Helper can run.
+      if helper_runs; then
+        away=
+      elif [ $((now - ${away:=$now})) -ge 30 ]; then
+        away=$now
+        if ! launchd print "$domain" >/dev/null 2>&1; then
+          called=; deadline=$((now + 120))
+        elif [ -z "$called" ]; then
+          called=1; deadline=$((now + 120))
+          echo "$now Kuvo Helper isn't running. Starting it." >&2
+          (rust_command helper start) >&2 </dev/null
+        fi
+      fi
+    fi
+    [ "$now" -lt "$deadline" ] || break
     if rust_release; then
       pid=$(cat "$R/link.pid" 2>/dev/null)
       if worker_here "$pid" "$K/bin/kuvo-box serve"; then
-        if reply=$(rust_command resident-info "$pid" 2>&1 >/dev/null </dev/null) && still_selected; then
-          rm -f "$R/update-cannot" "$R/update-cannot-reason" "$R/update-cannot-log" "$R/previous"
+        if reply=$(rust_command resident-info "$pid" $own_helper 2>&1 >/dev/null </dev/null) && still_selected; then
+          rm -f "$R/update-cannot" "$R/update-cannot-reason" "$R/update-cannot-log" "$R/update-trial" "$R/previous"
           echo "Kuvo confirmed release $version ($digest)." >&2
           exit 0
         fi
@@ -562,6 +645,12 @@ start-guard)
   trap 'trap "" HUP INT TERM; unlock' EXIT
   trap 'exit 1' HUP INT TERM
   still_selected || { echo "Kuvo’s release trial has already ended." >&2; exit 0; }
+  if [ -n "$own_helper" ] && ! helper_runs; then
+    reason="Kuvo Helper wasn't running"
+    [ ! "$R/helper-trouble" -nt "$R/previous" ] ||
+      reason="$reason: $(tr '\r\n' '  ' <"$R/helper-trouble" | cut -c 1-500)"
+  fi
+  [ -z "$keys" ] || reason="$reason. $keys"
   crossing=
   if rust_release && ! rust_manifest "$K/${old%/bin}/box.json" 2>/dev/null &&
      ! rust_manifest "$K/$old/.kuvo-release.json" 2>/dev/null; then
@@ -581,18 +670,34 @@ start-guard)
       echo "Couldn't keep the failed trial's log." >&2
   fi
   # Keep the reason beside the unchanged refusal format. A diagnostic write
-  # must never prevent going back to the working release.
-  (umask 077; printf '%s %s %s\nNo resident answered within 120 seconds: %s\n' "$failed_at" "$version" "$digest" "$reason" >"$R/update-cannot-reason.new") &&
+  # must never prevent going back to the working release. A last line of its own says that its Kuvo
+  # Helper was refused the link's keys, for the release gone back to (`update_status`).
+  (umask 077; {
+    printf '%s %s %s\nNo resident answered within 120 seconds: %s\n' "$failed_at" "$version" "$digest" "$reason"
+    [ -z "$refused" ] || echo keychain-refused
+  } >"$R/update-cannot-reason.new") &&
     mv -f "$R/update-cannot-reason.new" "$R/update-cannot-reason" ||
     echo "Couldn't record the failed trial's reason." >&2
   (umask 077; printf '%s %s %s\n' "$failed_at" "$version" "$digest" >"$R/update-cannot.new") &&
     mv -f "$R/update-cannot.new" "$R/update-cannot" || exit 1
+  # The failed release's Helper, hung before it started its keeper, would be in the way of the next.
+  [ -z "$own_helper" ] || helper_runs || launchd kill SIGKILL "$domain/run.kuvo.code.machine" >/dev/null 2>&1
   [ -n "$crossing" ] || select_bin "$old" || exit 1
   sync
-  rm -f "$R/previous" "$R/update-engine-hold.json"
+  rm -f "$R/previous" "$R/update-trial" "$R/update-engine-hold.json"
   unlock
   [ -z "$crossing" ] || { echo "The first Rust release couldn’t start. Kuvo kept the saved beta home." >&2; exit 1; }
   echo "Kuvo returned to the previous release." >&2
+  # A Mac's own keeper comes with its Helper, now the previous release's.
+  if [ -n "$own_helper" ] && ! helper_runs; then
+    trap - EXIT
+    for next in 5 15 0; do
+      (rust_command helper start) >&2 </dev/null && exit 0
+      sleep "$next"
+    done
+    echo "Kuvo Helper couldn't be started. It starts when you next sign in or open Kuvo Code." >&2
+    exit 1
+  fi
   # A keeper busy starting the failed release also sees the link change at its next round.
   exec sh "$(keeper_path)" start --switch
   ;;

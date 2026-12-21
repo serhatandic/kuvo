@@ -2,7 +2,7 @@
 
 mod handover;
 
-pub use handover::{Renewal, run_handover, watch_handover};
+pub use handover::{Renewal, run_handover, under_selected_helper, watch_handover};
 
 use std::{
     ffi::OsStr,
@@ -391,10 +391,13 @@ pub fn command(home: &Home, args: &[std::ffi::OsString]) -> io::Result<u8> {
 
     let usage = || {
         eprintln!(
-            "Usage: kuvo-box helper install [--load] [--app <bundle ID>] | start [--if-missing] [--app <bundle ID>] | status"
+            "Usage: kuvo-box helper install [--load] [--app <bundle ID>] | start [--if-missing] [--app <bundle ID>] | status | keys"
         );
         Ok(2)
     };
+    if args.len() == 1 && args[0] == "keys" {
+        return keys(home);
+    }
     let mut args = args.iter().map(|arg| arg.to_str());
     let Some(Some(action @ ("install" | "start" | "status"))) = args.next() else {
         return usage();
@@ -448,7 +451,9 @@ pub fn command(home: &Home, args: &[std::ffi::OsString]) -> io::Result<u8> {
         println!(
             "{}",
             json!({"helper":program.is_file(),"agent":owns,"loaded":loaded,"running":running,
-            "handOver":handover::status(home)?})
+            "handOver":handover::status(home)?,
+            // Why the Helper that started last didn't start Kuvo, in its own words.
+            "trouble":files::text_of(&home.run().join("helper-trouble"))})
         );
         return Ok(0);
     }
@@ -523,6 +528,56 @@ pub fn command(home: &Home, args: &[std::ffi::OsString]) -> io::Result<u8> {
     Ok(code)
 }
 
+/// Whether the selected release's Kuvo Helper can read this Mac's own items, as the trial of an update
+/// asks (`kuvo-start start-guard`): 0 it can, 3 the Keychain is locked so nothing can be told yet, 4 it's
+/// refused the link's keys, which Kuvo can't start without, 1 it
+/// can't or couldn't be asked, with why on stderr (items by name, never a value).
+fn keys(home: &Home) -> io::Result<u8> {
+    #[derive(serde::Deserialize)]
+    struct Said {
+        locked: bool,
+        refused: std::collections::BTreeMap<String, i64>,
+    }
+    let program = home.bin().join(HELPER).join("Contents/MacOS/Kuvo Helper");
+    let answer = output_within(
+        Command::new(&program)
+            .args(["keys", "readable", "--home"])
+            .arg(home.root()),
+        Duration::from_secs(10),
+    );
+    let said = match answer {
+        Ok(answer) => serde_json::from_slice::<Said>(&answer.stdout).map_err(|_| {
+            let said = String::from_utf8_lossy(&answer.stderr);
+            format!("{} {}", answer.status, said.trim())
+        }),
+        Err(error) => Err(error.to_string()),
+    };
+    match said {
+        Err(error) => {
+            eprintln!("Kuvo Helper couldn't say whether it can read this Mac's keys: {error}");
+            Ok(1)
+        }
+        Ok(said) if said.locked => {
+            eprintln!("This Mac's Keychain is locked");
+            Ok(3)
+        }
+        Ok(said) if said.refused.is_empty() => Ok(0),
+        Ok(said) => {
+            let items: Vec<_> = said
+                .refused
+                .iter()
+                .map(|(item, status)| format!("{item} (OSStatus {status})"))
+                .collect();
+            eprintln!(
+                "The Keychain refused this release's Kuvo Helper: {}",
+                items.join(", ")
+            );
+            let link = |item: &String| item.split('/').next() == Some("phone-link");
+            Ok(if said.refused.keys().any(link) { 4 } else { 1 })
+        }
+    }
+}
+
 fn domain() -> io::Result<String> {
     let uid = output(Command::new("/usr/bin/id").arg("-u"))?;
     let uid = String::from_utf8_lossy(&uid.stdout);
@@ -544,12 +599,16 @@ fn job_running(answer: &Output) -> Option<bool> {
 }
 
 pub(crate) fn output(command: &mut Command) -> io::Result<Output> {
+    output_within(command, Duration::from_secs(30))
+}
+
+fn output_within(command: &mut Command, limit: Duration) -> io::Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + limit;
     loop {
         if child.try_wait()?.is_some() {
             return child.wait_with_output();

@@ -307,7 +307,7 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
             // The shell guard went back on its own, refusing that release. (A switch that never
             // started leaves no refusal, and nothing to report.)
             return Ok((
-                Some(rolled_back(fields, from.version(), to.version(), at)),
+                Some(rolled_back(fields, from.version(), to.version(), at, keys_refused(home, &to))),
                 None,
                 Some((at, from.version().to_owned(), to.version().to_owned())),
             ));
@@ -334,7 +334,7 @@ pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
 /// app shows any rollback.
 pub fn note_rollback(home: &Home, from: &str, to: &str) -> io::Result<()> {
     let at = kuvo_store::now_ms();
-    let event = change(home, |fields| Ok(rolled_back(fields, from, to, at)))?;
+    let event = change(home, |fields| Ok(rolled_back(fields, from, to, at, false)))?;
     append_rollback_steps(home, at, Some(from), Some(to));
     append_event(home, &event)
 }
@@ -348,13 +348,29 @@ fn append_rollback_steps(home: &Home, at: i64, from: Option<&str>, to: Option<&s
     }
 }
 
+/// Whether the shell guard went back from this very release because the Keychain refused its Kuvo
+/// Helper the link's keys: the last line of its reason (`kuvo-start start-guard`). A guard from
+/// before this writes no such line.
+fn keys_refused(home: &Home, to: &Release) -> bool {
+    files::text_of(&home.run().join("update-cannot-reason")).is_some_and(|said| {
+        let mut lines = said.lines();
+        let same = lines.next().is_some_and(|trial| {
+            trial.split_whitespace().skip(1).eq(to.refusal(0).split_whitespace().skip(1))
+        });
+        same && lines.next_back() == Some("keychain-refused")
+    })
+}
+
 /// Put the rollback in `last`, returning its line for the update log.
 /// Only a started version that failed its health check writes `to` on a failed `last`;
 /// feed checks, downloads and staging failures use `Outcome::Failed` (without `to`).
-fn rolled_back(fields: &mut Fields, from: &str, to: &str, at: i64) -> Value {
-    let message = format!(
-        "{to} didn't run well here, so it went back to {from}. Your conversations stay as they are."
-    );
+/// `keys_refused`: its Kuvo Helper couldn't read this Mac's keys.
+fn rolled_back(fields: &mut Fields, from: &str, to: &str, at: i64, keys_refused: bool) -> Value {
+    let message = if keys_refused {
+        format!("{to} couldn't read Kuvo's keys in your Keychain, so this Mac went back to {from}. Your keys and conversations are safe.")
+    } else {
+        format!("{to} didn't run well here, so it went back to {from}. Your conversations stay as they are.")
+    };
     fields.remove("trial");
     fields.insert(
         "last".into(),
@@ -719,6 +735,34 @@ mod tests {
         );
         let log = fs::read_to_string(home.run().join("fleet-update.log")).unwrap();
         assert!(log.contains("\"step\":\"rollback\""), "{log}");
+    }
+
+    #[test]
+    fn a_rollback_names_the_keychain_only_where_that_releases_helper_was_refused_its_keys() {
+        let (from, to): (Release, Release) = (FROM.parse().unwrap(), TO.parse().unwrap());
+        let ran_badly = "0.8.0-beta.2 didn't run well here, so it went back to 0.8.0-beta.1. Your conversations stay as they are.";
+        let refused = "0.8.0-beta.2 couldn't read Kuvo's keys in your Keychain, so this Mac went back to 0.8.0-beta.1. Your keys and conversations are safe.";
+        let why = "No resident answered within 120 seconds: No resident process was running.";
+        let this = to.refusal(1_700_000_000);
+        let this = this.trim_end();
+        for (reason, message) in [
+            (Some(format!("{this}\n{why}\nkeychain-refused\n")), refused),
+            // Another reason, one that only mentions it, an earlier guard's, another release's, none.
+            (Some(format!("{this}\n{why}\n")), ran_badly),
+            (Some(format!("{this}\n{why} keychain-refused\n")), ran_badly),
+            (Some(format!("{this}\n{why} The Keychain refused this release's Kuvo Helper: phone-link/key (OSStatus -25293)\n")), ran_badly),
+            (Some(format!("1700000000 0.8.0-beta.2 000000000000\n{why}\nkeychain-refused\n")), ran_badly),
+            (None, ran_badly),
+        ] {
+            let (_dir, home) = scratch();
+            fs::write(home.root().join(SELECTOR), FROM).unwrap();
+            mark_shell_trial(&home, &from, &to).unwrap();
+            if let Some(reason) = &reason {
+                fs::write(home.run().join("update-cannot-reason"), reason).unwrap();
+            }
+            fs::write(home.run().join("update-cannot"), to.refusal(1_700_000_000)).unwrap();
+            assert_eq!(last(&home)["message"], message, "{reason:?}");
+        }
     }
 
     #[test]

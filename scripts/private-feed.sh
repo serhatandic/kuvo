@@ -1,7 +1,7 @@
 #!/bin/sh
 # A private update feed on this Mac for the user's own copy of the desktop app, before the first
-# release with a feed (0.8): their Kuvo (run.kuvo.code, signed with their Apple Development
-# identity) reads it over the tailnet and updates itself from it like anyone's: through its Mac's own
+# release with a feed (0.8): their Kuvo (run.kuvo.code, signed with the Developer ID the
+# public releases have) reads it over the tailnet and updates itself from it like anyone's: through its Mac's own
 # Kuvo, which reads boxes.json (naming the app's zip), or through Sparkle where that doesn't yet.
 # Nothing is published: the feed and its disk images stay in a folder on this Mac, served on
 # 127.0.0.1 and, through `tailscale serve`, over https to the user's tailnet only.
@@ -12,8 +12,8 @@
 #                                      `tailscale serve` command to run yourself
 #   scripts/heavy.sh mac-build scripts/private-feed.sh build [VERSION]
 #                                      in your Terminal, for each build: Kuvo for your own Mac,
-#                                      reading the private feed, signed with your Apple
-#                                      Development identity, its box release with the box key,
+#                                      reading the private feed, signed with your Developer
+#                                      ID, its box release with the box key,
 #                                      then its disk image signed with the feed's key and put in
 #                                      the feed. VERSION like 0.8.0-beta.4; by default the next
 #                                      beta after the feed's newest. A heavy build.
@@ -32,8 +32,11 @@
 #                                      goes when it ends. With SIGN_IDENTITY (in your Terminal),
 #                                      the copies are signed with it, as your own copy is.
 #
-#   SIGN_IDENTITY   the identity your copy is signed with (default "Apple Development", as
-#                   codesign finds it in your keychain: name one by its SHA-1 when there are two)
+#   SIGN_IDENTITY   the identity your copy is signed with (default "Developer ID Application", as
+#                   codesign finds it in your keychain: name one by its SHA-1 when there are two).
+#                   Never another kind, like Apple Development: Kuvo Helper couldn't read the
+#                   Keychain items of a Mac that runs a public release, so a build is refused
+#                   (scripts/helper-requirement.sh)
 #   PORT            the local server's port (default 8790; the dry run's 8791); the tailnet's is 8443
 #   BUILD_HOME      absolute path to developer files (default ~/.kuvo-code-build, as in rust-release.sh)
 #   RUST_PROGRAMS, TYPESCRIPT_BRIDGE   for `build`: the Rust release carried in the app, as
@@ -82,7 +85,7 @@ else
     KEYCHAIN=""
     AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
     APP_ID=run.kuvo.code
-    IDENTITY="${SIGN_IDENTITY:-Apple Development}"
+    IDENTITY="${SIGN_IDENTITY:-Developer ID Application}"
 fi
 FEED_DIR="$ROOT/feed"
 
@@ -262,8 +265,17 @@ prune() {
     done
 }
 
+# Whether the Macs that run Kuvo would let this Helper read their Keychain items. (The dry run signs
+# ad hoc, with a bundle ID of its own: checked only against a requirement it's given.)
+helper_fits() {
+    [ -z "$TEST" ] || [ -n "${HELPER_REQUIREMENT:-}" ] || return 0
+    ./scripts/helper-requirement.sh "$@"
+}
+
 build() {
     [ -d "$FEED_DIR" ] || die "no private feed here yet: scripts/private-feed.sh setup first."
+    helper_fits --identity "$IDENTITY" ||
+        die "Kuvo Helper signed with \"$IDENTITY\" would lock Macs out of their own keys. Nothing was built."
     lock="$ROOT/build.lock"
     /usr/bin/shlock -f "$lock" -p "$$" || die "another build of this private feed is running."
     work=""
@@ -379,6 +391,15 @@ process.stdout.write(version);
     KUVO_BOX_SIGNING_KEY="$BOX_KEY" "$NODE" scripts/sign-box.mjs --schedule "$release/boxes.json" >"$work/boxes.scheduled.json"
     KUVO_BOX_SIGNING_KEY="$BOX_KEY" "$NODE" scripts/sign-box.mjs --apps "$work/boxes.scheduled.json" "$base" "$work/$mac_pack" --some >"$work/boxes.json"
     BOX_KEY=""
+
+    # What each Mac's pack really carries, before any of it is where a Mac could take it.
+    for target in aarch64-apple-darwin x86_64-apple-darwin; do
+        mkdir -p "$work/helper/$target"
+        tar -xzf "$work/build/feed-packs/box-$VERSION-$target.tar.gz" -C "$work/helper/$target" "bin/Kuvo Helper.app" ||
+            die "the $target pack has no Kuvo Helper. Nothing was published."
+        helper_fits "$work/helper/$target/bin/Kuvo Helper.app" ||
+            die "the $target pack's Kuvo Helper would lock Macs out of their own keys. Nothing was published."
+    done
 
     # Publish every target, the primary pack and the bridge before the manifests that name them.
     for pack in "$work/$DMG" "$work/build/feed-packs"/box-*.tar.gz "$work/$mac_pack"; do

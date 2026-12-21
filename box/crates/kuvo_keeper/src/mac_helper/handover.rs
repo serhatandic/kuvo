@@ -95,13 +95,10 @@ pub struct Renewal {
 
 impl Renewal {
     pub fn observe(home: &Path) -> Option<Self> {
-        let helper = parent_helper()?;
-        let program = helper.executable_path().ok()??;
-        let bundle = program.parent()?.parent()?.parent()?;
-        if bundle.file_name()? != HELPER || program != bundle.join(HELPER_PROGRAM) {
-            return None;
-        }
-        Self::from_bundle(bundle, home.join("bin").join(HELPER))
+        Self::from_bundle(
+            &helper_of(std::process::id())?,
+            home.join("bin").join(HELPER),
+        )
     }
 
     fn from_bundle(running: &Path, selected: PathBuf) -> Option<Self> {
@@ -118,9 +115,50 @@ impl Renewal {
     }
 }
 
-fn parent_helper() -> Option<ProcessIdentity> {
-    let myself = std::process::id().to_string();
-    let parent = output(Command::new("/bin/ps").args(["-o", "ppid=", "-p", &myself])).ok()?;
+/// The Kuvo Helper that started the process `pid`, as the bundle its program really is in.
+fn helper_of(pid: u32) -> Option<PathBuf> {
+    let program = parent(pid)?.executable_path().ok()??;
+    let bundle = program.parent()?.parent()?.parent()?;
+    (bundle.file_name()? == HELPER && program == bundle.join(HELPER_PROGRAM))
+        .then(|| bundle.to_owned())
+}
+
+/// Whether the resident `pid` runs under the selected release's own Kuvo Helper, or why not. A Mac's
+/// keys are that Helper's to read, so a resident the Helper before it started proves nothing of the
+/// release on trial: that Helper leaves a few seconds later, and the new one may be refused.
+pub fn under_selected_helper(home: &Home, pid: u32) -> Result<(), String> {
+    let Some((selected, _)) = build(home).ok().flatten() else {
+        return Err("The selected release has no Kuvo Helper that can be read".into());
+    };
+    let Some(running) = helper_of(pid) else {
+        return Err("The resident wasn't started by Kuvo Helper".into());
+    };
+    if bundle_build(&running)
+        .ok()
+        .flatten()
+        .is_some_and(|(seal, _)| seal == selected)
+    {
+        return Ok(());
+    }
+    // The Helper before it stays while the old box's update lock is there, though its update ended.
+    let lock = home.run().join(".updating");
+    if lock.exists()
+        && !crate::update_status::legacy_update_lock_active(
+            home,
+            crate::update_status::updater_running,
+        )
+        && let Err(error) = std::fs::remove_dir_all(&lock)
+    {
+        return Err(format!(
+            "An earlier update's lock holds the Kuvo Helper from before the update: {error}"
+        ));
+    }
+    Err("The resident still runs under the Kuvo Helper from before the update".into())
+}
+
+fn parent(pid: u32) -> Option<ProcessIdentity> {
+    let parent =
+        output(Command::new("/bin/ps").args(["-o", "ppid=", "-p", &pid.to_string()])).ok()?;
     let pid = String::from_utf8_lossy(&parent.stdout)
         .trim()
         .parse()
@@ -131,7 +169,7 @@ fn parent_helper() -> Option<ProcessIdentity> {
 pub fn watch_handover(home: Home) -> Option<JoinHandle<()>> {
     let (agent, real) = tools(&home).ok()??;
     drop(agent);
-    let helper = parent_helper()?;
+    let helper = parent(std::process::id())?;
     let shorter = (!real)
         .then(|| {
             std::env::var("KUVO_TEST_CODE_EVERY")
@@ -486,9 +524,10 @@ fn stopped(home: &Home) -> bool {
     LaunchAgent::automatic(home, true).is_err()
 }
 
+/// A release on trial doesn't hold the hand-over: the trial is confirmed only under the new Helper
+/// (`under_selected_helper`), which leaves by itself if the release before comes back.
 fn updating(home: &Home) -> bool {
-    home.run().join("previous").exists()
-        || crate::update_status::legacy_update_lock_active(home, crate::update_status::updater_running)
+    crate::update_status::legacy_update_lock_active(home, crate::update_status::updater_running)
 }
 
 use kuvo_store::now_ms_u64 as now;
@@ -564,6 +603,86 @@ mod tests {
         stop(alike);
     }
 
+    /// A bundle whose program is a shell, at `bundle`, its seal told apart by `build`.
+    fn stand_in(bundle: &Path, build: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let program = bundle.join(HELPER_PROGRAM);
+        for (part, bytes) in [
+            (HELPER_PROGRAM, fs::read("/bin/bash").unwrap()),
+            ("Contents/Info.plist", build.into()),
+            ("Contents/_CodeSignature/CodeResources", b"seal".into()),
+        ] {
+            fs::create_dir_all(bundle.join(part).parent().unwrap()).unwrap();
+            fs::write(bundle.join(part), bytes).unwrap();
+        }
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        // Signed on its own, outside the unfinished bundle.
+        let alone = bundle.with_extension("program");
+        fs::rename(&program, &alone).unwrap();
+        assert!(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&alone)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::rename(&alone, &program).unwrap();
+    }
+
+    #[test]
+    fn a_resident_counts_only_under_the_selected_releases_helper() {
+        use std::io::{BufRead as _, BufReader};
+        let folder = tempfile::tempdir().unwrap();
+        let home = Home::new(folder.path().canonicalize().unwrap()).unwrap();
+        let version = |name: &str| home.root().join("versions").join(name).join("bin");
+        for name in ["before", "same", "next"] {
+            stand_in(
+                &version(name).join(HELPER),
+                if name == "next" { "2" } else { "1" },
+            );
+        }
+        let select = |name: &str| {
+            let _ = fs::remove_file(home.bin());
+            std::os::unix::fs::symlink(version(name), home.bin()).unwrap();
+        };
+        select("before");
+        // Its child is the resident: it says its own number, then waits for the Helper's end.
+        let mut helper = Command::new(home.bin().join(HELPER).join(HELPER_PROGRAM))
+            .args(["-c", "/bin/sh -c 'echo $$; read -r line'; exit $?"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(helper.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let resident: u32 = line.trim().parse().unwrap();
+        assert_eq!(under_selected_helper(&home, resident), Ok(()));
+        // Another copy of the same Helper is the same program to the Keychain.
+        select("same");
+        assert_eq!(under_selected_helper(&home, resident), Ok(()));
+        select("next");
+        let lock = home.run().join(".updating");
+        fs::create_dir_all(&lock).unwrap();
+        fs::write(lock.join("pid"), helper.id().to_string()).unwrap();
+        assert!(
+            under_selected_helper(&home, resident)
+                .unwrap_err()
+                .contains("from before the update")
+        );
+        assert!(
+            !lock.exists(),
+            "an ended update's lock doesn't keep the Helper before it"
+        );
+        // Not Kuvo Helper's child (this test's own), and a release without one, prove nothing.
+        assert!(under_selected_helper(&home, helper.id()).is_err());
+        fs::remove_dir_all(version("next").join(HELPER)).unwrap();
+        assert!(under_selected_helper(&home, resident).is_err());
+        stop(helper);
+    }
+
     #[test]
     fn an_update_or_a_hand_over_is_known_by_its_arguments_not_by_text_that_looks_like_them() {
         let folder = tempfile::tempdir().unwrap();
@@ -585,6 +704,12 @@ mod tests {
         assert!(updating(&home));
         assert!(arguments(handing.id()).unwrap().as_ref().is_some_and(hands_over));
         fs::write(lock.join("pid"), alike.id().to_string()).unwrap();
+        // (Nor does a release on trial hold it: the trial waits for the new Helper.)
+        fs::write(
+            home.run().join("previous"),
+            "versions/0.8.0-222222222222/bin",
+        )
+        .unwrap();
         assert!(!updating(&home));
         assert!(!arguments(alike.id()).unwrap().as_ref().is_some_and(hands_over));
         for child in [real, handing, alike] {

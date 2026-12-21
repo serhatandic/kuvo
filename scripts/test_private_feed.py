@@ -87,6 +87,44 @@ def rust_files(version, bridge):
         [f"box-{version}-{target}.tar.gz" for target in TARGETS]
 
 
+@unittest.skipUnless(sys.platform == "darwin", "codesign is macOS's")
+class HelperSigning(unittest.TestCase):
+    """A build whose Kuvo Helper isn't the one Macs run, to their Keychain, never gets built. With real
+    signatures, made ad hoc: such a program's requirement is its own hash alone."""
+    RELEASED = str(Path(__file__).with_name("helper-requirement.sh"))
+
+    def check(self, *args, **more):
+        return subprocess.run([self.RELEASED, *args], env={**os.environ, **more}, capture_output=True, text=True)
+
+    def build(self, **more):
+        feed = Feed(self)
+        (feed.folder / "root/feed-url").write_text(f"{BASE}/appcast.xml\n")
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("PRIVATE_FEED")}
+        environment.update(PRIVATE_FEED_TEST=str(feed.folder), NODE=NODE, **more)
+        result = subprocess.run([FEED, "build", "0.8.0-beta.901"], env=environment, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(feed.files(), [], "nothing is published")
+        return result.stderr
+
+    def test_a_helper_with_another_signature_is_refused(self):
+        refused = self.check("--identity", "-")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("couldn't read their Keychain items", refused.stderr)
+        self.assertIn("Developer ID", refused.stderr)
+        # The same program passes the requirement it does meet.
+        self.assertEqual(self.check("--identity", "-", HELPER_REQUIREMENT='identifier "run.kuvo.code.box"').returncode, 0)
+        with tempfile.TemporaryDirectory() as folder:
+            helper = Path(folder) / "Kuvo Helper"
+            shutil.copy("/usr/bin/true", helper)
+            self.assertEqual(self.check(str(helper)).returncode, 1, "a program Apple signed isn't Kuvo's")
+            self.assertEqual(self.check(str(helper) + " missing").returncode, 1)
+
+    def test_a_private_build_stops_before_anything_is_built(self):
+        self.assertIn("Nothing was built", self.build(HELPER_REQUIREMENT='identifier "run.kuvo.code.box" and anchor apple generic'))
+        # One that fits gets on to the next check.
+        self.assertIn("needs staged Rust programs", self.build(HELPER_REQUIREMENT='identifier "run.kuvo.code.box"'))
+
+
 class Prune(unittest.TestCase):
     def test_a_bridge_named_by_a_kept_build_stays_when_its_own_build_goes(self):
         feed = Feed(self)

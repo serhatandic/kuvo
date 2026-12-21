@@ -70,8 +70,52 @@ pub enum Error {
     Capacity,
     #[error("relay lease request: {0}")]
     Relay(#[from] reqwest::Error),
+    /// Kuvo Helper answered, but not with what it was asked (`mac_host`).
+    #[error("Kuvo Helper {path}: {}", helper_refusal(*.http, .said))]
+    Helper {
+        path: String,
+        http: u16,
+        said: HelperRefusal,
+    },
+    /// Kuvo Helper didn't answer, or not in a way that can be read.
+    #[error("Kuvo Helper {path}: {source}")]
+    HelperUnreachable {
+        path: String,
+        #[source]
+        source: reqwest::Error,
+    },
     #[error("signed setup document: {0}")]
     Document(#[from] kuvo_wire::documents::Error),
+}
+
+/// What Kuvo Helper says with a refusal. Its first versions say only the message.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct HelperRefusal {
+    message: Option<String>,
+    /// `locked`: the Keychain is, whoever asks. `refused`: it's open, and doesn't let this Helper.
+    reason: Option<String>,
+    /// The Keychain item's name, and the `OSStatus` macOS gave.
+    item: Option<String>,
+    status: Option<i64>,
+}
+
+fn helper_refusal(http: u16, said: &HelperRefusal) -> String {
+    let item = said.item.as_deref().unwrap_or("an item");
+    let status = said
+        .status
+        .map(|status| format!(" (OSStatus {status})"))
+        .unwrap_or_default();
+    let message = said.message.as_deref().unwrap_or_default();
+    match said.reason.as_deref() {
+        Some("locked") => {
+            format!("the Keychain is locked, so it couldn't read {item}{status}. {message}")
+        }
+        // (Its message is about a locked Mac, which this isn't.)
+        Some("refused") => format!("the Keychain doesn't let this Kuvo Helper read {item}{status}"),
+        _ if message.is_empty() => format!("it answered with HTTP status {http}"),
+        _ => message.to_owned(),
+    }
 }
 
 fn object(value: Value) -> serde_json::Map<String, Value> {

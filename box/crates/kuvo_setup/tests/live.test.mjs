@@ -765,7 +765,7 @@ test("a draft denied by the setup capacity remains recoverable", { timeout: 2000
   assert.equal(entry(box, kind), undefined);
 });
 
-async function macHost(t, box, keys, { proofIsValid = true } = {}) {
+async function macHost(t, box, keys, { proofIsValid = true, refusal } = {}) {
   const password = "a-disposable-test-password";
   let identityRequests = 0;
   const host = http.createServer(async (req, res) => {
@@ -779,7 +779,7 @@ async function macHost(t, box, keys, { proofIsValid = true } = {}) {
     }
     if (req.url === "/link/identity" && req.headers.authorization === `Bearer ${password}`) {
       identityRequests++;
-      return answer(200, keys);
+      return refusal ? answer(...refusal) : answer(200, keys);
     }
     answer(403, {});
   });
@@ -789,8 +789,30 @@ async function macHost(t, box, keys, { proofIsValid = true } = {}) {
   write(path.join(box.home, "run", "host.json"), JSON.stringify({
     formatVersion: 1, password, url: `http://127.0.0.1:${host.address().port}`,
   }));
-  return { allow() { proofIsValid = true }, requests() { return identityRequests } };
+  return { allow() { proofIsValid = true; refusal = undefined }, refuse(status, said) { refusal = [status, said] }, requests() { return identityRequests } };
 }
+
+test("a Mac whose helper is refused its keys says which item and why, never a relay's error", { timeout: 40000 }, async t => {
+  const { computer } = await bench(t);
+  const box = computer("Studio");
+  const seed = Buffer.alloc(32, 7).toString("base64url");
+  const host = await macHost(t, box, { key: seed, sign: seed, secret: seed });
+  const message = "This Mac’s Keychain can’t be read now. Unlock your Mac, then try again.";
+  for (const [said, expected, never] of [
+    [{ message, reason: "refused", item: "phone-link/key", status: -25293 }, /Kuvo Helper \/link\/identity: .*doesn't let this Kuvo Helper read phone-link\/key \(OSStatus -25293\)/, /relay lease|Unlock/],
+    [{ message, reason: "locked", item: "phone-link/key", status: -25308 }, /Kuvo Helper \/link\/identity: the Keychain is locked.*phone-link\/key.*Unlock your Mac/, /relay lease/],
+    // A helper from before it said why.
+    [{ message }, /Kuvo Helper \/link\/identity: This Mac’s Keychain can’t be read now/, /relay lease/],
+    [{}, /Kuvo Helper \/link\/identity: it answered with HTTP status 503/, /relay lease/],
+  ]) {
+    host.refuse(503, said);
+    const failed = await box.start({ expectFailure: true });
+    assert.match(failed, expected);
+    assert.doesNotMatch(failed, never);
+  }
+  host.allow();
+  await box.start();
+});
 
 test("a Mac starts its setup with the authenticated helper and leaves the private keys there", { timeout: 25000 }, async t => {
   const { computer } = await bench(t);
