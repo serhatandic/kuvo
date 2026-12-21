@@ -106,7 +106,7 @@ impl Pin {
             ));
         }
         if system == BrowserSystem::Windows && arch != "x86_64" {
-            return Err("This build of Kuvo Code has no browser for this machine.".into());
+            return Err("This build of Kuvo has no browser for this machine.".into());
         }
         let fixture = (!real)
             .then(|| std::env::var_os("KUVO_BROWSER_PINS"))
@@ -381,7 +381,7 @@ impl Setup {
             status.state = Step::Ready;
         } else if !self.downloads {
             status.message =
-                Some("Only a machine's own Kuvo Code folder downloads the browser.".into());
+                Some("Only a machine's own Kuvo folder downloads the browser.".into());
         }
         status
     }
@@ -747,14 +747,14 @@ async fn install(
     let needed = total.saturating_mul(4).saturating_add(200_000_000);
     if kuvo_os::platform::available_space(&setup.folder).is_ok_and(|free| free < needed) {
         return Err(io::Error::other(format!(
-            "There isn't room for the browser on this machine: it needs about {} GB free where Kuvo Code keeps its files.",
+            "There isn't room for the browser on this machine: it needs about {} GB free where Kuvo keeps its files.",
             (needed as f64 / 1e8).ceil() / 10.0
         )));
     }
     if pin.system == BrowserSystem::Linux && pin.packages.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "This build of Kuvo Code has no browser for this machine.",
+            "This build of Kuvo has no browser for this machine.",
         ));
     }
     let cache = setup.home.join("run/browser-downloads").join(&pin.id);
@@ -798,7 +798,7 @@ async fn install(
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!(
-                "storage.googleapis.com doesn't have the browser this Kuvo Code pins (Chrome for Testing {}): update Kuvo Code.",
+                "storage.googleapis.com doesn't have the browser this Kuvo pins (Chrome for Testing {}): update Kuvo.",
                 pin.version
             ),
         ));
@@ -810,7 +810,7 @@ async fn install(
                 let address=format!("{base}/{}/{}/os/{}",package.repo,pin.arch,package.path);
                 if download(&setup.client,&address,setup.source.as_deref(),&package.expected,&file,|| !setup.foreground.load(Ordering::Relaxed),|count|received(&package.name,count)).await? {return Ok((i,file));}
             }
-            Err(io::Error::new(io::ErrorKind::NotFound,format!("Rocky Linux no longer has {} {}, which the browser needs: update Kuvo Code.",package.name,package.version)))
+            Err(io::Error::new(io::ErrorKind::NotFound,format!("Rocky Linux no longer has {} {}, which the browser needs: update Kuvo.",package.name,package.version)))
         }
     }).buffer_unordered(if setup.foreground.load(Ordering::Relaxed) {4} else {1});
     let mut downloaded = Vec::new();

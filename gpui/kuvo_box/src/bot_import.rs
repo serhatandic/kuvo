@@ -398,7 +398,10 @@ pub fn expired(error: &Error) -> bool {
 
 /// What a box says, refusing an Add that names who may use it, where its main computer is older
 /// than `vault.run` (`kuvo_services::vault::copies`).
-const MAIN_OLDER: &str = "can take who may use it as it’s added once its Kuvo Code updates";
+const MAIN_OLDER: &str = "can take who may use it as it’s added once Kuvo updates";
+// COMPAT(2027-03-11): Released computers still use the former app name in this refusal.
+// Goes when no supported peer sends that wording.
+const MAIN_OLDER_LEGACY: &str = "can take who may use it as it’s added once its Kuvo Code updates";
 
 impl BoxClient {
     /// Whether this computer can bring bots over, as its box last said (it isn't asked here).
@@ -502,7 +505,8 @@ impl BoxClient {
             // it updates (and a refusal adds nothing): added as before, without. Only that refusal
             // (its box says only its words, from beta.61 on): any other leaves the key unsaved,
             // rather than given to more bots than were chosen.
-            Err(Error::Refused(refusal)) if who.is_some() && refusal.status == 409 && refusal.message.contains(MAIN_OLDER) => {
+            Err(Error::Refused(refusal)) if who.is_some() && refusal.status == 409
+                && (refusal.message.contains(MAIN_OLDER) || refusal.message.contains(MAIN_OLDER_LEGACY)) => {
                 let _: Value = self.value(&add(None))?;
             }
             said => {

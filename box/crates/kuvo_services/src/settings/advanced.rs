@@ -45,7 +45,7 @@ async fn diagnostics(ctx: &Context) -> String {
     };
     let features = info["features"].as_array().map_or(0, Vec::len);
     [
-        format!("Kuvo Code {}", update["version"].as_str().unwrap_or("(version not known)")),
+        format!("Kuvo {}", update["version"].as_str().unwrap_or("(version not known)")),
         format!("{} · {} {}", if info["kind"] == "mac" { "Mac" } else { "Machine" }, std::env::consts::OS, std::env::consts::ARCH),
         format!("Box: Rust, {features} features"),
         format!("Engine: {}", if engine { "running" } else { "not running" }),
@@ -132,7 +132,7 @@ pub async fn read(ctx: &Context) -> Value {
 pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
     // (An app that doesn't open these sheets asks for them here.)
     if at["id"] == "remove-kuvo" {
-        return Err(refused(StatusCode::CONFLICT, "Update Kuvo Code to remove Kuvo from a computer."));
+        return Err(refused(StatusCode::CONFLICT, "Update Kuvo before removing it from a computer."));
     }
     if at["id"] == "cancel-sandbox" {
         return Err(refused(StatusCode::CONFLICT, kuvo_setup::leaving::RENTED));

@@ -256,7 +256,7 @@ impl Encrypted {
         parsed.ok_or_else(|| {
             Error::refused(
                 409,
-                "This item's values can't be read: they were changed outside Kuvo Code.",
+                "This item's values can't be read: they were changed outside Kuvo.",
             )
         })
     }

@@ -598,7 +598,7 @@ test("Advanced: recent logs on request, diagnostics to copy, and Reset to Defaul
   assert.match(shown.json.diagnosticLogs, /keeper\.log\nSample log line/);
   assert.equal((await read(app)).diagnosticLogs, undefined);
   const diagnostics = row(near, "diagnostics").actions[0].copies;
-  assert.match(diagnostics, /^Kuvo Code .*\nMachine · /);
+  assert.match(diagnostics, /^Kuvo .*\nMachine · /);
   assert.ok(!diagnostics.includes(path.basename(path.dirname(box.home))), "No names in what's copied.");
   // Reset: this computer's own choices go; what you confirmed stays.
   write(path.join(box.home, "box", "new-sessions.json"), JSON.stringify({ thinking: "high" }));
@@ -1393,7 +1393,7 @@ test("a server's sign-in page on its own computer opens elsewhere as the page on
   const flow=waiting.flow;
   assert.equal(flow?.state,"waiting",JSON.stringify(waiting));
   assert.ok(flow.opens.startsWith("https://idp.example.test/authorize?"),flow.opens);
-  assert.ok(!JSON.stringify(waiting).includes("Kuvo Code on"),"nothing to do on that computer");
+  assert.ok(!JSON.stringify(waiting).includes("Kuvo on"),"nothing to do on that computer");
   assert.equal(flow.code?.action,"finish","the address it ends on can be pasted");
   // The browser elsewhere, signed in on that page: sent back to an address on the server's computer.
   const back=await server.browse(startPage+flow.opens.slice("https://idp.example.test/authorize".length));
@@ -1773,7 +1773,7 @@ test("MCP Add Server checks as it's typed, fills in a pasted setup, refuses with
   assert.ok(checked.fields.some(f=>f.id==="name"&&f.words==="There's a server called files already."));
   assert.ok(checked.fields.some(f=>f.id==="command"&&f.words===`sh is on ${mcpHere}.`&&f.tone==="good"),JSON.stringify(checked));
   checked=(await check(servers,"add",{...opened,name:"kuvo-browser",command:"no-such-program-here --flag"})).json;
-  assert.ok(checked.fields.some(f=>f.id==="name"&&f.words==="Kuvo Code uses that name for its own tools."));
+  assert.ok(checked.fields.some(f=>f.id==="name"&&f.words==="Kuvo uses that name for its own tools."));
   assert.ok(checked.fields.some(f=>f.id==="command"&&f.words===`no-such-program-here isn’t on ${mcpHere}. Install it there first, or use a command it has.`),JSON.stringify(checked));
   checked=(await check(servers,"add",{...opened,name:"web",runs:"remote",url:"not an address"})).json;
   assert.ok(checked.fields.some(f=>f.id==="url"&&f.words==="That isn’t a web address. Give one like https://example.com/mcp."&&f.tone==="warning"));

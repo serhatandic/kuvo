@@ -193,9 +193,9 @@ async fn asked(folder: &Path, args: &[&str]) -> Option<String> {
     git_with(folder, args, Intent::Asked, &[]).await
 }
 const BY_KUVO: &[(&str, &str)] = &[
-    ("GIT_AUTHOR_NAME", "Kuvo Code"),
+    ("GIT_AUTHOR_NAME", "Kuvo"),
     ("GIT_AUTHOR_EMAIL", "kuvo-code@localhost"),
-    ("GIT_COMMITTER_NAME", "Kuvo Code"),
+    ("GIT_COMMITTER_NAME", "Kuvo"),
     ("GIT_COMMITTER_EMAIL", "kuvo-code@localhost"),
 ];
 

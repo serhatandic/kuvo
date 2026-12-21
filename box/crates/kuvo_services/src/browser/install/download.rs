@@ -65,7 +65,7 @@ pub(super) async fn download(
 ) -> io::Result<bool> {
     if !allowed(address) {
         return Err(failure(format!(
-            "Kuvo Code doesn't download the browser from {address}."
+            "Kuvo doesn't download the browser from {address}."
         )));
     }
     if expected.sha256.len() != 64
@@ -169,7 +169,7 @@ pub(super) async fn download(
     if !verify(partial, expected).await? {
         tokio::fs::remove_file(partial).await?;
         return Err(failure(format!(
-            "The browser's download from {host} isn't what Kuvo Code expects (its checksum doesn't match), so it wasn't used."
+            "The browser's download from {host} isn't what Kuvo expects (its checksum doesn't match), so it wasn't used."
         )));
     }
     Ok(true)

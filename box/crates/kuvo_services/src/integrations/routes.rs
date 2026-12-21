@@ -221,7 +221,7 @@ impl IntegrationsService {
         };
         let vars = entry.variables.clone().unwrap_or_default();
         if vars.values().any(|v| !v.as_str().is_some_and(is_stored_key)) {
-            return Err(Refusal::new(StatusCode::CONFLICT, format!("{} can't be added here: its keys aren't named as Kuvo Code names them.", entry.title)));
+            return Err(Refusal::new(StatusCode::CONFLICT, format!("{} can't be added here: its keys aren't named as Kuvo names them.", entry.title)));
         }
         let given = serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("keys")?.as_object().cloned()).unwrap_or_default();
         let names: Vec<String> = vars.keys().cloned().collect();

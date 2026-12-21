@@ -233,7 +233,7 @@ pub async fn read(ctx: &Context) -> Value {
     );
     card["title"] = json!("Get Skills");
     card["note"] = json!(
-        "These come from their authors on GitHub, not from Kuvo Code. A skill can include scripts the agent may run, so look at what's in one before you add it."
+        "These come from their authors on GitHub, not from Kuvo. A skill can include scripts the agent may run, so look at what's in one before you add it."
     );
     groups.push(card);
     let mut card = group(

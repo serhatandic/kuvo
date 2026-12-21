@@ -4046,7 +4046,7 @@ impl StandIn {
                 return answer(409, json!({ "message": why }));
             }
             if state.vault_main_older && body.get("who").is_some() {
-                return answer(409, json!({ "message": "Desk can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it." }));
+                return answer(409, json!({ "message": "Desk can take who may use it as it’s added once Kuvo updates, which it does by itself. Add it now without choosing, then choose who may use it." }));
             }
             let kind = body["kind"].as_str().unwrap_or("key").to_owned();
             if kind == "key" {
@@ -4393,7 +4393,7 @@ impl StandIn {
                 return answer(503, json!({ "message": format!("{name} isn't answering; try again when it's back.") }));
             }
             if peer.state().lacks.iter().any(|lacks| lacks == kuvo_box::session_actions::REMOVE_REMOTE) {
-                return answer(501, json!({ "message": format!("{name} needs a newer Kuvo Code to remove projects from here. It updates by itself: try again once it has.") }));
+                return answer(501, json!({ "message": format!("{name} needs a newer version of Kuvo to remove projects from here. Try again after Kuvo updates automatically.") }));
             }
             let there = format!("{}&computer=here", path.split_once("&computer=").map_or(path, |(before, _)| before));
             return Transport::send(&peer, &Request { path: there, ..request.clone() });

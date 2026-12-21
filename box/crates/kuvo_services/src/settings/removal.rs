@@ -110,7 +110,7 @@ pub(super) async fn describe(ctx: &Context) -> Value {
         answer["app"] = json!(app.to_string_lossy());
         for choice in ["keep", "all"] {
             let line = answer["done"][choice]["line"].as_str().unwrap_or_default().to_owned();
-            answer["done"][choice]["line"] = json!(format!("{line} Kuvo Code.app is still in {}: drag it to the Trash to finish.", if app.starts_with(&places.account) { "your Applications folder" } else { "Applications" }));
+            answer["done"][choice]["line"] = json!(format!("{line} The Kuvo app is still in {}. Drag it to the Trash to finish.", if app.starts_with(&places.account) { "your Applications folder" } else { "Applications" }));
         }
     }
     answer

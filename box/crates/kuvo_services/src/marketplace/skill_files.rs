@@ -244,7 +244,7 @@ impl MarketplaceService {
             return Err(no(
                 409,
                 &format!(
-                    "{name} needs a newer Kuvo Code to save larger skills. Try again after it updates."
+                    "{name} needs a newer version of Kuvo to save larger skills. Try again after it updates."
                 ),
             ));
         }

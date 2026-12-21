@@ -288,7 +288,7 @@ impl MarketplaceService {
         }
         if !token_shape(token) { return Err((400, "Enter the personal access token issued by the service.".into())); }
         if !c.present { return Err((503, format!("{} is away. It can be saved there when it’s back.", c.name))); }
-        if !c.supports_token_copy { return Err((409, format!("{} takes a token from here once its Kuvo Code updates.", c.name))); }
+        if !c.supports_token_copy { return Err((409, format!("{} takes a token from here once Kuvo updates.", c.name))); }
         let (status, _) = self.peers.send_token(&c.key, &app.id, &crate::marketplace::connections::credentials_name(app), token).await;
         // (The other computer's own reason, in words naming it: its answer is written as "this
         // computer", which here would read as the computer the user is at.)
@@ -300,7 +300,7 @@ impl MarketplaceService {
             502 => format!("{} couldn’t reach {} to check the token.", c.name, app.title),
             409 => format!("The integration hasn’t reached {} yet.", c.name),
             400 => format!("{} refused the token. Check it and paste it again.", c.name),
-            501 => format!("{} takes a token from here once its Kuvo Code updates.", c.name),
+            501 => format!("{} takes a token from here once Kuvo updates.", c.name),
             503 | 504 => format!("{} didn’t answer.", c.name),
             _ => format!("{} couldn’t keep the token.", c.name),
         }))
@@ -341,7 +341,7 @@ fn sign_in_row(row: &ComputerConnection, computer: Option<&MarketplaceComputer>,
             ConnectionState::Checking => ("checking", "Checking…", None, vec![]),
             ConnectionState::Locked => ("vault-locked", "Vault locked", Some(if here { "Unlock the vault on this computer first." } else { "Its vault is locked, so it can’t keep the key yet." }), vec![]),
             ConnectionState::Unavailable if row.connection.problem.is_some() => ("waiting-for-key", "Waiting for the key", Some(if here { "The current key isn’t in this computer’s Vault yet." } else { "The current key isn’t in its Vault yet." }), vec![]),
-            ConnectionState::Unavailable => ("cant-keep", "Can’t connect yet", Some(if here { "It can use the key once its Kuvo Code updates by itself." } else { "It can use the key once its Kuvo Code updates." }), vec![]),
+            ConnectionState::Unavailable => ("cant-keep", "Can’t connect yet", Some(if here { "It can use the key once Kuvo updates by itself." } else { "It can use the key once Kuvo updates." }), vec![]),
             ConnectionState::WaitingForIntegration => ("waiting-for-integration", "Waiting for integration", Some(if here { "The integration hasn’t reached this computer yet." } else { "The integration hasn’t reached it yet." }), vec![]),
         }
     } else {
@@ -354,7 +354,7 @@ fn sign_in_row(row: &ComputerConnection, computer: Option<&MarketplaceComputer>,
             ConnectionState::Checking => ("checking", "Checking…", None, vec![]),
             // (Another computer's row names nothing to do there: a server or sandbox has no app.)
             ConnectionState::Locked => ("vault-locked", "Vault locked", Some(if here { "Unlock the vault on this computer first." } else { "Its vault is locked, so it can’t keep sign-ins yet." }), vec![]),
-            ConnectionState::Unavailable => ("cant-keep", "Can’t keep sign-ins yet", Some("It can keep sign-ins once its Kuvo Code updates by itself."), vec![]),
+            ConnectionState::Unavailable => ("cant-keep", "Can’t keep sign-ins yet", Some("It can keep sign-ins once Kuvo updates by itself."), vec![]),
             ConnectionState::WaitingForIntegration => ("waiting-for-integration", "Waiting for integration", Some(if here { "The integration hasn’t reached this computer yet." } else { "The integration hasn’t reached it yet." }), vec![]),
         }
     };
@@ -368,7 +368,7 @@ fn sign_in_row(row: &ComputerConnection, computer: Option<&MarketplaceComputer>,
     let older = if token { computer.is_some_and(|c| !c.supports_token_copy) } else if key { false } else { computer.is_some_and(|c| !c.supports_remote_sign_in) };
     if !key && !here && older {
         for action in &mut actions { action["enabled"] = json!(false); }
-        if !actions.is_empty() { line = Some("It can be signed in from here once its Kuvo Code updates."); }
+        if !actions.is_empty() { line = Some("It can be signed in from here once Kuvo updates."); }
     }
     let mut value = json!({"computer":row.key,"name":row.name,"here":here,"state":state,"words":words,"actions":actions});
     if row.connection.removed { value["removedHere"] = json!(true); }

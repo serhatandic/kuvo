@@ -154,7 +154,7 @@ impl MarketplaceService {
         if !c.supports_fleet || (app.installation.is_some() && !c.supports_app_snapshot) {
             return no(
                 501,
-                &format!("{} needs a newer Kuvo Code to sign in or out of integrations from here. It updates by itself: try again once it has.", c.name),
+                &format!("{} needs a newer version of Kuvo to sign in or out of integrations from here. Try again after Kuvo updates automatically.", c.name),
             );
         }
         body["revision"] = json!(if action.starts_with("remote-") { connection_revision(app) } else { duplicates::app_revision(app) });
@@ -219,7 +219,7 @@ impl MarketplaceService {
         if c.here {
             return self.connections.start_sign_in(app).await.map_or_else(conn_pair, |v| (200, v));
         }
-        if !c.supports_remote_sign_in { return no(409, &format!("{} can be signed in from here once its Kuvo Code updates.", c.name)); }
+        if !c.supports_remote_sign_in { return no(409, &format!("{} can be signed in from here once Kuvo updates.", c.name)); }
         let Some(port) = self.connections.relay_port() else { return no(503, "The sign-in return service is starting."); };
         let (status, answer) = self.on_computer(&c, "remote-start", app, json!({"port":port})).await;
         if status != 200 { return (status, answer); }
@@ -231,7 +231,7 @@ impl MarketplaceService {
 
     pub(super) async fn sign_out_on(&self, app: &InstalledApp, computer: &str) -> (u16, Value) {
         let Some(c) = self.peers.computers(&self.computer_name).into_iter().find(|c| c.key == computer) else { return no(404, "That computer is no longer in your setup."); };
-        if !c.supports_remote_sign_in { return no(409, &format!("{} can be signed out from here once its Kuvo Code updates.", c.name)); }
+        if !c.supports_remote_sign_in { return no(409, &format!("{} can be signed out from here once Kuvo updates.", c.name)); }
         self.on_computer(&c, "remote-sign-out", app, json!({})).await
     }
 

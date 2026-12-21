@@ -94,7 +94,7 @@ impl Resident {
         let caller = self.broker.reader.caller(session).await;
         let site = text(&given, "origin")
             .and_then(page_site)
-            .ok_or_else(|| Error::refused(400, "Kuvo Code fills only on a secure page (https)."))?;
+            .ok_or_else(|| Error::refused(400, "Kuvo fills only on a secure page (https)."))?;
         let (why, words) = match text(&given, "why") {
             Some(why) => self.hear_why(&caller, why).await.map(|(why, words)| (Some(why), Some(words)))?,
             None => (None, None),
@@ -197,7 +197,7 @@ impl Resident {
         session: &str,
     ) -> Result<Value> {
         let site = ask_site(host)
-            .ok_or_else(|| Error::refused(400, "Kuvo Code fills only on a secure page (https)."))?;
+            .ok_or_else(|| Error::refused(400, "Kuvo fills only on a secure page (https)."))?;
         let caller = self.broker.reader.caller(session).await;
         let (request, id) = (request.clone(), id.to_owned());
         self.block(move |local| {
@@ -252,7 +252,7 @@ impl Resident {
         changed: u64,
     ) -> Result<(Option<String>, Secret)> {
         let site = ask_site(origin)
-            .ok_or_else(|| Error::refused(400, "Kuvo Code fills only on a secure page (https)."))?;
+            .ok_or_else(|| Error::refused(400, "Kuvo fills only on a secure page (https)."))?;
         if !crate::browser::manager::is_manual_view_client(request) {
             return Err(Error::refused(403, "Only the user can choose a saved sign-in."));
         }
@@ -308,7 +308,7 @@ impl Resident {
                         format!(" The user has been told, and this {}'s use of the vault is paused until they look.",
                             if caller.bot.is_some() { "bot" } else { "conversation" })
                     };
-                    return Err(Error::refused(403, format!("{why} Kuvo Code only fills it on {}.{say}", item.sites.join(", "))));
+                    return Err(Error::refused(403, format!("{why} Kuvo only fills it on {}.{say}", item.sites.join(", "))));
                 }
                 return Ok(item);
             }

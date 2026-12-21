@@ -105,7 +105,7 @@ pub async fn read(home: PathBuf, isolated: bool, api_key: bool) -> io::Result<An
         })?;
         let mut asking=Asking{input,answers,id:0};
         let result=(||{
-            match asking.call("initialize",json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"kuvo-code","title":"Kuvo Code","version":"1"},"_meta":{"clientType":"extension"}}))? {
+            match asking.call("initialize",json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"kuvo-code","title":"Kuvo","version":"1"},"_meta":{"clientType":"extension"}}))? {
                 Ok(_)=>{},Err(error)=>return Ok(if auth_error(&error){Answer::Expired}else{Answer::Failed})
             }
             let mut billing=asking.call("_x.ai/billing",json!({}))?;

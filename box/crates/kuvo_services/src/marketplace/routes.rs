@@ -919,10 +919,10 @@ impl MarketplaceService {
                 return no(503, "Marketplace changes are waiting for the main computer.");
             };
             if matches!(item, "remove-skill-everywhere" | "restore-skill") && !p.supports_skill_removal {
-                return no(409, &format!("{}, your main computer, needs a newer Kuvo Code to remove or restore skills for all your computers. It updates by itself: try again once it has.", p.name));
+                return no(409, &format!("{}, your main computer, needs a newer version of Kuvo to remove or restore skills for all your computers. Try again after Kuvo updates automatically.", p.name));
             }
             if !p.present { return no(409, &format!("{}, your main computer, isn’t answering, so nothing was changed. Try again once it’s back.", p.name)); }
-            if !p.available { return no(409, &format!("{}, your main computer, needs a newer Kuvo Code for Marketplace changes. It updates by itself: try again once it has.", p.name)); }
+            if !p.available { return no(409, &format!("{}, your main computer, needs a newer version of Kuvo for Marketplace changes. Try again after Kuvo updates automatically.", p.name)); }
             let removal = (item == "remove-app").then(|| str_at(&body, "id").to_owned());
             let mut body = body;
             let github = body["skill"]["origin"] == "github" || item == "restore-skill";
@@ -1028,7 +1028,7 @@ impl MarketplaceService {
             {
                 return (200, Value::Null);
             }
-            return no(409, "This computer needs a newer Kuvo Code to sync larger skills. Try again after it updates.");
+            return no(409, "This computer needs a newer version of Kuvo to sync larger skills. Try again after it updates.");
         }
         if act.method == "GET" && act.item == "installation-snapshot" {
             return match self.installations.snapshot_for(act.body["sequence"].as_u64(), &act.body["skillFiles"]).await {
