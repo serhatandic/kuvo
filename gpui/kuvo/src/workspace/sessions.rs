@@ -251,6 +251,17 @@ impl Workspace {
         });
     }
 
+    pub(crate) fn open_room(&mut self, room: &kuvo_box::rooms::Reference, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.area_view(Area::Bots).cloned() else { return };
+        self.restoring.bot = None;
+        self.in_bot_chat = false;
+        view.update(cx, |view, cx| view.select(Some(crate::rooms::key(room)), cx));
+        self.show_area(Area::Bots, window, cx);
+        if let Some(rooms) = view.read(cx).rooms() {
+            window.focus(&rooms.focus_handle(cx), cx);
+        }
+    }
+
     /// Opens group chat `group` in Bots, its row picked (from a bot's answer posted there). One
     /// this window's computer doesn't list (deleted, or kept on another computer) isn't opened.
     pub fn open_group(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
