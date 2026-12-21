@@ -3255,6 +3255,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui",
+ "kurbo",
  "pulldown-cmark",
  "resvg",
  "smallvec",

@@ -169,7 +169,7 @@ goes_on_from() {
     head=$(git rev-parse HEAD)
     [[ "$head" != "$built" ]] || return 0
     git merge-base --is-ancestor "$built" "$head" 2>/dev/null || return 1
-    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/release-check\.mjs|scripts/check-desktop-app\.sh|docs/.*)$' || true)
+    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/release-check\.mjs|scripts/check-desktop-app\.sh|scripts/desktop-pc/check-wsl\.sh|docs/.*)$' || true)
     [[ -z "$changed" ]] || return 1
     say "Going on with the release scripts of $head; what's built is $built's."
 }

@@ -985,6 +985,22 @@ impl Workspace {
         self.at + 1 < self.history.len()
     }
 
+    /// Release the page and return to where it opened. If that place is gone and
+    /// there's nowhere else to go back to, show the area's own list.
+    pub(super) fn back_from_page(&mut self, view: &Entity<AreaView>, window: &mut Window, cx: &mut Context<Self>) {
+        let place = |this: &Self| this.history.get(this.at).map(|step| step.nav.clone());
+        let here = place(self);
+        self.go_back(window, cx);
+        // A return within the area has already selected the page to keep.
+        let stayed = place(self) == here;
+        if stayed || self.area != view.read(cx).area() {
+            view.update(cx, |view, cx| view.select(None, cx));
+        }
+        if stayed {
+            self.area_picked(view, window, cx);
+        }
+    }
+
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_go_back() {
             self.go(self.at - 1, window, cx);

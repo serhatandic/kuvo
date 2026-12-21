@@ -70,6 +70,11 @@ fn sidebar(cx: &App) -> impl IntoElement {
         .child(NavRow::new("r-new", "New session").icon(IconName::Compose))
         .child(NavRow::new("r-search", "Search").icon(IconName::Search).trailing(time("⌘K", cx)))
         .child(NavRow::new("r-bots", "Bots").icon(IconName::Bot).trailing(count_badge(3, cx)))
+        .child(div().flex().px(space::S2).child(kuvo_ui::row::bot_lines(
+            "example", "Mira".into(), Some("Studio"),
+            time("The backup finished.", cx).into_any_element(),
+            Some(status_dot(c.success).into_any_element()), false, cx,
+        )))
         .child(NavRow::new("r-machines", "Machines").icon(IconName::Computer).shown(RowState::Hovered))
         .child(NavRow::new("r-usage", "Usage").icon(IconName::Clock).disabled(true).trailing(time("Soon", cx)))
         // (A section with its count beside its label: "Needs you".)

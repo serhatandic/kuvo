@@ -90,6 +90,79 @@ fn from_new_bot_on(cx: &mut TestAppContext, stand_in: StandIn) -> (StandIn, Enti
     (stand_in, workspace, cx)
 }
 
+fn scroll(cx: &mut VisualTestContext, by: f32) {
+    let position = bounds(cx, "bot-import").unwrap().center();
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(by))), ..Default::default() });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn import_scrolls_the_last_bot_clear_of_the_fixed_bar_with_details_open(cx: &mut TestAppContext) {
+    let (_, _, cx) = from_new_bot(cx);
+    cx.simulate_resize(size(px(1280.), px(480.)));
+    cx.run_until_parked();
+    let body = bounds(cx, "bot-import-body").unwrap();
+    let apply = bounds(cx, "import-apply").unwrap();
+    assert!(apply.top() >= body.bottom() && apply.bottom() <= px(480.));
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        cx.update(|_, cx| Theme::set_appearance(appearance, cx));
+        scroll(cx, -3000.);
+        let last = bounds(cx, "import-bot-hermes-quill").unwrap();
+        assert!(last.top() >= body.top() && last.bottom() <= body.bottom(), "{last:?} in {body:?}");
+        click(cx, "import-hermes-quill-details");
+        assert!(shown(cx, "import-hermes-quill-items"));
+        scroll(cx, -3000.);
+        assert!(bounds(cx, "import-zip").unwrap().bottom() <= body.bottom());
+        // The ZIP link follows the card. Scroll back up to put the full card in view.
+        scroll(cx, 24.);
+        let expanded = bounds(cx, "import-bot-hermes-quill").unwrap();
+        assert!(expanded.size.height > last.size.height && expanded.top() >= body.top() && expanded.bottom() <= body.bottom(), "{expanded:?} in {body:?}");
+        assert_eq!(bounds(cx, "import-apply").unwrap(), apply);
+        click(cx, "import-hermes-quill-details");
+        scroll(cx, 3000.);
+        assert!(bounds(cx, "import-title").unwrap().top() >= body.top());
+    }
+}
+
+#[gpui::test]
+fn import_can_scroll_a_single_expanded_bot_in_a_short_window(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.bot_import();
+    stand_in.bot_import_sources(kuvo::stand_in::bot_import::sample_sources().into_iter().take(1).collect());
+    stand_in.bot_import_bots(kuvo::stand_in::bot_import::sample_bots().into_iter().take(1).collect());
+    let (_, _, cx) = from_new_bot_on(cx, stand_in);
+    click(cx, "import-open-claw-herald-details");
+    cx.simulate_resize(size(px(1280.), px(330.)));
+    cx.run_until_parked();
+    let page = bounds(cx, "bot-import").unwrap();
+    assert!(bounds(cx, "import-one-bot-before").unwrap().top() >= page.top());
+    scroll(cx, -1000.);
+    assert!(bounds(cx, "import-zip").unwrap().bottom() <= page.bottom());
+}
+
+#[gpui::test]
+fn import_close_returns_to_new_bot_with_its_draft_and_scroll(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.bot_import();
+    let (workspace, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    click(cx, "new-name-field");
+    cx.simulate_input("Scribe");
+    cx.simulate_resize(size(px(1280.), px(480.)));
+    cx.run_until_parked();
+    let position = bounds(cx, "new-name-field").unwrap().center();
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))), ..Default::default() });
+    cx.run_until_parked();
+    let link = bounds(cx, "new-import-link").unwrap();
+    assert!(link.bottom() <= px(480.));
+    click(cx, "new-import-link");
+    click(cx, "import-close");
+    assert_eq!(bounds(cx, "new-import-link").unwrap(), link);
+    let page = workspace.read_with(cx, |ws, cx| ws.area_view(Area::Bots).unwrap().read(cx).page().unwrap().clone());
+    assert_eq!(page.read_with(cx, |page, cx| page.new_fields().0.read(cx).text().to_owned()), "Scribe");
+}
+
 #[gpui::test]
 fn choose_updates_on_by_default_bringing_over_replaces_it_and_done_returns_to_choose(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = from_new_bot(cx);
@@ -356,6 +429,8 @@ fn open_goes_to_bot_chat_with_quiet_needs_line_inline_add_key_and_dismiss(cx: &m
     click(cx, "chat-reminder-dismiss");
     assert!(!shown(cx, "chat-needs-line"));
     assert_eq!(bodies(&stand_in, "POST", "kuvo/bot-import/reminders/dismiss"), vec![json!({ "bot": "bot_herald" })]);
+    click(cx, "back");
+    assert!(shown(cx, "new-name-field"), "Back skips the import page that closed when the bot opened");
 }
 
 #[gpui::test]

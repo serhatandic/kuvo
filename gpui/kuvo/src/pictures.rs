@@ -41,6 +41,9 @@ fn failed(again: bool) -> Read {
 #[derive(Clone)]
 pub struct Looks<'a> {
     pub read: &'a HashMap<String, Read>,
+    /// Whether the view reads the pictures its words name. Where it doesn't, one shows as its
+    /// words, never as on its way.
+    pub reads: bool,
     pub shown: &'a [Picture],
     pub open: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     /// Reads one that couldn't be read again, by its source's key.
@@ -62,6 +65,7 @@ impl Looks<'static> {
         static EMPTY: std::sync::LazyLock<HashMap<String, Read>> = std::sync::LazyLock::new(HashMap::new);
         Looks {
             read: &EMPTY,
+            reads: false,
             shown: &[],
             open: Rc::new(|_, _, _| {}),
             again: Rc::new(|_, _, _| {}),
@@ -375,15 +379,16 @@ pub fn in_words(step: &str, n: usize, text: &str) -> Vec<Picture> {
 pub fn words_pictures(step: &str, n: usize, text: &str, most: (f32, f32), looks: &Looks) -> kuvo_ui::markdown::Pictures {
     let urls = kuvo_ui::markdown::images(text);
     let read: HashMap<String, Read> = in_words(step, n, text).iter().filter_map(|picture| looks.read.get(picture.id.as_str()).map(|read| (picture.id.clone(), read.clone()))).collect();
-    let (open, again, step) = (looks.open.clone(), looks.again.clone(), step.to_owned());
+    let (open, again, step, reads) = (looks.open.clone(), looks.again.clone(), step.to_owned(), looks.reads);
     Rc::new(move |url: &str, alt: &str, cx: &App| {
         let at = urls.iter().position(|each| each == url).unwrap_or(0);
-        if let Some(mut found) = pictures::of_address(format!("{step}:{n}~{at}"), url, alt) {
+        if reads && let Some(mut found) = pictures::of_address(format!("{step}:{n}~{at}"), url, alt) {
             if alt.is_empty() {
                 found.name = None;
             }
             let looks = Looks {
                 read: &read,
+                reads,
                 shown: &[],
                 open: open.clone(),
                 again: again.clone(),
@@ -396,7 +401,11 @@ pub fn words_pictures(step: &str, n: usize, text: &str, most: (f32, f32), looks:
             return picture(&found, most.0, most.1, &looks, cx);
         }
         let c = &cx.theme().colors;
-        let words = if alt.is_empty() { url.to_owned() } else { alt.to_owned() };
+        let words = match alt {
+            "" if url.starts_with("data:") => "Picture".to_owned(),
+            "" => url.to_owned(),
+            alt => alt.to_owned(),
+        };
         if url.starts_with("https://") || url.starts_with("http://") {
             let address = url.to_owned();
             return div()

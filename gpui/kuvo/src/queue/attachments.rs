@@ -206,7 +206,7 @@ impl Cards {
             let load = file.clone();
             let retry = self.queue.clone();
             let looks = Looks {
-                read: &self.read, shown: &[],
+                read: &self.read, reads: true, shown: &[],
                 open: Rc::new(|_, _, _| {}),
                 again: Rc::new(move |_, _, cx| { retry.update(cx, |page, cx| page.load_attachment(&load, true, cx)).ok(); }),
                 files: &[],

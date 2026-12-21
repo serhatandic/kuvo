@@ -10,7 +10,11 @@ use kuvo_box::{
     BoxClient, Result,
     transport::{Closer, Request, Response, Stream, Transport},
 };
-use kuvo_ui::{Appearance, Theme, theme::TextSize};
+use kuvo_ui::{
+    Appearance, Theme,
+    selection::{self, Spot, UnitId},
+    theme::TextSize,
+};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -468,4 +472,160 @@ fn another_computer_gets_the_file_name_and_location_without_a_local_path(cx: &mu
     assert!(text.contains("Booking.pdf is on Studio"), "{text}");
     assert!(!text.contains("/local/"));
     assert!(chat.read_with(cx, |chat, _| chat.files.contains_key(&1)));
+}
+
+/// A group chat under way, holding what Neon and Mira wrote, open.
+fn talk<'a>(cx: &'a mut TestAppContext, host: &Host, words: &[(&str, Value, &str)]) -> (Entity<super::Chat>, &'a mut VisualTestContext) {
+    {
+        let mut state = host.state.lock().unwrap();
+        let d = &mut state.detail;
+        d["summary"]["state"] = "discussing".into();
+        d["members"].as_array_mut().unwrap().push(fixture()["members"][1].clone());
+        d["page"] = page(words);
+    }
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    click(cx, "group-group_chat_search");
+    let chat = workspace.read_with(cx, |w, cx| {
+        let area = w.area_view(Area::Bots).unwrap().read(cx);
+        area.group_chats().unwrap().read(cx).active.clone().unwrap()
+    });
+    (chat, cx)
+}
+fn page(words: &[(&str, Value, &str)]) -> Value {
+    let messages: Vec<Value> = words
+        .iter()
+        .enumerate()
+        .map(|(i, (kind, author, text))| json!({"sequence":i + 1,"at":123,"timeWords":"Now","kind":kind,"author":author,"text":text}))
+        .collect();
+    json!({"after":0,"through":messages.len(),"more":false,"messages":messages})
+}
+fn neon() -> Value {
+    json!({"session":"ses_neon"})
+}
+fn mira() -> Value {
+    json!({"bot":"bot_mira"})
+}
+/// From `from`'s start to `to`'s end, each a message and the path of the text in it.
+fn select(chat: &Entity<super::Chat>, cx: &mut VisualTestContext, from: (&str, &[u32]), to: (&str, &[u32], usize)) {
+    chat.update_in(cx, |chat, window, cx| {
+        let spot = |row: &str, path: &[u32], at| Spot::new(UnitId::new(row.to_owned(), path), at);
+        chat.selection.select(spot(from.0, from.1, 0), spot(to.0, to.1, to.2));
+        window.focus(&chat.transcript, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+fn copied(cx: &mut VisualTestContext) -> String {
+    cx.dispatch_action(selection::Copy);
+    cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
+}
+fn select_everything(chat: &Entity<super::Chat>, cx: &mut VisualTestContext) {
+    // (In no row, it's every row.)
+    chat.update_in(cx, |chat, window, cx| {
+        chat.selection.clear();
+        window.focus(&chat.transcript, cx);
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(selection::SelectAll);
+}
+
+#[gpui::test]
+fn members_words_are_formatted_and_copied_as_markdown_across_messages(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let reply = "Titles are **ready**, see [the guide](https://example.org):\n\n- run `reset`\n- then sync\n\n```rust\nreset();\n```";
+    let (chat, cx) = talk(cx, &host, &[("speech", neon(), reply), ("question", mira(), "What about *tags*?"), ("pass", neon(), "Neon passed **.")]);
+    assert!(cx.debug_bounds("group-chat-message-1:0-code").is_some(), "the fence is a code block");
+    // One message's words, without their symbols: its first paragraph, its list.
+    select(&chat, cx, ("group-chat-message-1", &[0, 0]), ("group-chat-message-1", &[0, 1, 1, 0], 9));
+    assert_eq!(copied(cx), "Titles are ready, see the guide:\n\n- run reset\n- then sync");
+    // Across messages it's the Markdown they wrote; a line about the chat stays as it is.
+    select_everything(&chat, cx);
+    assert_eq!(copied(cx), format!("{reply}\n\nWhat about *tags*?\n\nNeon passed **."));
+}
+
+#[gpui::test]
+fn a_quote_sends_the_words_it_shows_ahead_of_the_message(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let (chat, cx) = talk(cx, &host, &[("speech", neon(), "Titles are **ready**."), ("question", mira(), "What about *tags*?")]);
+    select(&chat, cx, ("group-chat-message-1", &[0, 0]), ("group-chat-message-2", &[0, 0], 16));
+    chat.update_in(cx, |chat, window, cx| chat.quote_selection(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("Tags too.");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("Go on");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let sent = host.writes("kuvo/group_chats/group_chat_search/send");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["text"], "> Titles are ready.\n>\n> What about tags?\n\nTags too.\n\n---\n\nGo on");
+    assert!(chat.read_with(cx, |chat, cx| chat.composer.read(cx).quotes().is_empty()), "it went with the message");
+}
+
+#[gpui::test]
+fn long_code_and_wide_tables_keep_to_the_column_and_a_new_message_leaves_the_rest_as_they_were(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let cells = |word: &str| format!("|{}", format!(" {word} |").repeat(14));
+    let wide = format!("```sh\n{}\n```\n\n{}\n{}\n{}", "x".repeat(600), cells("column"), cells("---"), cells("value"));
+    let words = [("speech", neon(), "Short."), ("speech", neon(), wide.as_str())];
+    let (chat, cx) = talk(cx, &host, &words);
+    let short = cx.debug_bounds("group-chat-message-1").unwrap();
+    let long = cx.debug_bounds("group-chat-message-2").unwrap();
+    assert_eq!((long.left(), long.right()), (short.left(), short.right()));
+    let code = cx.debug_bounds("group-chat-message-2:0-code").unwrap();
+    assert!(code.left() >= long.left() && code.right() <= long.right(), "{code:?} in {long:?}");
+    let more = [words[0].clone(), words[1].clone(), ("question", mira(), "**Done?**")];
+    host.state.lock().unwrap().detail["page"] = page(&more);
+    let data = chat.read_with(cx, |chat, _| chat.data.clone());
+    data.update(cx, |data, cx| data.read(cx));
+    cx.run_until_parked();
+    // The list follows the latest: those before it move up together, as they were.
+    assert!(cx.debug_bounds("group-chat-message-3").is_some());
+    let (first, second) = (cx.debug_bounds("group-chat-message-1").unwrap(), cx.debug_bounds("group-chat-message-2").unwrap());
+    assert_eq!((first.size, second.size), (short.size, long.size));
+    assert_eq!(second.top() - first.top(), long.top() - short.top());
+}
+
+#[gpui::test]
+fn a_picture_the_chat_cant_read_shows_as_its_words(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let (_, cx) = talk(cx, &host, &[("speech", neon(), "Here:\n\n![The new form](/tmp/form.png)")]);
+    assert!(cx.debug_bounds("group-chat-message-1").is_some());
+    assert!(cx.debug_bounds("picture-group-chat-message-1:0~0").is_none(), "never as on its way");
+}
+
+#[gpui::test]
+fn the_results_parts_are_formatted_and_copied_apart(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let mut state = host.state.lock().unwrap();
+        let mut d = fixture();
+        d["summary"]["leader"] = "bot_mira".into();
+        d["members"][0]["person"] = state.detail["members"][0]["person"].clone();
+        d["members"][1]["person"]["name"] = "Neon *2".into();
+        let result = &mut d["result"];
+        result["summary"] = "Start with **titles**:\n\n```\nindex\n```".into();
+        result["decided"][0]["text"] = "Index `titles`.\n\n```sh\nleft open".into();
+        result["decided"][0]["why"] = "- Both are **offline**.".into();
+        result["tasks"][0]["task"] = "Build *search*.".into();
+        d["page"]["after"] = 0.into();
+        d["page"]["messages"] = json!([{"sequence":1,"at":1,"timeWords":"Now","kind":"pass","text":"Mira passed."},{"sequence":2,"at":2,"timeWords":"Now","kind":"pass","text":"Neon passed."},d["page"]["messages"][0]]);
+        state.detail = d;
+    }
+    let (workspace, cx) = open(cx, host, Appearance::Dark);
+    click(cx, "group-group_chat_search");
+    let chat = workspace.read_with(cx, |w, cx| {
+        let area = w.area_view(Area::Bots).unwrap().read(cx);
+        area.group_chats().unwrap().read(cx).active.clone().unwrap()
+    });
+    assert!(cx.debug_bounds("group-chat-result-result_search:0-code").is_some(), "the summary's code");
+    assert!(cx.debug_bounds("group-chat-result-result_search:1-code").is_some(), "the decision's code");
+    let card = cx.debug_bounds("group-chat-result").unwrap();
+    let hand_out = cx.debug_bounds("group-chat-hand-out").unwrap();
+    assert!(card.contains(&hand_out.center()));
+    assert!(card.bottom() <= cx.debug_bounds("group-chat-page").unwrap().bottom(), "the card's foot shows, with no composer under it");
+    select_everything(&chat, cx);
+    let text = copied(cx);
+    let result = "Start with **titles**:\n\n```\nindex\n```\n\nIndex `titles`.\n\n```sh\nleft open\n```\n\n- Both are **offline**.\n\nNeon *2 · Build *search*.\n\nProposed";
+    assert_eq!(text, format!("Mira passed.\n\nNeon passed.\n\n{result}"));
 }

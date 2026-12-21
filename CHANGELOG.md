@@ -10,7 +10,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - While Kuvo on your Mac isn’t running, Settings lists your other computers by name and says when it last checked them, instead of showing old states as current.
 - The update menu shows a spinner only while a computer is downloading or installing an update. If a computer stays on an older version, you’ll see when it last checked and what it found. Choose **Check Now** to make it look again.
 
+- In group chats, messages and the written result show bold text, lists, code, tables and links as other chats do. Copy across messages to keep the Markdown, or select text and choose **Quote** to reply to it.
 - Group chats show each session’s provider icon alongside bot faces and use the same progress line as other chats.
+
+- Marketplace shows search in Bots only when there are ready-made bots to search. Only Skills suggests pasting a link.
+- Bring Your Bots Over scrolls past the last bot’s details while the action bar stays in place. Closing it returns you to where you started, including your place in Marketplace.
+- Bots have larger, more colourful faces. Their last reply appears under their name unless they’re offline or need your attention.
 
 - Agents get background command results while they work. When an agent is idle, commands that finish together share one wake-up and leave your message queue clear.
 - Bots and sessions can start a review or send follow-up instructions when one of their sessions finishes or asks a question.

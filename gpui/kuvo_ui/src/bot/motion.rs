@@ -98,7 +98,7 @@ impl Temperament {
             "sleepy" => Temperament { rest_open: 0.72, blink_every: 1.35, glance_every: 1.4, ..calm },
             "wink" => Temperament { one_eye: 0.45, ..calm },
             "curious" => Temperament { glance_every: 0.65, look_up: 0.11, rest_scale: 1.04, ..calm },
-            "bright" => Temperament { rest_scale: 1.12, rest_open: 1.05, blink_every: 0.85, ..calm },
+            "bright" => Temperament { rest_scale: 1.06, rest_open: 1.05, blink_every: 0.85, ..calm },
             _ => calm,
         }
     }
@@ -186,6 +186,9 @@ pub struct Pose {
     pub spin: f32,
     /// Squash and stretch: under 1 squashes towards the floor.
     pub sy: f32,
+    /// Blend from the shape's own gaze to the state's gaze.
+    pub focused: f32,
+    pub gaze_angle: f32,
     pub gx: f32,
     pub gy: f32,
     /// How open each eye is (1 open, 0 shut), the lids and blinks together.
@@ -226,6 +229,8 @@ impl Pose {
             lean: 0.,
             spin: 0.,
             sy: 1.,
+            focused: 0.,
+            gaze_angle: 0.,
             gx: 0.,
             gy: -0.05,
             open: [1., 1.],
@@ -255,6 +260,8 @@ struct Springs {
     y: Spring,
     lean: Spring,
     sy: Spring,
+    focused: Spring,
+    gaze_angle: Spring,
     gx: Spring,
     gy: Spring,
     open: Spring,
@@ -279,6 +286,8 @@ impl Springs {
             y: Spring::new(0., 5., 1.),
             lean: Spring::new(0., 5., 0.9),
             sy: Spring::new(1., 10., 0.8),
+            focused: Spring::new(0., 13., 1.),
+            gaze_angle: Spring::new(0., 13., 1.),
             gx: Spring::new(rest.gx, 13., 1.),
             gy: Spring::new(rest.gy, 13., 1.),
             open: Spring::new(1., 12., 1.),
@@ -295,12 +304,14 @@ impl Springs {
         }
     }
 
-    fn all(&mut self) -> [&mut Spring; 17] {
+    fn all(&mut self) -> [&mut Spring; 19] {
         [
             &mut self.x,
             &mut self.y,
             &mut self.lean,
             &mut self.sy,
+            &mut self.focused,
+            &mut self.gaze_angle,
             &mut self.gx,
             &mut self.gy,
             &mut self.open,
@@ -638,7 +649,7 @@ impl Motion {
                 // Narrowed, intent eyes on its work: reads apart from idle even standing still.
                 (x, y, lean, sy) = (0.03, 0.035, 0.07, 0.985);
                 (open, squint, slant, curve, scale) = (0.6, 0.04, -0.12, 0., 1.0);
-                (gx, gy) = (0., 0.14);
+                (gx, gy) = (0.115, 0.09);
                 (color, alpha) = (1., 1.);
             }
             State::Thinking => {
@@ -671,13 +682,13 @@ impl Motion {
                 // offline tone keeps it clear of what it sits on), its eyes shut.
                 (x, y, lean, sy) = (0., 0.04, 0., 0.98);
                 (open, squint, slant, curve, scale) = (0., 0., 0., 0., 1.0);
-                (gx, gy) = (0., 0.04);
-                (color, alpha) = (0.3, 1.);
+                (gx, gy) = (0., 0.11);
+                (color, alpha) = (0., 1.);
             }
             State::Asleep => {
                 (x, y, lean, sy) = (0., 0.05, -0.13, 0.965);
                 (open, squint, slant, curve, scale) = (0., 0., 0., 0.85, 1.0);
-                (gx, gy) = (-0.04, 0.07);
+                (gx, gy) = (-0.09, 0.09);
                 (color, alpha) = (1., 1.);
             }
         }
@@ -690,6 +701,12 @@ impl Motion {
         s.slant.target = slant;
         s.curve.target = curve;
         s.scale.target = scale;
+        (s.focused.target, s.gaze_angle.target) = match self.state {
+            State::Working => (1., 0.12),
+            State::Asleep => (1., -0.025),
+            State::Offline => (1., 0.),
+            _ => (0., 0.),
+        };
         s.gx.target = gx;
         s.gy.target = gy;
         s.color.target = color;
@@ -826,8 +843,8 @@ impl Motion {
                     s.x.target = s.gx.target * 0.08;
                 }
                 State::Working => {
-                    s.gx.target = self.rng.range(-0.053, 0.053);
-                    s.gy.target = self.rng.range(0.11, 0.16);
+                    s.gx.target = 0.115 + self.rng.range(-0.053, 0.053);
+                    s.gy.target = self.rng.range(0.06, 0.11);
                 }
                 State::NeedsYou => {
                     let side = if self.rng.chance(0.5) { -1. } else { 1. };
@@ -875,6 +892,8 @@ impl Motion {
             lean: s.lean.x,
             spin: e.spin + s.spin.x,
             sy: s.sy.x + e.sy,
+            focused: s.focused.x,
+            gaze_angle: s.gaze_angle.x,
             gx: s.gx.x,
             gy: s.gy.x,
             open: [open * (1. - e.lid[0]), open * (1. - e.lid[1])],
@@ -900,7 +919,7 @@ impl Motion {
     /// subpixel, so sample it only on an eye movement or another redraw.
     pub fn next_frame_in(&self, size: f32) -> f32 {
         if self.reduced { return f32::INFINITY }
-        let eps = 0.25 / (size * 0.42);
+        let eps = 0.25 / super::paint::radius(size);
         let mut springs = self.springs.clone();
         if !self.gestures.is_empty() || springs.all().into_iter().any(|s| !s.settled(eps)) {
             return 0.;

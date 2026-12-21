@@ -1759,6 +1759,55 @@ fn a_bots_own_face_lasts_through_loading_search_and_reading_again(cx: &mut TestA
 }
 
 #[gpui::test]
+fn bot_search_only_appears_for_a_nonempty_catalog(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_bots(cx, vec![], CatalogCheck::Current);
+    assert!(shown(cx, "market-empty") && !shown(cx, "market-search"));
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
+    click(cx, "market-section-skills");
+    assert!(shown(cx, "market-search"));
+    let hint = |cx: &mut VisualTestContext| workspace.read_with(cx, |ws, cx| ws.marketplace().read(cx).search_placeholder(cx).to_owned());
+    let skills_hint = hint(cx);
+    click(cx, "market-section-agents");
+    assert!(shown(cx, "market-search"));
+    assert_ne!(hint(cx), skills_hint);
+    click(cx, "market-search");
+    cx.simulate_input("zebra");
+    later(cx, 300);
+    assert!(shown(cx, "market-empty") && shown(cx, "market-search"));
+}
+
+#[gpui::test]
+fn import_close_returns_to_the_same_place_in_marketplace_bots(cx: &mut TestAppContext) {
+    let bots = (0..16).map(|i| {
+        let mut bot = StandIn::catalog_bot();
+        bot["id"] = json!(format!("garden-{i}"));
+        bot
+    }).collect();
+    let (_, workspace, cx) = open_bots(cx, bots, CatalogCheck::Current);
+    cx.simulate_resize(size(px(1280.), px(480.)));
+    cx.run_until_parked();
+    let before = bounds(cx, "market-import-bots").unwrap();
+    cx.simulate_event(gpui::ScrollEvent { position: before.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-50.))), ..Default::default() });
+    cx.run_until_parked();
+    let scrolled = bounds(cx, "market-import-bots").unwrap();
+    assert!(scrolled.top() < before.top());
+    click(cx, "market-import-bots");
+    let release = hold_read(&workspace, cx);
+    click(cx, "import-close");
+    assert!(shown(cx, "market-import-bots"));
+    release(cx);
+    assert_eq!(bounds(cx, "market-import-bots").unwrap(), scrolled);
+    assert!(!workspace.read_with(cx, |workspace, _| workspace.can_go_forward()));
+
+    // New Bot returns through the same history and catalog refresh.
+    click(cx, "market-new-bot");
+    let release = hold_read(&workspace, cx);
+    click(cx, "new-cancel");
+    release(cx);
+    assert_eq!(bounds(cx, "market-import-bots").unwrap(), scrolled);
+}
+
+#[gpui::test]
 fn marketplace_bots_opens_import_even_while_the_catalog_is_loading(cx: &mut TestAppContext) {
     let (_, _, cx) = open_bots(cx, vec![], CatalogCheck::Checking);
     click(cx, "market-import-bots");
