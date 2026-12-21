@@ -11,7 +11,7 @@ use gpui::{
 use kuvo_box::accounts::said;
 use kuvo_box::plans::{Billing, Checkout, CheckoutState};
 use kuvo_ui::{
-    ActiveTheme, IconSize, StyledType, TypeSize,
+    ActiveTheme, Icon, IconName, IconSize, StatusMark,
     button::Button,
     small::spinner,
     theme::space,
@@ -43,9 +43,10 @@ enum Step {
     SignIn(Sheet),
     /// Asking the box for a checkout.
     Opening,
-    /// Checkout is open in the browser; how it stands, as the box last said, and why it couldn't
-    /// be read where it couldn't.
-    Paying { checkout: Checkout, state: CheckoutState, problem: Option<String> },
+    /// How checkout stands, as the box last said. Only reopening and payment show timed feedback.
+    Paying { checkout: Checkout, state: CheckoutState, feedback: Option<Task<()>> },
+    /// The box refused to read the checkout. Payment might have succeeded.
+    Unconfirmed(String),
 }
 
 pub enum PlansEvent {
@@ -153,7 +154,7 @@ impl PlansView {
         match self.step {
             Step::Choosing => None,
             Step::SignIn(_) => Some("sign-in"),
-            Step::Opening | Step::Paying { .. } => Some("paying"),
+            Step::Opening | Step::Paying { .. } | Step::Unconfirmed(_) => Some("paying"),
         }
     }
 
@@ -235,9 +236,9 @@ impl PlansView {
             Choice::Plan(id) => {
                 let plan = availability.plan(id)?;
                 let shown = plan.shown.as_ref()?;
-                let licence = plan.includes_licence.then_some("work licence included".to_owned());
+                let licence = plan.includes_licence.then_some("Work licence included".to_owned());
                 let line = [shown.size.clone(), licence].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-                let what = if self.count > 1 { format!("{} × {}", self.count, plan.price.name) } else { plan.price.name.clone() };
+                let what = if self.count > 1 { format!("{} × {} sandbox", self.count, plan.price.name) } else { format!("{} sandbox", plan.price.name) };
                 Some(super::checkout::Order { what: what.into(), price: shown.billed(self.billing).total(self.count)?.to_owned().into(), line: (!line.is_empty()).then(|| line.into()) })
             }
             Choice::Licence => {
@@ -260,13 +261,10 @@ impl PlansView {
         }, |this, done, cx| {
             match done {
                 // Paid already (a grant): no checkout to open, straight to the sandbox.
-                Ok(checkout) if checkout.paid => {
-                    this.step = Step::Paying { checkout, state: CheckoutState::Pending, problem: None };
-                    this.take_state(Ok(CheckoutState::Paid), cx);
-                }
+                Ok(checkout) if checkout.paid => this.finish_paid(cx),
                 Ok(checkout) => {
                     this.open(&checkout.url, cx);
-                    this.step = Step::Paying { checkout, state: CheckoutState::Pending, problem: None };
+                    this.step = Step::Paying { checkout, state: CheckoutState::Pending, feedback: None };
                     this.watch(cx);
                 }
                 Err(error) => {
@@ -308,35 +306,56 @@ impl PlansView {
 
     /// Reads how the checkout stands now (the app's return from the browser, tests).
     pub fn check_now(&mut self, cx: &mut Context<Self>) {
-        let Step::Paying { checkout, .. } = &self.step else { return };
+        let Step::Paying { checkout, state: CheckoutState::Pending, .. } = &self.step else { return };
         let id = checkout.id.clone();
         self.run(move |client| client.checkout_state(&id), |this, state, cx| this.take_state(state, cx), cx);
     }
 
     fn take_state(&mut self, read: kuvo_box::Result<CheckoutState>, cx: &mut Context<Self>) {
-        let Step::Paying { state, problem, .. } = &mut self.step else { return };
+        let Step::Paying { state, feedback, .. } = &mut self.step else { return };
+        if *state != CheckoutState::Pending { return; }
         let now = match read {
-            Ok(now) => now,
-            // Refused (the checkout's gone, or the setup was signed out): said, and no longer read.
-            Err(error @ kuvo_box::Error::Refused(_)) => {
-                *problem = Some(said(&error));
+            Err(kuvo_box::Error::Refused(refusal)) => {
+                let message = match refusal.reason.as_deref() {
+                    Some("signed_out") => "You’re signed out. Sign in to check your plan.".to_owned(),
+                    _ => refusal.message.clone(),
+                };
                 self.poll = None;
+                self.step = Step::Unconfirmed(message);
                 return cx.notify();
             }
-            // (Not reached this time: read again on the next turn.)
-            Err(_) => return,
+            // A missed check, or still waiting. Keep the same browser link and any reopen feedback.
+            Err(_) | Ok(CheckoutState::Pending) => return,
+            Ok(now) => now,
         };
-        *problem = None;
+        self.poll = None;
         *state = now;
-        if now == CheckoutState::Paid {
-            let sandbox = matches!(self.choice, Some(Choice::Plan(_)));
-            self.step = Step::Choosing;
-            self.choice = None;
-            self.resubscribing = None;
-            self.poll = None;
-            self.account.update(cx, |account, cx| account.refresh(cx));
-            cx.emit(PlansEvent::Paid { sandbox });
-        }
+        *feedback = (now == CheckoutState::Paid).then(|| Self::feedback(cx));
+        cx.notify();
+    }
+
+    /// A short acknowledgement, owned by this checkout. Closing or replacing it drops its timer.
+    fn feedback(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+            this.update(cx, |this, cx| match &mut this.step {
+                Step::Paying { state: CheckoutState::Paid, .. } => this.finish_paid(cx),
+                Step::Paying { feedback, .. } => {
+                    *feedback = None;
+                    cx.notify();
+                }
+                _ => {}
+            }).ok();
+        })
+    }
+
+    fn finish_paid(&mut self, cx: &mut Context<Self>) {
+        let sandbox = matches!(self.choice, Some(Choice::Plan(_)));
+        self.step = Step::Choosing;
+        self.choice = None;
+        self.resubscribing = None;
+        self.account.update(cx, |account, cx| account.refresh(cx));
+        cx.emit(PlansEvent::Paid { sandbox });
         cx.notify();
     }
 
@@ -377,49 +396,60 @@ impl PlansView {
         }, cx);
     }
 
-    /// The sheet over the page: signing in, or the wait while checkout is open.
+    /// The sheet over the page: signing in, or the handoff to browser checkout.
     fn sheet_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = cx.theme().colors.clone();
-        let frame = |id: &'static str, _cx: &App| kuvo_ui::Modal::new(id).occlude().w(px(420.));
-        let title = |words: &str| div().text_ui(TypeSize::Body).medium().text_color(c.text).child(words.to_owned());
-        let words = |words: String| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words);
+        use super::checkout::{handoff, privacy};
+        use CheckoutState::*;
+
+        let c = &cx.theme().colors;
+        let wait = || spinner("plans-paying-spinner", IconSize::Medium, c.accent_text);
+        let close = |label: &'static str| Button::new("plans-paying-cancel", label).ghost().on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+        let retry = |modal: kuvo_ui::Modal, label: &'static str| modal
+            .button(close("Close"))
+            .button(Button::new("plans-paying-again", label).primary().on_click(cx.listener(|this, _, _, cx| this.checkout(cx))));
+        let icon = |name| Icon::new(name).size(IconSize::Medium).color(c.icon);
         let card = match &self.step {
             Step::Choosing => return None,
             Step::SignIn(sheet) => return Some(sheet.view.clone().into_any_element()),
-            Step::Opening => frame("plans-paying", cx).child(title("Opening checkout…")).child(words("It opens in your browser.".into())),
-            Step::Paying { checkout, state, problem } => {
-                let url = checkout.url.clone();
-                let pending = *state == CheckoutState::Pending;
-                let (head, line, again) = match state {
-                    CheckoutState::Pending => ("Finish paying in your browser", "Checkout is open in your browser, and nothing is charged until you pay there. This moves on by itself once you have.".to_owned(), "Open Checkout Again"),
-                    CheckoutState::Declined => ("Your card was declined", "Nothing was charged. You can try again with another card.".to_owned(), "Try Again"),
-                    CheckoutState::Cancelled => ("Checkout was cancelled", "Nothing was charged.".to_owned(), "Start Again"),
-                    CheckoutState::Expired => ("Checkout timed out", "Nothing was charged. Start again when you’re ready.".to_owned(), "Start Again"),
-                    CheckoutState::Paid => return None,
+            Step::Opening => handoff("Opening checkout…", "It opens in your browser.", wait(), self.order(cx), cx),
+            Step::Unconfirmed(reason) => handoff("Kuvo can’t confirm payment", reason.clone(), StatusMark::failed(), self.order(cx), cx)
+                .button(close("Close")),
+            Step::Paying { state: Pending, feedback, .. } => {
+                let title = if feedback.is_some() { "Reopening checkout…" } else { "Finish checkout in your browser" };
+                let line = match self.choice {
+                    Some(Choice::Licence) => "After you pay, Kuvo will activate your work licence automatically.",
+                    _ if self.count > 1 => "After you pay, Kuvo will add your sandboxes automatically.",
+                    _ => "After you pay, Kuvo will add your sandbox automatically.",
                 };
-                let order = self.order(cx).map(|order| super::checkout::order(&order, cx));
-                let again = Button::new("plans-paying-again", again).on_click(cx.listener(move |this, _, _, cx| {
-                    if pending { this.open(&url, cx) } else { this.checkout(cx) }
-                }));
-                let again = if pending { again.outlined().away() } else { again.primary() };
-                let modal = kuvo_ui::Modal::new("plans-paying").occlude().width(kuvo_ui::ModalWidth::Medium);
-                let modal = if pending { modal.head(spinner("plans-paying-spinner", IconSize::Medium, c.accent_text)) } else { modal };
-                modal
-                    .title(head)
-                    .title_selector(format!("plans-paying-{head}"))
-                    .description(line)
-                    .children(order)
-                    .children(problem.clone().map(|problem| kuvo_ui::Notice::said("plans-paying-problem", kuvo_ui::Tone::Error, problem)))
-                    .button(div().debug_selector(|| "plans-paying-cancel".into()).child(Button::new("plans-paying-cancel", if pending { "Cancel" } else { "Close" }).ghost().on_click(cx.listener(|this, _, _, cx| this.close(cx)))))
-                    .button(div().debug_selector(|| "plans-paying-again".into()).child(again))
+                handoff(title, line, wait(), self.order(cx), cx)
+                    .child(privacy(cx))
+                    .button(close("Cancel"))
+                    .button(Button::new("plans-paying-again", "Reopen checkout").outlined().away()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let Step::Paying { checkout, state: Pending, feedback } = &mut this.step else { return };
+                            let url = checkout.url.clone();
+                            *feedback = Some(Self::feedback(cx));
+                            this.open(&url, cx);
+                            cx.notify();
+                        })))
             }
+            Step::Paying { state: Paid, .. } => {
+                let line = if matches!(self.choice, Some(Choice::Licence)) { "Updating your work licence…" } else { "Returning to your computers…" };
+                let check = div().debug_selector(|| "checkout-confirmed".into()).child(StatusMark::done());
+                handoff("Payment received", line, check, self.order(cx), cx).child(privacy(cx))
+            }
+            Step::Paying { state: Declined, .. } => retry(
+                handoff("Card declined", "You weren’t charged. Try a different card.", StatusMark::failed(), self.order(cx), cx), "Try again"),
+            Step::Paying { state: Cancelled, .. } => retry(
+                handoff("Checkout cancelled", "You weren’t charged.", icon(IconName::Close), self.order(cx), cx), "Start again"),
+            Step::Paying { state: Expired, .. } => retry(
+                handoff("Checkout expired", "You weren’t charged. Start a new checkout to pay.", icon(IconName::Clock), self.order(cx), cx), "Start again"),
         };
         Some(crate::overlay::sheet(
             "plans-sheet",
             card.track_focus(&self.focus),
-            // (Opening checkout has no Cancel: nothing to close there.)
             crate::overlay::closing(cx, |this: &mut Self, _, cx| {
-                if !matches!(this.step, Step::Opening) {
+                if !matches!(this.step, Step::Opening | Step::Paying { state: Paid, .. }) {
                     this.close(cx);
                 }
             }),
