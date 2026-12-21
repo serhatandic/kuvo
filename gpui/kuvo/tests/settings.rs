@@ -4062,3 +4062,118 @@ fn general_shows_and_hides_the_local_icon(cx: &mut TestAppContext) {
     assert_eq!(bodies(&stand_in, "PUT", "kuvo/box/tray"), vec![json!({"enabled":false}), json!({"enabled":true})]);
     assert!(stand_in.peer_box("key_devbox").unwrap().seen_at("PUT", "kuvo/box/tray").is_empty());
 }
+
+#[gpui::test]
+fn vault_access_list_adds_edits_and_removes_before_saving(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.with_vault(|vault| vault.access_list(0, false));
+    let asked = confirming(cx, true);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "vault");
+    click(cx, &format!("row-{}-menu", vault_item("GitHub")));
+    click(cx, "menu-item-Who Can Use It…");
+    assert!(shown(cx, "access-empty"));
+    click(cx, "access-add");
+    cx.simulate_input("Watch");
+    park(cx);
+    assert!(!shown(cx, "access-pick-bot-bot_0"));
+    click(cx, "access-pick-bot-bot_2");
+    click(cx, "access-accept");
+    click(cx, "access-mode-bot-bot_2");
+    click(cx, "menu-item-Without asking");
+    click(cx, "access-add");
+    click(cx, "access-pick-bot-bot_0");
+    click(cx, "access-accept");
+    click(cx, "access-mode-bot-bot_0");
+    click(cx, "menu-item-Remove");
+    assert!(!shown(cx, "access-mode-bot-bot_0"));
+    click(cx, "access-pause");
+    assert!(shown(cx, "access-paused"));
+    assert!(vault_sent(&stand_in).is_empty());
+    click(cx, "settings-form-submit");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    stand_in.with_vault(|vault| {
+        assert_eq!(vault.sent.len(), 1);
+        let values = &vault.sent[0].2;
+        assert_eq!(values["bot-bot_2"], "own");
+        assert_eq!(values["bot-bot_0"], "no");
+        assert_eq!(values["paused"], true);
+    });
+}
+
+#[gpui::test]
+fn vault_access_list_keeps_actions_visible_in_short_windows(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point};
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        for (count, paused) in [(0, false), (12, false), (2, true)] {
+            let stand_in = StandIn::at(Replies::Never, NOW);
+            stand_in.with_vault(|vault| vault.access_list(count, paused));
+            let (workspace, cx) = open(cx, stand_in.clone());
+            section(&workspace, cx, "vault");
+            click(cx, &format!("row-{}-menu", vault_item("GitHub")));
+            click(cx, "menu-item-Who Can Use It…");
+            cx.update(|_, cx| Theme::set_appearance(appearance, cx));
+            cx.simulate_resize(size(px(760.), px(420.)));
+            park(cx);
+            let dialog = bounds(cx, "settings-form").unwrap();
+            let save = bounds(cx, "settings-form-submit").unwrap();
+            assert!(dialog.top() >= px(0.) && dialog.bottom() <= px(420.));
+            assert!(save.bottom() <= dialog.bottom());
+            assert_eq!(shown(cx, "access-empty"), count == 0);
+            assert_eq!(shown(cx, "access-paused"), paused);
+            if count == 12 {
+                let area = bounds(cx, "settings-form-body").unwrap();
+                cx.simulate_event(ScrollEvent { position: area.center(),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-1500.))), ..Default::default() });
+                park(cx);
+                let last = bounds(cx, "access-mode-bot-bot_11").unwrap();
+                assert!(last.top() >= area.top() && last.bottom() <= area.bottom());
+                assert_eq!(bounds(cx, "settings-form-submit").unwrap(),save);
+            }
+            if paused {
+                click(cx, "access-pause");
+                click(cx, "settings-form-submit");
+                assert_eq!(stand_in.with_vault(|v| v.sent[0].2["paused"].clone()), false);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn vault_access_list_changes_groups_and_project_separately(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.with_vault(|vault| vault.access_list(2, false));
+    let asked = confirming(cx, true);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "vault");
+    click(cx, &format!("row-{}-menu", vault_item("GitHub")));
+    click(cx, "menu-item-Who Can Use It…");
+    click(cx, "access-add");
+    click(cx, "access-pick-bot-bot_2");
+    click(cx, "access-back");
+    assert!(!shown(cx, "access-mode-bot-bot_2"));
+    for (search, id) in [("my bots", "bots"), ("every agent", "everyone")] {
+        click(cx, "access-add");
+        cx.simulate_input(search);
+        park(cx);
+        click(cx, &format!("access-pick-{id}"));
+        if id == "bots" {
+            click(cx, "access-mode-bots");
+            click(cx, "menu-item-Without asking");
+        }
+        click(cx, "access-accept");
+    }
+    click(cx, "access-mode-project-/work/kuvo-web");
+    click(cx, "menu-item-Without asking");
+    click(cx, "settings-form-submit");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    stand_in.with_vault(|v| {
+        let saved = &v.sent[0].2;
+        assert_eq!(saved["bots"], "own");
+        assert_eq!(saved["everyone"], "ask");
+        assert_eq!(saved["project-/work/kuvo-web"], "own");
+        assert_eq!(saved["bot-bot_0"], "own");
+        assert_eq!(saved["bot-bot_1"], "ask");
+        assert_eq!(saved["bot-bot_2"], "no");
+    });
+}

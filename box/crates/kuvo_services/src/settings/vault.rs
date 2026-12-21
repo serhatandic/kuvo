@@ -91,7 +91,9 @@ async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
     }
     if let Some(bots) = required(bots)? {
         known.bots = bots["bots"].as_array().into_iter().flatten()
-            .filter_map(|b| serde_json::from_value(b.clone()).ok()).collect();
+            .filter_map(|b| serde_json::from_value::<Bot>(b.clone()).ok())
+            .filter(|bot| bot.id != "bot_fixture" && bot.name != "bot_fixture")
+            .collect();
         known.bots.sort_by_key(|b| b.name.to_lowercase());
     }
     Ok(known)
@@ -481,15 +483,6 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         .iter()
         .filter(|g| g.item == item.id)
         .collect::<Vec<_>>();
-    let listed = known
-        .bots
-        .iter()
-        .filter(|b| {
-            grants
-                .iter()
-                .any(|g| matches!(&g.who, Who::Bot{bot} if bot==&b.id))
-        })
-        .collect::<Vec<_>>();
     let projects = grants
         .iter()
         .filter_map(|g| {
@@ -503,9 +496,9 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
     let choose = |who: Who, title: String, line: Option<&str>, current: Option<&str>| {
         let now = current.unwrap_or_else(|| how_of(&grants, &who, known.computer_key.as_deref()));
         let choices = [
-            ("own", "On Its Own"),
-            ("ask", "Asks Each Time"),
-            ("no", if matches!(who, Who::Everyone { .. }) {"No"} else {"No Separate Rule"}),
+            ("own", "Without asking"),
+            ("ask", "Ask each time"),
+            ("no", "Remove"),
         ]
         .into_iter()
         .filter(|(id, _)| confirms || !needs_confirmation(&grants, now, id))
@@ -527,25 +520,33 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         }
         field
     };
-    let mut fields = listed
-        .iter()
-        .map(|bot| {
-            choose(
-                Who::Bot {
-                    bot: bot.id.clone(),
-                },
-                bot.name.clone(),
-                None,
-                None,
-            )
-        })
-        .collect::<Vec<_>>();
+    // One field per recipient, including the bots available to add. The same
+    // choices and verification flags govern both the list and its picker.
+    let mut fields = Vec::new();
+    for bot in &known.bots {
+        let mut field = choose(Who::Bot { bot: bot.id.clone() }, bot.name.clone(), None, None);
+        if bot.look.is_some() {
+            field["face"] = face(bot);
+        }
+        fields.push(field);
+    }
+    // Missing bot metadata must not turn an existing permission into “Only you”.
+    for grant in &grants {
+        if let Who::Bot { bot } = &grant.who
+            && !known.bots.iter().any(|known| known.id == *bot)
+        {
+            let mut field = choose(grant.who.clone(), "Unavailable bot".into(), None, None);
+            field["can"] = json!({"why":"This bot isn’t listed on this computer."});
+            fields.push(field);
+        }
+    }
     for (project, grant) in &projects {
         let computer = project_details(known, grant).and_then(|raw| raw["who"]["computerName"].as_str());
         let line = computer.map(|name| format!("{project} · {name}")).unwrap_or_else(|| (*project).clone());
+        let name = std::path::Path::new(project).file_name().and_then(|n| n.to_str()).unwrap_or(project);
         let mut field = choose(
             Who::Project { project: (*project).clone() },
-            std::path::Path::new(project).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| (*project).clone()),
+            format!("Agents in {name}"),
             Some(&line),
             Some(if grant.how == How::Own {"own"}else{"ask"}),
         );
@@ -555,49 +556,51 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         }
         fields.push(field);
     }
-    fields.push(choose(Who::Bots { bots: true }, "My bots".into(), Some("Applies to every bot unless a separate rule requires it to ask."), None));
-    fields.push(choose(
-        Who::Everyone { everyone: true },
-        "Every agent".into(),
-        Some("Applies even when a bot or project has no separate rule."),
-        None,
-    ));
-    let others = known
-        .bots
-        .iter()
-        .filter(|bot| !listed.iter().any(|b| b.id == bot.id))
-        .collect::<Vec<_>>();
-    if !others.is_empty() {
-        let mut choices = vec![json!({"id":"none","title":"No One Else"})];
-        choices.extend(
-            others
-                .into_iter()
-                .map(|b| json!({"id":b.id,"title":b.name,"verified":true})),
-        );
-        let mut field = json!({"id":"add-bot","title":"Let a Bot Use It","kind":"choice","value":"none","line":"It asks you each time, until you choose On Its Own.","choices":choices});
-        if !confirms {
-            field["can"] = json!({"why":CANT_CONFIRM});
-        }
-        fields.push(field);
-    }
-    fields.push(json!({"id":"paused","title":"Pause","kind":"switch","value":known.state.paused_items.contains_key(&item.id),"line":"Stops bots from using this item. Computers that are away stop when they reconnect."}));
-    let note = if item.only_for_signing_in() {
-        format!(
-            "Only on {}. Agents never see the password: Kuvo fills it in.",
-            item.sites.join(", ")
-        )
+    fields.push(choose(Who::Bots { bots: true }, "My bots".into(), Some("Includes future bots"), None));
+    fields.push(choose(Who::Everyone { everyone: true }, "Every agent".into(), Some("Includes all bots and projects"), None));
+    fields.push(json!({"id":"paused","title":"Pause access for all agents","kind":"switch","value":known.state.paused_items.contains_key(&item.id),"line":"Offline computers pause when they reconnect."}));
+    let line = if item.only_for_signing_in() {
+        format!("Kuvo signs in on {} without showing agents the password.", item.sites.join(", "))
     } else if item.kind == Kind::Login {
-        format!(
-            "Signs in only on {}. An agent that may use it can also put it in a command, and read it there.",
-            item.sites.join(", ")
-        )
+        format!("Agents can sign in on {} and read the password in commands.", item.sites.join(", "))
     } else if item.ssh_public_key.is_some() {
-        "Bots never see the private key: Kuvo signs for them.".into()
+        "Kuvo signs for agents without showing them the private key.".into()
+    } else if item.kind == Kind::Key {
+        "Agents with access can read this key.".into()
     } else {
-        "An agent that may use it can read it. Only allow the bots and projects that need it.".into()
+        "Agents with access can read this item.".into()
     };
-    let note = format!("{note} To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.");
-    json!({"title":format!("Who Can Use “{}”",item.name),"submit":"Save","fields":fields,"note":note})
+    json!({"title":format!("Who can use {}?",item.name),"accessTitle":format!("Add access to {}",item.name),"submit":"Save","fields":fields,"line":line})
+}
+
+/// The consequence of removing a staged permission belongs to its menu.
+/// Individual permissions are independent. A project can still require approval
+/// even for a bot with its own grant.
+fn access_check(values: &Value) -> Value {
+    let mut fields = Vec::new();
+    let group = |id: &str, name: &str| match text(&values[id]) {
+        "own" => Some(format!("{name} · Without asking")),
+        "ask" => Some(format!("{name} · Ask each time")),
+        _ => None,
+    };
+    let everyone = group("everyone", "Every agent");
+    let bots = group("bots", "My bots").or_else(|| everyone.clone());
+    let active = values.as_object().into_iter().flatten()
+        .filter(|(_, value)| matches!(text(value), "ask" | "own"))
+        .map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+    let projects = active.iter().any(|id| id.starts_with("project-") || id.starts_with("remote-project-"));
+    for id in &active {
+        let other = (active.len() > 1).then_some("Other permissions still apply.");
+        let words = match *id {
+            "bots" => everyone.as_deref().or(other),
+            id if id.starts_with("bot-") => bots.as_deref().or(projects.then_some("Project permissions still apply.")),
+            _ => other,
+        };
+        if let Some(words) = words {
+            fields.push(json!({"id":id,"words":words,"tone":"quiet"}));
+        }
+    }
+    json!({"fields":fields,"ready":true})
 }
 fn may_always(ask: &Value) -> bool {
     ask.get("group").is_none_or(Value::is_null) && ask["always"] != false
@@ -1907,16 +1910,15 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                 if !matches!(how, "own" | "ask" | "no") {
                     return Err(bad("That isn't someone it can be given to."));
                 }
+                let now = how_of(&grants, &who, known.computer_key.as_deref());
+                if how == now { continue; }
                 if matches!(&who,Who::Bot{bot}if !known.bots.iter().any(|b|b.id==*bot)) {
                     return Err(stale(read(ctx).await));
                 }
-                let now = how_of(&grants, &who, known.computer_key.as_deref());
                 if needs_confirmation(&grants, now, how) && !confirms(ctx) {
                     return Err(refused(StatusCode::FORBIDDEN, CANT_CONFIRM));
                 }
-                if now != how {
-                    wanted.push((who, how.into()));
-                }
+                wanted.push((who, how.into()));
             }
             let more = text(&values["add-bot"]);
             if !more.is_empty() && more != "none" {
@@ -1971,10 +1973,13 @@ async fn checked_form(ctx: &Context, known: &Facts, item: Option<&Item>, values:
 }
 
 pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) -> Value {
+    let id = text(&at["id"]);
+    if id.starts_with("item-") && action["id"] == "who" {
+        return access_check(values);
+    }
     let Ok(known) = facts(ctx, false).await else {
         return json!({"fields":[],"ready":false});
     };
-    let id = text(&at["id"]);
     let asked = id.strip_prefix("ask-").and_then(|ask| known.asks.iter().find(|a| a["id"] == ask)).filter(|_| action["id"] == "give" && values.get("item").is_none());
     let adds = adding(id, text(&action["id"])).or_else(|| asked.map(|ask| ask["wantKind"].as_str().and_then(Adds::of_asked).unwrap_or(Adds::ApiKey)));
     if let Some(adds) = adds {

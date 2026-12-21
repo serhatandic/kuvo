@@ -121,6 +121,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 // A form's field.
                 if has(fields, "multi") && has(fields, "shows") && let Some(many) = &many {
                     push(fields, optional("many", many.clone()));
+                    push(fields, optional("face", face.clone()));
                     found.1 += 1;
                 }
                 // A file field's words.
@@ -131,6 +132,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 // A form.
                 if has(fields, "submit") && has(fields, "fields") {
                     push(fields, optional("line", Shape::Primitive(super::shape::Primitive::String)));
+                    push(fields, optional("accessTitle", Shape::Primitive(super::shape::Primitive::String)));
                     let mut from = from.clone();
                     if let Shape::Compound(Compound::Object(said)) = &mut from {
                         push(said, optional("face", face.clone()));

@@ -2,8 +2,10 @@
 //! `settings.flows`): a sheet over the page with the box's title, its fields in order (a line of
 //! text, several, a pick, a switch, a folder, names with values, a secret, a file of this
 //! computer's), the box's words under each as you type (`…/check`, a moment after typing stops,
-//! never with a secret: [`for_check`]), and its button. Nothing here knows what any form is for:
-//! what's checked, filled in, refused and done is the box's.
+//! never with a secret: [`for_check`]), and its button. Vault access uses a list and picker over
+//! the same form. What's checked, filled in, refused and done is the box's.
+
+mod access;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -122,6 +124,7 @@ pub struct FormSheet {
     live: bool,
     target: Target,
     form: Form,
+    access_picker: Option<access::Picker>,
     /// The values of the fields without a text field (a pick, a switch).
     values: Map<String, Value>,
     texts: HashMap<String, Entity<TextField>>,
@@ -271,6 +274,7 @@ impl FormSheet {
             submit_when_checked: false,
             touched: false,
             form: form.clone(),
+            access_picker: None,
         };
         for field in &form.fields {
             sheet.set_up(field, cx);
@@ -368,6 +372,7 @@ impl FormSheet {
         self.pairs.retain(|id, _| ids.contains(id));
         self.values.retain(|id, _| ids.contains(id));
         self.opened.retain(|id, _| ids.contains(id));
+        self.access_picker = None;
         self.form = fresh;
         self.fill(fill, cx);
         self.stale = false;
@@ -752,6 +757,10 @@ impl FormSheet {
     /// Something typed: checked a moment after the last key (at once, where there's no waiting).
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.touched = true;
+        // Removing a rule can now have a different result. Drop the old menu hints.
+        if self.access_list() {
+            self.checked = None;
+        }
         self.submit_when_checked = false;
         self.quiet = None;
         // (One that changed since it opened keeps saying so: it isn't sent again.)
@@ -1005,11 +1014,7 @@ impl Render for FormSheet {
             }
         }
         let values = self.values(cx);
-        let fields: Vec<Field> = self.form.fields.iter().filter(|field| field.is_shown(&values)).cloned().collect();
-        let mut body: Vec<AnyElement> = Vec::new();
-        for field in fields {
-            body.push(self.field(&field, &values, cx));
-        }
+
         let ready = self.is_ready();
         // (Nothing here can be changed from this app: its one reason, once, and nothing to send.)
         let all_locked = self.all_locked();
@@ -1047,14 +1052,14 @@ impl Render for FormSheet {
                 .child(div().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(tone)))
                 .child(div().flex_1().min_w_0().child(words))
         });
-        kuvo_ui::Modal::new("settings-form")
+        let modal = kuvo_ui::Modal::new("settings-form")
             .bars()
             .w(px(540.))
             .max_h(px(640.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.cancel(cx);
+                    if this.access_picker.is_some() { this.back_to_list(cx); } else { this.cancel(cx); }
                 }
                 tab_moves_focus(event, window, cx);
             }))
@@ -1062,11 +1067,21 @@ impl Render for FormSheet {
             .title_element(div().debug_selector(|| "settings-form-title".into()).truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.form.title.clone()))
             .close("settings-form-x", cx.listener(|this, _, _, cx| this.cancel(cx)))
             // What it's for, and who asked for what it adds, under its title.
-            .when_some(self.form.line.clone(), |d, line| d.description_element(div().debug_selector(|| "settings-form-line".into()).child(line)))
+            .when_some(self.form.line.clone(), |d, line| d.description_element(div().debug_selector(|| "settings-form-line".into()).when(self.access_list(), |d| d.line_clamp(2)).child(line)))
             .when_some(from, |d, from| d.under_title(from))
-            .children(body)
-            .when_some(refused, |d, refused| d.footer_top(refused))
-            .footer_start(
+            .when_some(refused, |d, refused| d.footer_top(refused));
+        let modal = if self.access_list() {
+            let modal = self.access_modal(modal, window, cx);
+            if self.access_picker.is_some() {
+                return modal;
+            }
+            modal
+        } else {
+            let mut fields: Vec<_> = self.form.fields.iter().filter(|field| field.is_shown(&values)).cloned().collect();
+            if self.target.section == "vault" && self.target.action == "who" {
+                access::legacy_fields(&mut fields);
+            }
+            modal.children(fields.iter().map(|field| self.field(field, &values, cx))).footer_start(
                 div()
                     .flex()
                     .flex_1()
@@ -1076,7 +1091,8 @@ impl Render for FormSheet {
                     .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).children(footer_note))
                     .when(self.sending, |d| d.child(spinner("settings-form-sending", IconSize::Nav, c.text_muted))),
             )
-            .button(Button::new("settings-form-cancel", if all_locked { "Close" } else { "Cancel" }).on_click(cx.listener(|this, _, _, cx| this.cancel(cx))))
+        };
+        modal.button(Button::new("settings-form-cancel", if all_locked { "Close" } else { "Cancel" }).on_click(cx.listener(|this, _, _, cx| this.cancel(cx))))
             .when(!all_locked, |d| d.button(Button::new("settings-form-submit", self.form.submit.clone()).primary().disabled(!ready).on_click(cx.listener(|this, _, _, cx| this.submit(cx)))))
     }
 }

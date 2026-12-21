@@ -33,9 +33,6 @@ fn main() -> anyhow::Result<()> {
     if only.iter().any(|s| s == "tray") {
         kuvo_gallery::drafts::tray::shots(&mut cx, &out)?;
     }
-    if only.iter().any(|s| s == "vault-access") {
-        kuvo_gallery::drafts::vault_access::shots(&mut cx, &out)?;
-    }
     for &block in Block::ALL {
         if !block.is_built() || !block.is_page_shot() || (!only.is_empty() && !only.iter().any(|s| s == block.slug())) {
             continue;

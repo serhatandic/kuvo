@@ -280,6 +280,9 @@ pub struct Filter {
 /// in order and a line under them.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Form {
+    /// The Add sheet's title when this form presents a Vault access list.
+    #[serde(default, rename = "accessTitle")]
+    pub access_title: Option<String>,
     pub title: String,
     pub submit: String,
     #[serde(default, deserialize_with = "crate::accounts::readable")]
@@ -319,6 +322,9 @@ pub enum FieldKind {
 /// One of a form's fields.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Field {
+    /// A bot whose permission this field edits.
+    #[serde(default)]
+    pub face: Option<Face>,
     pub id: String,
     pub title: String,
     pub kind: FieldKind,
