@@ -1,0 +1,652 @@
+//! Live projections. One upstream subscription per computer or open page,
+//! shared by all local clients. No renewal timer, idle traffic or history
+//! broadcast. A watch token scopes sequence numbers to one connection.
+use super::{service::Rooms, view::Freshness, *};
+use std::{collections::BTreeMap, sync::Mutex, time::Duration};
+use tokio_util::sync::CancellationToken;
+
+type Local = BTreeMap<RoomRef, RoomSummary>;
+type Topic = (String, Option<(RoomRef, u64)>);
+struct Feed {
+    token: String,
+    latest: Option<MailKind>,
+    users: usize,
+    connected: bool,
+}
+struct State {
+    local: Local,
+    feeds: BTreeMap<Topic, Feed>,
+    serving: BTreeMap<(String, String), CancellationToken>,
+    merged: Option<watch::Sender<Arc<RoomList>>>,
+}
+pub(super) struct News {
+    state: Mutex<State>,
+    changed: watch::Sender<()>,
+}
+impl Default for News {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(State {
+                local: BTreeMap::new(),
+                feeds: BTreeMap::new(),
+                serving: BTreeMap::new(),
+                merged: None,
+            }),
+            changed: watch::channel(()).0,
+        }
+    }
+}
+
+fn token() -> Reply<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| RoomError::Unsupported)?;
+    Ok(format!("watch_{}", hex::encode(bytes)))
+}
+fn empty() -> RoomList {
+    RoomList {
+        sequence: 0.into(),
+        computers: vec![],
+        rooms: vec![],
+    }
+}
+fn directory(list: RoomList) -> MailKind {
+    // The agents already travel through the setup's revisioned directory.
+    MailKind::Directory {
+        list,
+        candidates: Candidates {
+            computers: vec![],
+            candidates: vec![],
+        },
+    }
+}
+
+impl Rooms {
+    pub(super) fn observe(&self, mut rx: watch::Receiver<Arc<Room>>) {
+        let publish = |rooms: &Rooms, room: &Room| {
+            let summary =
+                view::summary(room, rooms.0.reader.view().roster.local().name, rooms.now());
+            let news = &rooms.0.news;
+            news.state
+                .lock()
+                .unwrap()
+                .local
+                .insert(room.room.clone(), summary);
+            news.changed.send_replace(());
+        };
+        publish(self, &rx.borrow_and_update());
+        let weak = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            while rx.changed().await.is_ok() {
+                let Some(inner) = weak.upgrade() else { break };
+                publish(&Rooms(inner), &rx.borrow_and_update());
+            }
+        });
+    }
+
+    fn snapshot(&self, merged: bool) -> RoomList {
+        let mut computers = view::computers(&self.0.reader);
+        if !merged {
+            computers.truncate(1)
+        }
+        let state = self.0.news.state.lock().unwrap();
+        let mut rooms = state.local.values().cloned().collect::<Vec<_>>();
+        for c in computers.iter_mut().skip(1) {
+            let feed = state.feeds.get(&(c.key.clone(), None));
+            let copy = feed.and_then(|feed| feed.latest.as_ref());
+            if c.freshness == Freshness::Fresh
+                && (copy.is_none() || !feed.is_some_and(|f| f.connected))
+            {
+                c.freshness = Freshness::Checking;
+                c.notice = Some(format!("Checking {}…", c.name));
+            }
+            if let Some(MailKind::Directory { list, .. }) = copy {
+                for mut row in list.rooms.clone() {
+                    row.host_name = c.name.clone();
+                    if c.freshness != Freshness::Fresh {
+                        row.freshness = Freshness::Stale;
+                        row.notice = c.notice.clone();
+                    }
+                    rooms.push(row);
+                }
+            }
+        }
+        rooms.sort_by_key(|r| {
+            (
+                r.state == RoomState::Closed && !r.unread,
+                std::cmp::Reverse(r.activity_at.as_u64()),
+                r.room.id.clone(),
+            )
+        });
+        RoomList {
+            computers,
+            rooms,
+            sequence: 1.into(),
+        }
+    }
+
+    pub(super) fn lists(&self) -> Reply<watch::Receiver<Arc<RoomList>>> {
+        let mut changed = self.0.news.changed.subscribe();
+        let mut reader = self.0.reader.clone();
+        let (tx, rx) = watch::channel(Arc::new(self.snapshot(true)));
+        {
+            let mut state = self.0.news.state.lock().unwrap();
+            if let Some(sender) = state.merged.as_ref().filter(|s| s.receiver_count() > 0) {
+                return Ok(sender.subscribe());
+            }
+            state.merged = Some(tx.clone());
+        }
+        let rooms = self.clone();
+        tokio::spawn(async move {
+            let mut feeds = BTreeMap::new();
+            loop {
+                let mut list = rooms.snapshot(true);
+                feeds.retain(|key, _| list.computers.iter().skip(1).any(|c| &c.key == key));
+                for c in list.computers.iter().skip(1) {
+                    if !feeds.contains_key(&c.key)
+                        && let Ok(guard) = rooms.subscribe((c.key.clone(), None))
+                    {
+                        feeds.insert(c.key.clone(), guard);
+                    }
+                }
+                tx.send_if_modified(|old| {
+                    if old.computers == list.computers && old.rooms == list.rooms {
+                        return false;
+                    }
+                    list.sequence = (old.sequence.as_u64().unwrap_or(0) + 1).into();
+                    *old = Arc::new(list);
+                    true
+                });
+                tokio::select! {
+                    _=tx.closed()=>break,
+                    r=changed.changed()=>if r.is_err(){break},
+                    r=reader.changed()=>if r.is_err(){break},
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    pub(super) async fn details(
+        &self,
+        room: RoomRef,
+        after: u64,
+    ) -> Reply<watch::Receiver<Arc<RoomDetail>>> {
+        let mut reader = self.0.reader.clone();
+        if room.host == self.here() {
+            let mut rx = self.0.actor.watch(&room)?;
+            let initial = view::detail(&rx.borrow_and_update(), &reader, after)?;
+            let (tx, out) = watch::channel(Arc::new(initial));
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _=tx.closed()=>break,
+                        r=rx.changed()=>if r.is_err(){break},
+                        r=reader.changed()=>if r.is_err(){break},
+                    }
+                    let Ok(detail) = view::detail(&rx.borrow_and_update(), &reader, after) else {
+                        break;
+                    };
+                    update(&tx, detail);
+                }
+            });
+            return Ok(out);
+        }
+        let topic = (room.host.clone(), Some((room.clone(), after)));
+        let mut changed = self.0.news.changed.subscribe();
+        let mut deliveries = self.delivery_changes();
+        let guard = self.subscribe(topic.clone())?;
+        let rooms = self.clone();
+        let current = move || -> Reply<Option<RoomDetail>> {
+            let computer = rooms.computer(&room.host)?;
+            let mut detail = {
+                let state = rooms.0.news.state.lock().unwrap();
+                let feed = state.feeds.get(&topic).ok_or(RoomError::Missing)?;
+                match &feed.latest {
+                    Some(MailKind::Detail { detail, .. }) => {
+                        let mut d = detail.clone();
+                        if !feed.connected || computer.freshness != Freshness::Fresh {
+                            view::stale(&mut d, &computer)
+                        }
+                        d
+                    }
+                    Some(MailKind::Refused { reason, .. }) => {
+                        return Err(RoomError::Unavailable(reason.clone()));
+                    }
+                    _ if computer.freshness != Freshness::Fresh => {
+                        return Err(RoomError::Unavailable(computer.notice.unwrap_or_default()));
+                    }
+                    _ => return Ok(None),
+                }
+            };
+            for receipt in rooms.deliveries(&room) {
+                if !detail
+                    .deliveries
+                    .iter()
+                    .any(|d| d.operation == receipt.operation)
+                {
+                    detail.deliveries.push(receipt)
+                }
+            }
+            Ok(Some(detail))
+        };
+        let initial = tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                if let Some(d) = current()? {
+                    return Ok::<_, RoomError>(d);
+                }
+                changed.changed().await.map_err(|_| RoomError::Missing)?;
+            }
+        })
+        .await
+        .map_err(|_| {
+            RoomError::Unavailable("Couldn’t reach the room’s computer. Try again.".into())
+        })??;
+        let (tx, out) = watch::channel(Arc::new(initial));
+        tokio::spawn(async move {
+            let _guard = guard;
+            loop {
+                tokio::select! {
+                    _=tx.closed()=>break,
+                    r=changed.changed()=>if r.is_err(){break},
+                    r=deliveries.changed()=>if r.is_err(){break},
+                    r=reader.changed()=>if r.is_err(){break},
+                }
+                match current() {
+                    Ok(Some(detail)) => update(&tx, detail),
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        Ok(out)
+    }
+
+    pub(super) fn reset_streams(&self, peer: Option<&str>) {
+        let news = &self.0.news;
+        let mut state = news.state.lock().unwrap();
+        for ((key, _), feed) in &mut state.feeds {
+            if peer.is_none_or(|p| p == key) {
+                feed.connected = false;
+                if let Ok(next) = token() {
+                    let old = std::mem::replace(&mut feed.token, next);
+                    self.leave(key.clone(), old);
+                }
+            }
+        }
+        news.changed.send_replace(());
+    }
+
+    fn subscribe(&self, topic: Topic) -> Reply<Subscription> {
+        let guard = Subscription(self.clone(), topic.clone());
+        {
+            let mut state = self.0.news.state.lock().unwrap();
+            if let Some(feed) = state.feeds.get_mut(&topic) {
+                feed.users += 1;
+                return Ok(guard);
+            }
+            state.feeds.insert(
+                topic.clone(),
+                Feed {
+                    users: 1,
+                    token: token()?,
+                    latest: None,
+                    connected: false,
+                },
+            );
+        }
+        let rooms = self.clone();
+        tokio::spawn(async move {
+            let mut reader = rooms.0.reader.clone();
+            let mut changes = rooms.0.news.changed.subscribe();
+            let mut active = None;
+            let mut retry = None;
+            loop {
+                let ready = rooms
+                    .computer(&topic.0)
+                    .is_ok_and(|c| c.freshness == Freshness::Fresh);
+                let request = {
+                    let mut state = rooms.0.news.state.lock().unwrap();
+                    let Some(feed) = state.feeds.get_mut(&topic) else {
+                        break;
+                    };
+                    if active.as_ref().is_some_and(|id| id != &feed.token) {
+                        retry = None;
+                    }
+                    if !ready {
+                        if active.take().is_some() {
+                            feed.connected = false;
+                            let Ok(next) = token() else { break };
+                            feed.token = next;
+                            rooms.0.news.changed.send_replace(());
+                        }
+                        retry = None;
+                        None
+                    } else if feed.connected {
+                        retry = None;
+                        None
+                    } else if retry.is_none() {
+                        active = Some(feed.token.clone());
+                        let body = match &topic.1 {
+                            Some((room, after)) => MailKind::Read {
+                                room: room.clone(),
+                                after: *after,
+                            },
+                            None => directory(empty()),
+                        };
+                        Some(RoomMail {
+                            kuvo: 1,
+                            delivery: feed.token.clone(),
+                            body,
+                        })
+                    } else {
+                        None
+                    }
+                };
+                if let Some(request) = request {
+                    let _ = rooms.send(&topic.0, &request).await;
+                    retry = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+                }
+                tokio::select! {
+                    r=reader.changed()=>if r.is_err(){break},
+                    r=changes.changed()=>if r.is_err(){break},
+                    _=async{if let Some(at)=retry{tokio::time::sleep_until(at).await}else{std::future::pending().await}}=>retry=None,
+                }
+            }
+        });
+        Ok(guard)
+    }
+
+    fn resnapshot(&self, sender: &str, feed: &mut Feed) -> Reply<()> {
+        feed.connected = false;
+        let previous = std::mem::replace(&mut feed.token, token()?);
+        self.0.news.changed.send_replace(());
+        self.leave(sender.to_owned(), previous);
+        Ok(())
+    }
+
+    /// An empty directory with a watch ID requests a snapshot. A Read opens
+    /// the same stream for one public page. Ack releases that watch only.
+    pub(super) async fn stream_mail(&self, sender: &str, mail: &RoomMail) -> Reply<bool> {
+        let news = &self.0.news;
+        if let MailKind::Ack { delivery } = &mail.body
+            && delivery.starts_with("watch_")
+        {
+            if let Some(token) = news
+                .state
+                .lock()
+                .unwrap()
+                .serving
+                .remove(&(sender.into(), delivery.clone()))
+            {
+                token.cancel()
+            }
+            return Ok(true);
+        }
+        if let Some(subscription) = mail.delivery.strip_prefix("snapshot_") {
+            let mut state = news.state.lock().unwrap();
+            let Some(((host, topic), feed)) = state
+                .feeds
+                .iter_mut()
+                .find(|((host, _), f)| host == sender && f.token == subscription)
+            else {
+                return Ok(true);
+            };
+            let mut body = mail.body.clone();
+            match (&mut body, topic) {
+                (MailKind::Directory { list, .. }, None) => {
+                    if list
+                        .rooms
+                        .iter()
+                        .any(|r| r.room.host != *host || view::reference(&r.room).is_err())
+                    {
+                        return Err(RoomError::Conflict);
+                    }
+                    if feed.connected
+                        && let Some(MailKind::Directory { list: old, .. }) = &feed.latest
+                        && old.sequence.as_u64() >= list.sequence.as_u64()
+                    {
+                        return Ok(true);
+                    }
+                    // The initial directory names its host. Later frames carry
+                    // only changed rows. Never apply a delta across a gap.
+                    if list.computers.is_empty() {
+                        let Some(MailKind::Directory { list: old, .. }) = &feed.latest else {
+                            self.resnapshot(sender, feed)?;
+                            return Ok(true);
+                        };
+                        if !feed.connected
+                            || old.sequence.as_u64().and_then(|n| n.checked_add(1))
+                                != list.sequence.as_u64()
+                        {
+                            self.resnapshot(sender, feed)?;
+                            return Ok(true);
+                        }
+                        list.computers = old.computers.clone();
+                        let mut rows = old
+                            .rooms
+                            .iter()
+                            .map(|r| (r.room.id.clone(), r.clone()))
+                            .collect::<BTreeMap<_, _>>();
+                        for row in list.rooms.drain(..) {
+                            rows.insert(row.room.id.clone(), row);
+                        }
+                        list.rooms = rows.into_values().collect();
+                    }
+                }
+                (MailKind::Detail { request, detail }, Some((room, after)))
+                    if request == subscription
+                        && view::reference(&detail.summary.room)? == *room =>
+                {
+                    let prior = match &feed.latest {
+                        Some(MailKind::Detail { detail: old, .. }) => {
+                            if old.summary.revision.as_u64() > detail.summary.revision.as_u64()
+                                || (feed.connected
+                                    && old.sequence.as_u64() >= detail.sequence.as_u64())
+                            {
+                                return Ok(true);
+                            }
+                            old.page.as_ref()
+                        }
+                        _ => None,
+                    };
+                    let Some(page) = detail.page.as_mut() else {
+                        return Err(RoomError::Conflict);
+                    };
+                    if page.after.as_u64() != Some(*after) {
+                        if let Some(old) = prior
+                            && old.through == page.after
+                        {
+                            page.after = old.after.clone();
+                            page.messages.splice(..0, old.messages.clone());
+                        } else {
+                            // A missing delta or a reordered first snapshot. Keep
+                            // the last page, but fence actions until resnapshot.
+                            self.resnapshot(sender, feed)?;
+                            return Ok(true);
+                        }
+                    }
+                }
+                (MailKind::Refused { delivery, .. }, _) if delivery == subscription => {}
+                _ => return Err(RoomError::Conflict),
+            }
+            feed.connected = true;
+            feed.latest = Some(body);
+            news.changed.send_replace(());
+            return Ok(true);
+        }
+        if !mail.delivery.starts_with("watch_") {
+            return Ok(false);
+        }
+        let target = match &mail.body {
+            MailKind::Directory { list, .. }
+                if list.computers.is_empty() && list.rooms.is_empty() =>
+            {
+                None
+            }
+            MailKind::Read { room, after } if room.host == self.here() => {
+                Some((room.clone(), *after))
+            }
+            _ => return Err(RoomError::Conflict),
+        };
+        let key = (sender.to_string(), mail.delivery.clone());
+        let cancel = CancellationToken::new();
+        {
+            let mut state = news.state.lock().unwrap();
+            if let Some(prior) = state.serving.insert(key.clone(), cancel.clone()) {
+                prior.cancel()
+            }
+        }
+        let rooms = self.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _=cancel.cancelled()=>return,
+                _=rooms.serve_watch(&key.0,&key.1,target)=>{}
+            }
+            if !cancel.is_cancelled() {
+                rooms.0.news.state.lock().unwrap().serving.remove(&key);
+            }
+        });
+        Ok(true)
+    }
+
+    fn leave(&self, peer: String, delivery: String) {
+        let rooms = self.clone();
+        tokio::spawn(async move {
+            let _ = rooms
+                .send(
+                    &peer,
+                    &RoomMail {
+                        kuvo: 1,
+                        delivery: format!("close_{delivery}"),
+                        body: MailKind::Ack { delivery },
+                    },
+                )
+                .await;
+        });
+    }
+
+    async fn serve_watch(&self, peer: &str, id: &str, target: Option<(RoomRef, u64)>) -> Reply<()> {
+        let mut reader = self.0.reader.clone();
+        let mut changed = self.0.news.changed.subscribe();
+        let mut previous = None;
+        let mut sequence = 0u64;
+        let mut cursor = None;
+        let mut dirty = true;
+        let mut detail = match target {
+            Some((room, after)) => Some(self.details(room, after).await),
+            None => None,
+        };
+        loop {
+            if self.computer(peer)?.freshness != Freshness::Fresh {
+                break;
+            }
+            let body = match &mut detail {
+                None => {
+                    let list = self.snapshot(false);
+                    if previous.as_ref() != Some(&list) {
+                        let old = previous.replace(list.clone());
+                        let mut frame = list;
+                        if let Some(old) = old
+                            && old.computers == frame.computers
+                        {
+                            let known = old
+                                .rooms
+                                .iter()
+                                .map(|r| (&r.room.id, r))
+                                .collect::<BTreeMap<_, _>>();
+                            if frame
+                                .rooms
+                                .iter()
+                                .filter(|r| known.contains_key(&r.room.id))
+                                .count()
+                                == known.len()
+                            {
+                                frame.computers.clear();
+                                frame
+                                    .rooms
+                                    .retain(|r| known.get(&r.room.id).copied() != Some(r));
+                            }
+                        }
+                        sequence += 1;
+                        frame.sequence = sequence.into();
+                        Some(directory(frame))
+                    } else {
+                        None
+                    }
+                }
+                Some(Ok(rx)) if dirty || rx.has_changed().unwrap_or(false) => {
+                    dirty = false;
+                    sequence += 1;
+                    let mut detail = rx.borrow_and_update().as_ref().clone();
+                    detail.sequence = sequence.into();
+                    if let Some(page) = detail.page.as_mut() {
+                        if let Some(after) = cursor {
+                            page.messages.retain(|m| m.sequence.as_u64() > Some(after));
+                            page.after = after.into();
+                        }
+                        cursor = page.through.as_u64();
+                    }
+                    Some(MailKind::Detail {
+                        request: id.into(),
+                        detail,
+                    })
+                }
+                Some(Err(e)) => Some(MailKind::Refused {
+                    delivery: id.into(),
+                    reason: e.to_string(),
+                }),
+                _ => None,
+            };
+            if let Some(body) = body {
+                self.send(
+                    peer,
+                    &RoomMail {
+                        kuvo: 1,
+                        delivery: format!("snapshot_{id}"),
+                        body,
+                    },
+                )
+                .await?;
+            }
+            match &mut detail {
+                Some(Err(_)) => break,
+                Some(Ok(rx)) => {
+                    tokio::select! {r=rx.changed()=>{if r.is_err(){break}dirty=true},r=reader.changed()=>if r.is_err(){break}}
+                }
+                None => {
+                    tokio::select! {r=changed.changed()=>if r.is_err(){break},r=reader.changed()=>if r.is_err(){break}}
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Subscription(Rooms, Topic);
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let news = &self.0.0.news;
+        let mut state = news.state.lock().unwrap();
+        if let Some(feed) = state.feeds.get_mut(&self.1) {
+            feed.users -= 1;
+            if feed.users == 0 {
+                let (rooms, peer, delivery) =
+                    (self.0.clone(), self.1.0.clone(), feed.token.clone());
+                state.feeds.remove(&self.1);
+                news.changed.send_replace(());
+                rooms.leave(peer, delivery);
+            }
+        }
+    }
+}
+fn update(tx: &watch::Sender<Arc<RoomDetail>>, mut detail: RoomDetail) {
+    tx.send_if_modified(|old| {
+        detail.sequence = old.sequence.clone();
+        if **old == detail {
+            return false;
+        }
+        detail.sequence = (old.sequence.as_u64().unwrap_or(0) + 1).into();
+        *old = Arc::new(detail);
+        true
+    });
+}

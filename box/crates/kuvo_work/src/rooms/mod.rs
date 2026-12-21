@@ -128,3 +128,8 @@ pub mod result;
 pub mod rules;
 pub mod runner;
 pub mod work;
+mod news;
+mod peer;
+pub mod routes;
+pub mod service;
+mod view;

@@ -520,6 +520,7 @@ pub async fn run(
         }))
     };
     // The native background-stop route uses the same attached agent-session source as bot work.
+    let room_sessions = features::ROOMS.map(|open| (open, sessions.clone()));
     agents::sessions::register(
         sessions,
         Some(opencode_history),
@@ -999,6 +1000,10 @@ pub async fn run(
                 }
             }
         });
+    }
+    if let Some((open, store)) = room_sessions {
+        let service = open(home, &peers, &work, &work_queue, store).await?;
+        kuvo_work::rooms::routes::register(&mut routes, service, peers.reader().view().roster.local().id);
     }
     let groups = if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(
