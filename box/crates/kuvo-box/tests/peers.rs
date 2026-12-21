@@ -1376,6 +1376,71 @@ async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_whil
     .expect("the computer started, shared its Library and was measured");
 }
 
+/// The Library can ask before its computer's feature announcement arrives.
+/// Both a ready reply and a request invite the other computer to publish.
+#[tokio::test]
+async fn a_library_request_before_the_announcement_starts_only_one_exchange() {
+    time::timeout(Duration::from_secs(20), async {
+        let home = tempfile::tempdir().unwrap();
+        let (url, _relay) = stand_in().await;
+        fixture(home.path(), &url, 1, Some(2));
+        let file = home.path().join("notes.txt");
+        let item = json!({
+            "formatVersion":1, "id":kuvo_services::library::LibraryStore::id_of(file.to_str().unwrap()),
+            "path":file, "name":"notes.txt", "kind":"document", "type":"text/plain",
+            "how":"shown", "session":"ses_notes", "at":"2026-10-26T10:00:00.000Z"
+        });
+        fs::create_dir_all(home.path().join("library")).unwrap();
+        fs::write(home.path().join("library/log.jsonl"), format!("{item}\n")).unwrap();
+        let (_resident, record) = start(home.path()).await;
+        let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let mail = |value: Value| Envelope(value.as_object().unwrap().clone());
+        let ask = json!({"ask":"library-copy", "libraryDeltas":true});
+        peer.sender.mail(host(1), mail(ask.clone())).await.unwrap();
+        let mut invitations = 0;
+        let digest = loop {
+            let Event::Mail { envelope, .. } = peer.events.recv().await.unwrap() else { continue };
+            if envelope.0.get("ask").and_then(Value::as_str) == Some("library-copy")
+                || envelope.0.get("libraryReady") == Some(&Value::Bool(true))
+            {
+                invitations += 1;
+            }
+            if let Some(mut copy) = envelope.0.get("libraryCopy").cloned() {
+                assert_eq!(copy["items"][0]["name"], "notes.txt");
+                copy.as_object_mut().unwrap().shift_remove("at");
+                break encode(&Sha256::digest(serde_json::to_vec(&copy).unwrap()));
+            }
+        };
+        let at = system_clock();
+        peer.sender.mail(host(1), mail(json!({"at":at,"agents":{
+            "at":at,"list":[],"computer":{"working":2},"features":[
+                "library","line.merged-library","data.library-change-copy","line.copy-deltas"
+            ]
+        }}))).await.unwrap();
+        loop {
+            let (_, state) = request(&record, "GET", "kuvo/computers", None, false).await;
+            if state["computers"][1]["working"] == 2 { break; }
+        }
+        // Confirm the saved copy. The next request's reply bounds the first
+        // exchange without a timed wait for the absence of a duplicate.
+        let mut saved = ask.clone();
+        saved["libraryDigest"] = digest.into();
+        for message in [saved, ask] {
+            peer.sender.mail(host(1), mail(message)).await.unwrap();
+        }
+        let (mut replies, mut repeated) = (0, 0);
+        while replies < 2 {
+            let Event::Mail { envelope, .. } = peer.events.recv().await.unwrap() else { continue };
+            if envelope.0.get("ask").and_then(Value::as_str) == Some("library-copy") {
+                invitations += 1;
+            }
+            if envelope.0.contains_key("libraryReady") { replies += 1; }
+            if envelope.0.contains_key("libraryCopy") { repeated += 1; }
+        }
+        assert_eq!((invitations, repeated), (1, 0));
+    }).await.expect("the peer receives the Library and both replies");
+}
+
 /// Observe a complete copy heartbeat on the relay after the initial handshake.
 #[tokio::test]
 #[ignore = "a real minute on the relay, run by hand"]
