@@ -712,6 +712,15 @@ impl View {
         self.served.contains(&kuvo_protocol::rooms::FEATURE)
     }
 
+    /// The same bot face used by the sidebar, even when the bot isn't a candidate for a new chat.
+    pub fn bot_look(&self, computer: &str, id: &str) -> Option<crate::directory::Look> {
+        if computer == self.roster.local().id {
+            return self.local.bots.as_ref()?.get(id)?.look.as_ref().and_then(crate::directory::Look::of);
+        }
+        self.announcement(computer)?.list.iter()
+            .find(|a| a.kind == AgentKind::Bot && a.id.as_deref() == Some(id))?.look.clone()
+    }
+
     /// Use the same public directory for the local picker as for another
     /// computer. Never offer a held, private or legacy seat conversation.
     pub fn room_candidates(&self, key: Option<&ComputerKey>) -> Vec<AnnouncedAgent> {

@@ -52,7 +52,7 @@ fn frames(mail: &RoomMail, now: i64) -> Reply<Vec<Envelope>> {
     // its own envelope field. A legacy group receiver cannot consume it.
     let value = serde_json::to_value(mail)?;
     let mut frames = kuvo_peers::peer_mails(value, now, None)
-        .ok_or_else(|| RoomError::Refused("This room message is too large.".into()))?;
+        .ok_or_else(|| RoomError::Refused("This group chat message is too large.".into()))?;
     for frame in &mut frames {
         for (old, new) in [
             (kuvo_peers::parts::PEER_MAIL, "rooms"),

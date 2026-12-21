@@ -3,7 +3,7 @@
   "room": {"host":"keyA","id":"room_wait"},
   "creator": "user",
   "leader": "bot_ivy",
-  "name": "New Room",
+  "name": "New Group Chat",
   "item": null,
   "purpose": null,
   "createdAt": 1800000000000,

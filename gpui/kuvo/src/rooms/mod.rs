@@ -52,7 +52,6 @@ pub(crate) struct Rooms {
     pub wake: u64,
     pub problem: Option<String>,
     listing: Option<Task<()>>,
-    pub expanded: HashSet<String>,
     form: create::Form,
     chats: HashMap<String, Entity<Chat>>,
     active: Option<Entity<Chat>>,
@@ -77,7 +76,6 @@ impl Rooms {
             wake: 0,
             problem: None,
             listing: None,
-            expanded: HashSet::new(),
             form: Default::default(),
             chats: HashMap::new(),
             active: None,
@@ -196,7 +194,7 @@ impl Rooms {
                         }
                         _ => {
                             this.update(cx, |v, cx| {
-                                v.problem = Some("Refreshing rooms…".into());
+                                v.problem = Some("Refreshing group chats…".into());
                                 cx.notify();
                             })
                             .ok();
@@ -224,7 +222,7 @@ impl Rooms {
 impl Render for Rooms {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if !self.client.advertises(FEATURE) {
-            Notice::inline("rooms-unavailable", Tone::Warning, "Rooms aren’t available on this computer.").into_any_element()
+            Notice::inline("rooms-unavailable", Tone::Warning, "Update this computer to start a group chat.").into_any_element()
         } else if let Some(chat) = &self.active {
             chat.clone().into_any_element()
         } else {
@@ -252,17 +250,16 @@ fn note(words: impl Into<SharedString>, cx: &App) -> Div {
 fn icon(i: I, cx: &App) -> Icon {
     Icon::new(i).size(IconSize::Nav).color(cx.theme().colors.icon)
 }
+fn bot_look(p: &Person) -> Option<kuvo_box::areas::Look> {
+    p.look.as_ref().map(|look| kuvo_box::areas::Look {
+        color: look.color.clone(),
+        shape: look.shape.clone(),
+        face: look.face.clone(),
+    })
+}
 fn face(p: &Person, size: Pixels, cx: &App) -> AnyElement {
-    match (&p.member, &p.look) {
-        (Member::Bot(id), Some(look)) => crate::areas::bot_face(
-            &id.bot,
-            &kuvo_box::areas::Look {
-                color: look.color.clone(),
-                shape: look.shape.clone(),
-                face: look.face.clone(),
-            },
-            size,
-        ),
+    match (&p.member, bot_look(p)) {
+        (Member::Bot(id), Some(look)) => crate::areas::bot_face(&id.bot, &look, size),
         (Member::Bot(_), _) => AvatarFrame::blank(size).into_any_element(),
         _ => AvatarFrame::new(size).disc().child(icon(I::Message, cx)).into_any_element(),
     }
@@ -277,7 +274,7 @@ fn role(p: &Person) -> String {
 pub(crate) fn computer_notice(computer: &Computer) -> Option<String> {
     computer.notice.clone().or_else(|| match computer.freshness {
         Freshness::Fresh => None,
-        Freshness::Unsupported => Some(format!("Update {} to join rooms.", computer.name)),
+        Freshness::Unsupported => Some(format!("Update {} to join group chats.", computer.name)),
         Freshness::Checking => Some(format!("Checking {}…", computer.name)),
         _ => Some(format!("Reconnecting to {}…", computer.name)),
     })

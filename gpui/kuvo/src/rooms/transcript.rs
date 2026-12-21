@@ -11,6 +11,8 @@ use kuvo_ui::{
     selection::{self, Lead, SelectableText, SelectionState, Unit, UnitId},
 };
 
+const STATUS: &str = "room-status";
+
 #[derive(PartialEq)]
 pub(super) struct Row {
     key: String,
@@ -112,6 +114,10 @@ impl Chat {
             });
         }
         self.selection.set_rows(rows.iter().map(|r| r.key.as_str()));
+        // Keep one stable final row outside the selectable message history.
+        if d.result.is_none() {
+            rows.push(Row { key: STATUS.into(), message: None, user: None, facts: vec![] });
+        }
         self.list.sync_rows(
             &self.rows,
             &rows,
@@ -124,7 +130,9 @@ impl Chat {
         let Some(row) = self.rows.get(i) else { return div().into_any_element() };
         let data = self.data.read(cx);
         let Some(d) = &data.detail else { return div().into_any_element() };
-        let body = if let Some(user) = &row.user {
+        let body = if row.key == STATUS {
+            data.status(d, cx)
+        } else if let Some(user) = &row.user {
             entries::message_body(i, &row.key, user, &HashSet::new(), |_, _| {}, &self.selection, &Looks::none(), cx)
         } else if let Some(m) = &row.message {
             let author = m.author.as_ref().and_then(|id| person(d, id));
@@ -163,7 +171,8 @@ impl Chat {
                 .when_some(leader(d).filter(|_| !result.fallback), |r, p| {
                     r.child(face(p, S6, cx)).child(label(p.name.clone()))
                 })
-                .child(note("Room result", cx))
+                .child(note("Group chat result", cx))
+                .child(note(d.status.clone(), cx))
                 .child(note(d.summary.time_words.clone(), cx));
             let details = col().gap(S3).children(row.facts.iter().enumerate().skip(1).map(|(i, (title, words))| {
                 let label = label(title.clone()).text_color(cx.theme().colors.text_muted);
@@ -215,6 +224,7 @@ impl Chat {
                 .child(head)
                 .child(row.text(0, &result.summary, &self.selection).pl(S8))
                 .child(Card::new().selector("room-result").child(details).child(footer))
+                .when(!data.fresh(), |v| v.child(data.status(d, cx)))
                 .into_any_element()
         } else {
             return div().into_any_element();
@@ -225,7 +235,7 @@ impl Chat {
 
     pub(super) fn transcript(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
-        let list = chat_list(&self.list, move |i, _, cx| view.read(cx).row(i, &view, compact, cx));
+        let list = chat_list(&self.list, move |i, _, cx| view.read(cx).row(i, &view, compact, cx)).bottom_space(S3);
         let scroll = self.list.clone();
         dock::transcript(
             "room-transcript",
@@ -256,7 +266,7 @@ impl Transcript for Chat {
         selection::copy_to_clipboard(self.selected_text(), cx);
     }
     fn select_all(&mut self, _: &selection::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(a), Some(b)) = (self.rows.first(), self.rows.last()) {
+        if let (Some(a), Some(b)) = (self.rows.first(), self.rows.iter().rfind(|r| r.key != STATUS)) {
             self.selection.select_all(&a.key, &b.key);
             cx.notify();
         }

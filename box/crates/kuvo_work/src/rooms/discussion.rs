@@ -147,7 +147,7 @@ impl Room {
         let name = m.name.clone();
         let joined = receipt.status == Admission::Joined;
         let text = if joined {
-            format!("{name} joined the room.")
+            format!("{name} joined the group chat.")
         } else {
             format!(
                 "{name} couldn’t join. {}",
@@ -204,7 +204,7 @@ impl Room {
     fn send(&mut self, host: &dyn Host, text: String, mentions: Vec<MemberId>) -> Reply<u64> {
         require(
             self.state != RoomState::Closed && !text.trim().is_empty(),
-            "Send a message to an open room.",
+            "Send a message to an open group chat.",
         )?;
         let first = self.purpose.is_none();
         self.revoke_grant();
@@ -563,7 +563,7 @@ impl Room {
                 self.post(
                     MessageKind::Added,
                     Some(id.clone()),
-                    format!("{name} joined the room."),
+                    format!("{name} joined the group chat."),
                 );
             }
             if f.member.is_none() && f.needs.contains(&a.need) {
@@ -688,7 +688,7 @@ impl Room {
                     !s.text.trim().is_empty()
                         && s.reply_to
                             .is_none_or(|seq| self.messages.iter().any(|m| m.sequence == seq)),
-                    "Give a public reply to a message in this room.",
+                    "Give a public reply to a message in this group chat.",
                 )?;
                 let msg = self.post(MessageKind::Speech, Some(call.member), s.text);
                 msg.reply_to = s.reply_to;
@@ -740,7 +740,7 @@ impl Room {
             m.admission.status == Admission::Joined
                 && m.admission.computer.as_ref() == Some(&call.computer)
                 && m.admission.conversation.as_ref() == Some(&call.conversation),
-            "This conversation isn’t a member of the room.",
+            "This conversation isn’t a member of the group chat.",
         )?;
         match &call.tool {
             RoomTool::RoomRead(read) if read.room == self.room => {
@@ -900,7 +900,7 @@ impl Room {
                 && !open.name.trim().is_empty()
                 && call.computer == self.room.host
                 && call.grant.is_none(),
-            "Give the room a name and a purpose on the leader’s computer.",
+            "Give the group chat a name and a purpose on the leader’s computer.",
         )?;
         self.name = open.name;
         self.purpose = Some(open.purpose);
@@ -914,7 +914,7 @@ impl Room {
                 && leader.conversation.as_ref() == Some(&call.conversation)
                 && leader.computer.as_ref() == Some(&call.computer)
                 && leader.status == Admission::Joined,
-            "Only the leader can open this room.",
+            "Only the leader can open this group chat.",
         )?;
         for spec in open.members {
             self.invite(host, spec, call.work_source.clone())?;
@@ -1059,7 +1059,7 @@ pub(super) fn new(room: RoomRef, c: &Command, now: u64) -> Reply<Room> {
         room,
         creator,
         leader,
-        name: "New Room".into(),
+        name: "New Group Chat".into(),
         item: None,
         purpose: None,
         created_at: now,

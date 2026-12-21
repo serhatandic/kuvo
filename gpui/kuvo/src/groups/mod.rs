@@ -1,8 +1,8 @@
 //! Group chats, in the Bots area: a chat's conversation (`chat`), under a strip with its bots and
-//! Edit; New Group; and a chat's editor (its name, what it's for, its bots, Delete asked first).
+//! Edit, and a chat's editor (its name, what it's for, its bots, Delete asked first).
 //! Everything is the box's: the chats and their bots (`kuvo/groups`), who can be in one
 //! (`kuvo/groups/joinable`), and every rule of what a chat may be, which it says when it turns
-//! one down (`POST kuvo/groups`, `PATCH` and `DELETE kuvo/groups/<id>`). The app draws what it says.
+//! one down (`PATCH` and `DELETE kuvo/groups/<id>`). The app draws what it says.
 
 pub mod avatars;
 pub mod chat;
@@ -15,7 +15,7 @@ use gpui::{
 };
 use kuvo_box::BoxClient;
 use kuvo_box::areas::Bot;
-use kuvo_box::groups::{Group, GroupChange, GroupMember, NewGroup};
+use kuvo_box::groups::{Group, GroupChange, GroupMember};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, ListHeader, ListRow, RowSpacing, StyledType, TextField, TypeSize,
     small::Checkbox,
@@ -39,7 +39,6 @@ pub enum Shown {
     Chat(String),
     /// A chat's editor.
     Edit(String),
-    New,
 }
 
 /// What the view asks of the window around it.
@@ -59,7 +58,7 @@ pub enum GroupsEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Edit,
-    /// A bot in or out of the chat being made or changed.
+    /// A bot in or out of the chat being changed.
     Toggle(String),
     Save,
     Cancel,
@@ -109,7 +108,7 @@ impl Focusable for GroupsView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.shown {
             Shown::Chat(id) => self.chats.get(id).map(|(chat, _)| chat.focus_handle(cx)).unwrap_or_else(|| self.focus.clone()),
-            Shown::New | Shown::Edit(_) => self.name.focus_handle(cx),
+            Shown::Edit(_) => self.name.focus_handle(cx),
             Shown::Nothing => self.focus.clone(),
         }
     }
@@ -151,10 +150,6 @@ impl GroupsView {
 
     pub fn error(&self) -> Option<&str> {
         self.form.error.as_deref()
-    }
-
-    pub fn name_field(&self) -> &Entity<TextField> {
-        &self.name
     }
 
     /// The chats and bots as the box lists them now.
@@ -215,11 +210,10 @@ impl GroupsView {
         self.groups.iter().find(|group| group.id == id)
     }
 
-    /// Shows what the sidebar's key picks: `group:<id>`, `edit-group:<id>`, `new-group`; anything
+    /// Shows what the sidebar's key picks: `group:<id>`, `edit-group:<id>`; anything
     /// else, nothing.
     pub fn show(&mut self, key: Option<&str>, cx: &mut Context<Self>) {
         let shown = match key {
-            Some("new-group") => Shown::New,
             Some(key) if key.starts_with("group:") => Shown::Chat(key["group:".len()..].to_owned()),
             Some(key) if key.starts_with("edit-group:") => Shown::Edit(key["edit-group:".len()..].to_owned()),
             _ => Shown::Nothing,
@@ -239,10 +233,6 @@ impl GroupsView {
                 let on = self.on_screen;
                 chat.update(cx, |chat, cx| chat.set_shown(on, cx));
             }
-            Shown::New if fresh => {
-                self.fill(None, cx);
-                self.read_joinable(cx);
-            }
             Shown::Edit(id) if fresh => {
                 let group = self.group(&id).cloned();
                 self.fill(group.as_ref(), cx);
@@ -255,7 +245,7 @@ impl GroupsView {
 
     /// It's shown again (the area came back): who can be in a chat is read again.
     pub fn read(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.shown, Shown::New | Shown::Edit(_)) {
+        if matches!(self.shown, Shown::Edit(_)) {
             self.read_joinable(cx);
         }
     }
@@ -279,7 +269,7 @@ impl GroupsView {
         chat
     }
 
-    /// The form as `group` is (New Group: empty).
+    /// The form as `group` is.
     fn fill(&mut self, group: Option<&Group>, cx: &mut Context<Self>) {
         let (name, purpose) = group.map(|group| (group.name.clone(), group.purpose.clone().unwrap_or_default())).unwrap_or_default();
         self.name.update(cx, |field, cx| field.set_text(name, cx));
@@ -335,7 +325,7 @@ impl GroupsView {
         cx.notify();
     }
 
-    /// Makes the chat, or sends what changed of it; the box's answer is what's shown after.
+    /// Sends what changed of it; the box's answer is what's shown after.
     fn save(&mut self, cx: &mut Context<Self>) {
         if self.form.saving || self.client.gate().is_held() {
             return;
@@ -345,35 +335,27 @@ impl GroupsView {
         let members = self.form.picked.clone();
         let client = self.client.clone();
         let shown = self.shown.clone();
-        let work: Box<dyn FnOnce() -> kuvo_box::Result<Option<Group>> + Send> = match &shown {
-            Shown::Edit(id) => {
-                let Some(group) = self.group(id) else { return };
-                let before: Vec<String> = group.members.iter().map(|member| member.id.clone()).collect();
-                // The same bots in another order (one taken out and put back) is no change.
-                let sorted = |ids: &[String]| {
-                    let mut ids = ids.to_vec();
-                    ids.sort();
-                    ids
-                };
-                let change = GroupChange {
-                    name: (name != group.name).then_some(name),
-                    purpose: (purpose != group.purpose.clone().unwrap_or_default()).then_some(purpose),
-                    members: (sorted(&members) != sorted(&before)).then_some(members),
-                };
-                // Nothing changed: back to the chat, as it is.
-                if change.is_empty() {
-                    cx.emit(GroupsEvent::Select(Some(format!("group:{id}"))));
-                    return;
-                }
-                let id = id.clone();
-                Box::new(move || client.change_group(&id, &change))
-            }
-            Shown::New => {
-                let new = NewGroup { name, members, purpose };
-                Box::new(move || client.make_group(&new))
-            }
-            _ => return,
+        let Shown::Edit(id) = &shown else { return };
+        let Some(group) = self.group(id) else { return };
+        let before: Vec<String> = group.members.iter().map(|member| member.id.clone()).collect();
+        // The same bots in another order (one taken out and put back) is no change.
+        let sorted = |ids: &[String]| {
+            let mut ids = ids.to_vec();
+            ids.sort();
+            ids
         };
+        let change = GroupChange {
+            name: (name != group.name).then_some(name),
+            purpose: (purpose != group.purpose.clone().unwrap_or_default()).then_some(purpose),
+            members: (sorted(&members) != sorted(&before)).then_some(members),
+        };
+        // Nothing changed: back to the chat, as it is.
+        if change.is_empty() {
+            cx.emit(GroupsEvent::Select(Some(format!("group:{id}"))));
+            return;
+        }
+        let id = id.clone();
+        let work = move || client.change_group(&id, &change);
         self.form.saving = true;
         self.form.error = None;
         if !self.live {
@@ -504,7 +486,7 @@ impl GroupsView {
                         .icon(IconName::Pencil)
                         .ghost()
                         .size(ButtonSize::Small)
-                        .tooltip("Edit Group")
+                        .tooltip("Edit Group Chat")
                         .disabled(group.is_none() || self.client.gate().is_held())
                         .on_click(cx.listener(|this, _, _, cx| this.act(Act::Edit, cx))),
                 ),
@@ -512,11 +494,10 @@ impl GroupsView {
             .into_any_element()
     }
 
-    /// New Group or a chat's editor: its name, what it's for, its bots; Delete asked first.
+    /// A chat's editor: its name, what it's for, its bots; Delete asked first.
     fn form_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let editing = matches!(self.shown, Shown::Edit(_));
-        let title = if editing { "Edit Group" } else { "New Group" };
+        let title = "Edit Group Chat";
         let field_row = |key: &'static str, title: &'static str, detail: &'static str, control: AnyElement, first: bool, last: bool| {
             ListRow::new(key, title).selector(key).description(detail).end_slot(control).spacing(RowSpacing::Dense).in_card(first, last).into_any_element()
         };
@@ -572,9 +553,9 @@ impl GroupsView {
             .child(
                 div()
                     .debug_selector(|| "group-save".into())
-                    .child(Button::new("group-save", if editing { "Save" } else { "Create Group" }).primary().loading(saving && !self.form.asking_delete).disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::Save, cx)))),
+                    .child(Button::new("group-save", "Save").primary().loading(saving && !self.form.asking_delete).disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::Save, cx)))),
             );
-        let delete = editing.then(|| {
+        let delete = {
             let name = match &self.shown {
                 Shown::Edit(id) => self.group(id).map(|group| group.name.clone()).unwrap_or_default(),
                 _ => String::new(),
@@ -587,12 +568,12 @@ impl GroupsView {
                     .end_slot(Button::new("group-delete-cancel", "Cancel").size(ButtonSize::Small).disabled(saving).on_click(cx.listener(|this, _, _, cx| this.act(Act::CancelDelete, cx))))
                     .end_slot(div().debug_selector(|| "group-delete-confirm".into()).child(Button::new("group-delete-confirm", "Delete").size(ButtonSize::Small).destructive().loading(saving).on_click(cx.listener(|this, _, _, cx| this.act(Act::ConfirmDelete, cx)))))
             } else {
-                ListRow::new("group-delete-row", "Delete Group")
+                ListRow::new("group-delete-row", "Delete Group Chat")
                     .description("You’ll be asked before anything is deleted.")
                     .end_slot(div().debug_selector(|| "group-delete".into()).child(Button::new("group-delete", "Delete…").size(ButtonSize::Small).destructive().disabled(saving || self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::Delete, cx)))))
             };
-            div().pt(space::S8).child(body.in_card(true, true)).into_any_element()
-        });
+            div().pt(space::S8).child(body.in_card(true, true))
+        };
         div()
             .id("group-form")
             .debug_selector(|| "group-form".into())
@@ -612,7 +593,7 @@ impl GroupsView {
                         .child(ListHeader::new("group-bots-heading", "Bots"))
                         .child(bots)
                         .child(foot)
-                        .children(delete),
+                        .child(delete),
                 ),
             )
             .into_any_element()
@@ -642,7 +623,7 @@ impl Render for GroupsView {
                 let chat = self.chats.get(&id).map(|(chat, _)| chat.clone());
                 div().size_full().flex().flex_col().child(self.strip(group.as_ref(), cx)).child(div().flex_1().min_h_0().children(chat)).into_any_element()
             }
-            Shown::New | Shown::Edit(_) => self.form_view(cx),
+            Shown::Edit(_) => self.form_view(cx),
             Shown::Nothing => div().size_full().into_any_element(),
         };
         div().track_focus(&self.focus).size_full().child(body)

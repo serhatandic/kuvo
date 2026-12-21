@@ -684,7 +684,7 @@ impl Workspace {
         }));
         // The Bots list as it's read again (a bot's conversation may be another session by then).
         if let Some((_, bots)) = areas.iter().find(|(area, _)| *area == Area::Bots) {
-            // A group chat picked takes the keyboard in its composer; New Group and Edit, in its name.
+            // A group chat picked takes the keyboard in its composer; Edit, in its name.
             area_subscriptions.push(cx.subscribe_in(bots, window, |_: &mut Workspace, view, _: &Picked, window, cx| {
                 if view.read(cx).selected().is_some_and(crate::rooms::is_room)
                     && let Some(rooms) = view.read(cx).rooms()

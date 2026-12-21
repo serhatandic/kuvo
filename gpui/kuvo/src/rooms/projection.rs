@@ -159,6 +159,20 @@ impl Projection {
             && (!self.live || !self.client.line().silent_for(kuvo_box::Timing::default().silent_after))
             && self.detail.as_ref().is_some_and(|d| d.summary.freshness == Freshness::Fresh)
     }
+    pub fn status_words(&self, d: &RoomDetail) -> String {
+        if !self.fresh() {
+            let mut words = d.summary.notice.clone().unwrap_or_else(|| format!("Reconnecting to {}…", d.summary.host_name));
+            if self.ready && d.actions.send {
+                words.push_str(" New messages will wait for a connection.");
+            }
+            words
+        } else if let Some(wait) = &d.wait {
+            format!("{} · {} · {}", d.status, wait.reason, wait.computer.name)
+        } else {
+            d.status.clone()
+        }
+    }
+
     pub fn status(&self, d: &RoomDetail, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         let stale = !self.fresh();
@@ -172,14 +186,7 @@ impl Projection {
         } else {
             c.accent_text
         };
-        let text = if stale {
-            d.summary
-                .notice
-                .clone()
-                .unwrap_or_else(|| format!("Reconnecting to {}…", d.summary.host_name))
-        } else {
-            d.status.clone()
-        };
+        let text = self.status_words(d);
         let mark = if stale || waiting {
             Some(I::Clock)
         } else if attention {
@@ -191,6 +198,8 @@ impl Projection {
         };
         line()
             .id("room-status")
+            .when(stale, |row| row.debug_selector(|| "room-stale".into()))
+            .when(!stale && d.wait.is_some(), |row| row.debug_selector(|| "room-wait".into()))
             .role(gpui::Role::Status)
             .aria_label(text.clone())
             .text_color(tone)
@@ -198,12 +207,12 @@ impl Projection {
             .when(mark.is_none(), |row| {
                 row.child(kuvo_ui::StatusDot::new(c.accent).size(kuvo_ui::DotSize::Small).halo())
             })
-            .child(label(text).debug_selector(|| "room-status".into()))
+            .child(label(text).flex_1().min_w_0().debug_selector(|| "room-status".into()))
             .into_any_element()
     }
     pub fn retry(view: &Entity<Self>, why: &str) -> AnyElement {
         let view = view.clone();
-        CouldntLoad::new("room-error", "Couldn’t read the room.")
+        CouldntLoad::new("room-error", "Couldn’t read the group chat.")
             .dense()
             .then(why.to_owned())
             .on_retry(move |_, _, cx| view.update(cx, |v, cx| v.read(cx)))

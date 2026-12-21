@@ -81,6 +81,8 @@ pub enum Target {
     /// A group chat on the box: only words go to it (`POST kuvo/groups/<id>`), and the box there
     /// names whoever they name.
     Group { id: String },
+    /// The owner sends commands and keeps the draft until the host acknowledges it.
+    Room { id: String },
 }
 
 /// How a message goes while the agent works (0.7's choice on send): into the run under way, at the
@@ -163,6 +165,7 @@ pub enum ComposerEvent {
     RunsOn(Option<String>),
     /// The user sent a new message here, before any delivery updates.
     Submitted,
+    StopRequested,
     /// A group chat took what was written, or stopped: it's to be read again.
     Wrote,
     /// The accounts of the computer `session` runs on, where its model's agent is signed in to
@@ -441,6 +444,7 @@ pub struct Composer {
     named: Vec<(String, String)>,
     /// A group chat's bots, as its box lists them: "@" offers them, and each face asks one.
     members: Vec<GroupMember>,
+    room_members: Vec<Mention>,
     /// What the empty field says.
     placeholder: SharedString,
     /// The conversation's mode as its box shows it (a new one's: as this computer's would be).
@@ -523,6 +527,7 @@ impl Composer {
             _ if self.item_editor => None,
             Target::Session { id, .. } => Some(id.clone()),
             Target::Group { id } => Some(format!("group:{id}")),
+            Target::Room { id } => Some(id.clone()),
             Target::New(StartIn::Side(main)) => Some(format!("side:{main}")),
             Target::New(_) => self.new_on.as_deref().map(crate::unsent::new_on),
         }
@@ -629,7 +634,7 @@ impl Composer {
             Target::Session { .. } => "Ask anything".into(),
             Target::New(StartIn::Side(_)) => "Ask a side question…".into(),
             Target::New(_) => "What should we work on?".into(),
-            Target::Group { .. } => "Message the group…".into(),
+            Target::Group { .. } | Target::Room { .. } => "Message the group…".into(),
         };
         // (A group chat's messages carry no files.)
         let takes_files = !matches!(target, Target::Group { .. });
@@ -766,6 +771,7 @@ impl Composer {
             mention_pending: false,
             named: Vec::new(),
             members: Vec::new(),
+            room_members: Vec::new(),
             placeholder,
             approval: None,
             here: None,
@@ -800,7 +806,7 @@ impl Composer {
         cx.on_release(move |_, cx| crate::unsent::let_go(id, cx)).detach();
         composer.take_kept(cx);
         // A group chat has no model of its own to pick: its bots each have theirs.
-        if read && !matches!(composer.target, Target::Group { .. }) {
+        if read && !matches!(composer.target, Target::Group { .. } | Target::Room { .. }) {
             composer.read_models(cx);
             // (A conversation's mode is read as it's shown: `set_shown`.)
             if matches!(composer.target, Target::New(_)) {
@@ -819,7 +825,10 @@ impl Composer {
 
     /// The group chat's name, as its placeholder says it.
     pub fn set_group_name(&mut self, name: &str, cx: &mut Context<Self>) {
-        let placeholder: SharedString = format!("Message {name}…").into();
+        self.set_placeholder(format!("Message {name}…").into(), cx);
+    }
+
+    pub(crate) fn set_placeholder(&mut self, placeholder: SharedString, cx: &mut Context<Self>) {
         if self.placeholder != placeholder {
             self.placeholder = placeholder.clone();
             if !self.client.gate().is_held() {
@@ -827,6 +836,25 @@ impl Composer {
             }
             cx.notify();
         }
+    }
+
+    pub(crate) fn set_room_members(&mut self, members: Vec<Mention>, cx: &mut Context<Self>) {
+        if self.room_members != members {
+            self.room_members = members;
+            self.read_mentions(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn named_members(&self, cx: &App) -> Vec<&str> {
+        let text = self.text(cx);
+        self.named.iter().filter(|(token, _)| mentioned(&text, token)).map(|(_, id)| id.as_str()).collect()
+    }
+
+    pub(crate) fn clear_sent(&mut self, cx: &mut Context<Self>) {
+        self.named.clear();
+        self.clear_attachments(cx);
+        self.field.update(cx, |field, cx| field.set_text("", cx));
     }
 
     /// A group chat's bots, as its box lists them now.
@@ -910,7 +938,7 @@ impl Composer {
             Target::Session { .. } => self.folder.clone(),
             // (The box reads its own lists for one that isn't a folder there.)
             Target::New(StartIn::Project(project)) => Some(there(project).to_owned()),
-            Target::New(_) | Target::Group { .. } => None,
+            Target::New(_) | Target::Group { .. } | Target::Room { .. } => None,
         }
     }
 
@@ -1081,7 +1109,7 @@ impl Composer {
         match &self.target {
             Target::Session { .. } => self.models.state.as_ref().map_or_else(|| self.header_model.clone(), |state| state.model.clone()),
             Target::New(_) => self.picked.clone().or_else(|| self.models.offered.as_ref()?.starting.clone().flatten()),
-            Target::Group { .. } => None,
+            Target::Group { .. } | Target::Room { .. } => None,
         }
     }
 
@@ -1090,7 +1118,7 @@ impl Composer {
     pub fn menu_models(&self) -> Vec<OfferedModel> {
         let side = match &self.target {
             Target::Session { place, .. } => Some(Side::of(*place)),
-            Target::New(_) | Target::Group { .. } => None,
+            Target::New(_) | Target::Group { .. } | Target::Room { .. } => None,
         };
         let models = self.models.offered.as_ref().map(|offered| offered.models.as_slice()).unwrap_or_default();
         models.iter().filter(|model| model.is_offered() && (self.models.offered.as_ref().is_some_and(|offered| offered.scoped) || side.is_none_or(|side| model.side == side))).cloned().collect()
@@ -1165,7 +1193,7 @@ impl Composer {
         match &self.target {
             Target::Session { .. } => self.models.state.as_ref().is_some_and(|state| state.choose),
             Target::New(_) => self.picked.is_none() && self.models.offered.as_ref().is_some_and(|offered| offered.starting == Some(None)),
-            Target::Group { .. } => false,
+            Target::Group { .. } | Target::Room { .. } => false,
         }
     }
 
@@ -1309,7 +1337,7 @@ impl Composer {
                 self.take_context_read(context, cx);
             }
             Target::New(_) => self.here = self.client.approval_here().ok(),
-            Target::Group { .. } => {}
+            Target::Group { .. } | Target::Room { .. } => {}
         }
     }
 
@@ -1430,7 +1458,7 @@ impl Composer {
     pub fn pick(&mut self, model: ModelRef, cx: &mut Context<Self>) {
         match self.target.clone() {
             // (Each of a group chat's bots has its own model.)
-            Target::Group { .. } => {}
+            Target::Group { .. } | Target::Room { .. } => {}
             Target::New(_) => {
                 self.picked = Some(model);
                 self.read_models(cx);
@@ -1489,7 +1517,7 @@ impl Composer {
     /// Reads the mode: the conversation's, or for a new one, this computer's.
     pub fn read_approval(&mut self, cx: &mut Context<Self>) {
         match self.target.clone() {
-            Target::Group { .. } => {}
+            Target::Group { .. } | Target::Room { .. } => {}
             Target::Session { id, .. } => {
                 let (client, picks) = (self.client.clone(), self.approval_picks);
                 self.spawn(cx, move || client.session_approval(&id), move |this, read, cx| {
@@ -1518,7 +1546,7 @@ impl Composer {
         match &self.target {
             Target::Session { .. } => self.approval.clone(),
             Target::New(_) => self.here.as_ref().map(|here| here.shown(self.picked_approval.clone().unwrap_or_else(|| here.default.clone()))),
-            Target::Group { .. } => None,
+            Target::Group { .. } | Target::Room { .. } => None,
         }
     }
 
@@ -1538,7 +1566,7 @@ impl Composer {
         }
         self.confirming_full_access = false;
         match self.target.clone() {
-            Target::Group { .. } => {}
+            Target::Group { .. } | Target::Room { .. } => {}
             Target::New(_) => {
                 self.picked_approval = Some(approval);
                 cx.notify();
@@ -1648,6 +1676,10 @@ impl Composer {
         if (text.trim().is_empty() && self.quotes.is_empty() && (group || self.attached.is_empty())) || (self.sending && !session) {
             return;
         }
+        if matches!(self.target, Target::Room { .. }) {
+            cx.emit(ComposerEvent::Submitted);
+            return;
+        }
         let mut draft = Draft::new(BoxClient::new_id(), text.clone());
         draft.pasted = pasted;
         // How it goes is its box's to work out from what it asks: for after the run (its box sends
@@ -1690,6 +1722,7 @@ impl Composer {
             cx.emit(ComposerEvent::Submitted);
         }
         match self.target.clone() {
+            Target::Room { .. } => unreachable!(),
             Target::Group { id } => {
                 self.attached = files;
                 self.named.clear();
@@ -2142,6 +2175,10 @@ impl Composer {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.target, Target::Room { .. }) {
+            cx.emit(ComposerEvent::StopRequested);
+            return;
+        }
         if let Target::Group { id } = self.target.clone() {
             let client = self.client.clone();
             self.spawn(cx, move || client.stop_group(&id), |this, result, cx| {
@@ -2475,7 +2512,7 @@ impl Composer {
         }
         let takes_files = !matches!(self.target, Target::Group { .. });
         let to = match &self.target {
-            Target::Group { .. } => "Reply…".to_owned(),
+            Target::Group { .. } | Target::Room { .. } => "Reply…".to_owned(),
             _ => "Reply to the agent…".to_owned(),
         };
         let atoms = names::name_atoms(self.names.clone());
@@ -2714,6 +2751,14 @@ impl Composer {
     /// The mention being typed, if one is, and what the box suggests for it: read as it changes.
     fn read_mentions(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
+        if matches!(self.target, Target::Room { .. }) {
+            self.mentions.clear();
+            if let Some((_, query)) = mention_query(&text) {
+                let query = query.to_lowercase();
+                self.mentions.extend(self.room_members.iter().filter(|m| m.title.to_lowercase().contains(&query)).cloned());
+            }
+            return;
+        }
         let place = match &self.target {
             Target::Group { id } => Place::Group(id.clone()),
             Target::Session { id, .. } => Place::Session(Some(id.clone())),
@@ -2881,7 +2926,7 @@ impl Composer {
         }
         let side = match &self.target {
             Target::Session { place, .. } => Some(Side::of(*place)),
-            Target::New(_) | Target::Group { .. } => None,
+            Target::New(_) | Target::Group { .. } | Target::Room { .. } => None,
         };
         let catalog = Arc::new(self.models.offered.as_ref().map(|offered| Catalog::new(offered, |model| self.models.offered.as_ref().is_some_and(|offered| offered.scoped) || side.is_none_or(|side| model.side == side))).unwrap_or_default());
         self.catalog = Some(catalog.clone());
@@ -3186,7 +3231,7 @@ fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, fol
             Some(state) => Said::Is(Box::new(state)),
             None => Said::Unsaid(client.session_model_reference(id, *place).ok().flatten()),
         }),
-        Target::New(_) | Target::Group { .. } => None,
+        Target::New(_) | Target::Group { .. } | Target::Room { .. } => None,
     };
     (offered, said_all, state)
 }
@@ -3469,12 +3514,16 @@ impl Render for Composer {
         let offers = self.shown_offers(cx);
         self.list_at = self.list_at.min(offers.len().saturating_sub(1));
         let group = matches!(self.target, Target::Group { .. });
-        let stop = self.running && empty && matches!(self.target, Target::Session { .. } | Target::Group { .. });
+        let stop = self.running && (matches!(self.target, Target::Room { .. })
+            || empty && matches!(self.target, Target::Session { .. } | Target::Group { .. }));
         let save = self.save_button(empty, cx);
         let send = if let Some(save) = save {
             save
         } else if stop {
-            Button::icon_only("stop", IconName::Stop, "Stop").style(kuvo_ui::ButtonStyle::Secondary).pill().on_click(cx.listener(|this, _, _, cx| this.stop(cx))).into_any_element()
+            div().debug_selector(|| "composer-stop".into()).child(
+                Button::icon_only("stop", IconName::Stop, "Stop").style(kuvo_ui::ButtonStyle::Secondary).pill()
+                    .disabled(self.read_only).on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+            ).into_any_element()
         } else {
             // While the agent works, 0.7's words: Return steers it in, ⌘Return waits for the run.
             let steers = self.running && !empty && matches!(self.target, Target::Session { .. });
@@ -3482,7 +3531,7 @@ impl Render for Composer {
                 .accent()
                 .pill()
                 .when(steers, |button| button.tooltip(if cfg!(target_os = "macos") { "Send: the agent reads it at its next step (Return). ⌘Return queues it for after this run." } else { "Send: the agent reads it at its next step (Enter). Ctrl+Enter queues it for after this run." }))
-                .disabled(empty || self.sending || self.client.gate().is_held())
+                .disabled(empty || self.sending || self.read_only || self.client.gate().is_held())
                 .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
                 .into_any_element()
         };

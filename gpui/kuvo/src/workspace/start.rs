@@ -540,7 +540,7 @@ impl Workspace {
             // (Its composer knows its computer, a bot's on another before any list has it too.)
             ComposerEvent::Accounts { session, computer } => self.open_accounts(session, computer.as_deref(), window, cx),
             // (A group chat's composer is its chat's; what's on its way, its conversation's.)
-            ComposerEvent::Submitted | ComposerEvent::Wrote | ComposerEvent::Outgoing => {}
+            ComposerEvent::Submitted | ComposerEvent::StopRequested | ComposerEvent::Wrote | ComposerEvent::Outgoing => {}
         }
     }
 

@@ -5,7 +5,7 @@
 //! ask the box as they open, and the window hands Computers the list its title bar draws too.
 //!
 //! Bots' main view is its own (`crate::bots`): a bot's page, New Bot; and a group chat's
-//! (`crate::groups`): its conversation, its editor, New Group. So is the Work Queue's
+//! (`crate::groups`): its conversation and its editor. So is the Work Queue's
 //! (`crate::queue`): the queue and an item's page; and Computers' (`crate::computers`).
 
 use gpui::{
@@ -195,7 +195,7 @@ pub struct AreaView {
     /// Bots' main view: a bot's page and New Bot.
     page: Option<gpui::Entity<BotsView>>,
     _page: Vec<gpui::Subscription>,
-    /// The group chats' main view, in Bots: a chat, its editor, New Group.
+    /// The group chats' main view, in Bots: a chat and its editor.
     rooms: Option<gpui::Entity<Rooms>>,
     groups: Option<gpui::Entity<GroupsView>>,
     _groups: Vec<gpui::Subscription>,
@@ -648,7 +648,7 @@ impl AreaView {
     }
 
     /// The area's own main view, for what's picked: a bot's page or New Bot, a group chat, its
-    /// editor or New Group, the Work Queue or one of its items, your computers or one of them.
+    /// editor or Create Group Chat, the Work Queue or one of its items, your computers or one of them.
     pub fn main(&self) -> Option<gpui::AnyView> {
         if let Some(page) = &self.queue_page {
             return Some(page.clone().into());
@@ -1051,9 +1051,8 @@ impl AreaView {
             "elsewhere" => ready(&self.bots).and_then(|bots| bots.there().into_iter().find(|there| there.id == id).map(|there| there.name)),
             _ if key == "new" => Some("New Bot".into()),
             _ if key == crate::workspace::IMPORT_PAGE => Some("Bring Your Bots Over".into()),
-            rooms::NEW => Some("Create Room".into()),
-            "room" => self.rooms.as_ref().and_then(|v| v.read(cx).title(cx)).or_else(|| Some("Room".into())),
-            _ if key == "new-group" => Some("New Group".into()),
+            rooms::NEW => Some("Create Group Chat".into()),
+            "room" => self.rooms.as_ref().and_then(|v| v.read(cx).title(cx)).or_else(|| Some("Group Chat".into())),
             "edit-group" => ready(&self.bots).and_then(|bots| bots.groups.iter().find(|group| group.id == id).map(|group| format!("Edit {}", group.name))),
             _ if key == "add" => Some("Add a Computer".into()),
             "group" => ready(&self.bots).and_then(|bots| bots.groups.iter().find(|group| group.id == id).map(|group| group.name.clone())),
@@ -1105,7 +1104,7 @@ pub fn reading<T: Clone + Default>(read: kuvo_box::Result<T>, before: &Reading<T
 
 /// Whether a sidebar key picks one of the group chats' pages.
 pub fn is_group_key(key: &str) -> bool {
-    key == "new-group" || key.starts_with("group:") || key.starts_with("edit-group:")
+    key.starts_with("group:") || key.starts_with("edit-group:")
 }
 
 fn ready<T>(reading: &Reading<T>) -> Option<&T> {
@@ -1179,7 +1178,6 @@ impl AreaView {
             let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
             let face = bot_face(&bot.id, &bot.look, COMPACT_FACE);
             rows.push(self.avatar_row(format!("bot:{}", bot.id), &bot.id, tooltip, face, gutter, None, cx));
-            rows.extend(self.room_rows(Some(&bot.id), true, cx));
         }
         for listed in bots.elsewhere_chief_first() {
             let there = There::of(listed);
@@ -1201,10 +1199,14 @@ impl AreaView {
             };
             let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
             rows.push(self.avatar_row(format!("elsewhere:{}", there.id), &there.id, tooltip, face, gutter, RemoteSource::of(listed), cx));
-            rows.extend(self.room_rows(Some(&there.id), true, cx));
         }
-        rows.extend(self.room_controls(true, cx));
-        rows.extend(self.room_rows(None, true, cx));
+        rows.extend(self.group_chat_rows(true, cx));
+        for group in &bots.groups {
+            let key = format!("group:{}", group.id);
+            let selected = self.is_selected(&key) || self.is_selected(&format!("edit-group:{}", group.id));
+            rows.push(Button::icon_only(SharedString::from(format!("group-{}", group.id)), kuvo_ui::IconName::Message, group.name.clone())
+                .tooltip(group.name.clone()).ghost().selected(selected).on_click(self.row_click(key, cx)).into_any_element());
+        }
         rows
     }
 
@@ -1279,91 +1281,68 @@ impl AreaView {
             .into_any_element()
     }
 
-    fn room_controls(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if !self.client.advertises(kuvo_box::rooms::FEATURE) { return vec![]; }
-        let Some(view) = &self.rooms else { return vec![] };
-        let rooms = view.read(cx);
+    fn group_chat_rows(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use kuvo_ui::IconName as I;
         let mut rows = vec![];
+        let mut header = SectionHeader::new("groups", "Group Chats");
+        let enabled = self.client.advertises(kuvo_box::rooms::FEATURE);
+        if enabled {
+            let mut create = Button::icon_only("new-room", I::Plus, "Create Group Chat")
+                .tooltip("Create Group Chat").ghost()
+                .selected(self.is_selected(rooms::NEW))
+                .disabled(!self.has_fresh_bots() || self.client.gate().is_held())
+                .on_click(self.row_click(rooms::NEW.into(), cx));
+            if !compact {
+                create = create.size(ButtonSize::Small).icon_size(IconSize::Medium);
+            }
+            let action = div().debug_selector(|| "new-room".into()).child(create);
+            if compact {
+                rows.push(action.into_any_element());
+            } else {
+                header = header.action(action);
+            }
+        }
+        if !compact {
+            rows.push(header.into_any_element());
+        }
+        let Some(view) = self.rooms.as_ref().filter(|_| enabled) else { return rows };
+        let rooms = view.read(cx);
         if !compact {
             if let Some(why) = &rooms.problem {
-                rows.push(self.failed_list("rooms-error", "Couldn’t refresh rooms.", why, cx));
+                rows.push(self.failed_list("rooms-error", "Couldn’t refresh group chats.", why, cx));
             } else if let Some(list) = &rooms.list {
                 rows.extend(list.computers.iter().filter_map(rooms::computer_notice).map(|text|
                     div().px(space::S2).text_role(TextRole::RowDetail).text_color(cx.theme().colors.text_muted).child(text).into_any_element()));
             } else {
-                rows.push(loading("rooms-loading", "Loading rooms…"));
+                rows.push(loading("rooms-loading", "Loading group chats…"));
             }
         }
-        let click = self.row_click(rooms::NEW.into(), cx);
-        let selected = self.is_selected(rooms::NEW);
-        let disabled = !self.has_fresh_bots();
-        rows.push(div().debug_selector(|| "new-room".into()).child(if compact {
-            Button::icon_only("new-room", kuvo_ui::IconName::Plus, "Create Room").tooltip("Create Room").ghost()
-                .disabled(disabled).selected(selected).on_click(click).into_any_element()
-        } else {
-            NavRow::new("new-room", "Create Room").icon(kuvo_ui::IconName::Plus)
-                .disabled(disabled).selected(selected).on_click(click).into_any_element()
-        }).into_any_element());
-        rows
-    }
-
-    fn room_rows(&self, leader: Option<&str>, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        use kuvo_box::rooms::{Freshness, RoomState};
-        use kuvo_ui::IconName as I;
-        if !self.client.advertises(kuvo_box::rooms::FEATURE) { return vec![]; }
-        let Some(view) = &self.rooms else { return vec![] };
-        let rooms = view.read(cx);
-        let Some(list) = &rooms.list else { return vec![] };
-        let Some(bots) = ready(&self.bots) else { return vec![] };
-        let mut rows = vec![];
-        let mut folded = false;
-        let expanded = rooms.expanded.contains(leader.unwrap_or_default());
+        let Some(list) = &rooms.list else { return rows };
         for summary in &list.rooms {
-            let belongs = match leader {
-                Some(id) => id == summary.leader,
-                None => !bots.bots.iter().any(|b| b.id == summary.leader) && !bots.elsewhere.iter().any(|b| b.id == summary.leader),
-            };
-            if !belongs { continue; }
             let key = rooms::key(&summary.room);
             let selected = self.is_selected(&key);
             let selector = format!("room-{}", summary.room.id);
-            let fresh = rooms.problem.is_none() && summary.freshness == Freshness::Fresh;
-            let detail = if fresh { summary.attention.clone().unwrap_or_else(|| summary.activity.clone()) }
-                else { summary.notice.clone().unwrap_or_else(|| format!("Reconnecting to {}…", summary.host_name)) };
             if compact {
-                if selected || self.chat_open.as_deref() == leader || leader.is_none() {
-                    let text = format!("{} · {detail}", summary.name);
-                    rows.push(Button::icon_only(SharedString::from(selector), I::Message, text.clone()).tooltip(text).ghost()
-                        .selected(selected).on_click(self.row_click(key, cx)).into_any_element());
-                }
+                let text = format!("{} · {}", summary.name, summary.host_name);
+                rows.push(Button::icon_only(SharedString::from(selector), I::Message, text.clone()).tooltip(text).ghost()
+                    .selected(selected).on_click(self.row_click(key, cx)).into_any_element());
                 continue;
             }
-            let older = summary.state == RoomState::Closed && !summary.unread && summary.attention.is_none();
-            if older && !selected {
-                folded = true;
-                if !expanded { continue; }
-            }
+            let fresh = rooms.problem.is_none() && summary.freshness == kuvo_box::rooms::Freshness::Fresh;
             let mut row = NavRow::new(SharedString::from(selector.clone()), summary.name.clone())
                 .icon(I::Message).selected(selected).on_click(self.row_click(key, cx));
-            if older && fresh {
-                row = row.trailing(div().text_role(TextRole::RowDetail).child(summary.time_words.clone()));
+            let detail = if fresh {
+                summary.attention.as_ref().map_or_else(|| summary.host_name.clone(), |a| format!("{} · {a}", summary.host_name))
             } else {
-                row = row.detail(detail, 1);
-                if summary.unread {
-                    row = row.trailing(div().text_role(TextRole::RowDetail).text_color(cx.theme().colors.accent_text).child("Unread"));
-                }
+                format!("Last seen on {}", summary.host_name)
+            };
+            row = row.detail(detail, 1);
+            if summary.unread {
+                row = row.trailing(div().text_role(TextRole::RowDetail).text_color(cx.theme().colors.accent_text).child("Unread"));
+            } else if fresh {
+                row = row.trailing(div().text_role(TextRole::Meta).child(summary.time_words.clone()));
             }
-            rows.push(div().ml(space::S6).debug_selector(move || selector).child(row).into_any_element());
-        }
-        if folded {
-            let id = leader.unwrap_or_default().to_owned();
-            let view = view.clone();
-            rows.push(div().pl(space::S6).child(NavRow::new(SharedString::from(format!("older-{id}")), "Earlier results")
-                .icon(if expanded { I::ChevronUp } else { I::ChevronDown })
-                .on_click(move |_, _, cx| view.update(cx, |v, cx| {
-                    if !v.expanded.remove(&id) { v.expanded.insert(id.clone()); }
-                    cx.notify();
-                }))).into_any_element());
+            rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(row).into_any_element());
         }
         rows
     }
@@ -1457,9 +1436,7 @@ impl AreaView {
                     .children(trailing);
             // (One whose making never finished only goes: it doesn't move.)
             rows.push(if bot.unfinished { row.into_any_element() } else { self.move_menu(&key, row, target, None) });
-            rows.extend(self.room_rows(Some(&bot.id), false, cx));
         }
-        rows.extend(self.room_controls(false, cx));
         // The bots that live on your other computers, as the box says each last told it.
         if !bots.elsewhere.is_empty() {
             rows.push(SectionHeader::new("elsewhere", "On Other Computers").into_any_element());
@@ -1530,13 +1507,10 @@ impl AreaView {
                     None => row.into_any_element(),
                 };
                 rows.push(row);
-                rows.extend(self.room_rows(Some(&there.id), false, cx));
             }
         }
-        rows.extend(self.room_rows(None, false, cx));
-        // Group chats: those that live on this box, and New Group beside their header.
-        let new_group = Button::icon_only("new-group", kuvo_ui::IconName::Plus, "New Group").ghost().size(ButtonSize::Small).icon_size(kuvo_ui::IconSize::Medium).tooltip("New Group").selected(self.is_selected("new-group")).disabled(self.client.gate().is_held()).on_click(self.row_click("new-group".into(), cx));
-        rows.push(SectionHeader::new("groups", "Group Chats").action(div().debug_selector(|| "new-group".into()).child(new_group)).into_any_element());
+        rows.extend(self.group_chat_rows(false, cx));
+        // Existing group chats still open their original conversation and editor.
         if let (true, Some(why)) = (bots.groups.is_empty(), &bots.groups_failed) {
             rows.push(self.failed_list("groups-failed", "Group chats couldn’t be read.", why, cx));
         }

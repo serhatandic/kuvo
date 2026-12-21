@@ -102,7 +102,7 @@ impl Transport for Host {
                     d["summary"]["state"] = "discussing".into();
                     d["summary"]["revision"] = 2.into();
                     d["summary"]["name"] = "Offline search".into();
-                    d["status"] = "Neon has the floor".into();
+                    d["status"] = "Neon is answering…".into();
                     d["speaker"] = json!({"session":"ses_neon"});
                     d["purpose"] = request["text"].clone();
                     d["members"].as_array_mut().unwrap().push(fixture()["members"][1].clone());
@@ -174,7 +174,9 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) {
     let host = Host::new();
     let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    assert!(cx.debug_bounds("new-group").is_none());
     click(cx, "new-room");
+    assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).0.unwrap().to_string()), "Create Group Chat");
     click(cx, "room-leader-0");
     click(cx, "room-create");
     let created = host.writes("kuvo/rooms");
@@ -182,7 +184,9 @@ fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) 
     assert_eq!(created[0]["leader"], "bot_mira");
     assert_eq!(created[0]["host"], "keyA");
     assert!(created[0].get("members").is_none());
-    assert!(cx.debug_bounds("room-composer").is_some());
+    assert!(cx.debug_bounds("composer-card").is_some());
+    assert!(cx.debug_bounds("composer-attach").is_some());
+    assert!(cx.debug_bounds("room-stop").is_none());
     cx.simulate_keystrokes("enter");
     assert!(host.writes("kuvo/rooms/room_search/send").is_empty());
     cx.simulate_input("What works offline?");
@@ -194,8 +198,11 @@ fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) 
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["text"], "What works offline?");
     assert!(cx.debug_bounds("room-message-2").is_some());
+    assert!(cx.debug_bounds("room-status").unwrap().origin.y >= cx.debug_bounds("room-message-2").unwrap().bottom());
+    assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).1.unwrap().to_string()), "Group Chat");
     cx.simulate_input("@");
     cx.run_until_parked();
+    assert!(cx.debug_bounds("mention-list").is_some());
     cx.simulate_input("Neon");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -206,10 +213,12 @@ fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) 
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1]["mentions"], json!([{"session":"ses_neon"}]));
     assert_eq!(sent[1]["text"], "@Neon Check titles");
-    click(cx, "room-stop");
+    click(cx, "composer-stop");
     assert_eq!(host.writes("kuvo/rooms/room_search/stop").len(), 1);
     assert!(cx.debug_bounds("room-result").is_some());
-    assert!(cx.debug_bounds("room-composer").is_none());
+    assert!(cx.debug_bounds("composer-card").is_none());
+    assert!(cx.debug_bounds("composer-floor").is_none(), "an empty dock covers the result");
+    assert!(cx.debug_bounds("room-status").is_none());
     assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).0.unwrap().to_string()), "Offline search");
     assert!(cx.debug_bounds("room-hand-out").is_none());
 }
@@ -257,9 +266,10 @@ fn a_card_opens_the_referenced_room_even_on_a_narrow_screen(cx: &mut TestAppCont
         w.open_read_at_once("ses_dark", window, cx);
     });
     cx.run_until_parked();
+    assert!(cx.debug_bounds("room-status").is_none());
     click(cx, "open-room");
     assert_eq!(workspace.read_with(cx, |w, _| w.area()), Area::Bots);
-    assert!(cx.debug_bounds("room-composer").is_some());
+    assert!(cx.debug_bounds("composer-card").is_some());
     click(cx, "room-roster");
     assert!(cx.debug_bounds("room-choice-0").is_some());
     cx.simulate_keystrokes("escape");
@@ -273,7 +283,9 @@ fn old_computer_keeps_group_chats_without_exposing_rooms(cx: &mut TestAppContext
     let host = StandIn::at(Replies::Never, NOW);
     host.set_lacks(&["rooms"]);
     let (_, cx) = open(cx, host.clone(), Appearance::Light);
-    assert!(cx.debug_bounds("new-group").is_some());
+    assert!(cx.debug_bounds("new-group").is_none());
+    click(cx, "group-grp_launch");
+    assert!(cx.debug_bounds("group-chat").is_some());
     assert!(cx.debug_bounds("new-room").is_none());
     assert!(host.seen_at("GET", "kuvo/rooms").is_empty());
 }
@@ -298,10 +310,10 @@ fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floo
         detail["actions"]["stop"] = false.into();
     }
     click(cx, "room-room_search");
-    assert!(cx.debug_bounds("room-stale").is_some());
+    assert!(cx.debug_bounds("room-stale").unwrap().origin.y >= cx.debug_bounds("room-message-2").unwrap().bottom());
     assert!(cx.debug_bounds("room-message-2").is_some());
     cx.simulate_keystrokes("enter");
-    click(cx, "room-stop");
+    click(cx, "composer-stop");
     assert_eq!(host.writes("kuvo/rooms/room_search/send").len(), 1);
     assert!(host.writes("kuvo/rooms/room_search/stop").is_empty());
     click(cx, "new-room");
@@ -350,17 +362,40 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
         d["purpose"] = "What should people be able to find without Wi-Fi?".into();
         d["members"].as_array_mut().unwrap().push(fixture()["members"][1].clone());
         d["page"] = json!({"after":0,"through":2,"more":false,"messages":[
-            {"sequence":1,"at":123,"timeWords":"Now","kind":"request","author":{"session":"ses_neon"},"text":"Neon asked to speak."},
+            {"sequence":1,"at":123,"timeWords":"Now","kind":"request","author":{"session":"ses_neon"},"text":"Neon wants to add something."},
             {"sequence":2,"at":124,"timeWords":"Now","kind":"pass","author":{"session":"ses_neon"},"text":"Neon passed."}
         ]});
     }
     let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
-    let bot = cx.debug_bounds("bot-bot_mira").expect("leader");
-    let room = cx.debug_bounds("room-room_search").expect("nested room");
-    assert!(room.origin.x > bot.origin.x && room.origin.y >= bot.bottom());
+    let create = cx.debug_bounds("new-room").expect("group chats header");
+    let legacy = cx.debug_bounds("group-grp_launch").expect("existing group chat");
+    let room = cx.debug_bounds("room-room_search").expect("leader chat");
+    assert_eq!(room.origin.x, legacy.origin.x);
+    assert!(room.origin.y > create.origin.y && legacy.origin.y > room.origin.y, "{create:?} {room:?} {legacy:?}");
+    click(cx, "group-grp_launch");
+    assert!(cx.debug_bounds("group-chat").is_some());
     click(cx, "room-room_search");
-    for id in ["room-message-1", "room-message-2", "room-wait", "room-stop", "room-composer"] {
+    assert!(cx.debug_bounds("room-status").unwrap().origin.y >= cx.debug_bounds("room-message-2").unwrap().bottom());
+    for id in ["room-message-1", "room-message-2", "room-wait", "composer-stop", "composer-card"] {
         assert!(cx.debug_bounds(id).is_some(), "missing {id}");
     }
     assert!(host.writes("kuvo/rooms/room_search/send").is_empty());
+}
+
+
+#[gpui::test]
+fn stopping_from_the_composer_keeps_a_draft(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let (_, cx) = open(cx, host.clone(), Appearance::Dark);
+    click(cx, "room-room_search");
+    cx.simulate_input("What works offline?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("Keep this for later");
+    cx.run_until_parked();
+    click(cx, "composer-stop");
+    assert_eq!(host.writes("kuvo/rooms/room_search/stop").len(), 1);
+    assert_eq!(host.writes("kuvo/rooms/room_search/send").len(), 1);
+    assert!(cx.debug_bounds("room-unsent").is_some());
+    assert!(cx.debug_bounds("room-result").is_some());
 }

@@ -1057,8 +1057,8 @@ impl Writer {
                 Ok(Some(!store.root.join("refused").join(format!("{id}.json")).try_exists()?))
             }).await?;
             match saved {
-                Some(true) => return Ok(tools::said("Room result saved.")),
-                Some(false) => return Err(bad("The main computer refused the room note. Check the Work Queue notice.")),
+                Some(true) => return Ok(tools::said("Group chat result saved.")),
+                Some(false) => return Err(bad("The main computer refused the group chat note. Check the Work Queue notice.")),
                 None => writes.changed().await.map_err(internal)?,
             }
         }
@@ -1096,12 +1096,12 @@ impl StartLink {
         };
         match answer {
             Ok(value) if value["isError"] == true => Err(RoomError::Refused(value["text"].as_str()
-                .unwrap_or("The Work Queue refused the room note.").to_owned())),
+                .unwrap_or("The Work Queue refused the group chat note.").to_owned())),
             Ok(_) => Ok(()),
             Err(error) => {
                 let transient = error.status().is_server_error();
                 let reply = refusal_value(error.reply()).await;
-                let reason = reply["message"].as_str().unwrap_or("The room note couldn’t be saved.").to_owned();
+                let reason = reply["message"].as_str().unwrap_or("The group chat note couldn’t be saved.").to_owned();
                 Err(if transient { RoomError::Unavailable(reason) } else { RoomError::Refused(reason) })
             }
         }

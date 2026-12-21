@@ -190,7 +190,7 @@ impl Rooms {
                 self.opening("tool", &call.conversation, &call.operation)
             }
             RoomTool::RoomOpen(_) => Err(RoomError::Refused(
-                "Only a bot can open a room here.".into(),
+                "Only a bot can open a group chat here.".into(),
             )),
             RoomTool::RoomRead(read) => Ok(read.room.clone()),
             RoomTool::RoomRequestFloor(request) => Ok(request.room.clone()),
@@ -223,7 +223,7 @@ impl Rooms {
                     && m.admission.member.as_ref() == Some(&call.member)
                     && m.admission.conversation.as_ref() == Some(&call.conversation)
             }) {
-                return Err(RoomError::Refused("Only members can use this room.".into()));
+                return Err(RoomError::Refused("Only members can use this group chat.".into()));
             }
             if !matches!(
                 call.tool,
@@ -547,7 +547,7 @@ impl RoomService for Rooms {
                 Some(MailKind::Receipt { receipt, .. }) => Ok(receipt),
                 Some(MailKind::Refused { reason, .. }) => Err(RoomError::Refused(reason)),
                 _ => Err(RoomError::Unavailable(
-                    "Waiting for the room’s computer.".into(),
+                    "Waiting for the group chat’s computer.".into(),
                 )),
             }
         })

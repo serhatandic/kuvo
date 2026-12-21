@@ -84,7 +84,7 @@ pub fn computers(reader: &Reader) -> Vec<Computer> {
             Some(a) if a.supports(PEER_FEATURE) => (Freshness::Fresh, None),
             Some(a) if !a.features_cut => (
                 Freshness::Unsupported,
-                Some(format!("Update {name} to join rooms.")),
+                Some(format!("Update {name} to join group chats.")),
             ),
             _ => (Freshness::Checking, Some(format!("Checking {name}…"))),
         };
@@ -162,7 +162,7 @@ fn status(room: &Room) -> &'static str {
         RoomState::AwaitingPurpose => "Waiting for your first message",
         RoomState::Planning => "Planning",
         RoomState::Discussing => "Discussing",
-        RoomState::WaitingForEvidence => "Waiting for evidence",
+        RoomState::WaitingForEvidence => "Waiting for a check",
         RoomState::Recording => "Writing the result",
         RoomState::Closed => match room.result.as_ref().map(|r| r.end) {
             Some(EndKind::Decided) => "Decided",
@@ -289,6 +289,7 @@ pub fn detail(room: &Room, reader: &Reader, after: u64) -> Reply<RoomDetail> {
             })
     };
     let now = reader.now() as u64;
+    let view = reader.view();
     let members = room
         .members
         .iter()
@@ -326,9 +327,13 @@ pub fn detail(room: &Room, reader: &Reader, after: u64) -> Reply<RoomDetail> {
                     member: pick(&id),
                     name: m.name.clone(),
                     conversation: a.conversation.clone(),
+                    look: match &id {
+                        MemberId::Bot(bot) => view.bot_look(&computer.key, bot)
+                            .and_then(|l| serde_json::from_value(serde_json::to_value(l).ok()?).ok()),
+                        MemberId::Session(_) => None,
+                    },
                     computer,
                     model: m.model.clone(),
-                    look: None,
                     job: None,
                 },
                 available,
@@ -346,7 +351,13 @@ pub fn detail(room: &Room, reader: &Reader, after: u64) -> Reply<RoomDetail> {
             time_words: when(m.at, now),
             kind: m.kind,
             author: m.author.as_ref().map(pick),
-            text: m.text.clone(),
+            text: if m.kind == MessageKind::Request
+                && let Some(author) = m.author.as_ref().and_then(|id| room.member(id))
+            {
+                format!("{} wants to add something. “{}”", author.name, m.text)
+            } else {
+                m.text.clone()
+            },
             reply_to: m.reply_to.map(Into::into),
             mentions: (!m.mentions.is_empty()).then(|| m.mentions.iter().map(pick).collect()),
             attachments: (!m.attachments.is_empty()).then(|| m.attachments.clone()),
@@ -363,7 +374,12 @@ pub fn detail(room: &Room, reader: &Reader, after: u64) -> Reply<RoomDetail> {
         .iter()
         .find(|c| c.outcome.is_none() && room.state == RoomState::WaitingForEvidence)
         .map(|c| Waiting {
-            reason: c.wait.need.source.clone(),
+            reason: room
+                .agenda
+                .iter()
+                .find(|point| point.plan.id == c.wait.need.point)
+                .and_then(|point| point.plan.sources.iter().find(|s| s.id == c.wait.need.source))
+                .map_or_else(|| c.wait.need.source.clone(), |s| s.role.clone()),
             needed_by: c.wait.needed_by.into(),
             computer: lookup(&c.wait.operation.computer, None),
         });
@@ -385,7 +401,19 @@ pub fn detail(room: &Room, reader: &Reader, after: u64) -> Reply<RoomDetail> {
             }
             .into()
         }),
-        status: status(room).into(),
+        status: if let Some(grant) = &room.grant
+            && let Some(member) = room.member(&grant.key.member)
+        {
+            let name = &member.name;
+            match grant.kind {
+                GrantKind::Speak | GrantKind::Mention => format!("{name} is answering…"),
+                GrantKind::Plan => format!("{name} is planning…"),
+                GrantKind::Choose => format!("{name} is choosing the next step…"),
+                GrantKind::Record => format!("{name} is writing the result…"),
+            }
+        } else {
+            status(room).into()
+        },
         wait,
         page: Some(Page {
             after: after.into(),

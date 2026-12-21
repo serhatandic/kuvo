@@ -1,13 +1,30 @@
 use super::*;
 use super::{projection::Projection, transcript::Row};
 use crate::accessibility::announce;
+use crate::composer::{Composer, ComposerEvent, Target, dock};
+use kuvo_box::mentions::{BotFace, Mention};
 use kuvo_ui::{PickerItem, PickerList, chat_list::ChatListState, selection::SelectionState};
-use std::ops::Range;
 
-#[derive(Clone, PartialEq)]
-enum Picker {
-    Roster,
-    Address(Range<usize>),
+fn member_id(p: &Person) -> &str {
+    match &p.member {
+        Member::Bot(id) => &id.bot,
+        Member::Session(id) => &id.session,
+    }
+}
+
+fn mention(m: &Participant) -> Mention {
+    let p = &m.person;
+    Mention {
+        text: format!("@{}", p.name),
+        title: p.name.clone(),
+        detail: Some(role(p)),
+        kind: if matches!(p.member, Member::Bot(_)) { "bot" } else { "session" }.into(),
+        session: Some(member_id(p).into()),
+        bot: bot_look(p).map(|look| BotFace {
+            id: member_id(p).into(),
+            look,
+        }),
+    }
 }
 
 pub(super) struct Chat {
@@ -19,20 +36,18 @@ pub(super) struct Chat {
     pub(super) selection: SelectionState,
     pub(super) rows: Vec<Row>,
     pub(super) transcript: FocusHandle,
-    field: Entity<TextField>,
+    composer: Entity<Composer>,
     search: Entity<TextField>,
-    picker: Option<Picker>,
+    roster: bool,
     focus_next: bool,
     highlighted: usize,
-    draft: String,
-    mentions: Vec<(Range<usize>, Member)>,
     viewed: u64,
     sending: Option<ClientCommand>,
     stopping: Option<ClientCommand>,
     pub(super) starting: Option<ClientCommand>,
     retry: Option<ClientCommand>,
     error: Option<String>,
-    last_speaker: Option<Member>,
+    last_status: Option<String>,
     last_result: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -42,22 +57,24 @@ impl Focusable for Chat {
         if self.data.read(cx).detail.as_ref().is_some_and(|d| d.summary.state == RoomState::Closed) {
             self.transcript.clone()
         } else {
-            self.field.focus_handle(cx)
+            self.composer.focus_handle(cx)
         }
     }
 }
 
 impl Chat {
     pub fn new(client: BoxClient, room: Reference, live: bool, cx: &mut Context<Self>) -> Self {
+        let id = key(&room);
         let data = cx.new(|_| Projection::new(client.clone(), room, live, true));
-        let field = cx.new(|cx| TextField::new(cx).multi_line(1, 6).bare().submits_on_enter(true).tab_stop());
+        let composer = cx.new(|cx| Composer::new(client.clone(), Target::Room { id }, live, cx));
+        composer.update(cx, |composer, cx| composer.set_docked(true, cx));
         let search = cx.new(|cx| TextField::new(cx).placeholder("Find a member…").tab_stop());
         let subscriptions = vec![
             cx.observe(&data, |v: &mut Self, _, cx| v.changed(cx)),
-            cx.subscribe(&field, |v: &mut Self, _, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Submit(_) => v.send(cx),
-                TextFieldEvent::Changed => v.edited(cx),
-                TextFieldEvent::Cancel => v.dismiss(cx),
+            cx.subscribe(&composer, |v: &mut Self, _, event: &ComposerEvent, cx| match event {
+                ComposerEvent::Submitted => v.send(cx),
+                ComposerEvent::StopRequested => v.stop(cx),
+                _ => {}
             }),
             cx.subscribe(&search, |v: &mut Self, _, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Cancel => v.dismiss(cx),
@@ -65,11 +82,7 @@ impl Chat {
                     v.highlighted = 0;
                     cx.notify();
                 }
-                TextFieldEvent::Submit(_) => {
-                    if let Some(p) = v.matches(cx).into_iter().nth(v.highlighted).map(|m| m.person.clone()) {
-                        v.pick(&p, cx);
-                    }
-                }
+                TextFieldEvent::Submit(_) => v.dismiss(cx),
             }),
         ];
         Self {
@@ -77,20 +90,18 @@ impl Chat {
             live,
             shown: false,
             data,
-            field,
+            composer,
             search,
-            picker: None,
+            roster: false,
             focus_next: false,
             highlighted: 0,
-            draft: String::new(),
-            mentions: vec![],
             viewed: 0,
             sending: None,
             stopping: None,
             starting: None,
             retry: None,
             error: None,
-            last_speaker: None,
+            last_status: None,
             last_result: None,
             rows: vec![],
             selection: SelectionState::new(),
@@ -103,14 +114,15 @@ impl Chat {
         Some(self.data.read(cx).detail.as_ref()?.summary.name.clone())
     }
     pub fn keep(&self, cx: &App) -> bool {
-        !self.field.read(cx).text().is_empty() || self.sending.is_some() || self.stopping.is_some() || self.starting.is_some() || self.error.is_some()
+        !self.message(cx).is_empty() || self.sending.is_some() || self.stopping.is_some() || self.starting.is_some() || self.error.is_some()
     }
     pub fn show(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == self.shown {
             return;
         }
         self.shown = on;
-        self.picker = None;
+        self.roster = false;
+        self.composer.update(cx, |c, cx| c.set_shown(on, cx));
         self.data.update(cx, |v, cx| if on { v.read(cx) } else { v.pause(cx) });
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -120,28 +132,27 @@ impl Chat {
         let Some(d) = &data.detail else { return };
         let name = leader(d).map_or("the leader", |p| &p.name);
         let placeholder = if d.summary.state == RoomState::AwaitingPurpose {
-            format!("What should {name} and the room work on?")
+            format!("What should {name} and the group work on?")
         } else {
             format!("Message {name} or @mention a member…")
         };
         let closed = d.summary.state == RoomState::Closed;
-        if closed && matches!(self.picker, Some(Picker::Address(_))) {
-            self.picker = None;
-            self.focus_next = true;
-        }
         let mut viewed = None;
-        if self.shown && data.fresh() {
-            let result = d.result.as_ref().map(|r| r.id.clone());
-            if self.live
-                && result != self.last_result
+        if self.shown && self.live {
+            let status = data.status_words(d);
+            if data.fresh()
                 && let Some(result) = &d.result
             {
-                announce(&format!("{}. {}", d.status, result.summary));
-            } else if self.live && d.speaker != self.last_speaker && d.speaker.is_some() {
-                announce(&d.status);
+                if self.last_result.as_ref() != Some(&result.id) {
+                    announce(&format!("{}. {}", status, result.summary));
+                    self.last_result = Some(result.id.clone());
+                }
+            } else if self.last_status.as_ref() != Some(&status) {
+                announce(&status);
             }
-            self.last_speaker = d.speaker.clone();
-            self.last_result = result;
+            self.last_status = Some(status);
+        }
+        if self.shown && data.fresh() {
             if d.actions.viewed
                 && let Some(last) = data.messages.last()
                 && let Some(n) = last.sequence.as_u64()
@@ -156,10 +167,13 @@ impl Chat {
             }
         }
         let deliveries = d.deliveries.clone();
-        self.field.update(cx, |f, cx| {
-            f.set_placeholder(placeholder);
-            f.set_read_only(closed, cx);
-            cx.notify();
+        let members = d.members.iter().filter(|m| m.admission == Admission::Joined).map(mention).collect();
+        let running = !closed && d.summary.state != RoomState::AwaitingPurpose;
+        self.composer.update(cx, |c, cx| {
+            c.set_placeholder(placeholder.into(), cx);
+            c.set_room_members(members, cx);
+            c.set_running(running, cx);
+            c.field().update(cx, |f, cx| f.set_read_only(closed, cx));
         });
         for receipt in deliveries {
             if receipt.status != DeliveryStatus::Pending {
@@ -180,49 +194,15 @@ impl Chat {
             }
         }
     }
-    fn edited(&mut self, cx: &mut Context<Self>) {
-        let field = self.field.read(cx);
-        let text = field.text();
-        if text == self.draft {
-            return;
-        }
-        // Only picker insertions have identities. Move their byte ranges
-        // around an edit, dropping any token the edit touched.
-        let prefix = self.draft.bytes().zip(text.bytes()).take_while(|(a, b)| a == b).count();
-        let suffix = self
-            .draft
-            .bytes()
-            .rev()
-            .zip(text.bytes().rev())
-            .take_while(|(a, b)| a == b)
-            .count()
-            .min(self.draft.len().min(text.len()) - prefix);
-        let delta = text.len() as isize - self.draft.len() as isize;
-        self.mentions.retain_mut(|(range, _)| {
-            if range.end <= prefix {
-                return true;
-            }
-            if range.start >= self.draft.len() - suffix {
-                *range = range.start.saturating_add_signed(delta)..range.end.saturating_add_signed(delta);
-                return true;
-            }
-            false
-        });
-        self.draft = text.to_owned();
-        if text.len() - prefix - suffix == 1 && text.as_bytes()[prefix] == b'@' && field.selection().end == prefix + 1 {
-            self.open(Picker::Address(prefix..prefix + 1), cx);
-        }
-        cx.notify();
-    }
-    fn open(&mut self, picker: Picker, cx: &mut Context<Self>) {
+    fn open(&mut self, cx: &mut Context<Self>) {
         self.highlighted = 0;
-        self.picker = Some(picker);
+        self.roster = true;
         self.search.update(cx, |f, cx| f.set_text("", cx));
         self.focus_next = true;
         cx.notify();
     }
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if self.picker.take().is_some() {
+        if std::mem::take(&mut self.roster) {
             self.focus_next = true;
             cx.notify();
         }
@@ -234,35 +214,36 @@ impl Chat {
             .detail
             .iter()
             .flat_map(|d| &d.members)
-            .filter(|m| self.picker == Some(Picker::Roster) || m.admission == Admission::Joined)
             .filter(|m| format!("{} {}", m.person.name, role(&m.person)).to_lowercase().contains(&query))
             .collect()
     }
-    fn pick(&mut self, p: &Person, cx: &mut Context<Self>) {
-        if let Some(Picker::Address(range)) = self.picker.clone() {
-            if self.field.read(cx).text().get(range.clone()).is_none() {
-                self.dismiss(cx);
-                return;
+    // This route carries text. Include the local file references alongside their chips.
+    fn message(&self, cx: &App) -> String {
+        let composer = self.composer.read(cx);
+        let mut text = composer.text(cx);
+        for path in composer.attached() {
+            if !text.is_empty() {
+                text.push('\n');
             }
-            let token = format!("@{}", p.name);
-            self.field.update(cx, |f, cx| {
-                f.select_range(range.clone(), cx);
-                f.replace_selection(&format!("{token} "), cx);
-            });
-            self.edited(cx);
-            self.mentions.push((range.start..range.start + token.len(), p.member.clone()));
-            self.mentions.sort_by_key(|(r, _)| r.start);
+            text.push_str(&path.to_string_lossy());
         }
-        self.dismiss(cx);
+        text
     }
     fn send(&mut self, cx: &mut Context<Self>) {
         let data = self.data.read(cx);
         let Some(d) = &data.detail else { return };
-        let text = self.field.read(cx).text().to_owned();
-        if !data.ready || !d.actions.send || text.trim().is_empty() || self.sending.is_some() || self.picker.is_some() {
+        let text = self.message(cx);
+        if !data.ready || !d.actions.send || text.trim().is_empty() || self.sending.is_some() || self.roster {
             return;
         }
-        let mentions: Vec<_> = self.mentions.iter().map(|(_, id)| id.clone()).collect();
+        let mentions: Vec<_> = self
+            .composer
+            .read(cx)
+            .named_members(cx)
+            .into_iter()
+            .filter_map(|id| d.members.iter().find(|m| m.admission == Admission::Joined && member_id(&m.person) == id))
+            .map(|m| m.person.member.clone())
+            .collect();
         let mut send = SendMessage {
             operation: BoxClient::new_id(),
             room: data.room.clone(),
@@ -384,10 +365,9 @@ impl Chat {
         if receipt.status == DeliveryStatus::Failed {
             self.error = Some(receipt.words.unwrap_or_else(|| "The request failed.".into()));
         } else if let ClientCommand::Send(sent) = command
-            && self.field.read(cx).text() == sent.text
+            && self.message(cx) == sent.text
         {
-            self.mentions.clear();
-            self.field.update(cx, |f, cx| f.set_text("", cx));
+            self.composer.update(cx, |c, cx| c.clear_sent(cx));
         }
         cx.notify();
     }
@@ -411,7 +391,7 @@ impl Chat {
                     .leading(face(&p, S6, cx))
                     .detail(desc)
                     .label_selector(format!("room-choice-{i}"))
-                    .on_click(cx.listener(move |v, _, _, cx| v.pick(&p, cx)))
+                    .on_click(cx.listener(|v, _, _, cx| v.dismiss(cx)))
             })
             .collect::<Vec<_>>();
         PickerList::new("room-picker")
@@ -429,7 +409,6 @@ impl Chat {
     }
 
     fn header(&self, d: &RoomDetail, compact: bool, cx: &mut Context<Self>) -> Div {
-        let data = self.data.read(cx);
         let c = &cx.theme().colors;
         let mut top = line().flex_wrap();
         let question = d.question.as_ref().or(d.purpose.as_ref());
@@ -452,17 +431,6 @@ impl Chat {
             .border_b_1()
             .border_color(c.border);
         let mut actions = line().flex_wrap();
-        if d.summary.state != RoomState::Closed {
-            actions = actions.child(
-                div().debug_selector(|| "room-stop".into()).child(
-                    Button::new("room-stop", "Stop Room")
-                        .icon(I::Stop)
-                        .size(ButtonSize::Small)
-                        .disabled(!data.ready || !d.actions.stop || self.stopping.is_some())
-                        .on_click(cx.listener(|v, _, _, cx| v.stop(cx))),
-                ),
-            );
-        }
         let fold = compact || d.members.len() > 3;
         if fold {
             actions = actions.child(
@@ -470,7 +438,7 @@ impl Chat {
                     .icon_after(I::ChevronDown)
                     .ghost()
                     .size(ButtonSize::Small)
-                    .on_click(cx.listener(|v, _, _, cx| v.open(Picker::Roster, cx))),
+                    .on_click(cx.listener(|v, _, _, cx| v.open(cx))),
             );
         }
         if compact && question.is_some() {
@@ -490,7 +458,7 @@ impl Chat {
                 )
                 .child(div().flex_1());
         }
-        head = head.child(top.child(data.status(d, cx)).child(actions));
+        head = head.child(top.child(actions));
         if !fold {
             let members = d
                 .members
@@ -518,70 +486,11 @@ impl Chat {
         head
     }
 
-    fn composer(&self, d: &RoomDetail, cx: &mut Context<Self>) -> AnyElement {
-        let name = leader(d).map_or("the leader", |p| &p.name);
-        let empty = self.field.read(cx).text().trim().is_empty();
-        let mut controls = line().flex_wrap().child(
-            Button::new("room-mention", "@")
-                .accessible_name("Mention a member")
-                .tooltip("Mention a member")
-                .ghost()
-                .on_click(cx.listener(|v, _, _, cx| v.open(Picker::Address(v.field.read(cx).selection()), cx))),
-        );
-        if !empty {
-            let words = if self.mentions.is_empty() || d.summary.state == RoomState::AwaitingPurpose {
-                format!("Everyone can read your message. {name} will respond first.")
-            } else {
-                "Everyone can read your message.".into()
-            };
-            controls = controls.child(note(words, cx).flex_1());
-        } else {
-            controls = controls.child(div().flex_1());
-        }
-        controls = controls.child(
-            div().debug_selector(|| "room-send".into()).child(
-                Button::icon_only("room-send", I::ArrowUp, "Send")
-                    .pill()
-                    .primary()
-                    .disabled(!self.data.read(cx).ready || !d.actions.send || empty || self.sending.is_some())
-                    .on_click(cx.listener(|v, _, _, cx| v.send(cx))),
-            ),
-        );
-        Card::new()
-            .raised()
-            .dense()
-            .selector("room-composer")
-            .child(self.field.clone())
-            .child(controls)
-            .into_any_element()
-    }
-
     fn notices(&self, d: &RoomDetail, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let data = self.data.read(cx);
         let mut out = vec![];
         if let Some(why) = &data.problem {
             out.push(Projection::retry(&self.data, why));
-        } else if !data.fresh() {
-            let words = if data.ready && d.actions.send {
-                format!(
-                    "Showing the last messages from {}. New messages will wait for a connection.",
-                    d.summary.host_name
-                )
-            } else {
-                format!("Showing the last messages from {}.", d.summary.host_name)
-            };
-            out.push(Notice::inline("room-stale", Tone::Warning, words).callout().into_any_element());
-        }
-        if data.fresh()
-            && let Some(wait) = &d.wait
-        {
-            out.push(
-                Notice::inline("room-wait", Tone::Info, wait.reason.clone())
-                    .icon(I::Clock)
-                    .detail(wait.computer.name.clone())
-                    .callout()
-                    .into_any_element(),
-            );
         }
         if let Some(why) = &self.error {
             let mut notice = Notice::inline("room-command-error", Tone::Warning, why.clone()).callout();
@@ -590,7 +499,7 @@ impl Chat {
                 ClientCommand::StartWork(c) => {
                     data.fresh() && d.actions.start_work && c.revision == d.summary.revision && d.result.as_ref().is_some_and(|r| r.id == c.result_id)
                 }
-                ClientCommand::Send(c) => data.ready && d.actions.send && c.text == self.field.read(cx).text(),
+                ClientCommand::Send(c) => data.ready && d.actions.send && c.text == self.message(cx),
                 _ => false,
             }) {
                 notice = notice.action("Retry", cx.listener(move |v, _, _, cx| v.write(command.clone(), cx)));
@@ -637,7 +546,7 @@ fn member_words(m: &Participant) -> String {
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_next) {
-            let focus = if self.picker.is_some() {
+            let focus = if self.roster {
                 self.search.focus_handle(cx)
             } else {
                 self.focus_handle(cx)
@@ -648,7 +557,7 @@ impl Render for Chat {
         let Some(d) = data.detail.clone() else {
             return match &data.problem {
                 Some(why) => Projection::retry(&self.data, why),
-                None => LoadingLabel::new("room-loading", "Loading room…").fill().into_any_element(),
+                None => LoadingLabel::new("room-loading", "Loading group chat…").fill().into_any_element(),
             };
         };
         let compact = window.viewport_size().width < kuvo_ui::theme::scaled(px(1080.)) || kuvo_ui::theme::TextSize::of(cx).scale() > 1.;
@@ -658,7 +567,7 @@ impl Render for Chat {
             .debug_selector(|| "room-chat".into())
             .child(self.header(&d, compact, cx))
             .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
-                if v.picker.is_none() {
+                if !v.roster {
                     return;
                 }
                 let last = v.matches(cx).len().saturating_sub(1);
@@ -671,10 +580,10 @@ impl Render for Chat {
                 cx.stop_propagation();
                 cx.notify();
             }));
-        if self.picker == Some(Picker::Roster) {
+        if self.roster {
             main = main.child(self.picker(&d, cx));
         }
-        let waiting = d.summary.state == RoomState::AwaitingPurpose && self.rows.is_empty();
+        let waiting = d.summary.state == RoomState::AwaitingPurpose && self.data.read(cx).messages.is_empty();
         let body = if waiting {
             let name = leader(&d).map_or("The leader", |p| &p.name);
             col()
@@ -692,37 +601,34 @@ impl Render for Chat {
                             "Send a question or task. {name} will invite anyone else it needs and write up the result."
                         ))),
                 )
+                .child(self.data.read(cx).status(&d, cx))
                 .into_any_element()
         } else {
             self.transcript(compact, cx)
         };
-        let mut over = self.notices(&d, cx);
-        if matches!(self.picker, Some(Picker::Address(_))) {
-            over.push(self.picker(&d, cx));
-        }
-        let footer = if closed {
-            col()
-                .when(!self.field.read(cx).text().is_empty(), |v| {
-                    v.child(
-                        Card::new()
-                            .selector("room-unsent")
-                            .dense()
-                            .child(label("Unsent draft"))
-                            .child(self.field.clone()),
-                    )
-                })
-                .into_any_element()
+        let over = self.notices(&d, cx);
+        let dock = if closed && over.is_empty() && self.message(cx).is_empty() {
+            div().absolute().h_0().into_any_element()
         } else {
-            self.composer(&d, cx)
+            let footer = if closed {
+                col()
+                    .when(!self.message(cx).is_empty(), |v| {
+                        v.child(
+                            Card::new()
+                                .selector("room-unsent")
+                                .dense()
+                                .child(label("Unsent draft"))
+                                .child(self.composer.read(cx).field().clone()),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                let row = self.composer.update(cx, |c, cx| c.row(Vec::new(), window, cx));
+                dock::with_row(self.composer.clone(), row)
+            };
+            dock::dock("room-dock", &self.list, over, footer, cx)
         };
-        main.child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(body)
-                .child(crate::composer::dock::dock("room-dock", &self.list, over, footer, cx)),
-        )
-        .into_any_element()
+        main.child(div().relative().flex_1().min_h_0().child(self.list.docked(body, dock)))
+            .into_any_element()
     }
 }

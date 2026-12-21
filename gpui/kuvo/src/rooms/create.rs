@@ -114,7 +114,7 @@ impl Rooms {
                 if receipt.status == DeliveryStatus::Failed {
                     self.form.submission = None;
                 }
-                self.form.error = Some(receipt.words.unwrap_or_else(|| "Couldn’t confirm the new room. Try again.".into()));
+                self.form.error = Some(receipt.words.unwrap_or_else(|| "Couldn’t confirm the new group chat. Try again.".into()));
             }
             Err(e) => self.form.error = Some(e.to_string()),
         }
@@ -140,7 +140,7 @@ impl Rooms {
             return Empty::new(
                 "room-none",
                 if lead {
-                    "No bots to lead a room."
+                    "No bots available to lead a group chat."
                 } else {
                     "No other members available."
                 },
@@ -223,7 +223,7 @@ impl Rooms {
                             )
                             .when(self.form.adding || !self.form.members.is_empty(), |d| {
                                 d.child(self.options(data, false, cx))
-                                    .child(note("Members can read the whole room, including earlier messages.", cx))
+                                    .child(note("Members can read all messages in this group chat, including earlier ones.", cx))
                             })
                             .child(prose(format!("{name} can invite bots and sessions or start new sessions as needed.")).text_color(c.text_muted)),
                     )
@@ -245,7 +245,7 @@ impl Rooms {
                         .child(
                             col()
                                 .gap(S2)
-                                .child(div().text_ui(T::Title).medium().child("Create Room"))
+                                .child(div().text_ui(T::Title).medium().child("Create Group Chat"))
                                 .child(prose("Choose a bot to lead. Your first message starts the discussion.").text_color(c.text_muted)),
                         )
                         .child(body)
@@ -267,7 +267,7 @@ impl Rooms {
                                             if self.form.submission.is_some() && !busy {
                                                 "Retry"
                                             } else {
-                                                "Create Room"
+                                                "Create Group Chat"
                                             },
                                         )
                                         .primary()

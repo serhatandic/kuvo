@@ -1,14 +1,14 @@
 //! Group chats as someone uses them, against the stand-in box (nothing real is reached): opening
 //! one from the sidebar, who wrote each message (a bot of the chat, one that left it, one that's
 //! gone), writing to it and naming a bot with "@", Stop and Keep Going, an empty chat's welcome,
-//! New Group and a chat's editor with the box's answer drawn after (the chat as it is now, or why
+//! a chat's editor with the box's answer drawn after (the chat as it is now, or why
 //! not in its words), and Delete asked first. Clicks and keys go through the window as AppKit hands
 //! them on.
 
 use gpui::{Bounds, ClipboardItem, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::groups::chat::{Author, GroupChatView};
-use kuvo::groups::{GroupsView, Shown};
+use kuvo::groups::GroupsView;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -301,28 +301,19 @@ fn a_bot_finishing_its_own_task_says_it_answers_after_it(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn new_group_is_made_by_the_box_and_opens(cx: &mut TestAppContext) {
+fn old_creation_key_cannot_start_a_chat_without_a_leader(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
-    click(cx, "new-group");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("New Group"));
-    let view = groups(&workspace, cx);
-    // Who can be in it is the box's: its bots, then another computer's.
-    assert!(shown(cx, "pick-bot_mira") && shown(cx, "pick-bot_scout"));
-    // The keyboard is in its name. One bot isn't enough: the box says so, in its words.
-    cx.simulate_input("Support desk");
-    click(cx, "pick-bot_inbox");
-    click(cx, "group-save");
-    assert_eq!(view.read_with(cx, |view, _| view.error().map(str::to_owned)).as_deref(), Some("A group chat needs at least two bots."));
-    assert!(shown(cx, "group-error"));
-    click(cx, "pick-bot_mira");
-    click(cx, "group-save");
-    assert_eq!(bodies(&stand_in, "POST", "kuvo/groups").last(), Some(&json!({ "name": "Support desk", "members": ["bot_inbox", "bot_mira"] })));
-    // Made: its conversation opens, and the sidebar lists it.
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Support desk"));
-    assert!(matches!(view.read_with(cx, |view, _| view.shown().clone()), Shown::Chat(id) if id == "grp_new1"));
-    assert!(shown(cx, "group-grp_new1") && shown(cx, "group-intro"));
+    assert!(!shown(cx, "new-group"));
+    let bots = workspace.read_with(cx, |workspace, _| workspace.area_view(Area::Bots).cloned()).expect("Bots");
+    bots.update(cx, |bots, cx| bots.select(Some("new-group".into()), cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "group-form"));
+    assert!(stand_in.seen_at("POST", "kuvo/groups").is_empty());
+    click(cx, "group-grp_launch");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Launch crew"));
+    assert!(shown(cx, "group-chat"));
 }
 
 /// The page scrolls under the mouse: a wheel's turn over `selector`.
@@ -334,7 +325,7 @@ fn scroll(cx: &mut VisualTestContext, selector: &str, by: f32) {
 }
 
 #[gpui::test]
-fn new_group_with_more_bots_than_fit_scrolls_to_the_last_bot_and_its_create_button(cx: &mut TestAppContext) {
+fn editing_a_large_group_scrolls_to_the_last_bot_and_its_save_button(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     for n in 0..24 {
         stand_in.add_bot(&format!("bot_many{n:02}"), &format!("Helper {n:02}"), json!({ "color": "sky", "shape": "round", "face": "calm" }));
@@ -343,27 +334,22 @@ fn new_group_with_more_bots_than_fit_scrolls_to_the_last_bot_and_its_create_butt
     let (workspace, cx) = open(cx, stand_in.clone());
     cx.simulate_resize(size(px(1280.), px(720.)));
     click(cx, "rail-bots");
-    // (The sidebar's New Group, as its + picks it: the sidebar's own scrolling isn't this test's.)
     let bots = workspace.read_with(cx, |workspace, _| workspace.area_view(Area::Bots).cloned()).expect("Bots");
-    bots.update(cx, |bots, cx| bots.select(Some("new-group".into()), cx));
+    bots.update(cx, |bots, cx| bots.select(Some("edit-group:grp_launch".into()), cx));
     cx.run_until_parked();
-    assert!(shown(cx, "group-form"), "New Group is open");
+    assert!(shown(cx, "group-form"));
     let window = px(720.);
     let below = |cx: &mut VisualTestContext, selector: &str| bounds(cx, selector).is_some_and(|at| at.bottom() > window);
-    assert!(below(cx, "pick-bot_vps") && below(cx, "group-save"), "the last bot and Create Group start below the window: {:?} {:?} {:?}", bounds(cx, "pick-bot_vps"), bounds(cx, "group-save"), bounds(cx, "group-form"));
-    // Its name typed in its field (at the row's end).
-    let name = bounds(cx, "group-name").expect("the name row");
-    cx.simulate_click(gpui::point(name.right() - px(100.), name.center().y), Modifiers::default());
-    cx.simulate_input("VPS");
-    click(cx, "pick-bot_mira");
+    assert!(below(cx, "pick-bot_vps") && below(cx, "group-save"), "the last bot and Save start below the window: {:?} {:?} {:?}", bounds(cx, "pick-bot_vps"), bounds(cx, "group-save"), bounds(cx, "group-form"));
     for _ in 0..12 {
         scroll(cx, "group-form", 400.);
     }
     assert!(!below(cx, "pick-bot_vps") && !below(cx, "group-save"), "scrolled into the window");
     click(cx, "pick-bot_vps");
     click(cx, "group-save");
-    assert_eq!(bodies(&stand_in, "POST", "kuvo/groups").last(), Some(&json!({ "name": "VPS", "members": ["bot_mira", "bot_vps"] })));
-    assert_eq!(title(&workspace, cx).as_deref(), Some("VPS"));
+    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/groups/grp_launch"),
+        vec![json!({ "members": ["bot_mira", "bot_release", "bot_docs", "bot_vps"] })]);
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Launch crew"));
 }
 
 #[gpui::test]

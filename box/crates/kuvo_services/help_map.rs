@@ -240,7 +240,7 @@ impl Navigation {
             ("Add a Computer…", "computers.rs", "computers-add"),
             ("New Bot", "areas.rs", "new-bot"),
             ("New Item", "queue/page.rs", "queue-new"),
-            ("New Group", "areas.rs", "new-group"),
+            ("Create Group Chat", "areas.rs", "new-room"),
             ("Session actions", "title_bar.rs", "session-more"),
         ] {
             let parsed = parse(root, &format!("{APP}/{file}"));
@@ -451,7 +451,7 @@ impl Navigation {
             "marketplace.rs" => sidebar("Marketplace"),
             "insights.rs" => sidebar("Insights"),
             "sidebar.rs" | "create_project.rs" | "remove_project.rs" => sidebar("Sessions"),
-            "groups" => sidebar("Bots"),
+            "groups" | "rooms" => sidebar("Bots"),
             "panel" | "terminal" | "browser_view" => vec!["Side panel".into()],
             "title_bar.rs" | "chrome.rs" => vec!["Title bar".into()],
             "first_run.rs" | "landing.rs" | "launch.rs" | "permissions" => vec!["Setup".into()],
@@ -463,7 +463,7 @@ impl Navigation {
                 "Title bar".into(),
                 self.parent_labels["Session actions"].clone(),
             ],
-            "areas.rs" if function == "bots_rows" => sidebar("Bots"),
+            "areas.rs" if matches!(function, "bots_rows" | "group_chat_rows") => sidebar("Bots"),
             "areas.rs" if function == "queue_rows" => sidebar("Queue"),
             "conversation.rs"
             | "conversation"
