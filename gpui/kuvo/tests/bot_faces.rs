@@ -416,3 +416,106 @@ fn small_thinking_faces_follow_a_fast_display(cx: &mut TestAppContext) {
         assert!(frames(cx) > before);
     }
 }
+
+#[gpui::test]
+fn a_sleeping_sandbox_says_so_on_its_bots_row_face_and_page(cx: &mut TestAppContext) {
+    use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut sandbox = Sandbox::new("Sandbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z");
+    sandbox.key = Some("key_Sandbox".into());
+    sandbox.row = json!({"reach":"away", "title":"Available"});
+    sandbox.said = json!({"standby":{"words":"Standby · wakes automatically"},
+        "botStatus":{"asleep":true, "words":"Asleep on Sandbox"}});
+    stand_in.cloud(Cloud::signed_in(vec![sandbox.clone()], Licence::Included));
+    stand_in.move_bot("bot_release", "Sandbox");
+    stand_in.bot_computer_away("bot_release", Some(NOW - 3. * 3_600_000.));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    assert_eq!(drawn(cx, "bot_release"), Some(State::Asleep));
+    assert!(bounds(cx, "bot-line-bot_release-Asleep on Sandbox").is_some());
+    let row = bounds(cx, "elsewhere-bot_release").unwrap();
+    assert!(bounds(cx, "bot-avatar-offline").is_none_or(|mark| !row.contains(&mark.center())));
+    assert!(bounds(cx, "bot-said-bot_release-seen 3h").is_none());
+    assert_eq!(drawn(cx, "bot_scout"), Some(State::Offline));
+
+    let face = bounds(cx, "bot-bot_release-avatar").unwrap();
+    cx.simulate_mouse_move(face.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(bounds(cx, "tooltip-Release Captain · Asleep on Sandbox").is_some());
+    click(cx, "elsewhere-bot_release");
+    assert!(bounds(cx, "bot-line-Asleep on Sandbox").is_some());
+    assert!(bounds(cx, "bot-offline-line").is_none());
+    assert_eq!(drawn(cx, "bot_release"), Some(State::Asleep));
+
+    click(cx, "group-grp_planning");
+    cx.simulate_input("@Release");
+    assert!(bounds(cx, "mention-face-bot_release").is_some());
+    let chat = workspace.read_with(cx, |workspace, cx| {
+        workspace.area_view(Area::Bots).unwrap().read(cx).groups().unwrap().read(cx).chat("grp_planning").unwrap().clone()
+    });
+    let offers = chat.read_with(cx, |chat, cx| chat.composer().read(cx).shown_offers(cx));
+    assert!(offers.iter().any(|offer| offer.name == "Release Captain" && offer.summary == "Asleep on Sandbox"));
+
+    // The Computers stream can change while the bots list stays exactly the same.
+    sandbox.row = json!({"reach":"connecting", "title":"Waking…"});
+    sandbox.said = json!({"botStatus":{"asleep":false,"words":"Waking Sandbox…"}});
+    stand_in.cloud(Cloud::signed_in(vec![sandbox.clone()], Licence::Included));
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert_eq!(drawn(cx, "bot_release"), Some(State::Idle));
+    assert!(bounds(cx, "bot-line-bot_release-Waking Sandbox…").is_some());
+
+    // A live plan alone cannot distinguish sleep from a broken connection.
+    sandbox.row = json!({"reach":"away", "title":"Available"});
+    sandbox.said = json!({"standby":{"words":"Standby · wakes automatically"}});
+    stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert_eq!(drawn(cx, "bot_release"), Some(State::Offline));
+    assert!(bounds(cx, "bot-said-bot_release-seen 3h").is_some());
+}
+
+#[gpui::test]
+fn a_cached_bot_page_follows_a_late_sandbox_read(cx: &mut TestAppContext) {
+    use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+
+    let local = StandIn::at(Replies::Never, NOW);
+    let owner = local.peer_box("key_devbox").unwrap();
+    local.move_bot("bot_docs", "devbox");
+    owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
+    let (workspace, cx) = open(cx, local.clone());
+    click(cx, "rail-bots");
+    click(cx, "elsewhere-bot_docs");
+    click(cx, "bot-chat-settings");
+    assert!(bounds(cx, "bot-tab-settings").is_some());
+
+    owner.set_down(true);
+    local.bot_computer_away("bot_docs", Some(NOW - 60_000.));
+    let area = workspace.read_with(cx, |workspace, _| workspace.area_view(Area::Bots).unwrap().clone());
+    area.update(cx, |area, cx| area.shown(cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "bot-offline-line").is_some());
+
+    let mut sandbox = Sandbox::new("devbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z");
+    sandbox.key = Some("key_devbox".into());
+    sandbox.row = json!({"reach":"away", "title":"Available"});
+    sandbox.said = json!({"standby":{"words":"Standby · wakes automatically"},
+        "botStatus":{"asleep":true, "words":"Asleep on devbox"}});
+    local.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert_eq!(drawn(cx, "bot_docs"), Some(State::Asleep));
+    assert!(bounds(cx, "bot-line-Asleep on devbox").is_some());
+    assert!(bounds(cx, "bot-header-last-seen").is_none());
+    assert!(bounds(cx, "bot-offline-line").is_none());
+    assert!(bounds(cx, "bot-avatar-edit").is_none());
+
+    local.computers_readable(false);
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert_eq!(drawn(cx, "bot_docs"), Some(State::Offline));
+    assert!(bounds(cx, "bot-offline-line").is_some());
+}

@@ -7,8 +7,12 @@ impl BotsView {
     pub(super) fn head(&mut self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let offline = self.read_only();
+        let sandbox = self.sandbox_bots.get(&bot.id);
+        let last_seen = offline && sandbox.is_none();
         let status = self.snapshot().and_then(|p| {
-            if offline {
+            if let Some(status) = sandbox {
+                Some(status.words.clone())
+            } else if offline {
                 p.old_status.as_deref().map(|status| format!("Last seen: {}", status.replace(" previously", "")))
             } else {
                 p.status.clone()
@@ -85,12 +89,15 @@ impl BotsView {
                             )
                             .children(status.map(|s| {
                                 div()
-                                    .debug_selector(|| if offline { "bot-header-last-seen".into() } else { "bot-header-status".into() })
+                                    .debug_selector(|| if last_seen { "bot-header-last-seen".into() } else { "bot-header-status".into() })
                                     .flex()
                                     .items_center()
                                     .flex_wrap()
                                     .gap(space::S2)
-                                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(s))
+                                    .child(div().debug_selector({
+                                        let line = format!("bot-line-{s}");
+                                        move || line
+                                    }).text_ui(TypeSize::Small).text_color(c.text_muted).child(s))
                             })),
                     )
                     .child(

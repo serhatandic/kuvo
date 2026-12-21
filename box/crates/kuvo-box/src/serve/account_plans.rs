@@ -171,6 +171,18 @@ struct KnownAccount {
     rows: Option<Vec<Rental>>,
 }
 
+impl KnownAccount {
+    // A subscription survives a restart or an unanswered refresh. A reading of
+    // the rental's current sleep state doesn't, and older caches are strict.
+    fn forget_sleep(&mut self) -> bool {
+        let mut changed = false;
+        for rental in self.rows.iter_mut().flatten() {
+            changed |= rental.sleeping.take().is_some();
+        }
+        changed
+    }
+}
+
 /// How long before a sandbox holding a lapsed main is asked again to wake and hand main over.
 const HANDOVER_ASKED_AGAIN: Duration = Duration::from_secs(120);
 
@@ -412,10 +424,13 @@ impl Account {
         if known == cache.known {
             return;
         }
-        cache.known = known;
+        let mut previous = std::mem::replace(&mut cache.known, known);
         cache.revision = cache.revision.wrapping_add(1);
-        let file = self.cache_path(&cache.scope);
-        if let Ok(bytes) = serde_json::to_vec(&cache.known) {
+        let mut saved = cache.known.clone();
+        previous.forget_sleep();
+        saved.forget_sleep();
+        if saved != previous && let Ok(bytes) = serde_json::to_vec(&saved) {
+            let file = self.cache_path(&cache.scope);
             let _ = kuvo_store::files::create_private_dirs(file.parent().expect("account folder"))
                 .and_then(|_| kuvo_store::files::write_atomic(&file, &bytes));
         }
@@ -1558,14 +1573,15 @@ impl Account {
             if cache.revision != revision {
                 return;
             }
-            let rows = if answer.status == 200 {
-                let Some(rows) = rentals_from(&answer.value) else {
-                    return;
-                };
-                rows
-            } else if answer.status == 401 && answer.value["reason"] == "signed_out" {
-                vec![]
-            } else {
+            let rows = match answer.status {
+                200 => rentals_from(&answer.value),
+                401 if answer.value["reason"] == "signed_out" => Some(vec![]),
+                _ => None,
+            };
+            let Some(rows) = rows else {
+                if cache.known.forget_sleep() {
+                    account.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+                }
                 return;
             };
             account.remember(
@@ -1995,10 +2011,13 @@ mod tests {
         // One checkout bought several: every sandbox the subscription bills is a rented computer.
         let mut several = subscription("sub_5", "pro", "ready");
         let second = json!({"id":"sb_sub_5b","plan":"pro","billing":"monthly","state":"zone-9","pendingPlan":null,"pendingBilling":null,"overCapacity":false});
+        several["sandbox"]["sleeping"] = json!(true);
         several["sandboxes"] = json!([several["sandbox"].clone(), second]);
         let shown = conform("GET", "kuvo/account/subscriptions", json!({"subscriptions":[several]})).expect("shown");
         let read = rentals_from(&shown).expect("read");
         assert_eq!(read.iter().map(|rental| rental.id.as_str()).collect::<Vec<_>>(), ["sb_sub_5", "sb_sub_5b"]);
+        assert_eq!(read[0].sleeping, Some(true));
+        assert_eq!(read[1].sleeping, None);
         let second = serde_json::to_value(&read[1]).expect("a rental");
         assert_eq!((second["subscriptionId"].as_str(), second["state"].as_str()), (Some("sub_5"), Some("starting")), "billed by the one subscription; a state it doesn't know is getting ready");
         // Elsewhere values stay a closed set: a checkout in a state the box doesn't know is refused.

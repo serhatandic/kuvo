@@ -2759,7 +2759,8 @@ impl Composer {
         if mention_query(&text).is_some() && self.list_dismissed.as_deref() != Some(text.as_str()) {
             return self.mentions.iter().map(|mention| Offer {
                 name: mention.title.clone(),
-                summary: mention.detail.clone().unwrap_or_default(),
+                summary: mention.bot.as_ref().and_then(|bot| crate::bot_face::sandbox_words(&bot.id, cx))
+                    .or_else(|| mention.detail.clone()).unwrap_or_default(),
                 bot: mention.bot.clone(),
                 icon: match mention.kind.as_str() {
                     "bot" if mention.bot.is_some() => None,

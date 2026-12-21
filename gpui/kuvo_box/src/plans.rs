@@ -380,6 +380,9 @@ pub struct Rental {
     /// export to a file; a granted plan's billing line.
     #[serde(default)]
     pub standby: Option<Standby>,
+    /// The bots' face and subtitle while the sandbox sleeps or wakes.
+    #[serde(default)]
+    pub bot_status: Option<RentalBotStatus>,
     #[serde(default)]
     pub line: Option<RentalLine>,
     #[serde(default)]
@@ -398,6 +401,12 @@ pub struct Rental {
     pub cancel: Option<RentalCancel>,
     #[serde(default)]
     pub size: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RentalBotStatus {
+    pub asleep: bool,
+    pub words: String,
 }
 
 /// What needs doing about a rented computer: its title and words, and the label of the billing

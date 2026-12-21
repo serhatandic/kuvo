@@ -355,6 +355,7 @@ pub struct BotsView {
     said: Reading<BotsSaid>,
     shown: Shown,
     overview: overview::Overview,
+    sandbox_bots: crate::bot_face::SandboxBots,
     /// Sessions from a computer that predates the full page.
     work: Reading<Work>,
     all_sessions: bool,
@@ -470,6 +471,7 @@ impl BotsView {
             said: Reading::NotYet,
             shown: Shown::Nothing,
             overview: overview::Overview::default(),
+            sandbox_bots: Default::default(),
             work: Reading::NotYet,
             all_sessions: false,
             templates: Reading::NotYet,
@@ -1132,8 +1134,9 @@ impl BotsView {
             return self.unfinished_items(id, &there.name, there.look.clone(), &computer);
         }
         let offline = self.offline_line();
+        let sandbox = self.sandbox_bots.get(id);
         let mut items = Vec::new();
-        if let Some(words) = &offline {
+        if let Some(words) = &offline && sandbox.is_none() {
             items.push(Item::Away(words.clone()));
         }
         items.push(Item::ElsewhereHead {
@@ -1141,7 +1144,11 @@ impl BotsView {
             name: there.name.clone(),
             look: there.look.clone(),
             editable: false,
-            line: if there.job.is_empty() { format!("Lives on {computer}") } else { format!("{} · Lives on {computer}", there.job) },
+            line: match sandbox {
+                Some(status) => status.words.clone(),
+                None if there.job.is_empty() => format!("Lives on {computer}"),
+                None => format!("{} · Lives on {computer}", there.job),
+            },
         });
         items.extend(self.notices(id));
         if there.listed {
