@@ -188,7 +188,13 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             Message::System(note) if !note.text.trim().is_empty() => Some(Entry::Message(Box::new(message))),
             Message::Shell(_) => Some(Entry::Message(Box::new(message))),
             Message::Other { kind, raw, .. } if kind == "compaction" => {
-                summarizing = (raw["status"].as_str() == Some("running")).then(|| raw["workingTitle"].as_str().unwrap_or_default().to_owned());
+                // A live summary uses the working row alone. It still ends the preceding step group.
+                if conversation.running && raw["status"] == "running" {
+                    group = None;
+                    summarizing = raw["workingTitle"].as_str().or_else(|| raw["title"].as_str()).map(str::to_owned);
+                    continue;
+                }
+                summarizing = None;
                 Some(Entry::Message(Box::new(message)))
             }
             // Its usage limit, in its box's words (a try that ended there again says nothing more).
@@ -211,10 +217,10 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             revisions.push(revision);
         }
     }
-    // One sign of work at a time: while the last steps line spins (a tool running, thinking under
-    // way), it says what's going on, and "Working…" under it would be a second spinner.
+    // A spinning step replaces the generic working row. A summary has its own status even
+    // when the preceding tool is still running.
     let steps_busy = matches!(rows.last(), Some(Entry::Steps { items, .. }) if step_under_way(items, last_running_tool(items).is_some()));
-    if conversation.running && !steps_busy && let Some(title) = summarizing.or(conversation.working_title) {
+    if conversation.running && let Some(title) = summarizing.or(conversation.working_title.filter(|_| !steps_busy)) {
         rows.push(Entry::Working { title });
         revisions.push(0);
     }
@@ -2608,15 +2614,17 @@ mod tests {
         let (rows, _) = entries(conversation(json!([
             { "type": "user", "id": "u1", "time": { "created": 100 }, "text": "Hi" },
             { "type": "idle", "id": "i1", "time": { "created": 200 }, "outcome": "succeeded" },
+            step("a", 250.0, json!([tool_part("t1", "shell", "running", json!({ "command": "ls" }))])),
             { "type": "compaction", "id": "c1", "time": { "created": 300 }, "status": "running", "workingTitle": "Summarizing the conversation…", "reason": "manual" }
         ]), true, None));
+        assert_eq!(keys(&rows), ["u1", "a", "working"]);
         assert_eq!(rows.last(), Some(&Entry::Working { title: "Summarizing the conversation…".into() }));
-
 
         // Once compaction finishes or idle arrives, Working returns to normal.
         let (rows, _) = entries(conversation(json!([
             { "type": "compaction", "id": "c1", "time": { "created": 300 }, "status": "completed", "reason": "manual" }
         ]), true, None));
+        assert_eq!(keys(&rows), ["c1", "working"]);
         assert_eq!(rows.last(), Some(&Entry::Working { title: "Working…".into() }));
 
         let (rows, _) = entries(conversation(json!([
