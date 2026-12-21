@@ -2,7 +2,7 @@ use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Pixels, Styled,
 use kuvo_ui::{
     ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, EndKept, IconName, IconSize, Meter, PathLine, ScrollFade,
     QuoteChip, StatusDot, StatusMark, StyledType, Tab, TypeSize, UnderlineTabs,
-    bot::{Motion, Shape, State, paint_bot, seed_of},
+    bot::{Manner, Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, check_mark, count_badge, spinner},
     theme::{radius, space},
@@ -212,7 +212,13 @@ fn dots(cx: &App) -> impl IntoElement {
 
 /// A bot's face at rest, as the app draws one: its creature is the app's; the frame is kuvo_ui's.
 fn face(id: &'static str, color: &'static str, shape: &'static str, size: Pixels) -> impl IntoElement {
-    let pose = Motion::settled_in(seed_of(id), "calm", State::Idle).pose(f32::from(size));
+    face_in(State::Idle, id, color, shape, size)
+}
+
+/// The same face in `state`: calm at a list's size, lively up close.
+fn face_in(state: State, id: &'static str, color: &'static str, shape: &'static str, size: Pixels) -> impl IntoElement {
+    let side = f32::from(size);
+    let pose = Motion::settled_in(seed_of(id), "calm", state, Manner::at(side)).pose(side);
     let shape = Shape::of(shape);
     canvas(|_, _, _| (), move |bounds, _, window, cx| paint_bot(bounds, shape, color, &pose, &cx.theme().colors.art.bot, window)).size(size)
 }
@@ -224,6 +230,14 @@ fn avatars(cx: &App) -> impl IntoElement {
         line()
             .child(label("Face sizes", cx))
             .children(sizes.into_iter().map(|size| AvatarFrame::new(size).child(face("mira", "violet", "round", size.pixels()))))
+            .into_any_element(),
+        line()
+            .child(label("Faces in lists", cx))
+            .children(State::ALL.iter().map(|&state| face_in(state, "mira", "violet", "round", px(40.))))
+            .into_any_element(),
+        line()
+            .child(label("Faces up close", cx))
+            .children(State::ALL.iter().map(|&state| face_in(state, "mira", "violet", "round", px(72.))))
             .into_any_element(),
         line()
             .child(label("Frames", cx))

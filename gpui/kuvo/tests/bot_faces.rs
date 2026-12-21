@@ -114,8 +114,135 @@ fn a_bot_is_drawn_as_its_box_says_and_a_change_plays_on_screen(cx: &mut TestAppC
     assert_eq!(drawn(cx, "bot_release"), Some(State::Thinking));
     let (drew, _) = run_for(cx, 1.5);
     assert!(drew > 10, "the change plays: its blink, the symbol coming in ({drew} frames)");
-    let symbol = cx.update(|_, cx| kuvo::bot_face::pose_of("bot_release", 40., cx)).unwrap();
-    assert!(symbol.glyph_amt > 0.9, "the dots are in");
+    let face = pose(cx, "bot_release");
+    assert!(face.glyph_amt == 0. && face.gy < -0.15 && face.lean > 0.05, "it looks up from its work, its face kept");
+
+    // Up close, on its page, the same bot shows the dots, while its row stays calm.
+    click(cx, "bot-bot_release");
+    click(cx, "bot-chat-settings");
+    let symbol = cx.update(|_, cx| kuvo::bot_face::pose_of("bot_release", 64., cx)).expect("its large copy");
+    assert!(symbol.glyph_amt > 0.9, "the dots");
+    assert_eq!(pose(cx, "bot_release").glyph_amt, 0.);
+}
+
+/// The pose of `bot`'s copies in lists, as last drawn.
+fn pose(cx: &mut VisualTestContext, bot: &str) -> kuvo_ui::bot::Pose {
+    cx.update(|_, cx| kuvo::bot_face::pose_of(bot, 40., cx)).unwrap_or_else(|| panic!("{bot} isn't drawn in a list"))
+}
+
+fn point_at(cx: &mut VisualTestContext, selector: &str) {
+    let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+    cx.simulate_mouse_move(at.center(), None, Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// The furthest `bot`'s eyes go round its head, while `seconds` pass.
+fn furthest_turn(cx: &mut VisualTestContext, bot: &str, seconds: f32) -> f32 {
+    let mut turn = 0f32;
+    for _ in 0..(seconds * 60.) as usize {
+        run_for(cx, 1. / 60.);
+        turn = turn.max(pose(cx, bot).turn.abs());
+    }
+    turn
+}
+
+/// Pointing at a bot's row wakes its face: a bot at work sends its eyes round at once, and is calm
+/// again after. Sweeping past wakes no one, and neither does pointing with Reduce Motion on.
+#[gpui::test]
+fn pointing_at_a_row_wakes_its_bot(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    for bot in ["bot_mira", "bot_inbox", "bot_release", "bot_docs"] {
+        stand_in.set_bot_now(bot, json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }));
+    }
+    let (_, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    assert!(furthest_turn(cx, "bot_release", 10.) < 0.1, "calm: its eyes never go round");
+
+    // Down the list, 50 ms a row.
+    for bot in ["bot_mira", "bot_inbox", "bot_release", "bot_docs"] {
+        point_at(cx, &format!("bot-{bot}"));
+        run_for(cx, 0.05);
+    }
+    cx.simulate_mouse_move(gpui::point(px(900.), px(500.)), None, Modifiers::default());
+    assert!(furthest_turn(cx, "bot_inbox", 1.) < 0.1 && pose(cx, "bot_docs").turn.abs() < 0.1, "swept past, no one wakes");
+
+    // The row's words, not only its face.
+    let row = bounds(cx, "bot-bot_release").unwrap();
+    cx.simulate_mouse_move(gpui::point(row.right() - px(30.), row.center().y), None, Modifiers::default());
+    assert!(furthest_turn(cx, "bot_release", 1.) > 3., "pointed at, it wakes");
+    assert!(pose(cx, "bot_inbox").turn.abs() < 0.1, "only that one");
+    cx.simulate_mouse_move(gpui::point(px(900.), px(500.)), None, Modifiers::default());
+    run_for(cx, 4.);
+    assert!(furthest_turn(cx, "bot_release", 10.) < 0.1, "left alone, it's calm again");
+
+    // Gone from under the pointer, it rests too.
+    point_at(cx, "bot-bot_release");
+    run_for(cx, 0.3);
+    click(cx, "rail-sessions");
+    run_for(cx, 0.5);
+    cx.simulate_mouse_move(gpui::point(px(900.), px(500.)), None, Modifiers::default());
+    click(cx, "rail-bots");
+    cx.simulate_mouse_move(gpui::point(px(900.), px(500.)), None, Modifiers::default());
+    run_for(cx, 4.);
+    assert!(furthest_turn(cx, "bot_release", 10.) < 0.1);
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    run_for(cx, 0.1);
+    let still = pose(cx, "bot_release");
+    point_at(cx, "bot-bot_release");
+    assert!(furthest_turn(cx, "bot_release", 2.) == 0. && pose(cx, "bot_release").lean == still.lean, "Reduce Motion: nothing");
+}
+
+/// The next thing that takes the keyboard's focus has it, after a key.
+fn focus_next(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("tab");
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+}
+
+/// The keyboard's focus wakes a bot in the compact sidebar as the pointer does.
+#[gpui::test]
+fn the_keyboards_focus_wakes_a_bot(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_now("bot_release", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }));
+    let (_, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    let edge = bounds(cx, "sidebar-edge").unwrap().center();
+    cx.simulate_mouse_down(edge, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(edge - gpui::point(px(210.), px(0.)), gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(edge - gpui::point(px(210.), px(0.)), gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(bounds(cx, "bot-avatar-bot:bot_release").is_some());
+    cx.simulate_mouse_move(gpui::point(px(900.), px(500.)), None, Modifiers::default());
+    assert!(furthest_turn(cx, "bot_release", 2.) < 0.1);
+    let woke = (0..40).any(|_| {
+        focus_next(cx);
+        furthest_turn(cx, "bot_release", 0.6) > 1.
+    });
+    assert!(woke, "focused, it wakes");
+    focus_next(cx);
+    run_for(cx, 4.);
+    assert!(furthest_turn(cx, "bot_release", 12.) < 0.1, "and rests as the focus moves on");
+}
+
+/// A bot that starts to wait on you hops; one that has waited for an hour, as its box says, doesn't,
+/// even drawn for the first time.
+#[gpui::test]
+fn a_bot_that_waited_for_an_hour_no_longer_hops(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let asking = |since: f64| json!({ "working": 0, "asking": 1, "state": "needsYou", "since": since });
+    stand_in.set_bot_now("bot_mira", asking(NOW - 3_600_000.));
+    stand_in.set_bot_now("bot_inbox", idle(NOW));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    box_says(&stand_in, &workspace, cx, "bot_inbox", asking(NOW));
+    let (mut mira, mut inbox) = (0f32, 0f32);
+    for _ in 0..40 * 60 {
+        run_for(cx, 1. / 60.);
+        (mira, inbox) = (mira.min(pose(cx, "bot_mira").y), inbox.min(pose(cx, "bot_inbox").y));
+    }
+    assert!(inbox < -0.1, "it asked just now");
+    assert!(mira > -0.01, "it asked long ago: {mira}");
 }
 
 /// Idle bots ask for frames only during their blinks and glances: seconds go by with nothing
@@ -130,8 +257,8 @@ fn idle_bots_draw_nothing_between_their_one_shots(cx: &mut TestAppContext) {
     click(cx, "rail-bots");
     let (drew, longest) = run_for(cx, 60.);
     assert!(drew > 0, "they blink and glance");
-    assert!(drew < 60 * 60 / 2, "frames only during one-shots: {drew} of 3600 ticks");
-    assert!(longest >= 60, "a second or more with nothing drawn (longest: {longest} ticks)");
+    assert!(drew < 60 * 60 / 3, "frames only during one-shots: {drew} of 3600 ticks");
+    assert!(longest >= 120, "two seconds or more with nothing drawn (longest: {longest} ticks)");
 }
 
 /// With Reduce Motion on, each bot shows its state's still pose: nothing is ever scheduled, and a
@@ -196,8 +323,8 @@ fn nothing_replays_on_a_later_copy_or_a_reconnect(cx: &mut TestAppContext) {
     click(cx, "rail-bots");
     click(cx, "bot-bot_release");
     box_says(&stand_in, &workspace, cx, "bot_release", json!({ "working": 0, "asking": 0, "finished": NOW, "state": "done", "since": NOW }));
-    let celebrating = |cx: &mut VisualTestContext, size: f32| cx.update(|_, cx| kuvo::bot_face::pose_of("bot_release", size, cx).map(|pose| pose.burst > 0. || pose.spin.abs() > 0.01).unwrap_or(false));
-    run_for(cx, 0.5);
+    let celebrating = |cx: &mut VisualTestContext, size: f32| cx.update(|_, cx| kuvo::bot_face::pose_of("bot_release", size, cx).map(|pose| pose.turn.abs() > 0.01 || pose.y < -0.05).unwrap_or(false));
+    run_for(cx, 0.3);
     assert!(celebrating(cx, 40.), "seen finishing in the sidebar: it celebrates");
     run_for(cx, kuvo_ui::bot::motion::CELEBRATION);
     click(cx, "bot-chat");
@@ -222,7 +349,7 @@ fn nothing_replays_on_a_later_copy_or_a_reconnect(cx: &mut TestAppContext) {
     for _ in 0..90 {
         run_for(cx, 1. / 60.);
         let docs = cx.update(|_, cx| kuvo::bot_face::pose_of("bot_docs", 40., cx).unwrap());
-        assert!(docs.burst == 0. && docs.spin.abs() < 0.01 && docs.y.abs() < 0.05, "back from offline: no celebration replayed");
+        assert!(docs.turn.abs() < 0.01 && docs.y.abs() < 0.05, "back from offline: no celebration replayed");
     }
 }
 
@@ -402,11 +529,13 @@ fn every_live_state_can_interrupt_done(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn small_thinking_faces_follow_a_fast_display(cx: &mut TestAppContext) {
+fn a_woken_face_follows_a_fast_display(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_now("bot_release", json!({"working":1,"asking":0,"thinking":1,"state":"thinking"}));
     let (_, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
+    point_at(cx, "bot-bot_release");
+    run_for(cx, 0.2);
     for _ in 0..12 {
         let before = frames(cx);
         cx.executor().advance_clock(Duration::from_micros(8333));

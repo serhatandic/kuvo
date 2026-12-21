@@ -506,14 +506,20 @@ impl AreaView {
         let Reading::Ready(bots) = &self.bots else { return };
         crate::bot_face::faces(cx).borrow_mut().sandboxes = self.sandbox_bots.clone();
         for bot in &bots.bots {
-            crate::bot_face::tell(&bot.id, self.bot_state(bot), cx);
+            crate::bot_face::tell(&bot.id, self.bot_state(bot), self.held(bot.now.since), cx);
         }
         for there in &bots.elsewhere {
             if !bots.bots.iter().any(|bot| bot.id == there.id) {
-                crate::bot_face::tell(&there.id, self.elsewhere_state(there), cx);
+                let since = there.now.as_ref().and_then(|now| now.since);
+                crate::bot_face::tell(&there.id, self.elsewhere_state(there), self.held(since), cx);
             }
         }
         self.tell_seen(cx);
+    }
+
+    /// How long it has been that way, for a time the box said.
+    fn held(&self, since: Option<f64>) -> std::time::Duration {
+        std::time::Duration::from_secs_f64(since.map_or(0., |since| ((self.now() - since) / 1000.).max(0.)))
     }
 
     fn bot_state(&self, bot: &Bot) -> State {
@@ -1226,6 +1232,7 @@ impl AreaView {
         source: Option<RemoteSource>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let focus = crate::bot_face::focus_of(&key, cx);
         let c = &cx.theme().colors;
         let selected = match &self.sidebar_mode {
             SidebarMode::SessionAvatars(owner) => owner.as_deref() == Some(bot),
@@ -1256,6 +1263,7 @@ impl AreaView {
             .hover(move |d| d.bg(fill))
             .focus_visible(move |d| d.shadow(kuvo_ui::button::focus_ring(ring)))
             .cursor_pointer()
+            .track_focus(&focus)
             .tab_index(0)
             .tooltip(move |_, cx| Tooltip::new(tooltip.clone()).build(cx))
             .on_click(self.row_click(key.clone(), cx))
@@ -1273,6 +1281,7 @@ impl AreaView {
                     .justify_center()
                     .children(gutter),
             );
+        let row = crate::bot_face::wakes(row, bot, Some(focus));
         if source.is_some() || key.starts_with("bot:") {
             self.move_menu(&key, row, target, source)
         } else {
@@ -1477,6 +1486,7 @@ impl AreaView {
                     .on_click(self.row_click(key.clone(), cx))
                     .child(avatar)
                     .child(bot_lines(&bot.id, bot.name.clone(), computer.as_deref(), detail, trailing, selected, cx));
+            let row = crate::bot_face::wakes(row, &bot.id, None);
             // (One whose making never finished only goes: it doesn't move.)
             rows.push(if bot.unfinished { row.into_any_element() } else { self.move_menu(&key, row, target, None) });
         }
@@ -1552,6 +1562,7 @@ impl AreaView {
                         .on_click(self.row_click(key.clone(), cx))
                         .child(avatar)
                         .child(bot_lines(&there.id, there.name.clone(), computer.as_deref(), detail, trailing, selected, cx));
+                let row = crate::bot_face::wakes(row, &there.id, None);
                 let row = match RemoteSource::of(listed).filter(|_| !there.unfinished) {
                     Some(source) => self.move_menu(&key, row, target, Some(source)),
                     None => row.into_any_element(),

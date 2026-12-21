@@ -291,7 +291,7 @@ fn span(shape: Shape, top: f32, bottom: f32) -> (f32, f32) {
     (left, right)
 }
 
-fn eyes(shape: Shape, color: &str, pose: &Pose, size: f32, mut draw: impl FnMut(Vec<(f32, f32)>)) {
+pub(super) fn eyes(shape: Shape, color: &str, pose: &Pose, size: f32, mut draw: impl FnMut(Vec<(f32, f32)>)) {
     let visible = (1. - 2. * pose.glyph_amt).max(0.);
     if visible <= 0.001 { return }
     let optical = 1. + 0.16 * ((44. - size) / 28.).clamp(0., 1.);
@@ -364,7 +364,7 @@ impl Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bot::{Motion, State};
+    use crate::bot::{Manner, Motion, State};
 
     fn inside(outline: &[(f32, f32)], (x, y): (f32, f32)) -> bool {
         let mut inside = false;
@@ -376,6 +376,11 @@ mod tests {
             prev = (u, v);
         }
         inside
+    }
+
+    /// How a face this size can move: a small one both ways, since pointing at it wakes it.
+    fn manners(size: f32) -> impl Iterator<Item = Manner> {
+        [Manner::Calm, Manner::Lively].into_iter().skip(usize::from(Manner::at(size) == Manner::Lively))
     }
 
     #[test]
@@ -391,8 +396,8 @@ mod tests {
         let tone = crate::Theme::new(crate::Appearance::Light).colors.art.bot;
         for size in [14., 16., 18., 22., 36., 40., 56., 96.] {
             let bounds = Bounds::new(point(px(12.), px(34.)), gpui::size(px(size), px(size)));
-            for shape in Shape::ALL {
-                let mut motion = Motion::new(42, "bright");
+            for (shape, manner) in Shape::ALL.into_iter().flat_map(|shape| manners(size).map(move |manner| (shape, manner))) {
+                let mut motion = Motion::new(42, "bright", manner);
                 for &state in State::ALL {
                     motion.set_state(state);
                     for _ in 0..90 {
@@ -420,10 +425,10 @@ mod tests {
                         }
                     });
                 };
-                for &from in State::ALL {
+                for (&from, manner) in State::ALL.iter().flat_map(|from| manners(size).map(move |manner| (from, manner))) {
                     // Include the complete celebration, the working turn and the
                     // transition from each settled state into every other state.
-                    let mut motion = Motion::new(42, "bright");
+                    let mut motion = Motion::new(42, "bright", manner);
                     motion.set_state(from);
                     for _ in 0..180 {
                         motion.step(1. / 30.);
