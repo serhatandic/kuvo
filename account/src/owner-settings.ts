@@ -1,3 +1,4 @@
+import { creemSetupProblem } from "./config.ts";
 import type { Deps } from "./deps.ts";
 
 export function isOwner(deps: Deps, email: string | null): boolean {
@@ -8,6 +9,9 @@ export function openingProblem(deps: Deps): string | null {
   if (deps.config.creem.mode === "test" && !deps.config.ownerTestRentals) {
     return "Payments are in test mode. Switch to live payments or enable owner-only testing on the server.";
   }
+  const problem = creemSetupProblem(deps.config.creem);
+  if (problem) return problem;
+  if (deps.creem.keyRejected) return "Creem rejected the API key. Check the key and restart the account service.";
   if (!deps.providers.enabled()) return "No rental provider is configured.";
   return null;
 }

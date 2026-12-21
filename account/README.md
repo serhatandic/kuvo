@@ -57,9 +57,10 @@ it; nothing reaches Creem. The backup test needs [age](https://age-encryption.or
 
 ## Settings
 
-From the environment (`.env`; see `.env.example`). A missing or weak value stops the service at
-start, with every problem listed. The rental settings (`RENTAL_*`, `BOAT_*`) are the exception: a missing or invalid
-one only turns rentals (or that provider) off, with one line in the log ([below](#rented-computers-on-boatdev)).
+From the environment (`.env`; see `.env.example`). A missing or weak required value normally stops the service at
+start, with every problem listed. Missing or invalid rental settings (`RENTAL_*`, `BOAT_*`) turn rentals or the
+affected provider off ([below](#rented-computers-on-boatdev)). With an empty or placeholder Creem webhook secret,
+the service rejects all webhook events. The owner can still sign in to see why paid rentals are off.
 
 | Name | What |
 |---|---|
@@ -70,7 +71,7 @@ one only turns rentals (or that provider) off, with one line in the log ([below]
 | `FEEDBACK_TO` | One recipient for private feedback. Requires `MAILER=resend`. Unset leaves the endpoint unavailable and the draft on the sender’s computer. |
 | `MAILER`, `MAIL_FROM`, `RESEND_API_KEY` | `console` (local: prints mail) or `resend`; the sender, e.g. `Kuvo <no-reply@mail.kuvo.run>` |
 | `CREEM_MODE` | `test` (test-api.creem.io) or `live` (api.creem.io) |
-| `CREEM_API_KEY`, `CREEM_WEBHOOK_SECRET` | From Creem's dashboard, Developers |
+| `CREEM_API_KEY`, `CREEM_WEBHOOK_SECRET` | From Creem's dashboard, Developers. Use a `creem_test_` key for test mode and a live `creem_` key for live mode. The webhook secret needs at least 32 characters. |
 | `CREEM_PRODUCTS` | Creem's product id for each thing sold: `starter_monthly=prod_…,…,licence_yearly=prod_…` (all eight) |
 | `CHECKOUT_SUCCESS_URL` | Where Creem sends the buyer after paying. Default: the service's own page, `PUBLIC_BASE_URL` + `/v1/sandbox/paid` |
 | `TURNSTILE_SECRET` | Checks the website's waitlist form with Cloudflare Turnstile. Empty: no check |
@@ -85,6 +86,12 @@ one only turns rentals (or that provider) off, with one line in the log ([below]
 
 **In Creem:** make the eight products (each plan monthly and yearly, and the licence monthly and
 yearly) and set the webhook URL to `https://api.kuvo.run/v1/webhooks/creem`.
+
+At startup the service makes one authenticated [product list request](https://docs.creem.io/skills/creem-api/REFERENCE)
+with a three-second timeout. A 401 or 403 closes paid rentals, as do a key for the wrong mode,
+placeholder keys or product IDs, and a missing or placeholder webhook secret. Other request failures
+are logged and leave the switch unchanged. After correcting the settings, restart the service and
+turn paid rentals back on in the owner panel.
 
 ## Routes
 

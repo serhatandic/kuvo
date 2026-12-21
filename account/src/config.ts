@@ -1,5 +1,5 @@
-// The service's settings, read once from the environment at start and checked: a missing or weak
-// value stops the service from starting, with every problem listed.
+// The service's settings, read once from the environment at start. Missing payment setup can
+// disable paid rentals while leaving the owner panel available to explain why.
 
 import { mailbox } from "./feedback.ts";
 import { ADAPTERS } from "./adapters.ts";
@@ -72,6 +72,25 @@ export interface Config {
 export class ConfigError extends Error {}
 
 const MIN_SECRET_LENGTH = 32;
+
+export function creemWebhookConfigured(secret: string): boolean {
+  return secret.trim() !== "" && !/placeholder/i.test(secret);
+}
+
+/** Payment settings that can pass parsing but cannot be used for checkout. */
+export function creemSetupProblem({ mode, apiKey, products, webhookSecret }: Config["creem"]): string | null {
+  const problems: string[] = [];
+  const prefix = mode === "test" ? "creem_test_" : "creem_";
+  if (!apiKey.startsWith(prefix) || apiKey.length === prefix.length || /\s|placeholder/i.test(apiKey)
+    || (mode === "live" && apiKey.startsWith("creem_test_"))) {
+    problems.push(`Set a ${mode} Creem API key.`);
+  }
+  if ([...products.values()].some(id => /^prod_unset_|placeholder/i.test(id))) {
+    problems.push("Replace the placeholder Creem product IDs.");
+  }
+  if (!creemWebhookConfigured(webhookSecret)) problems.push("Set the Creem webhook secret.");
+  return problems.length ? problems.join(" ") + " Then restart the account service." : null;
+}
 
 /** The website, for links in mail. */
 export const DEFAULT_WEBSITE_URL = "https://www.kuvo.run";
@@ -150,7 +169,8 @@ export function parseConfig(env: Env): Config {
   const creemMode = env.CREEM_MODE ?? "test";
   if (creemMode !== "test" && creemMode !== "live") problems.push('CREEM_MODE must be "test" or "live"');
   const creemApiKey = required("CREEM_API_KEY");
-  const creemWebhookSecret = secret("CREEM_WEBHOOK_SECRET");
+  // Never use a missing or placeholder secret to verify events. Keep the minimum for real secrets.
+  const creemWebhookSecret = creemWebhookConfigured(env.CREEM_WEBHOOK_SECRET ?? "") ? secret("CREEM_WEBHOOK_SECRET") : "";
   const products = parseProducts(env.CREEM_PRODUCTS ?? "", problems);
   // Unset: the service's own after-payment page.
   const successUrl = url("CHECKOUT_SUCCESS_URL", publicBaseUrl ? new URL(SANDBOX_PAID_PATH, publicBaseUrl).toString() : undefined);

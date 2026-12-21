@@ -195,7 +195,8 @@ export interface Service {
   checkAccess(): Promise<void>;
 }
 
-export function createService(deps: Deps): Service {
+export async function createService(deps: Deps): Promise<Service> {
+  await deps.creem.checkKey();
   initOwnerSettings(deps);
   const websiteHosts = Array.from(deps.config.websiteOrigins, origin => new URL(origin).hostname);
   const routes: Route[] = [];

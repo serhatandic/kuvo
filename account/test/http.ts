@@ -84,7 +84,7 @@ export function testEnv(overrides: Env = {}): Env {
     MAILER: "console",
     MAIL_FROM: "Kuvo <no-reply@mail.kuvo.run>",
     CREEM_MODE: "test",
-    CREEM_API_KEY: "creem_test_fake_key",
+    CREEM_API_KEY: overrides.CREEM_MODE === "live" ? "creem_fake_key" : "creem_test_fake_key",
     CREEM_WEBHOOK_SECRET: WEBHOOK_SECRET,
     CREEM_PRODUCTS: Object.entries(PRODUCT_IDS).map(([k, v]) => `${k}=${v}`).join(","),
     ...overrides,
@@ -131,7 +131,7 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true, e
       BOAT_BROKER_URL: "https://broker.test", BOAT_BROKER_SECRET: "test-broker-secret-0123456789abcdefgh", BOAT_RELAY_WAKE_SECRET: "test-wake-secret-0123456789abcdefgh" } : {}) }));
     const folder = mkdtempSync(join(tmpdir(), "kuvo-account-test-"));
     const db = new Db(databasePath(folder));
-    const creem = new FakeCreem(clock, Object.entries(PRODUCT_IDS).filter(([k]) => k.endsWith("_yearly")).map(([, v]) => v));
+    const creem = new FakeCreem(clock, config.creem.apiKey, Object.entries(PRODUCT_IDS).filter(([k]) => k.endsWith("_yearly")).map(([, v]) => v));
     await creem.start();
     const deps: Deps = {
       db,
@@ -140,10 +140,10 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true, e
       config,
       hasher: new Hasher(config.signinSecret),
       providers: buildProviders(config.rentals, { db }, extraProviders()),
-      creem: new CreemClient(creem.base, creem.apiKey),
+      creem: new CreemClient(creem.base, config.creem.apiKey),
       humanCheck,
     };
-    const service = createService(deps);
+    const service = await createService(deps);
     // Existing scenarios exercise sales, including legacy sales without a provider.
     if (salesOpen) db.run("UPDATE owner_settings SET new_rentals = 'live'");
     const server = createHttpServer(service, { trustProxy });
@@ -167,7 +167,7 @@ export async function restart(): Promise<void> {
   const r = current();
   await new Promise<void>((resolve) => r.server.close(() => resolve()));
   r.server.closeAllConnections();
-  r.service = createService(r.deps);
+  r.service = await createService(r.deps);
   r.server = createHttpServer(r.service, { trustProxy: true });
   await new Promise<void>((resolve) => r.server.listen(0, "127.0.0.1", resolve));
   r.base = `http://127.0.0.1:${(r.server.address() as AddressInfo).port}`;

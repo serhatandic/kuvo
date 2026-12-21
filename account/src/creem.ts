@@ -2,7 +2,7 @@
 // types in one place, and the webhook signature. Docs: https://docs.creem.io (read 11-28).
 
 import { timingSafeEqual } from "node:crypto";
-import type { CreemMode } from "./config.ts";
+import { creemWebhookConfigured, type CreemMode } from "./config.ts";
 import { hmacHex } from "./crypto.ts";
 
 export const CREEM_STATUSES = ["active", "trialing", "past_due", "unpaid", "paused", "scheduled_cancel", "canceled"] as const;
@@ -57,6 +57,8 @@ export type CreemRefundStatus = "pending" | "requiresAction" | "succeeded" | "fa
 export type ChangeBehavior = "proration-charge-immediately" | "proration-none";
 
 export interface Creem {
+  checkKey(): Promise<void>;
+  readonly keyRejected: boolean;
   createCheckout(input: NewCheckout): Promise<{ id: string; url: string }>;
   checkout(id: string): Promise<CreemCheckout>;
   subscription(id: string): Promise<CreemSubscription>;
@@ -171,19 +173,42 @@ export function parseCheckout(value: unknown): CreemCheckout {
 export class CreemClient implements Creem {
   readonly #base: string;
   readonly #apiKey: string;
+  #keyRejected = false;
 
   constructor(base: string, apiKey: string) {
     this.#base = base;
     this.#apiKey = apiKey;
   }
 
-  async #call(method: "GET" | "POST", path: string, body?: Json): Promise<unknown> {
-    const response = await fetch(new URL(path, this.#base), {
+  get keyRejected(): boolean {
+    return this.#keyRejected;
+  }
+
+  /** One bounded read before serving requests. Only an explicit refusal closes sales. */
+  async checkKey(): Promise<void> {
+    this.#keyRejected = false;
+    try {
+      const response = await this.#request("GET", "/v1/products/search?page_size=1", undefined, 3_000);
+      this.#keyRejected = response.status === 401 || response.status === 403;
+      if (!response.ok) console.error(`Creem API key check returned HTTP ${response.status}`);
+      await response.body?.cancel();
+    } catch {
+      console.error("Could not reach Creem to check the API key at startup.");
+    }
+  }
+
+  #request(method: "GET" | "POST", path: string, body?: Json, timeout = 15_000): Promise<Response> {
+    return fetch(new URL(path, this.#base), {
       method,
       headers: { "x-api-key": this.#apiKey, ...(body ? { "content-type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(15_000),
+      redirect: "error",
+      signal: AbortSignal.timeout(timeout),
     });
+  }
+
+  async #call(method: "GET" | "POST", path: string, body?: Json): Promise<unknown> {
+    const response = await this.#request(method, path, body);
     const text = await response.text();
     if (!response.ok) throw new CreemError(response.status, `Creem ${method} ${path} answered ${response.status}: ${text.slice(0, 200)}`);
     return JSON.parse(text);
@@ -253,6 +278,6 @@ export class CreemClient implements Creem {
 
 /** `creem-signature` is the hex HMAC-SHA256 of the raw body with the webhook secret. It has no timestamp. */
 export function signatureValid(rawBody: string, signature: string | null, secret: string): boolean {
-  if (!signature || !/^[0-9a-f]{64}$/i.test(signature)) return false;
+  if (!creemWebhookConfigured(secret) || !signature || !/^[0-9a-f]{64}$/i.test(signature)) return false;
   return timingSafeEqual(Buffer.from(hmacHex(secret, rawBody), "hex"), Buffer.from(signature, "hex"));
 }

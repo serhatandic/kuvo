@@ -6,7 +6,7 @@ import { Turnstile } from "../src/human-check.ts";
 import { checkFailureRun, openProviderPause } from "../src/pauses.ts";
 import { RATE_RULES } from "../src/rate-limits.ts";
 import { ADMIN_EMAIL, ADMIN_KEY, admin, boat, buy, call, clock, DAY, db, deps, creem, checkoutIdOf, deliver, freshKey, hold, HOUR, humanCheck,
-  mail, minuteJob, pay, restart, setCapacity, signIn, startSignIn, verify, useService } from "./http.ts";
+  mail, minuteJob, pay, restart, setCapacity, sign, signIn, startSignIn, testEnv, verify, useService } from "./http.ts";
 
 const origin = "http://localhost:8791";
 const web = { OWNER_EMAIL: ADMIN_EMAIL, TURNSTILE_SECRET: "test", TURNSTILE_SITE_KEY: "site", MAILER: "resend", RESEND_API_KEY: "test" };
@@ -35,8 +35,71 @@ async function browser() {
   return { cookie, get, csrf, toggle, rentals };
 }
 
+const products = testEnv().CREEM_PRODUCTS!;
+for (const [problem, settings, reason] of [
+  ["a test key in live mode", { CREEM_API_KEY: "creem_test_fake" }, /live.*API key/i],
+  ["a live key in owner test mode", { CREEM_MODE: "test", OWNER_TEST_RENTALS: "1", CREEM_API_KEY: "creem_fake" }, /test.*API key/i],
+  ["an unrecognized key", { CREEM_API_KEY: "fake" }, /live.*API key/i],
+  ["a key with only a prefix", { CREEM_API_KEY: "creem_" }, /live.*API key/i],
+  ["a placeholder key", { CREEM_API_KEY: "creem_Placeholder_key" }, /API key/i],
+  ["a placeholder key and unset products", { CREEM_API_KEY: "creem_placeholder", CREEM_PRODUCTS: products.replace("prod_pro_yearly", "prod_unset_4") }, /API key.*product ID/i],
+  ["an unset product", { CREEM_PRODUCTS: products.replace("prod_pro_yearly", "prod_unset_4") }, /product ID/i],
+  ["a placeholder product", { CREEM_PRODUCTS: products.replace("prod_licence_yearly", "prod_aPLACEHOLDERb") }, /product ID/i],
+  ["an empty webhook secret", { CREEM_WEBHOOK_SECRET: "" }, /webhook secret/i],
+  ["a blank webhook secret", { CREEM_WEBHOOK_SECRET: " ".repeat(32) }, /webhook secret/i],
+  ["a placeholder webhook secret", { CREEM_WEBHOOK_SECRET: "webhook_placeholder" }, /webhook secret/i],
+] as const) describe("Creem with " + problem, () => {
+  useService({ ...web, ...settings }, true, true, undefined, false);
+  it("closes previously open sales and explains why the owner cannot reopen them", async () => {
+    db().run("UPDATE owner_settings SET new_rentals = ?", deps().config.creem.mode);
+    await restart();
+    assert.ok(db().get("SELECT 1 FROM owner_settings WHERE new_rentals = 'off'"));
+    const { rentals, toggle } = await browser();
+    assert.match(rentals.text, reason);
+    assert.doesNotMatch(rentals.text, /name="enabled" value="on"/);
+    assert.equal((await toggle("on")).status, 409);
+    assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
+    if ("CREEM_WEBHOOK_SECRET" in settings) {
+      const response = await deliver({}, sign("{}", settings.CREEM_WEBHOOK_SECRET));
+      assert.equal(response.json.error, "bad_signature");
+    }
+  });
+});
+
 describe("owner panel", () => {
   useService({ ...web, FEEDBACK_TO: "inbox@example.test" }, true, true, undefined, false);
+
+  for (const status of [401, 403]) it(`closes paid rentals if Creem rejects the key with ${status} at startup`, async () => {
+    const { get, toggle } = await browser();
+    assert.equal((await toggle("on")).status, 303);
+    const before = creem().calls.length;
+    creem().productSearch = status;
+    await restart();
+    assert.ok(db().get("SELECT 1 FROM owner_settings WHERE new_rentals = 'off'"));
+    const page = await get("/admin/rentals");
+    assert.match(page.text, /Creem.*rejected.*API key/i);
+    assert.doesNotMatch(page.text, /name="enabled" value="on"|private response/);
+    assert.equal((await toggle("on")).status, 409);
+    assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
+    assert.deepEqual(creem().calls.slice(before), [{ method: "GET", path: "/v1/products/search", body: null }]);
+    creem().productSearch = 200;
+    await restart();
+    assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
+    assert.equal((await toggle("on")).status, 303);
+  });
+
+  for (const failure of ["disconnect", 503] as const) it(`logs a Creem ${failure} at startup and leaves sales open`, async (t) => {
+    const { toggle } = await browser();
+    assert.equal((await toggle("on")).status, 303);
+    const errors: string[] = [];
+    t.mock.method(console, "error", (...args: unknown[]) => errors.push(args.join(" ")));
+    creem().productSearch = failure;
+    await restart();
+    assert.match(errors.join(" "), /Creem/);
+    assert.doesNotMatch(errors.join(" "), /creem_|private response/);
+    assert.equal((await call("GET", "/v1/availability")).json.sales, "open");
+    assert.equal((await toggle("on")).status, 303);
+  });
 
   it("defaults to closed for paid sales and offers only the unused grant to its recipient", async () => {
     await setCapacity(10);
@@ -68,7 +131,7 @@ describe("owner panel", () => {
   });
 
   it("marks owner pages and redirects no-store even before the HTTP server adds its defaults", async () => {
-    const service = createService(deps());
+    const service = await createService(deps());
     let cookie = "";
     async function visit(path: string, status: number, fields?: Record<string, string>) {
       const response = await service.handle(new Request(origin + path, {
@@ -158,22 +221,26 @@ describe("owner panel", () => {
     const { cookie, get, toggle } = await browser();
     assert.equal((await call("GET", "/v1/me", { token: cookie.split("=")[1] })).status, 401);
     assert.equal((await toggle("on")).status, 303);
-    createService(deps());
+    await createService(deps());
     assert.equal((await call("GET", "/v1/availability")).json.sales, "open");
     deps().config.ownerEmail = "different@example.test";
     assert.equal((await get()).status, 404);
     assert.equal((await toggle("off")).status, 404);
     deps().config.creem.mode = "test";
-    createService(deps());
+    await createService(deps());
     assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
   });
 
   it("a form for owner-only testing cannot open public sales after switching to live payments", async () => {
+    const liveKey = deps().config.creem.apiKey;
     deps().config.creem.mode = "test";
+    deps().config.creem.apiKey = testEnv().CREEM_API_KEY!;
     deps().config.ownerTestRentals = true;
-    const { toggle } = await browser();
+    const { toggle, rentals } = await browser();
+    assert.match(rentals.text, /name="enabled" value="on"/);
     deps().config.creem.mode = "live";
-    createService(deps());
+    deps().config.creem.apiKey = liveKey;
+    await createService(deps());
     assert.equal((await toggle("on")).status, 404);
     assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
   });
