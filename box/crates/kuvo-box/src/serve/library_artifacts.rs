@@ -744,21 +744,23 @@ async fn sync_peer_snapshots(
                         let request = envelope.0.get("ask").and_then(Value::as_str) == Some("library-copy");
                         if request || envelope.0.get("libraryReady") == Some(&Value::Bool(true)) {
                             copies.ready.insert(*key);
-                            // A single computer can lose its subscription. If its digest
-                            // matches, no copy will arrive to tell it we're ready too.
                             let stream = (*key, "libraryCopy");
                             let deltas = envelope.0.get("libraryDeltas") == Some(&Value::Bool(true));
                             if deltas { copies.deltas.insert(*key); } else { copies.deltas.remove(key); }
                             if request { copies.sent.remove(&stream); }
-                            if let Some(digest) = envelope.0.get("libraryDigest")
-                                .and_then(Value::as_str).and_then(decode_exact)
-                            {
+                            let digest = envelope.0.get("libraryDigest").and_then(Value::as_str).and_then(decode_exact);
+                            if let Some(digest) = digest {
                                 // A simultaneous readiness reply can describe the
                                 // same old base after we already sent its delta.
                                 copies.sent.entry(stream).or_insert_with(|| SentCopy { digest, at: tokio::time::Instant::now() });
-                                if request && let Some(host) = peers.view().roster.member(key).and_then(|m| m.host()) {
-                                    let _ = relay.sender.mail(host, copies.ready_mail(key, false)).await;
-                                }
+                            }
+                            // Our request may have arrived before their Library subscribed.
+                            // Delta peers need explicit readiness even for a first copy.
+                            // Older peers infer it from the copy unless they sent a digest.
+                            if request && (deltas || digest.is_some())
+                                && let Some(host) = peers.view().roster.member(key).and_then(|m| m.host())
+                            {
+                                let _ = relay.sender.mail(host, copies.ready_mail(key, false)).await;
                             }
                         }
                         let now = kuvo_store::now_ms();
@@ -830,7 +832,7 @@ async fn sync_peer_snapshots(
                             }
                         }
                         if updated {
-                            // Modern senders announce readiness with their digest.
+                            // Modern senders announce readiness explicitly.
                             // A copy arriving first says nothing about our own stream.
                             if !peers.view().advertises(key, copy_delta::FEATURE) {
                                 copies.ready.insert(*key);
@@ -1301,3 +1303,7 @@ mod copy_tests {
         assert!(keep_copy(&path, &mut copy(105), 1000));
     }
 }
+
+#[cfg(test)]
+#[path = "library_sync_tests.rs"]
+mod library_sync_tests;
