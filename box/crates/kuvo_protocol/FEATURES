@@ -132,6 +132,7 @@ git.pull-request.draft
 git.push
 git.status
 git.words
+group_chats
 groups
 groups.delete
 groups.edit
@@ -237,7 +238,6 @@ remove-kuvo
 rental.export
 rental.export.file
 rental.guest
-rooms
 sandbox
 sandbox.asks
 sandbox.check

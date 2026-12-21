@@ -442,9 +442,9 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       format: 1, install: "a".repeat(32), key: "b".repeat(32), draft: { message: "Unsent feedback" },
     }));
     write(path.join(home, "run/tray.json"), JSON.stringify({ version: 1, enabled: false }));
-    write(path.join(home, "rooms/room_wait/room.json"),
-      readFileSync(new URL("../../box/crates/kuvo_work/tests/rooms/waiting.json", import.meta.url)));
-    write(path.join(home, "rooms/peer/future.json"), JSON.stringify({ kuvo: 2, future: "delivery" }));
+    write(path.join(home, "group_chats/group_chat_wait/group_chat.json"),
+      readFileSync(new URL("../../box/crates/kuvo_work/tests/group_chats/waiting.json", import.meta.url)));
+    write(path.join(home, "group_chats/peer/future.json"), JSON.stringify({ kuvo: 2, future: "delivery" }));
     write(path.join(home, "run/pages.json"), JSON.stringify([{ url: "https://example.invalid/", verifiedAddress: true }]));
     write(path.join(home, "run/deleted-downloads-v1.json"), JSON.stringify([{
       id: "sample", original: "sample.txt", until: 4102444800000, signature: "unverified",

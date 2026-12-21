@@ -183,18 +183,18 @@ impl StartLink {
     }
 
     /// Pin a visible number to its stable ID once. Later note delivery uses
-    /// the ID even if the displayed number changes while the room is open.
-    pub(crate) fn room_item(&self, session: &str, number: u64) -> crate::rooms::Reply<crate::rooms::ItemLink> {
-        use crate::rooms::{ItemLink, RoomError};
+    /// the ID even if the displayed number changes while the group chat is open.
+    pub(crate) fn group_chat_item(&self, session: &str, number: u64) -> crate::group_chats::Reply<crate::group_chats::ItemLink> {
+        use crate::group_chats::{ItemLink, GroupChatError};
         let writer = &self.0;
-        let pending = || RoomError::Unavailable("The Work Queue isn’t ready yet.".into());
+        let pending = || GroupChatError::Unavailable("The Work Queue isn’t ready yet.".into());
         writer.store.check_ready().map_err(|_| pending())?;
         writer.admit(session).map_err(|_| pending())?;
         let all = writer.store.items().map_err(|_| pending())?;
         let item = writer.refs.parse(&number.to_string())
             .and_then(|key| writer.refs.find(&all, &key))
             .filter(|item| item.removed.is_none())
-            .ok_or(RoomError::Missing)?;
+            .ok_or(GroupChatError::Missing)?;
         Ok(ItemLink { id: item.id.clone(), number })
     }
 
@@ -668,7 +668,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn room_assignment_needs_the_saved_task_and_its_owner() {
+    fn group_chat_assignment_needs_the_saved_task_and_its_owner() {
         let mut row = working_item();
         row["created"] = json!({"at":1,"by":{"user":true}});
         row["assignee"] = json!({"kind":"bot","id":"bot_lead"});

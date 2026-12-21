@@ -9,7 +9,7 @@ mod limits;
 mod listing;
 mod own;
 mod receipts;
-mod rooms;
+mod group_chats;
 mod sessions;
 mod show;
 mod start;
@@ -193,8 +193,8 @@ impl Work {
             async move {
                 let given: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
                 let name = given["name"].as_str().unwrap_or_default();
-                let room = kuvo_store::own_tools::ROOM_TOOLS.contains(&name);
-                if !AGENT_TOOLS.contains(&name) && !(room && work.rooms.get().is_some()) {
+                let group_chat = kuvo_store::own_tools::GROUP_CHAT_TOOLS.contains(&name);
+                if !AGENT_TOOLS.contains(&name) && !(group_chat && work.group_chats.get().is_some()) {
                     let message = format!(
                         "Send {{name, arguments, session}}: name one of {}.",
                         // Keep the hidden tool callable by agents with older tool lists,
@@ -227,9 +227,9 @@ impl Work {
                             | "show_widget"
                             | "mark_final"
                     );
-                    // Rooms bind retries to the actual native step. The host
-                    // commits its receipt atomically with the room revision.
-                    let operation = if room {
+                    // Group chats bind retries to the actual native step. The host
+                    // commits its receipt atomically with the group chat revision.
+                    let operation = if group_chat {
                         None
                     } else {
                         receipts::Operation::of(&work.home.join("run"), &headers, &given, name)?
@@ -526,7 +526,7 @@ impl Work {
 
     async fn tool_with_source(
         &self,
-        source: &mut Option<crate::rooms::WorkSource>,
+        source: &mut Option<crate::group_chats::WorkSource>,
         name: &str,
         args: &Map<String, Value>,
         session: Option<&str>,
@@ -534,8 +534,8 @@ impl Work {
         in_view: Option<bool>,
         cancel: &CancellationToken,
     ) -> Result<Said, String> {
-        if kuvo_store::own_tools::ROOM_TOOLS.contains(&name) {
-            return Ok(self.room_tool(name, args, session).await);
+        if kuvo_store::own_tools::GROUP_CHAT_TOOLS.contains(&name) {
+            return Ok(self.group_chat_tool(name, args, session).await);
         }
         if matches!(name, "group_pass" | "group_hand_out") {
             return Ok(self.group_tool(name, args, session).await);

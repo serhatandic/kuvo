@@ -2,15 +2,15 @@
 
 // A single switch gates routes, resumption and both announcements. Bind
 // the concrete store, voice, actor and work adapters together at activation.
-type RoomFactory = for<'a> fn(
+type GroupChatFactory = for<'a> fn(
     &'a std::path::Path,
     &'a kuvo_peers::setup_lists::ResidentPeers,
     &'a kuvo_work::work::Work,
     &'a kuvo_work::queue::Runtime,
     kuvo_agents::session_store::SessionStore,
     kuvo_engine::Engine,
-) -> kuvo_work::rooms::Pending<'a, std::sync::Arc<dyn kuvo_work::rooms::RoomService>>;
-pub(super) const ROOMS: Option<RoomFactory> = None;
+) -> kuvo_work::group_chats::Pending<'a, std::sync::Arc<dyn kuvo_work::group_chats::GroupChatService>>;
+pub(super) const GROUP_CHATS: Option<GroupChatFactory> = None;
 
 pub(super) fn advertised(
     enrollment: impl IntoIterator<Item = &'static str>,
@@ -18,7 +18,7 @@ pub(super) fn advertised(
     permits_pairing: bool,
     agent_accounts: bool,
     rental: bool,
-    rooms: Option<RoomFactory>,
+    group_chats: Option<GroupChatFactory>,
 ) -> Vec<&'static str> {
     // Advertise only the capabilities actually implemented.
     let mut features = vec![
@@ -74,8 +74,8 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_services::marketplace::FEATURES);
     features.extend_from_slice(kuvo_work::wakes::FEATURES);
     features.extend_from_slice(kuvo_work::groups::FEATURES);
-    if rooms.is_some() {
-        features.push(kuvo_protocol::rooms::FEATURE);
+    if group_chats.is_some() {
+        features.push(kuvo_protocol::group_chats::FEATURE);
     }
     features.extend_from_slice(kuvo_work::asks::FEATURES);
     features.extend_from_slice(kuvo_work::accounts::FEATURES);
@@ -306,7 +306,7 @@ mod tests {
             .unwrap();
         let mut routes = kuvo_server::Registry::new();
         setup.handle().register_enrollment(&mut routes);
-        super::advertised(routes.route_features(), mac, true, true, false, super::ROOMS)
+        super::advertised(routes.route_features(), mac, true, true, false, super::GROUP_CHATS)
     }
 
     #[tokio::test]

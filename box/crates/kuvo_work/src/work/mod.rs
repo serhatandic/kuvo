@@ -80,7 +80,7 @@ pub struct Work {
     added: std::sync::Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>>,
     /// Calls to the computers this one's leads have sessions on, once the peers run.
     calls: std::sync::Arc<std::sync::OnceLock<kuvo_peers::remote_work::WorkHandle>>,
-    rooms: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<dyn crate::rooms::RoomService>>>,
+    group_chats: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<dyn crate::group_chats::GroupChatService>>>,
     /// The Work Queue's link for the sessions its tools start, once the queue runs.
     links: std::sync::Arc<std::sync::OnceLock<crate::queue::StartLink>>,
     /// What this box told you lately (`run/notices/told.json`).
@@ -114,7 +114,7 @@ impl Work {
             wakes,
             added: std::sync::Arc::new(std::sync::Mutex::new(Some(added))),
             calls: std::sync::Arc::default(),
-            rooms: Default::default(),
+            group_chats: Default::default(),
             links: std::sync::Arc::default(),
             notices,
             limits: None,

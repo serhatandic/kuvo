@@ -355,43 +355,43 @@ When you use one of Kuvo's features.
 |---|---|
 | `feature` | one of `bot_created`, `wake_up_scheduled`, `watch_scheduled`, `work_queue_added`, `worktree_created`, `message_queued`, `message_steered`, `marketplace_installed`, `ask_aside` |
 
-### `room_opened`
+### `group_chat_opened`
 
-When a room is created.
+When a group chat is created.
 
 | Property | Values |
 |---|---|
 | `opener` | one of `user`, `bot` |
 
-### `room_started`
+### `group_chat_started`
 
-When a room receives its purpose.
+When a group chat receives its purpose.
 
-### `room_member_added`
+### `group_chat_member_added`
 
-When a member joins a room.
+When a member joins a group chat.
 
 | Property | Values |
 |---|---|
 | `kind` | one of `bot`, `existing_session`, `fresh_session` |
 
-### `room_waited`
+### `group_chat_waited`
 
-When a room waits for evidence or a missing participant.
+When a group chat waits for evidence or a missing participant.
 
 | Property | Values |
 |---|---|
 | `kind` | one of `work`, `unavailable` |
 
-### `room_closed`
+### `group_chat_closed`
 
-When a room ends.
+When a group chat ends.
 
 | Property | Values |
 |---|---|
 | `end` | one of `decided`, `open`, `stopped`, `incomplete` |
 
-### `room_result_note`
+### `group_chat_result_note`
 
 When saving the result to the Work Queue changes status.
 
@@ -399,9 +399,9 @@ When saving the result to the Work Queue changes status.
 |---|---|
 | `status` | one of `saved`, `pending`, `failed` |
 
-### `room_work`
+### `group_chat_work`
 
-When work proposed in a room changes status.
+When work proposed in a group chat changes status.
 
 | Property | Values |
 |---|---|

@@ -157,7 +157,7 @@ async fn create_as(
     remote: Option<&RemoteLead>,
     local: Option<&ParentLead>,
     steps: Option<&dyn StartSteps>,
-    room: Option<(&str, &str)>,
+    group_chat: Option<(&str, &str)>,
 ) -> Result<Value, Refusal> {
     let string = |field| {
         given
@@ -171,7 +171,7 @@ async fn create_as(
     let title = string("title");
     let wait = flag("wait");
     let starter = given.get("startedBy").filter(|value| !value.is_null());
-    if room.is_none() && task.is_none() && (wait || starter.is_some() || remote.is_some()) {
+    if group_chat.is_none() && task.is_none() && (wait || starter.is_some() || remote.is_some()) {
         return Err(bad("Say what it's to do (task)."));
     }
     let (key, name) = this_computer(engine).await;
@@ -474,7 +474,7 @@ async fn create_as(
     };
     // A starter's model by name or effort, by the one rule every client's picker offers by;
     // else, a lead on another computer's own where it runs here, else this computer's default.
-    let model = if (room.is_some() || remote.is_some() || local.is_some()) && (model_named.is_some() || effort.is_some()) {
+    let model = if (group_chat.is_some() || remote.is_some() || local.is_some()) && (model_named.is_some() || effort.is_some()) {
         // (Its kept models stand in for OpenCode's; it starts for it only where it never ran.)
         let own = model_named.or(own_model.as_ref());
         let _running = start_unknown(engine, own).await;
@@ -580,8 +580,8 @@ async fn create_as(
     if let Some(under) = under.as_ref().filter(|under| **under != folder) {
         notes["filed"] = json!({ "folder": folder, "project": under });
     }
-    if let Some((_, receipt)) = room {
-        notes["roomAdmission"] = json!(receipt);
+    if let Some((_, receipt)) = group_chat {
+        notes["groupChatAdmission"] = json!(receipt);
     } else if let Some(parent) = &parent {
         notes["startedBy"] = json!(parent.id);
         let mut line = parent_notes("line")
@@ -658,7 +658,7 @@ async fn create_as(
         }
         None => None,
     };
-    let result = create_reserved(engine, agents.as_ref(), body, room.map(|(id, _)| id)).await;
+    let result = create_reserved(engine, agents.as_ref(), body, group_chat.map(|(id, _)| id)).await;
     let made = match result {
         Ok(info) if info["id"].as_str().is_some_and(sessions::valid_id) => info,
         result => {
@@ -695,7 +695,7 @@ async fn create_as(
         }
     }
     // (A side chat's mode is its own: it doesn't become the one new conversations start in.)
-    if room.is_none() && parent.is_none() && side.is_none() && requested.is_some() {
+    if group_chat.is_none() && parent.is_none() && side.is_none() && requested.is_some() {
         let _turn = engine.turn("approval-settings").await;
         if let Ok(latest) = disk::read::<Value>(&approval_file).await {
             let mut updated = latest.filter(Value::is_object).unwrap_or_else(|| json!({}));
@@ -1126,16 +1126,16 @@ pub fn session_note(bot: &str, heard: bool) -> String {
 }
 
 impl Engine {
-    /// A room reserves a real session ID before admission. Its first prompt is
+    /// A group chat reserves a real session ID before admission. Its first prompt is
     /// delivered separately with the floor grant. The reservation is never
     /// accepted on the public start route.
-    pub async fn start_room_session(
+    pub async fn start_group_chat_session(
         &self,
-        invitation: &kuvo_protocol::rooms::Invitation,
-        fresh: &kuvo_protocol::rooms::FreshSession,
+        invitation: &kuvo_protocol::group_chats::Invitation,
+        fresh: &kuvo_protocol::group_chats::FreshSession,
         local_leader: Option<&str>,
     ) -> Result<String, Refusal> {
-        use kuvo_protocol::rooms::MemberId;
+        use kuvo_protocol::group_chats::MemberId;
         let MemberId::Session(id) = &invitation.member else { return Err(bad("Expected a session.")) };
         if !sessions::valid_id(id) || invitation.operation.is_empty()
             || fresh.model.trim().is_empty() || fresh.title.trim().is_empty()
@@ -1148,7 +1148,7 @@ impl Engine {
         let _write = crate::session_move::admit(self, id, None).await?;
         let receipt = keys::encode(&kuvo_wire::json::digest(&json!([invitation, fresh])));
         if let Some((_,existing)) = self.agent_session(id).await? {
-            if existing.get("metadata").is_some_and(|notes| notes["kuvo"]["roomAdmission"] == receipt) {
+            if existing.get("metadata").is_some_and(|notes| notes["kuvo"]["groupChatAdmission"] == receipt) {
                 return Ok(id.clone());
             }
             return Err(Refusal::new(StatusCode::CONFLICT, "That conversation already exists."));

@@ -570,7 +570,7 @@ impl Work {
         caller: Option<&Caller>,
         args: &Map<String, Value>,
         operation: Option<&super::receipts::Operation>,
-        source: &mut Option<crate::rooms::WorkSource>,
+        source: &mut Option<crate::group_chats::WorkSource>,
     ) -> Result<Said, String> {
         let text = |field: &str| {
             args.get(field)

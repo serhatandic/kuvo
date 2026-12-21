@@ -63,16 +63,16 @@ async function checkRoutes(t, mac) {
   // Check coverage in both directions. A missed feed or command would otherwise
   // disappear from the list of callers checked against the resident below.
   const schema = readJSON(new URL("../vectors/routes/shapes/answers.json", import.meta.url));
-  const rooms = schema.routes.filter(r => r.feature === "rooms").map(r => pattern(r.route));
-  const roomCalls = applicable.filter(r => /^kuvo\/rooms(?:\/|$)/.test(r.path)).map(r => `${r.method} ${pattern(r.path)}`);
-  assert.deepEqual(roomCalls.sort(), rooms.sort(), "The desktop must cover the Rooms route contract");
+  const groupChats = schema.routes.filter(r => r.feature === "group_chats").map(r => pattern(r.route));
+  const groupChatCalls = applicable.filter(r => /^kuvo\/group_chats(?:\/|$)/.test(r.path)).map(r => `${r.method} ${pattern(r.path)}`);
+  assert.deepEqual(groupChatCalls.sort(), groupChats.sort(), "The desktop must cover the Group Chats route contract");
   const missing = applicable.filter(({ method, path }) => !registered.has(`${method} ${pattern(path)}`));
   const unresolved = missing.filter(({ method, path }) => !Object.hasOwn(exceptions, `${method} ${pattern(path)}`));
   assert.deepEqual(unresolved, [], "A desktop caller has no resident method/path handler");
   assert.deepEqual(Object.keys(exceptions).sort(), missing.map(({ method, path }) => `${method} ${pattern(path)}`).sort(), "Remove resolved or obsolete exceptions");
-  const directory = await request(await box.ready(), "GET", "kuvo/rooms");
+  const directory = await request(await box.ready(), "GET", "kuvo/group_chats");
   assert.equal(directory.status, 200, directory.text);
-  assert.equal(offShape("GET", "kuvo/rooms", directory), null);
+  assert.equal(offShape("GET", "kuvo/group_chats", directory), null);
   // This first-run route was missed when only the shared route specs were checked.
   const answer = await request(await box.ready(), "GET", "kuvo/setup/ready");
   assert.equal(answer.status, 200, answer.text);
@@ -115,7 +115,7 @@ async function checkRoutes(t, mac) {
   }
   const info = await request(await box.ready(), "GET", "kuvo/info");
   assert.equal(info.status, 200, info.text);
-  for (const feature of ["git.status", "names.titles", "sessions.mentions", "work.subagents", "settings.tabs", "rooms"]) {
+  for (const feature of ["git.status", "names.titles", "sessions.mentions", "work.subagents", "settings.tabs", "group_chats"]) {
     assert.ok(info.json.features.includes(feature), `Missing gate feature ${feature}`);
   }
   assert.deepEqual(info.json.compatibility, { state: "open" });

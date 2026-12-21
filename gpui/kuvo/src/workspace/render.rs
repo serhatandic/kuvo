@@ -35,7 +35,7 @@ impl Workspace {
         if self.area != Area::Sessions {
             let Some(view) = self.area_view(self.area) else { return (None, None) };
             let title = view.read(cx).title(cx);
-            let area = if view.read(cx).selected().is_some_and(|key| key.starts_with("room:") || key.starts_with("group:")) { "Group Chat" } else { self.area.name() };
+            let area = if view.read(cx).selected().is_some_and(|key| key.starts_with("group_chat:") || key.starts_with("group:")) { "Group Chat" } else { self.area.name() };
             let beside = (title.as_ref() != area).then(|| SharedString::from(area));
             return (Some(title), beside);
         }

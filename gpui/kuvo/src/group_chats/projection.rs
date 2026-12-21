@@ -1,0 +1,221 @@
+//! One subscription per visible transcript or card. A line without a page
+//! updates the header and receipts without replacing any public messages.
+use super::*;
+
+pub(super) struct Projection {
+    pub group_chat: Reference,
+    pub detail: Option<GroupChatDetail>,
+    pub messages: Vec<Message>,
+    pub problem: Option<String>,
+    pub ready: bool,
+    client: BoxClient,
+    live: bool,
+    transcript: bool,
+    through: u64,
+    task: Option<Task<()>>,
+}
+
+impl Projection {
+    pub fn new(client: BoxClient, group_chat: Reference, live: bool, transcript: bool) -> Self {
+        Self {
+            client,
+            group_chat,
+            live,
+            transcript,
+            detail: None,
+            messages: vec![],
+            problem: None,
+            ready: false,
+            through: 0,
+            task: None,
+        }
+    }
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        self.task = None;
+        self.ready = false;
+        cx.notify();
+    }
+    pub fn read(&mut self, cx: &mut Context<Self>) {
+        self.problem = None;
+        self.ready = false;
+        cx.notify();
+        let (client, group_chat, mut after) = (self.client.clone(), self.group_chat.clone(), self.through);
+        if !self.live {
+            loop {
+                match client.group_chat_detail(&group_chat, after) {
+                    Ok(d) => match self.take(d, cx) {
+                        Ok(Some(next)) => after = next,
+                        Ok(None) => return,
+                        Err(why) => {
+                            self.fail(why, cx);
+                            return;
+                        }
+                    },
+                    Err(e) => {
+                        self.fail(e.to_string(), cx);
+                        return;
+                    }
+                }
+            }
+        }
+        self.task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let feed = client.follow_group_chat(&group_chat, after);
+                let mut sequence = None;
+                loop {
+                    let mut detail = match feed.next().await {
+                        Ok(Some(d)) if sequence.is_none_or(|n: u64| n.checked_add(1) == d.sequence.as_u64()) => d,
+                        Err(e) => {
+                            this.update(cx, |v, cx| v.fail(e.to_string(), cx)).ok();
+                            return;
+                        }
+                        _ => {
+                            this.update(cx, |v, cx| {
+                                v.ready = false;
+                                cx.notify();
+                            })
+                            .ok();
+                            break;
+                        }
+                    };
+                    sequence = detail.sequence.as_u64();
+                    loop {
+                        match this.update(cx, |v, cx| (v.take(detail, cx), v.through)) {
+                            Err(_) => return,
+                            Ok((Err(why), _)) => {
+                                this.update(cx, |v, cx| v.fail(why, cx)).ok();
+                                return;
+                            }
+                            Ok((Ok(None), cursor)) => {
+                                after = cursor;
+                                break;
+                            }
+                            Ok((Ok(Some(cursor)), _)) => after = cursor,
+                        }
+                        let (reader, target) = (client.clone(), group_chat.clone());
+                        detail = match cx.background_executor().spawn(async move { reader.group_chat_detail(&target, after) }).await {
+                            Ok(d) => d,
+                            Err(e) => {
+                                this.update(cx, |v, cx| v.fail(e.to_string(), cx)).ok();
+                                return;
+                            }
+                        };
+                    }
+                }
+            }
+        }));
+    }
+    fn fail(&mut self, why: String, cx: &mut Context<Self>) {
+        self.problem = Some(why);
+        self.ready = false;
+        cx.notify();
+    }
+    fn take(&mut self, mut d: GroupChatDetail, cx: &mut Context<Self>) -> Result<Option<u64>, String> {
+        let invalid = || "Couldn’t confirm the latest messages.".to_owned();
+        if d.summary.group_chat != self.group_chat {
+            return Err(invalid());
+        }
+        let mut more = false;
+        if self.transcript
+            && let Some(page) = d.page.take()
+        {
+            let start = page.after.as_u64().ok_or_else(invalid)?;
+            let end = page.through.as_u64().ok_or_else(invalid)?;
+            if start > self.through || end < start || (page.more && start == end) {
+                return Err(invalid());
+            }
+            for message in page.messages {
+                let seq = message.sequence.as_u64().ok_or_else(invalid)?;
+                if seq > self.through {
+                    if seq != self.through + 1 || seq > end {
+                        return Err(invalid());
+                    }
+                    self.messages.push(message);
+                    self.through = seq;
+                }
+            }
+            if end > self.through {
+                return Err(invalid());
+            }
+            more = page.more && end == self.through;
+        }
+        // An older cached snapshot cannot re-enable the last live actions.
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|old| old.summary.revision.as_u64() > d.summary.revision.as_u64())
+        {
+            self.ready = false;
+        } else {
+            self.detail = Some(d);
+            self.ready = !more;
+        }
+        self.problem = None;
+        cx.notify();
+        Ok(more.then_some(self.through))
+    }
+    pub fn fresh(&self) -> bool {
+        self.ready
+            && (!self.live || !self.client.line().silent_for(kuvo_box::Timing::default().silent_after))
+            && self.detail.as_ref().is_some_and(|d| d.summary.freshness == Freshness::Fresh)
+    }
+    pub fn status_words(&self, d: &GroupChatDetail) -> String {
+        if !self.fresh() {
+            let mut words = d.summary.notice.clone().unwrap_or_else(|| format!("Reconnecting to {}…", d.summary.host_name));
+            if self.ready && d.actions.send {
+                words.push_str(" New messages will wait for a connection.");
+            }
+            words
+        } else if let Some(wait) = &d.wait {
+            format!("{} · {} · {}", d.status, wait.reason, wait.computer.name)
+        } else {
+            d.status.clone()
+        }
+    }
+
+    pub fn status(&self, d: &GroupChatDetail, cx: &App) -> AnyElement {
+        let c = &cx.theme().colors;
+        let stale = !self.fresh();
+        let closed = d.summary.state == GroupChatState::Closed;
+        let waiting = matches!(d.summary.state, GroupChatState::WaitingForEvidence | GroupChatState::AwaitingPurpose);
+        let attention = d.summary.attention.is_some();
+        let tone = if stale || attention {
+            c.warning_text
+        } else if waiting || closed {
+            c.text_muted
+        } else {
+            c.accent_text
+        };
+        let text = self.status_words(d);
+        let mark = if stale || waiting {
+            Some(I::Clock)
+        } else if attention {
+            Some(I::Hand)
+        } else if closed {
+            Some(I::Check)
+        } else {
+            None
+        };
+        line()
+            .id("group-chat-status")
+            .when(stale, |row| row.debug_selector(|| "group-chat-stale".into()))
+            .when(!stale && d.wait.is_some(), |row| row.debug_selector(|| "group-chat-wait".into()))
+            .role(gpui::Role::Status)
+            .aria_label(text.clone())
+            .text_color(tone)
+            .when_some(mark, |row, i| row.child(Icon::new(i).size(IconSize::Nav).color(tone)))
+            .when(mark.is_none(), |row| {
+                row.child(kuvo_ui::StatusDot::new(c.accent).size(kuvo_ui::DotSize::Small).halo())
+            })
+            .child(label(text).flex_1().min_w_0().debug_selector(|| "group-chat-status".into()))
+            .into_any_element()
+    }
+    pub fn retry(view: &Entity<Self>, why: &str) -> AnyElement {
+        let view = view.clone();
+        CouldntLoad::new("group-chat-error", "Couldn’t read the group chat.")
+            .dense()
+            .then(why.to_owned())
+            .on_retry(move |_, _, cx| view.update(cx, |v, cx| v.read(cx)))
+            .into_any_element()
+    }
+}

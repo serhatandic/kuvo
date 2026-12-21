@@ -95,51 +95,51 @@ impl Work {
     /// On the leader's computer, before journaling the first outgoing
     /// Start. A retry replays that journal entry without counting it again.
     /// The invitation has no field for the leader's additional blocks.
-    pub async fn reserve_remote_room_start(
+    pub async fn reserve_remote_group_chat_start(
         &self,
-        invitation: &crate::rooms::Invitation,
-    ) -> crate::rooms::Reply<()> {
-        use crate::rooms::{MemberId, RoomError};
-        let MemberId::Session(id) = &invitation.member else { return Err(RoomError::Conflict) };
-        if !session_id(id) || invitation.computer == self.room_computer()? {
-            return Err(RoomError::Conflict);
+        invitation: &crate::group_chats::Invitation,
+    ) -> crate::group_chats::Reply<()> {
+        use crate::group_chats::{MemberId, GroupChatError};
+        let MemberId::Session(id) = &invitation.member else { return Err(GroupChatError::Conflict) };
+        if !session_id(id) || invitation.computer == self.group_chat_computer()? {
+            return Err(GroupChatError::Conflict);
         }
-        let leader = self.room_conversation(&MemberId::Bot(invitation.leader.clone())).await?;
-        let data = self.list.engine().room_participant(&leader).await.map_err(|_| RoomError::Held)?;
+        let leader = self.group_chat_conversation(&MemberId::Bot(invitation.leader.clone())).await?;
+        let data = self.list.engine().group_chat_participant(&leader).await.map_err(|_| GroupChatError::Held)?;
         let caller = self.caller_of(leader, data, true);
         if caller.lead(self).rules.iter().any(|rule| !matches!(rule.effect.as_str(), "allow" | "ask")) {
-            return Err(RoomError::Refused(
+            return Err(GroupChatError::Refused(
                 "This bot's blocks can't be carried to that computer. Choose an existing session or start one here.".into(),
             ));
         }
-        self.count_start(&caller, caller.depth()).await.map_err(RoomError::Refused)?.went(id, false);
+        self.count_start(&caller, caller.depth()).await.map_err(GroupChatError::Refused)?.went(id, false);
         Ok(())
     }
 
-    pub(crate) async fn start_room_member(
-        &self, invitation: &crate::rooms::Invitation, fresh: &crate::rooms::FreshSession,
-    ) -> crate::rooms::Reply<()> {
-        use crate::rooms::{MemberId, RoomError};
-        let MemberId::Session(id) = &invitation.member else { return Err(RoomError::Conflict) };
-        if !session_id(id) || fresh.computer.trim().is_empty() { return Err(RoomError::Conflict); }
-        if fresh.computer != self.room_computer()? && self.computer_of(Some(&json!(fresh.computer)))
-            .map_err(RoomError::Refused)?.is_some() { return Err(RoomError::Conflict); }
+    pub(crate) async fn start_group_chat_member(
+        &self, invitation: &crate::group_chats::Invitation, fresh: &crate::group_chats::FreshSession,
+    ) -> crate::group_chats::Reply<()> {
+        use crate::group_chats::{MemberId, GroupChatError};
+        let MemberId::Session(id) = &invitation.member else { return Err(GroupChatError::Conflict) };
+        if !session_id(id) || fresh.computer.trim().is_empty() { return Err(GroupChatError::Conflict); }
+        if fresh.computer != self.group_chat_computer()? && self.computer_of(Some(&json!(fresh.computer)))
+            .map_err(GroupChatError::Refused)?.is_some() { return Err(GroupChatError::Conflict); }
         let engine = self.list.engine();
         let bot = crate::bots::here::BotHere::read(&self.bots, &invitation.leader);
         let local = if let Some(bot) = bot {
-            Some(self.room_conversation(&MemberId::Bot(bot.id)).await?)
-        } else if invitation.room.host == self.room_computer()? {
-            return Err(RoomError::Unavailable("The leader moved. Check its current computer.".into()));
+            Some(self.group_chat_conversation(&MemberId::Bot(bot.id)).await?)
+        } else if invitation.group_chat.host == self.group_chat_computer()? {
+            return Err(GroupChatError::Unavailable("The leader moved. Check its current computer.".into()));
         } else {
             None
         };
-        let existing = engine.letter_lookup(id).await.map_err(|error| RoomError::Unavailable(error.to_string()))?.is_some();
+        let existing = engine.letter_lookup(id).await.map_err(|error| GroupChatError::Unavailable(error.to_string()))?.is_some();
         let counted = if let Some(session) = local.as_ref().filter(|_| !existing) {
-            let data = engine.letter_lookup(session).await.ok().flatten().ok_or(RoomError::Missing)?;
+            let data = engine.letter_lookup(session).await.ok().flatten().ok_or(GroupChatError::Missing)?;
             let caller = self.caller_of(session.clone(), data, true);
-            Some(self.count_start(&caller, caller.depth()).await.map_err(RoomError::Refused)?)
+            Some(self.count_start(&caller, caller.depth()).await.map_err(GroupChatError::Refused)?)
         } else { None };
-        match engine.start_room_session(invitation, fresh, local.as_deref()).await {
+        match engine.start_group_chat_session(invitation, fresh, local.as_deref()).await {
             Ok(session) => {
                 if let Some(counted) = counted { counted.went(&session, false); }
                 Ok(())
@@ -149,7 +149,7 @@ impl Work {
                 use http_body_util::BodyExt;
                 let body = error.reply().body.collect().await.ok();
                 let body: Value = body.and_then(|body| serde_json::from_slice(&body.to_bytes()).ok()).unwrap_or_default();
-                Err(RoomError::Refused(format!("Couldn't start {} on {}. {}", fresh.title, fresh.computer,
+                Err(GroupChatError::Refused(format!("Couldn't start {} on {}. {}", fresh.title, fresh.computer,
                     body["message"].as_str().unwrap_or("The session couldn't be created."))))
             }
         }

@@ -1,0 +1,401 @@
+//! Real workspace, clicks, keyboard, list, composer and transport client.
+//! Extend the desktop stand-in with the protocol's frozen group chat fixtures.
+use crate::{
+    area::Area,
+    stand_in::{Replies, StandIn},
+    workspace::Workspace,
+};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use kuvo_box::{
+    BoxClient, Result,
+    transport::{Closer, Request, Response, Stream, Transport},
+};
+use kuvo_ui::{Appearance, Theme, theme::TextSize};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone)]
+struct Host {
+    base: StandIn,
+    state: Arc<Mutex<State>>,
+}
+struct State {
+    directory: Value,
+    detail: Value,
+    writes: Vec<Request>,
+}
+const NOW: f64 = 1_794_650_000_000.;
+fn fixture() -> Value {
+    serde_json::from_str(include_str!("../../../../box/crates/kuvo_protocol/tests/group_chats/detail.json")).unwrap()
+}
+impl Host {
+    fn new() -> Self {
+        let dir: Value = serde_json::from_str(include_str!("../../../../box/crates/kuvo_protocol/tests/group_chats/directory.json")).unwrap();
+        let mut directory = dir["body"].clone();
+        let mut detail = fixture();
+        for p in [
+            &mut detail["members"][0]["person"],
+            &mut directory["candidates"]["candidates"][0]["person"],
+        ] {
+            p["member"] = json!({"bot":"bot_mira"});
+            p["name"] = "Mira".into();
+        }
+        let waiting = &mut directory["list"]["groupChats"][0];
+        waiting["leader"] = "bot_mira".into();
+        waiting["groupChat"]["id"] = "group_chat_search".into();
+        detail["summary"] = waiting.clone();
+        detail["status"] = waiting["activity"].clone();
+        detail["actions"] = json!({"send":true,"stop":true,"viewed":false,"startWork":false});
+        detail["members"].as_array_mut().unwrap().truncate(1);
+        for field in ["result", "purpose", "page"] {
+            detail.as_object_mut().unwrap().remove(field);
+        }
+        let state = State {
+            directory,
+            detail,
+            writes: vec![],
+        };
+        Self {
+            base: StandIn::at(Replies::Never, NOW),
+            state: Arc::new(Mutex::new(state)),
+        }
+    }
+    fn writes(&self, path: &str) -> Vec<Value> {
+        self.state
+            .lock()
+            .unwrap()
+            .writes
+            .iter()
+            .filter(|r| r.path == path)
+            .map(|r| r.body.clone().unwrap())
+            .collect()
+    }
+}
+impl Transport for Host {
+    fn send(&self, r: &Request) -> Result<Response> {
+        let path = r.route();
+        if path == "kuvo/info" {
+            let mut response = self.base.send(r)?;
+            let mut info: Value = serde_json::from_slice(&response.body).unwrap();
+            info["features"].as_array_mut().unwrap().push("group_chats".into());
+            response.body = serde_json::to_vec(&info).unwrap();
+            return Ok(response);
+        }
+        if !path.starts_with("kuvo/group_chats") {
+            return self.base.send(r);
+        }
+        let mut state = self.state.lock().unwrap();
+        let answer = match (r.method.as_str(), path) {
+            ("GET", "kuvo/group_chats") => state.directory["list"].clone(),
+            ("GET", "kuvo/group_chats/candidates") => state.directory["candidates"].clone(),
+            ("GET", "kuvo/group_chats/group_chat_search") => {
+                assert!(r.path.starts_with("kuvo/group_chats/group_chat_search?host=keyA&after="));
+                state.detail.clone()
+            }
+            ("POST", _) => {
+                let spec = kuvo_protocol::route("POST", path).unwrap();
+                kuvo_protocol::check_shape(spec.body.unwrap(), r.body.as_ref()).unwrap();
+                state.writes.push(r.clone());
+                let request = r.body.as_ref().unwrap();
+                let d = &mut state.detail;
+                if path.ends_with("/send") && d["summary"]["state"] == "awaitingPurpose" {
+                    d["summary"]["state"] = "discussing".into();
+                    d["summary"]["revision"] = 2.into();
+                    d["summary"]["name"] = "Offline search".into();
+                    d["status"] = "Neon is answering…".into();
+                    d["speaker"] = json!({"session":"ses_neon"});
+                    d["purpose"] = request["text"].clone();
+                    d["members"].as_array_mut().unwrap().push(fixture()["members"][1].clone());
+                    d["page"] = json!({"after":0,"through":2,"more":false,"messages":[
+                        {"sequence":1,"at":123,"timeWords":"Now","kind":"user","text":request["text"]},
+                        {"sequence":2,"at":124,"timeWords":"Now","kind":"added","text":"Mira added Neon, a session on Atlas."}
+                    ]});
+                } else if path.ends_with("/stop") {
+                    let saved = fixture();
+                    for k in ["result", "actions", "page", "status", "summary"] {
+                        d[k] = saved[k].clone();
+                    }
+                    d["summary"]["leader"] = "bot_mira".into();
+                    d["status"] = "Stopped by you".into();
+                    d["summary"]["end"] = "stopped".into();
+                    d["result"]["end"] = "stopped".into();
+                    d["actions"]["startWork"] = false.into();
+                    d.as_object_mut().unwrap().remove("speaker");
+                }
+                json!({"operation":request["operation"],"groupChat":d["summary"]["groupChat"],"status":"accepted"})
+            }
+            _ => panic!("Unexpected group chat route {r:?}"),
+        };
+        let body = serde_json::to_vec(&answer).unwrap();
+        kuvo_protocol::check_answer(&r.method, &r.path, 200, "application/json", &body).unwrap();
+        Ok(Response {
+            status: 200,
+            body,
+            content_type: Some("application/json".into()),
+        })
+    }
+    fn streams(&self) -> bool {
+        false
+    }
+    fn here(&self) -> bool {
+        true
+    }
+    fn open(&self, r: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
+        self.base.open(r, hold)
+    }
+    fn describe(&self) -> String {
+        "Studio".into()
+    }
+}
+fn open(cx: &mut TestAppContext, host: impl Transport + 'static, appearance: Appearance) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        Theme::init(appearance, cx);
+        crate::bind_keys(cx);
+    });
+    let window = cx.add_window(move |window, cx| Workspace::new(BoxClient::new(host), false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1180.), px(920.)));
+    workspace.update_in(cx, |w, _, cx| {
+        w.set_now(NOW, cx);
+        w.read_at_once(cx);
+    });
+    cx.run_until_parked();
+    click(cx, "rail-bots");
+    (workspace, cx)
+}
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("Missing {id}"));
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    assert!(cx.debug_bounds("new-group").is_none());
+    click(cx, "new-group-chat");
+    assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).0.unwrap().to_string()), "Create Group Chat");
+    click(cx, "group-chat-leader-0");
+    click(cx, "group-chat-create");
+    let created = host.writes("kuvo/group_chats");
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["leader"], "bot_mira");
+    assert_eq!(created[0]["host"], "keyA");
+    assert!(created[0].get("members").is_none());
+    assert!(cx.debug_bounds("composer-card").is_some());
+    assert!(cx.debug_bounds("composer-attach").is_some());
+    assert!(cx.debug_bounds("group-chat-stop").is_none());
+    cx.simulate_keystrokes("enter");
+    assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
+    cx.simulate_input("What works offline?");
+    click(cx, "new-group-chat");
+    click(cx, "group-chat-group_chat_search");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let sent = host.writes("kuvo/group_chats/group_chat_search/send");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["text"], "What works offline?");
+    assert!(cx.debug_bounds("group-chat-message-2").is_some());
+    assert!(cx.debug_bounds("group-chat-status").unwrap().origin.y >= cx.debug_bounds("group-chat-message-2").unwrap().bottom());
+    assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).1.unwrap().to_string()), "Group Chat");
+    cx.simulate_input("@");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("mention-list").is_some());
+    cx.simulate_input("Neon");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("Check titles");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let sent = host.writes("kuvo/group_chats/group_chat_search/send");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["mentions"], json!([{"session":"ses_neon"}]));
+    assert_eq!(sent[1]["text"], "@Neon Check titles");
+    click(cx, "composer-stop");
+    assert_eq!(host.writes("kuvo/group_chats/group_chat_search/stop").len(), 1);
+    assert!(cx.debug_bounds("group-chat-result").is_some());
+    assert!(cx.debug_bounds("composer-card").is_none());
+    assert!(cx.debug_bounds("composer-floor").is_none(), "an empty dock covers the result");
+    assert!(cx.debug_bounds("group-chat-status").is_none());
+    assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).0.unwrap().to_string()), "Offline search");
+    assert!(cx.debug_bounds("group-chat-hand-out").is_none());
+}
+
+#[gpui::test]
+fn handing_out_the_saved_result_uses_the_projected_revision(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let mut state = host.state.lock().unwrap();
+        let mut detail = fixture();
+        detail["summary"]["leader"] = "bot_mira".into();
+        detail["members"][0]["person"] = state.detail["members"][0]["person"].clone();
+        detail["page"]["after"] = 0.into();
+        detail["page"]["messages"].as_array_mut().unwrap().splice(0..0, [
+            json!({"sequence":1,"at":120,"timeWords":"Earlier","kind":"question","author":{"bot":"bot_mira"},"text":"Which parts need a network?"}),
+            json!({"sequence":2,"at":121,"timeWords":"Earlier","kind":"speech","author":{"session":"ses_neon"},"text":"Only file contents."}),
+        ]);
+        state.detail = detail;
+    }
+    let (_workspace, cx) = open(cx, host.clone(), Appearance::Dark);
+    cx.simulate_resize(size(px(860.), px(920.)));
+    click(cx, "group-chat-group_chat_search");
+    assert_eq!(host.writes("kuvo/group_chats/group_chat_search/viewed")[0]["through"], 3);
+    assert!(cx.debug_bounds("group-chat-result").is_some());
+    assert!(cx.debug_bounds("group-chat-message-3").is_none());
+    click(cx, "group-chat-hand-out");
+    let work = host.writes("kuvo/group_chats/group_chat_search/start-work");
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0]["revision"], 9);
+    assert_eq!(work[0]["resultId"], "result_search");
+}
+
+#[gpui::test]
+fn a_card_opens_the_referenced_group_chat_even_on_a_narrow_screen(cx: &mut TestAppContext) {
+    let host = Host::new();
+    host.base.add_message(
+        "ses_dark",
+        json!({"type":"user","id":"linked","time":{"created":NOW},"text":"Offline search",
+        "metadata":{"kuvo":{"groupChat":{"host":"keyA","id":"group_chat_search"}}}}),
+    );
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Dark);
+    cx.simulate_resize(size(px(840.), px(850.)));
+    workspace.update_in(cx, |w, window, cx| {
+        TextSize::set(TextSize::Larger, cx);
+        w.open_read_at_once("ses_dark", window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("group-chat-status").is_none());
+    click(cx, "open-group-chat");
+    assert_eq!(workspace.read_with(cx, |w, _| w.area()), Area::Bots);
+    assert!(cx.debug_bounds("composer-card").is_some());
+    click(cx, "group-chat-roster");
+    assert!(cx.debug_bounds("group-chat-choice-0").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("group-chat-choice-0").is_none());
+    assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
+}
+
+#[gpui::test]
+fn old_computer_keeps_existing_group_chats_without_offering_creation(cx: &mut TestAppContext) {
+    let host = StandIn::at(Replies::Never, NOW);
+    host.set_lacks(&["group_chats"]);
+    let (_, cx) = open(cx, host.clone(), Appearance::Light);
+    assert!(cx.debug_bounds("new-group").is_none());
+    click(cx, "group-grp_launch");
+    assert!(cx.debug_bounds("group-chat").is_some());
+    assert!(cx.debug_bounds("new-group-chat").is_none());
+    assert!(host.seen_at("GET", "kuvo/group_chats").is_empty());
+}
+
+#[gpui::test]
+fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floor(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Dark);
+    click(cx, "group-chat-group_chat_search");
+    cx.simulate_input("Which titles?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("group-chat-message-2").is_some());
+    cx.simulate_input("What about tags?");
+    click(cx, "new-group-chat");
+    {
+        let mut state = host.state.lock().unwrap();
+        let detail = &mut state.detail;
+        detail.as_object_mut().unwrap().remove("page");
+        detail["summary"]["freshness"] = "stale".into();
+        detail["actions"]["send"] = false.into();
+        detail["actions"]["stop"] = false.into();
+    }
+    click(cx, "group-chat-group_chat_search");
+    assert!(cx.debug_bounds("group-chat-stale").unwrap().origin.y >= cx.debug_bounds("group-chat-message-2").unwrap().bottom());
+    assert!(cx.debug_bounds("group-chat-message-2").is_some());
+    cx.simulate_keystrokes("enter");
+    click(cx, "composer-stop");
+    assert_eq!(host.writes("kuvo/group_chats/group_chat_search/send").len(), 1);
+    assert!(host.writes("kuvo/group_chats/group_chat_search/stop").is_empty());
+    click(cx, "new-group-chat");
+    {
+        let mut state = host.state.lock().unwrap();
+        state.detail = fixture();
+        state.detail["summary"]["freshness"] = "stale".into();
+        state.detail["summary"]["leader"] = "bot_mira".into();
+    }
+    click(cx, "group-chat-group_chat_search");
+    assert!(cx.debug_bounds("group-chat-result").is_some());
+    assert!(cx.debug_bounds("group-chat-hand-out").is_none());
+    assert!(cx.debug_bounds("group-chat-unsent").is_some());
+    assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).0.unwrap().to_string()), "Offline search");
+}
+
+#[gpui::test]
+fn an_older_candidate_is_visible_but_cannot_lead(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let mut state = host.state.lock().unwrap();
+        let candidates = &mut state.directory["candidates"];
+        let old = json!({"key":"keyB","name":"Atlas","freshness":"unsupported"});
+        candidates["computers"] = json!([old]);
+        candidates["candidates"][0]["person"]["computer"] = old;
+        candidates["candidates"][0]["canLead"] = false.into();
+    }
+    let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    click(cx, "new-group-chat");
+    assert!(cx.debug_bounds("computer-0").is_some());
+    click(cx, "group-chat-leader-0");
+    click(cx, "group-chat-create");
+    assert!(host.writes("kuvo/group_chats").is_empty());
+}
+
+#[gpui::test]
+fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let mut state = host.state.lock().unwrap();
+        let d = &mut state.detail;
+        d["summary"]["state"] = "waitingForEvidence".into();
+        d["status"] = "Waiting for the offline test".into();
+        d["wait"] =
+            json!({"reason":"The offline test is running.","neededBy":1800000000000u64,"computer":{"key":"keyB","name":"Atlas","freshness":"fresh"}});
+        d["purpose"] = "What should people be able to find without Wi-Fi?".into();
+        d["members"].as_array_mut().unwrap().push(fixture()["members"][1].clone());
+        d["page"] = json!({"after":0,"through":2,"more":false,"messages":[
+            {"sequence":1,"at":123,"timeWords":"Now","kind":"request","author":{"session":"ses_neon"},"text":"Neon wants to add something."},
+            {"sequence":2,"at":124,"timeWords":"Now","kind":"pass","author":{"session":"ses_neon"},"text":"Neon passed."}
+        ]});
+    }
+    let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    let create = cx.debug_bounds("new-group-chat").expect("group chats header");
+    let legacy = cx.debug_bounds("group-grp_launch").expect("existing group chat");
+    let group_chat = cx.debug_bounds("group-chat-group_chat_search").expect("leader chat");
+    assert_eq!(group_chat.origin.x, legacy.origin.x);
+    assert!(group_chat.origin.y > create.origin.y && legacy.origin.y > group_chat.origin.y, "{create:?} {group_chat:?} {legacy:?}");
+    click(cx, "group-grp_launch");
+    assert!(cx.debug_bounds("group-chat").is_some());
+    click(cx, "group-chat-group_chat_search");
+    assert!(cx.debug_bounds("group-chat-status").unwrap().origin.y >= cx.debug_bounds("group-chat-message-2").unwrap().bottom());
+    for id in ["group-chat-message-1", "group-chat-message-2", "group-chat-wait", "composer-stop", "composer-card"] {
+        assert!(cx.debug_bounds(id).is_some(), "missing {id}");
+    }
+    assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
+}
+
+
+#[gpui::test]
+fn stopping_from_the_composer_keeps_a_draft(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let (_, cx) = open(cx, host.clone(), Appearance::Dark);
+    click(cx, "group-chat-group_chat_search");
+    cx.simulate_input("What works offline?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("Keep this for later");
+    cx.run_until_parked();
+    click(cx, "composer-stop");
+    assert_eq!(host.writes("kuvo/group_chats/group_chat_search/stop").len(), 1);
+    assert_eq!(host.writes("kuvo/group_chats/group_chat_search/send").len(), 1);
+    assert!(cx.debug_bounds("group-chat-unsent").is_some());
+    assert!(cx.debug_bounds("group-chat-result").is_some());
+}

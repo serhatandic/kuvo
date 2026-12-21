@@ -608,8 +608,8 @@ impl View {
         // (The setup's values this release reads, so a computer keeps them from one that doesn't.)
         features.extend(SETUP_VALUES);
         features.push("box.atWork");
-        if self.rooms_enabled() {
-            features.push(crate::ROOMS_V1);
+        if self.group_chats_enabled() {
+            features.push(crate::GROUP_CHATS_V1);
         }
         // Peer mail capabilities, not new client route features.
         features.push(crate::setup_lists::LIST_DELTA_FEATURE);
@@ -708,8 +708,8 @@ impl View {
         })
     }
 
-    pub fn rooms_enabled(&self) -> bool {
-        self.served.contains(&kuvo_protocol::rooms::FEATURE)
+    pub fn group_chats_enabled(&self) -> bool {
+        self.served.contains(&kuvo_protocol::group_chats::FEATURE)
     }
 
     /// The same bot face used by the sidebar, even when the bot isn't a candidate for a new chat.
@@ -723,7 +723,7 @@ impl View {
 
     /// Use the same public directory for the local picker as for another
     /// computer. Never offer a held, private or legacy seat conversation.
-    pub fn room_candidates(&self, key: Option<&ComputerKey>) -> Vec<AnnouncedAgent> {
+    pub fn group_chat_candidates(&self, key: Option<&ComputerKey>) -> Vec<AnnouncedAgent> {
         let (agents, sessions) = match key {
             Some(key) => (self.told_agents(key), self.peer_sessions(key)),
             None => (self.announced_agents(), self.local_lists.as_ref().map(|list| list.sessions.as_slice())),

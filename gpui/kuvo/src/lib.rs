@@ -31,7 +31,7 @@ pub mod limit_header;
 pub mod first_run;
 pub mod fleet;
 pub mod groups;
-pub mod rooms;
+pub mod group_chats;
 pub mod help;
 pub mod home;
 pub use kuvo_installed_app::links as link_handler;

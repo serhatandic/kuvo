@@ -24,19 +24,19 @@ pub const BOT_ONLY: &[&str] = &[
     "make_project",
 ];
 
-/// Kept apart from the live catalog until the resident enables Rooms.
-pub const ROOM_CATALOG: &str = include_str!("../../../resources/browser/rooms.json");
-pub const ROOM_BOT_ONLY: &[&str] = &[
-    "room_open",
-    "room_add",
-    "room_plan",
-    "room_floor",
-    "room_wait",
-    "room_finish",
+/// Kept apart from the live catalog until the resident enables Group chats.
+pub const GROUP_CHAT_CATALOG: &str = include_str!("../../../resources/browser/group_chats.json");
+pub const GROUP_CHAT_BOT_ONLY: &[&str] = &[
+    "group_chat_open",
+    "group_chat_add",
+    "group_chat_plan",
+    "group_chat_floor",
+    "group_chat_wait",
+    "group_chat_finish",
 ];
-pub const ROOM_TOOLS: &[&str] = &[
-    "room_open", "room_add", "room_plan", "room_floor", "room_wait",
-    "room_finish", "room_say", "room_pass", "room_read", "room_request_floor",
+pub const GROUP_CHAT_TOOLS: &[&str] = &[
+    "group_chat_open", "group_chat_add", "group_chat_plan", "group_chat_floor", "group_chat_wait",
+    "group_chat_finish", "group_chat_say", "group_chat_pass", "group_chat_read", "group_chat_request_floor",
 ];
 
 /// The tools every conversation is always listed: those agents call in many conversations (in

@@ -541,12 +541,12 @@ impl Writer {
             waiting::stage(&store, &kept)
         }).await?;
         self.waiting_changed.notify_one();
-        // Room delivery is an outbox job. Its caller needs a confirmed
+        // GroupChat delivery is an outbox job. Its caller needs a confirmed
         // write, while ordinary tools return the waiting explanation.
         if matches!(kind, Kind::Tool) && entry.act["operation"].as_str()
-            .is_some_and(|id| id.starts_with("room-note-"))
+            .is_some_and(|id| id.starts_with("group_chat-note-"))
         {
-            return self.room_acknowledgement(entry.id).await;
+            return self.group_chat_acknowledgement(entry.id).await;
         }
         match kind {
             Kind::Tool => {
@@ -1046,7 +1046,7 @@ async fn refusal_value(reply: kuvo_server::Reply) -> Value {
 }
 
 impl Writer {
-    async fn room_acknowledgement(&self, id: String) -> Result<Value, Refusal> {
+    async fn group_chat_acknowledgement(&self, id: String) -> Result<Value, Refusal> {
         let mut writes = store::writes();
         loop {
             let (store, id) = (self.store.clone(), id.clone());
@@ -1069,40 +1069,40 @@ impl StartLink {
     /// Use only the stable item resolved at open and the immutable result.
     /// A restart rejoins an existing offline write. A replay after the main
     /// committed the note finds the same tool receipt under the writer lock.
-    pub async fn room_note(&self, room: &crate::rooms::Room) -> crate::rooms::Reply<()> {
-        use crate::rooms::{RoomError, result};
-        // The resident mounts room routes before the cold queue read finishes.
-        self.0.store.wait_ready().await.map_err(|_| RoomError::Unavailable("The Work Queue isn’t ready yet.".into()))?;
-        let link = room.item.as_ref().ok_or(RoomError::Missing)?;
-        let result = room.result.as_ref().ok_or(RoomError::Missing)?;
-        let leader = room.member(&room.leader_id()).ok_or(RoomError::Missing)?;
-        let session = leader.admission.conversation.clone().ok_or(RoomError::Missing)?;
-        let operation = format!("room-note-{}", key(json!([room.room, result.id])));
+    pub async fn group_chat_note(&self, group_chat: &crate::group_chats::GroupChat) -> crate::group_chats::Reply<()> {
+        use crate::group_chats::{GroupChatError, result};
+        // The resident mounts group chat routes before the cold queue read finishes.
+        self.0.store.wait_ready().await.map_err(|_| GroupChatError::Unavailable("The Work Queue isn’t ready yet.".into()))?;
+        let link = group_chat.item.as_ref().ok_or(GroupChatError::Missing)?;
+        let result = group_chat.result.as_ref().ok_or(GroupChatError::Missing)?;
+        let leader = group_chat.member(&group_chat.leader_id()).ok_or(GroupChatError::Missing)?;
+        let session = leader.admission.conversation.clone().ok_or(GroupChatError::Missing)?;
+        let operation = format!("group_chat-note-{}", key(json!([group_chat.group_chat, result.id])));
         let writer = &self.0;
         let _flight = writer.tool_operations.enter(&operation)
-            .map_err(|_| RoomError::Unavailable("The result is already being saved.".into()))?;
+            .map_err(|_| GroupChatError::Unavailable("The result is already being saved.".into()))?;
         let caller = ActiveTool {
             call: None, root: session.clone(), session, name: Some(leader.name.clone()),
             group: None, seat: false, directory: None,
         };
-        let args = json!({"item":link.id, "note":result::note(room)?});
+        let args = json!({"item":link.id, "note":result::note(group_chat)?});
         let (store, op) = (writer.store.clone(), operation.clone());
         let queued = blocking(move || Ok(waiting::entries(&store)?.into_iter()
             .find(|e| e.act["operation"] == op).map(|e| e.id))).await;
         let answer = match queued {
-            Ok(Some(id)) => writer.room_acknowledgement(id).await,
+            Ok(Some(id)) => writer.group_chat_acknowledgement(id).await,
             Ok(None) => writer.run_tool("queue_update", args, caller, Some(operation), &writer.engine, false).await,
             Err(error) => Err(error),
         };
         match answer {
-            Ok(value) if value["isError"] == true => Err(RoomError::Refused(value["text"].as_str()
+            Ok(value) if value["isError"] == true => Err(GroupChatError::Refused(value["text"].as_str()
                 .unwrap_or("The Work Queue refused the group chat note.").to_owned())),
             Ok(_) => Ok(()),
             Err(error) => {
                 let transient = error.status().is_server_error();
                 let reply = refusal_value(error.reply()).await;
                 let reason = reply["message"].as_str().unwrap_or("The group chat note couldn’t be saved.").to_owned();
-                Err(if transient { RoomError::Unavailable(reason) } else { RoomError::Refused(reason) })
+                Err(if transient { GroupChatError::Unavailable(reason) } else { GroupChatError::Refused(reason) })
             }
         }
     }
@@ -1137,7 +1137,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod room_tests {
+mod group_chat_tests {
     use super::*;
     use kuvo_peers::{
         devices::Devices, session::ComputerKind, setup_lists::{ResidentPeers, system_clock},
@@ -1146,7 +1146,7 @@ mod room_tests {
     // A real standalone queue. Replay after losing the acknowledgement
     // must leave one ordinary note, without linking or starting any work.
     #[tokio::test]
-    async fn room_note_replay_preserves_the_item() {
+    async fn group_chat_note_replay_preserves_the_item() {
         let folder = tempfile::tempdir().unwrap();
         let home = folder.path();
         let setup = kuvo_setup::SetupRuntime::prepare(home, "Test".into(), false, None)
@@ -1171,8 +1171,8 @@ mod room_tests {
         writer.run_tool("queue_add", json!({"title":"Ship","status":"todo"}), caller,
             None, &writer.engine, false).await.unwrap_or_else(|e| panic!("{}", e.status()));
         let before = writer.store.items().unwrap()[0].clone();
-        let room: crate::rooms::Room = serde_json::from_value(json!({
-            "kuvo":1,"room":{"host":"A","id":"room_review"},"creator":{"bot":"bot_lead"},
+        let group_chat: crate::group_chats::GroupChat = serde_json::from_value(json!({
+            "kuvo":1,"groupChat":{"host":"A","id":"group_chat_review"},"creator":{"bot":"bot_lead"},
             "leader":"bot_lead","name":"Review","item":{"id":before.id,"number":418},"purpose":"Ready?",
             "createdAt":1,"updatedAt":2,"revision":2,"state":"closed",
             "members":[{"spec":{"bot":"bot_lead"},"name":"Lead","readThrough":0,
@@ -1182,13 +1182,13 @@ mod room_tests {
             "result":{"id":"result_review","end":"decided","fallback":false,"summary":"Hold.",
                       "decided":[],"open":[],"assignments":[]},"tasks":[],"outbox":[],"receipts":[]
         })).unwrap();
-        link.room_note(&room).await.unwrap();
-        queue.start_link().room_note(&room).await.unwrap();
+        link.group_chat_note(&group_chat).await.unwrap();
+        queue.start_link().group_chat_note(&group_chat).await.unwrap();
         let rows = writer.store.items().unwrap();
         assert_eq!(rows.len(), 1);
         let after = &rows[0];
         assert_eq!(after.notes.len(), 1);
-        assert_eq!(after.notes[0]["text"], crate::rooms::result::note(&room).unwrap());
+        assert_eq!(after.notes[0]["text"], crate::group_chats::result::note(&group_chat).unwrap());
         assert_eq!(after.notes[0]["by"]["session"], "ses_lead");
         assert_eq!(after.owner, before.owner);
         assert_eq!(after.number, before.number);

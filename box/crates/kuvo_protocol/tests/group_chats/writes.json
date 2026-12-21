@@ -1,0 +1,6 @@
+[
+  {"action":"send","body":{"groupChat":{"host":"keyA","id":"group_chat_search"},"operation":"op_first","text":"What should be available offline?","mentions":[{"session":"ses_neon"},{"bot":"bot_mira"}]}},
+  {"action":"viewed","body":{"groupChat":{"host":"keyA","id":"group_chat_search"},"operation":"op_read","through":2}},
+  {"action":"stop","body":{"groupChat":{"host":"keyA","id":"group_chat_search"},"operation":"op_stop"}},
+  {"action":"start-work","body":{"groupChat":{"host":"keyA","id":"group_chat_search"},"operation":"op_work","resultId":"result_search","revision":9}}
+]

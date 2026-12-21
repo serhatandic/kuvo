@@ -227,21 +227,21 @@ pub async fn run(
     // both kuvo/info and the feature list peers need when they start.
     let mut routes = Registry::new();
     setup.handle().register_enrollment(&mut routes);
-    let rooms = features::ROOMS;
-    // Exercise the real Rooms service in the disposable inventory fixture
+    let group_chats = features::GROUP_CHATS;
+    // Exercise the real Group chats service in the disposable inventory fixture
     // while it is still hidden in ordinary builds.
     #[cfg(debug_assertions)]
     let route_inventory = std::env::var("KUVO_TEST_ROUTE_INVENTORY").as_deref() == Ok("1")
         && kuvo_keeper::prepare_command::is_scratch(&kuvo_store::home::Home::new(home.to_owned())?)?;
     #[cfg(debug_assertions)]
-    let rooms = rooms.or(route_inventory.then_some(kuvo_work::rooms::resident::open));
+    let group_chats = group_chats.or(route_inventory.then_some(kuvo_work::group_chats::resident::open));
     let served = features::advertised(
         routes.route_features(),
         kind == ComputerKind::Mac,
         devices.permits_local_pairing(),
         resident_agents.is_some(),
         account_plans::is_rental(home),
-        rooms,
+        group_chats,
     );
     let info = info(home, &roster.name, kind, &served, generation.to_string())?;
     let vault_machine = (kind != ComputerKind::Mac).then(|| roster.name.clone());
@@ -532,7 +532,7 @@ pub async fn run(
             events: Default::default(),
         }))
     };
-    let room_sessions = rooms.map(|open| (open, sessions.clone()));
+    let group_chat_sessions = group_chats.map(|open| (open, sessions.clone()));
     // The native background-stop route uses the same attached agent-session source as bot work.
     agents::sessions::register(
         sessions,
@@ -1014,9 +1014,9 @@ pub async fn run(
             }
         });
     }
-    if let Some((open, store)) = room_sessions {
+    if let Some((open, store)) = group_chat_sessions {
         let service = open(home, &peers, &work, &work_queue, store, engine.clone()).await;
-        kuvo_work::rooms::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id);
+        kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id);
     }
     let groups = if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(
