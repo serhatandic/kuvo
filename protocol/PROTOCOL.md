@@ -1335,7 +1335,8 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   (`box.rehome`, `kuvo-box rehome`). The box decides and does each step, journalled so the move
   can be cut short and resumed. The app only shows it.
 - `kuvo-install status|new|move|update`, which a release carries, is how the app learns what a
-  computer holds and puts a box there. It decides nothing itself. Windows has no shell for it: the
+  computer holds and puts a box there. It decides nothing itself. `status` says `"switching": true`
+  while a release is put in place or tried: a box that's down then comes back by itself. Windows has no shell for it: the
   app runs the carried `kuvo-box.exe install-windows status|new|move <release> <root>`, which
   answers in the same lines and starts the box by its sign-in task. Uninstalling from Windows asks
   the box (`kuvo/removal`), or where it isn't running `kuvo-box.exe uninstall-windows describe|keep|all

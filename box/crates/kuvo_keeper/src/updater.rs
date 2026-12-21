@@ -227,6 +227,18 @@ pub fn doing(home: &Home) -> Doing {
     }
 }
 
+/// Whether a release is being put in place or tried right now, so its server is meant to be down a
+/// moment. A trial counts for as long as one may last: a release that never came up isn't one.
+pub fn switching(home: &Home) -> bool {
+    let on_trial = || {
+        fleet::trial_release(home).ok().flatten().is_some()
+            && fs::metadata(home.run().join("previous"))
+                .and_then(|previous| previous.modified())
+                .is_ok_and(|begun| begun.elapsed().map_or(true, |lasted| lasted < fleet::keeper_trial_limit()))
+    };
+    doing(home) == Doing::Installing || on_trial()
+}
+
 pub fn busy(home: &Home) -> bool {
     home.run().join(CHECK_NOW).exists() || progress(home).is_some()
 }
@@ -1341,6 +1353,33 @@ mod tests {
             assert_eq!(doing(&home), Doing::Looking, "{marker}");
             std::fs::remove_file(home.run().join(marker)).unwrap();
         }
+    }
+
+    #[test]
+    fn it_is_switching_while_a_release_is_put_in_place_or_on_trial() {
+        use super::{Home, Step, fleet, step, switching};
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().to_owned()).unwrap();
+        std::fs::create_dir_all(home.run()).unwrap();
+        assert!(!switching(&home));
+
+        let this = kuvo_os::process::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
+        std::fs::write(home.run().join("keeper-updater-owner"), serde_json::to_vec(&this).unwrap()).unwrap();
+        step(&home, Some(Step::Downloading));
+        assert!(!switching(&home), "a download leaves the server running");
+        step(&home, Some(Step::Installing));
+        assert!(switching(&home));
+        step(&home, None);
+
+        // On trial: the one before it is kept until it's known to work.
+        let release = |version: &str| format!("versions/{version}-{}/bin", "a".repeat(12));
+        std::fs::write(home.root().join(crate::SELECTOR), release("0.8.0-beta.2")).unwrap();
+        let previous = home.run().join("previous");
+        std::fs::write(&previous, release("0.8.0-beta.1")).unwrap();
+        assert!(switching(&home));
+        let long_ago = std::time::SystemTime::now() - fleet::keeper_trial_limit() * 2;
+        std::fs::File::options().write(true).open(&previous).unwrap().set_modified(long_ago).unwrap();
+        assert!(!switching(&home), "it never came up");
     }
 
     #[test]
