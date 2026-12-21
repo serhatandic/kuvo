@@ -2133,6 +2133,9 @@ fn a_remote_conversation_reopened_after_a_failed_turn_catches_up_and_stays_live(
             .then(|| opened.page.data.iter().rev().map(|message| message.id().to_owned()).collect::<Vec<_>>())
     });
 
+    // The follow keeps the newest two updates. Hold B's replies until A sees
+    // its saved copy, or the open and the read after subscribing can displace it.
+    two.pause_b_to_a(true);
     let follow = open();
     let next = || until("a transcript update on A", wait, || match follow.updates().try_recv().ok()? {
         ConversationUpdate::Conversation(shown) => Some(shown),
@@ -2141,6 +2144,7 @@ fn a_remote_conversation_reopened_after_a_failed_turn_catches_up_and_stays_live(
     let saved = next();
     assert!(saved.cached);
     assert_eq!(saved.messages, failed.messages);
+    two.pause_b_to_a(false);
     let fresh = next();
     assert!(!fresh.cached);
     assert_eq!(fresh.messages.iter().map(Message::id).collect::<Vec<_>>(), newest);
