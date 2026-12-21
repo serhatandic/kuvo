@@ -568,7 +568,7 @@ impl Fleet {
         let away = || Error::refused(503, format!("{name} isn’t answering, so nothing was changed. Try again once it’s back."));
         let conditional = given.as_ref().is_some_and(|body| body.contains_key("expectedChanged"));
         if view.lacks(&key, HOLDER_CHANGES) || conditional && view.lacks(&key, HOLDER_CONDITIONAL) {
-            return Err(Error::refused(409, format!("{name} can take this change once its Kuvo Code updates, which it does by itself.")));
+            return Err(Error::refused(409, format!("{name} can take this change once Kuvo updates, which it does by itself.")));
         }
         let host = self.host(&key).ok_or_else(away)?;
         if conditional && !view.advertises(&key, HOLDER_CONDITIONAL) {
@@ -1221,7 +1221,7 @@ impl Fleet {
         }
         // (Said first, before waiting on the main for anything.)
         if matches!(&edit, Edit::Add(_, Some(_))) && let Some(name) = self.main_without_chosen(&setup)? {
-            return Err(Error::refused(409, format!("{name} can take who may use it as it’s added once its Kuvo Code updates, which it does by itself. Add it now without choosing, then choose who may use it.")));
+            return Err(Error::refused(409, format!("{name} can take who may use it as it’s added once Kuvo updates, which it does by itself. Add it now without choosing, then choose who may use it.")));
         }
         let setup = self.prepare_catalogue(resident, &setup).await?;
         let catalogue = Catalogue::of(&setup)?;
@@ -1860,7 +1860,7 @@ fn needs_update(names: &[&str]) -> String {
     }
     match each.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!(
-            "{} and {last} need a newer Kuvo Code to change the shared Vault. They update by themselves: try again once they have.",
+            "{} and {last} need a newer version of Kuvo to change the shared Vault. Try again after Kuvo updates automatically.",
             rest.join(", ")
         ),
         _ => kuvo_peers::needs_newer_kuvo(

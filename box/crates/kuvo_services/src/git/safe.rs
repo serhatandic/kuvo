@@ -241,7 +241,7 @@ pub async fn run(
         Intent::Asked | Intent::Yours => asked_args(&args, Some(&at)),
     })
     .await.map_err(|error| error.to_string())?
-    .map_err(|_| "This repository’s own settings name a program Kuvo Code won’t run for it, or lead git to another repository’s.".to_owned())?;
+    .map_err(|_| "This repository’s own settings name a program Kuvo won’t run for it, or lead git to another repository’s.".to_owned())?;
     let mut environment = crate::vault::command_environment();
     if intent == Intent::Yours
         && kuvo_os::platform::ON_MAC

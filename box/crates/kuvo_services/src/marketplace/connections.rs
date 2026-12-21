@@ -1416,9 +1416,9 @@ impl Connections {
                 }
             }
             let mut r = match result {
-                Some(true) => plain(StatusCode::OK, "Connected. Return to Kuvo Code."),
-                Some(false) => plain(StatusCode::OK, "Connected, but the tools couldn’t be prepared. Return to Kuvo Code."),
-                None => plain(StatusCode::BAD_REQUEST, "The sign-in did not finish. Return to Kuvo Code."),
+                Some(true) => plain(StatusCode::OK, "Connected. Return to Kuvo."),
+                Some(false) => plain(StatusCode::OK, "Connected, but the tools couldn’t be prepared. Return to Kuvo."),
+                None => plain(StatusCode::BAD_REQUEST, "The sign-in did not finish. Return to Kuvo."),
             };
             r.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
             r.headers_mut().insert("referrer-policy", HeaderValue::from_static("no-referrer"));

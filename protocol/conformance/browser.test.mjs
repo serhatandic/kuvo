@@ -1719,7 +1719,7 @@ test("a Mac reports browser availability through the relay without starting Chro
     const message=JSON.parse((await socket.next()).text);
     assert.equal(message.method,"Kuvo.error");
     assert.equal(message.params.kind,"failed");
-    assert.match(message.params.message,/Only a machine's own Kuvo Code folder/);
+    assert.match(message.params.message,/Only a machine's own Kuvo folder/);
   }finally{socket.close();}
   assert.ok(!existsSync(path.join(box.home,"run","browser.pid")));
 });

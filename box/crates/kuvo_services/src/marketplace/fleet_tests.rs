@@ -1459,7 +1459,7 @@ async fn marketplace_removal_and_same_name_readd_while_a_computer_is_away() {
     assert_eq!(fleet["computers"][2]["state"], "unavailable");
     let (status, older) = ask(&a, http::Method::POST, "example/sign-out", Some(json!({"computer":"Lab"}))).await;
     assert_eq!(status, 501, "{older}");
-    assert_eq!(older["message"], "Lab needs a newer Kuvo Code to sign in or out of integrations from here. It updates by itself: try again once it has.");
+    assert_eq!(older["message"], "Lab needs a newer version of Kuvo to sign in or out of integrations from here. Try again after Kuvo updates automatically.");
     network.legacy_lab.store(false, Ordering::SeqCst);
 
     // Deliver the latest setup snapshot directly, as if the computer had missed
@@ -2070,13 +2070,13 @@ async fn a_token_only_lands_where_its_integration_is_and_older_computers_say_why
     let (_, card) = ask(&a, http::Method::GET, "token-example", None).await;
     let lab = card["signIns"].as_array().unwrap().iter().find(|row| row["name"] == "Lab").unwrap().clone();
     assert_eq!(lab["pick"], json!({"ticked":false,"enabled":false}));
-    assert_eq!(lab["line"], "It can keep sign-ins once its Kuvo Code updates by itself.");
+    assert_eq!(lab["line"], "It can keep sign-ins once Kuvo updates by itself.");
     assert_eq!(card["signedIn"]["action"]["title"], "Sign In on 2 Computers");
     // Asked anyway, it answers at once and is never sent it; Desk, named twice, is sent it once.
     network.tokens_sent.lock().unwrap().clear();
     let (_, saved) = ask(&a, http::Method::POST, "token-example/save-token", Some(json!({"token":secret,"computers":["Lab","Desk","Desk"]}))).await;
     assert_eq!(saved["computers"].as_array().unwrap().len(), 2);
-    assert_eq!(saved["computers"][0]["line"], "Lab takes a token from here once its Kuvo Code updates.");
+    assert_eq!(saved["computers"][0]["line"], "Lab takes a token from here once Kuvo updates.");
     assert_eq!(saved["computers"][1]["state"], "signed-in");
     assert_eq!(*network.tokens_sent.lock().unwrap(), ["Desk"]);
     a_relay.stop().await;

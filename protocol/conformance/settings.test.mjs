@@ -48,6 +48,10 @@ test("corrupt legacy computer settings are refused until repaired", async t => {
   write(legacy,"{bad");
   const ask=box.connect(await box.start().ready());
   assert.equal((await ask("GET","kuvo/config")).status,409);
+  const models = await ask("GET", "kuvo/settings/models");
+  assert.equal(models.status, 200, models.text);
+  assert.deepEqual(models.json.groups, []);
+  assert.equal(models.json.notes[0].tone, "warning");
   assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["branch_prefix"],value:"lost/"}]})).status,409);
   assert.equal(readFileSync(legacy,"utf8"),"{bad");
   assert.equal(existsSync(path.join(box.home,settingsFile)),false);
@@ -197,6 +201,23 @@ async function joined(t, options) {
   await until(async () => ((await member("GET", "kuvo/setup")).json.computers ?? []).length === 2, "Lab never joined Studio's setup.", 30000);
   return { studio, lab, main, member };
 }
+
+test("a newly joined computer can read and change its own model defaults", { timeout: 60000 }, async t => {
+  const { lab, main, member } = await joined(t);
+  const tab = await member("GET", "kuvo/settings/tabs/agents");
+  assert.equal(tab.status, 200, tab.text);
+  const models = tab.json.sections.find(section => section.id === "models");
+  assert.deepEqual(models.groups.flatMap(group => group.rows.map(item => item.id)),
+    ["new-model", "title-model", "subagent-model"]);
+  assert.equal(row(models, "new-model").value, "automatic");
+  assert.equal(existsSync(path.join(lab.home, settingsFile)), false);
+  const changed = await member("PATCH", "kuvo/config", {
+    changes: [{ path: ["model"], value: "test/example" }]
+  });
+  assert.equal(changed.status, 200, changed.text);
+  assert.equal(row((await member("GET", "kuvo/settings/models")).json, "new-model").value, "test/example");
+  assert.equal(row((await main("GET", "kuvo/settings/models")).json, "new-model").value, "automatic");
+});
 
 test("another computer's Permissions and Accounts remain its own; subagents are shared", { timeout: 120000 }, async t => {
   const { studio, lab, main, member } = await joined(t);
@@ -577,7 +598,7 @@ test("Advanced: recent logs on request, diagnostics to copy, and Reset to Defaul
   assert.match(shown.json.diagnosticLogs, /keeper\.log\nSample log line/);
   assert.equal((await read(app)).diagnosticLogs, undefined);
   const diagnostics = row(near, "diagnostics").actions[0].copies;
-  assert.match(diagnostics, /^Kuvo Code .*\nMachine · /);
+  assert.match(diagnostics, /^Kuvo .*\nMachine · /);
   assert.ok(!diagnostics.includes(path.basename(path.dirname(box.home))), "No names in what's copied.");
   // Reset: this computer's own choices go; what you confirmed stays.
   write(path.join(box.home, "box", "new-sessions.json"), JSON.stringify({ thinking: "high" }));
@@ -1372,7 +1393,7 @@ test("a server's sign-in page on its own computer opens elsewhere as the page on
   const flow=waiting.flow;
   assert.equal(flow?.state,"waiting",JSON.stringify(waiting));
   assert.ok(flow.opens.startsWith("https://idp.example.test/authorize?"),flow.opens);
-  assert.ok(!JSON.stringify(waiting).includes("Kuvo Code on"),"nothing to do on that computer");
+  assert.ok(!JSON.stringify(waiting).includes("Kuvo on"),"nothing to do on that computer");
   assert.equal(flow.code?.action,"finish","the address it ends on can be pasted");
   // The browser elsewhere, signed in on that page: sent back to an address on the server's computer.
   const back=await server.browse(startPage+flow.opens.slice("https://idp.example.test/authorize".length));
@@ -1752,7 +1773,7 @@ test("MCP Add Server checks as it's typed, fills in a pasted setup, refuses with
   assert.ok(checked.fields.some(f=>f.id==="name"&&f.words==="There's a server called files already."));
   assert.ok(checked.fields.some(f=>f.id==="command"&&f.words===`sh is on ${mcpHere}.`&&f.tone==="good"),JSON.stringify(checked));
   checked=(await check(servers,"add",{...opened,name:"kuvo-browser",command:"no-such-program-here --flag"})).json;
-  assert.ok(checked.fields.some(f=>f.id==="name"&&f.words==="Kuvo Code uses that name for its own tools."));
+  assert.ok(checked.fields.some(f=>f.id==="name"&&f.words==="Kuvo uses that name for its own tools."));
   assert.ok(checked.fields.some(f=>f.id==="command"&&f.words===`no-such-program-here isn’t on ${mcpHere}. Install it there first, or use a command it has.`),JSON.stringify(checked));
   checked=(await check(servers,"add",{...opened,name:"web",runs:"remote",url:"not an address"})).json;
   assert.ok(checked.fields.some(f=>f.id==="url"&&f.words==="That isn’t a web address. Give one like https://example.com/mcp."&&f.tone==="warning"));
@@ -3073,7 +3094,7 @@ test("unreadable worktree settings never show a raw Rust error", async t => {
   write(path.join(box.home, "box/work.json"), Buffer.from([0xff]));
   const page = await ask("GET", "kuvo/settings/worktrees");
   assert.equal(page.status, 200, page.text);
-  assert.deepEqual(page.json.notes, [{ words: "It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)", tone: "warning" }]);
+  assert.deepEqual(page.json.notes, [{ words: "It isn't plain JSON, so Kuvo leaves it alone. (Comments aren't supported here.)", tone: "warning" }]);
 });
 
 test("Kuvo imports its subagents once without starting OpenCode, and shares them with every computer", {timeout: 120000}, async t => {

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::Settings;
 
 /// What Advanced's Diagnostics row copies here.
-pub const DIAGNOSTICS: &str = "Kuvo Code 1.4.0\nMac · macos aarch64\nBox: Rust, 212 features\nEngine: running\nSetup: the main computer of 3";
+pub const DIAGNOSTICS: &str = "Kuvo 1.4.0\nMac · macos aarch64\nBox: Rust, 212 features\nEngine: running\nSetup: the main computer of 3";
 /// The zone its own clock is in.
 const OWN_ZONE: &str = "Europe/Istanbul";
 

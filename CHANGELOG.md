@@ -12,6 +12,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Plans shows what you’re buying while you pay in your browser, then shows a checkmark when payment is confirmed.
 
 - In the Vault, **Who Can Use It** lists the bots, groups and projects with access. Search for a bot to add it, choose when it asks you, or pause access without losing your choices.
+- New computers and sandboxes can now use and save model defaults in Settings › Agents without connecting to a Mac.
 - Bots now show when their sandbox is asleep or waking up.
 - Library items from another computer now appear even if it was still starting when Kuvo first asked for them. Kuvo skips sending a second copy when nothing changed.
 - Computers use less data when they reconnect. They check their saved copies and catch up on changes to shared settings, archived sessions, notifications and the Library.

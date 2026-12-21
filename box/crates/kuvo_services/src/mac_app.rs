@@ -225,7 +225,7 @@ fn parse(value: &Value, origin: LocalOrigin) -> Result<Registration, Refusal> {
     let bad = |message: &str| Refusal::new(StatusCode::BAD_REQUEST, message);
     let forbidden = |message: &str| Refusal::new(StatusCode::FORBIDDEN, message);
     if !matches!(origin, LocalOrigin::App | LocalOrigin::Mac) {
-        return Err(forbidden("Only Kuvo Code on this Mac registers its app."));
+        return Err(forbidden("Only Kuvo on this Mac registers its app."));
     }
     let fields = value.as_object().ok_or_else(|| bad(SAY_TOOLS))?;
     if value["updating"] == true {
@@ -254,7 +254,7 @@ fn parse(value: &Value, origin: LocalOrigin) -> Result<Registration, Refusal> {
         .get("bundle")
         .map(|value| {
             bundle(value)
-                .ok_or_else(|| bad("Its bundle is a whole path to the app (…/Kuvo Code.app)."))
+                .ok_or_else(|| bad("Its bundle is a whole path to the app (…/Kuvo.app)."))
         })
         .transpose()?;
     let host = if value["host"].is_null() {
@@ -262,7 +262,7 @@ fn parse(value: &Value, origin: LocalOrigin) -> Result<Registration, Refusal> {
     } else {
         if origin != LocalOrigin::App {
             return Err(forbidden(
-                "Only Kuvo Code itself says where its own host answers.",
+                "Only Kuvo itself says where its own host answers.",
             ));
         }
         Some(host(&value["host"]).ok_or_else(|| {
@@ -352,8 +352,8 @@ pub fn forget_tools(run: &Path, token: &str, now: i64) -> io::Result<()> {
     Ok(())
 }
 
-pub const NEEDS_APP: &str = "Kuvo Code on this Mac has no browser for agents yet, so this tool can't run here. Use webfetch to read a page instead, or tell the user what you'd need to do in a browser.";
-const NOT_READY: &str = "Kuvo Code was opened in the background on this Mac, but its browser wasn't ready within 30 seconds. Try again in a few minutes; if it still isn't ready, ask the user to open Kuvo Code.";
+pub const NEEDS_APP: &str = "Kuvo on this Mac has no browser for agents yet, so this tool can't run here. Use webfetch to read a page instead, or tell the user what you'd need to do in a browser.";
+const NOT_READY: &str = "Kuvo was opened in the background on this Mac, but its browser wasn't ready within 30 seconds. Try again in a few minutes; if it still isn't ready, ask the user to open Kuvo.";
 
 pub async fn open_browser(home: &Path) -> Result<(), String> {
     use kuvo_os::watch::{Options, WatchHub};

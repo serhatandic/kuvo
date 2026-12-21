@@ -972,7 +972,7 @@ fn a_computer_from_before_says_it_cant_keep_sign_ins_yet(cx: &mut TestAppContext
     let (_, workspace, cx) = open_fleet(cx, Layout::ThreeOneOld);
     open_integration(cx, "linear");
     let old = row(&words(&workspace, cx), "hetzner-key");
-    assert_eq!((old.words.as_str(), old.line.as_deref(), old.actions.len()), ("Can’t keep sign-ins yet", Some("It can keep sign-ins once its Kuvo Code updates."), 0));
+    assert_eq!((old.words.as_str(), old.line.as_deref(), old.actions.len()), ("Can’t keep sign-ins yet", Some("It can keep sign-ins once Kuvo updates."), 0));
     assert!(!shown(cx, "market-signin-hetzner-key"));
 }
 

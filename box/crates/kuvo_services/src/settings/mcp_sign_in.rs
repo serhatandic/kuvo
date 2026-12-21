@@ -395,16 +395,16 @@ impl Returns {
         let query = form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes());
         let mut states = query.clone().filter(|(key, _)| key == "state");
         if states.next().is_none_or(|(_, state)| state != self.pending.state) || states.next().is_some() {
-            return page(StatusCode::BAD_REQUEST, "This page was from another sign-in. Return to Kuvo Code and try again.");
+            return page(StatusCode::BAD_REQUEST, "This page was from another sign-in. Return to Kuvo and try again.");
         }
         let query: HashMap<String, String> = query.into_owned().collect();
         let flows = &self.settings.mcp_sign_ins;
         // (Taken once: loaded again, by the browser or pasted, it says how it stands.)
         if !flows.claim(&self.id) {
             return match flows.state_of(&self.id) {
-                Some(State::Done) => page(StatusCode::OK, "Signed in. You can close this page and return to Kuvo Code."),
-                Some(State::Waiting) => page(StatusCode::CONFLICT, "This sign-in is finishing. Return to Kuvo Code."),
-                _ => page(StatusCode::BAD_REQUEST, "This sign-in has ended. Return to Kuvo Code."),
+                Some(State::Done) => page(StatusCode::OK, "Signed in. You can close this page and return to Kuvo."),
+                Some(State::Waiting) => page(StatusCode::CONFLICT, "This sign-in is finishing. Return to Kuvo."),
+                _ => page(StatusCode::BAD_REQUEST, "This sign-in has ended. Return to Kuvo."),
             };
         }
         let said = query.get("error_description").or_else(|| query.get("error")).filter(|said| !said.is_empty());
@@ -444,8 +444,8 @@ impl Returns {
             }
         }
         match state {
-            State::Done => page(StatusCode::OK, "Signed in. You can close this page and return to Kuvo Code."),
-            _ => page(StatusCode::BAD_REQUEST, "Signing in didn’t work. Return to Kuvo Code to try again."),
+            State::Done => page(StatusCode::OK, "Signed in. You can close this page and return to Kuvo."),
+            _ => page(StatusCode::BAD_REQUEST, "Signing in didn’t work. Return to Kuvo to try again."),
         }
     }
 }

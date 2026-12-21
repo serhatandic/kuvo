@@ -14,7 +14,7 @@ use crate::config::{app_key_files, box_env, is_own_home_mac};
 type HmacSha256 = Hmac<Sha256>;
 pub const HOST_VERSION_HEADER: &str = "x-kuvo-host-version";
 pub const HOST_VERSION: &str = "1";
-pub const NOT_ANSWERING: &str = "Kuvo Code isn't answering for this Mac's keys. Try again in a moment.";
+pub const NOT_ANSWERING: &str = "Kuvo isn't answering for this Mac's keys. Try again in a moment.";
 
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{0}")]
@@ -113,7 +113,7 @@ impl HostInterface {
     }
 
     pub(crate) async fn open_browser_app(&self, bundle: &str) -> Result<(), String> {
-        let couldnt = |why: &str| format!("Kuvo Code couldn't be opened in the background on this Mac for its browser ({why}). Ask the user to open Kuvo Code, then try again.");
+        let couldnt = |why: &str| format!("Kuvo couldn't be opened in the background on this Mac for its browser ({why}). Ask the user to open Kuvo, then try again.");
         let missing = || couldnt("nothing that opens it is running on this Mac");
         let host = self.app_host().ok().flatten().ok_or_else(missing)?;
         self.prove_host(&host).await.map_err(|_| missing())?;
@@ -122,7 +122,7 @@ impl HostInterface {
             .map_err(|e| if e.is_timeout() {couldnt("macOS didn't open it in time")} else {missing()})?;
         let status = response.status();
         if status.is_success() {return Ok(());}
-        if status.as_u16() == 410 {return Err("Kuvo Code isn't where it was installed on this Mac any more (it was moved or deleted), so its browser can't be opened. Ask the user to open Kuvo Code, then try again.".into());}
+        if status.as_u16() == 410 {return Err("Kuvo isn't where it was installed on this Mac any more (it was moved or deleted), so its browser can't be opened. Ask the user to open Kuvo, then try again.".into());}
         if status.as_u16() == 404 {return Err(couldnt("Kuvo on this Mac can't open it yet"));}
         let response = response.json::<Value>().await.ok();
         let why = response.as_ref().and_then(|v|v["message"].as_str()).filter(|s|!s.trim().is_empty()).map(|s|s.chars().take(300).collect::<String>()).unwrap_or_else(||format!("it said {}",status.as_u16()));

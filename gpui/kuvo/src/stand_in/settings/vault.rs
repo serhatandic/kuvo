@@ -474,7 +474,7 @@ impl Settings {
             let key = body["privateKey"].as_str().unwrap_or_default().to_owned();
             self.vault.keys_checked.push(key.clone());
             return Some(if key.contains("ENCRYPTED") || key.contains("aes256-ctr") {
-                refused(400, "This key has a passphrase: Kuvo Code's agent uses keys without one (ssh-keygen -p takes it off a copy).")
+                refused(400, "This key has a passphrase: Kuvo's agent uses keys without one (ssh-keygen -p takes it off a copy).")
             } else if key.contains("BEGIN OPENSSH PRIVATE KEY") && key.contains('\n') {
                 (200, json!({ "sshKeyType": "Ed25519", "sshKeyBits": 256, "sshFingerprint": "SHA256:q3TnV0gYb8m1kJ2pWcZr7QxLs4dEo9fUa0Nv5Lm0" }))
             } else {

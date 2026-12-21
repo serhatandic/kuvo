@@ -423,7 +423,7 @@ impl Vault {
             return Err(Error::refused(503, store.waiting().unwrap_or("This Mac's vault is starting.").to_owned()));
         }
         self.file_key().ok_or_else(|| if self.on_host() {
-            Error::refused(503, "Kuvo Code on this Mac didn't give its vault its key. Quit Kuvo Code and open it again.")
+            Error::refused(503, "Kuvo on this Mac didn't give its vault its key. Quit Kuvo and open it again.")
         } else {
             self.locked_error()
         })

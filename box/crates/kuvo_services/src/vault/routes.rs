@@ -277,7 +277,7 @@ impl Resident {
         let grants = self.block(move |local| {
             // A pending migration already carries the grants it will publish on reconnect.
             if local.vault.fleet_pending()?.iter().any(|change| change.migrated_from.as_ref() == Some(&id)) {
-                return Err(Error::refused(409, "Kuvo Code is adding this item to the Vault list. Try again once it’s listed."));
+                return Err(Error::refused(409, "Kuvo is adding this item to the Vault list. Try again once it’s listed."));
             }
             local.vault.set_grant_with_scope(&id, who, how, now, activity, replace_scope)
         }).await?;

@@ -2869,7 +2869,7 @@ fn a_pasted_ssh_key_is_checked_as_pasted_and_one_with_a_passphrase_is_refused(cx
         form.set_text("private_key", locked, cx);
     });
     park(cx);
-    assert_eq!(form.read_with(cx, |form, _| form.key_words()), ["This key has a passphrase: Kuvo Code's agent uses keys without one (ssh-keygen -p takes it off a copy)."]);
+    assert_eq!(form.read_with(cx, |form, _| form.key_words()), ["This key has a passphrase: Kuvo's agent uses keys without one (ssh-keygen -p takes it off a copy)."]);
     assert!(!form.read_with(cx, |form, _| form.is_ready()));
     click(cx, "settings-form-submit");
     assert!(stand_in.with_vault(|vault| vault.sent.is_empty()), "refused: nothing added");
@@ -3092,7 +3092,7 @@ fn advanced_copies_diagnostics_and_a_section_goes_on_the_tab_its_box_names(cx: &
     assert!(!shown(cx, "row-settings-file"), "Kuvo's settings aren't a file to edit (#5211)");
     click(cx, "row-diagnostics-copy");
     let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-    assert!(copied.starts_with("Kuvo Code 1.4.0\n"), "{copied}");
+    assert!(copied.starts_with("Kuvo 1.4.0\n"), "{copied}");
     assert!(stand_in.seen_at("POST", "kuvo/settings/advanced/diagnostics/copy").is_empty());
 }
 
@@ -4027,6 +4027,25 @@ fn flow_new_session_picker_saves_model_and_thinking(cx: &mut TestAppContext) {
     let saved = bodies(&stand, "PATCH", "kuvo/settings/new-sessions");
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0]["value"], "high");
+}
+
+#[gpui::test]
+fn agents_retries_an_older_computers_unavailable_defaults(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    let peer = stand.peer_box("key_devbox").unwrap();
+    let old = "This machine's settings still come from your Mac. Connect it from Kuvo Code on your Mac once.";
+    peer.refuse_config_read(Some(old));
+    let (workspace, cx) = open(cx, stand);
+    let view = side(&workspace, cx, Side::Computer);
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-agents");
+    assert!(!shown(cx, "row-new-model"));
+    assert!(!shown(cx, "row-defaults-unavailable"));
+    assert!(!view.read_with(cx, |view, _| view.page_words()).contains(old));
+    peer.refuse_config_read(None);
+    click(cx, "note-models-0-action");
+    assert!(shown(cx, "row-new-model") && shown(cx, "row-subagent-model"));
+    assert!(!shown(cx, "note-models-0-action"));
 }
 
 #[gpui::test]

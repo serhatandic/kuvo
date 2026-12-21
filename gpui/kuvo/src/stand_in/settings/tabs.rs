@@ -43,6 +43,11 @@ const DESCRIBED: &[(&str, &str, &str, &str, &str)] = &[
 ];
 
 impl StandIn {
+    /// An older computer returns a refused config read as a single status row in Models.
+    pub fn refuse_config_read(&self, message: Option<&str>) {
+        self.state().settings.config_refusal = message.map(str::to_owned);
+    }
+
     /// Its tabs' answers are held back (a computer slow to answer), or let go.
     pub fn hold_settings_tabs(&self, held: bool) {
         *self.inner.gate.held.lock().unwrap() = held;

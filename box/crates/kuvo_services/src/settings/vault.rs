@@ -1699,7 +1699,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     if (id == "items" && action == "import") || (id == "export" && action == "export") {
         // COMPAT(2027-03-11): (An app from before these sheets presses them as actions: they're the app's own.)
         // Goes when all supported peers, clients and rollback releases use the replacement.
-        return Err(refused(StatusCode::CONFLICT, "Update Kuvo Code on this computer to do this here."));
+        return Err(refused(StatusCode::CONFLICT, "Update Kuvo on this computer to do this here."));
     }
     if let Some(adds) = adding(id, action) {
         let given = add_given(&known, adds, values)?;

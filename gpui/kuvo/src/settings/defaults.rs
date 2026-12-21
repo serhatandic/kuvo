@@ -7,6 +7,21 @@ use kuvo_box::settings_pages::{Can, Row};
 use std::rc::Rc;
 
 pub(super) fn combine(blocks: &mut Vec<Block>, saving: bool, fresh: bool) {
+    // COMPAT(2027-03-11): Older computers send a failed read as the whole Defaults
+    // card. Draw it as the same retryable notice as current computers until they update.
+    for block in blocks.iter_mut() {
+        if let Block::Group(_, _, rows) = block
+            && let [row] = rows.as_slice()
+            && row.key == "row-defaults-unavailable"
+        {
+            let words = if row.title == "This machine's settings still come from your Mac. Connect it from Kuvo Code on your Mac once." {
+                "Can’t read model defaults. Try again after Kuvo updates on this computer.".into()
+            } else {
+                row.title.clone()
+            };
+            *block = Block::Note { key: "note-models-0".into(), words, busy: false, warning: true };
+        }
+    }
     let Some(models) = blocks.iter().position(|block| matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key == "row-new-model" && matches!(row.control, Control::ModelChoice { .. })))) else { return };
     let Some(sessions) = blocks.iter().position(|block| matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key == "row-agent") && rows.iter().any(|row| row.key == "row-thinking"))) else { return };
     let Block::Group(title, _, rows) = &mut blocks[models] else { return };

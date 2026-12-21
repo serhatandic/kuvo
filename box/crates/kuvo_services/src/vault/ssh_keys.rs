@@ -331,7 +331,7 @@ fn invalid() -> Error {
 fn passphrase() -> Error {
     Error::refused(
         400,
-        "This key has a passphrase: Kuvo Code's agent uses keys without one (ssh-keygen -p takes it off a copy).",
+        "This key has a passphrase: Kuvo's agent uses keys without one (ssh-keygen -p takes it off a copy).",
     )
 }
 

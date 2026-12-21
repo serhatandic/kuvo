@@ -1446,7 +1446,7 @@ fn zai(body: &Value, now: u64) -> Result<(Vec<Window>, Facts, Option<String>), P
     else {
         return Err(Problem::new(
             ProblemKind::Failed,
-            "Z.ai's answer wasn't what Kuvo Code reads.",
+            "Z.ai's answer wasn't what Kuvo reads.",
         ));
     };
     let mut windows = vec![];

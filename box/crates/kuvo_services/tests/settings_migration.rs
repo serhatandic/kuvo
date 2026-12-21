@@ -4,6 +4,26 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn a_new_computer_owns_its_defaults_before_the_first_edit_and_after_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = ConfigPaths::for_home(home.path(), false);
+    kuvo_store::settings::initialize(home.path(), false).unwrap();
+    assert!(paths.owns_settings());
+    assert!(matches!(paths.read_settings(), SettingsRead::Ok(values) if values.is_empty()));
+    // Reading defaults must leave room for an older computer's one-time SSH seed.
+    assert!(!paths.config_file.exists());
+
+    kuvo_store::settings::initialize(home.path(), false).unwrap();
+    let restarted = ConfigPaths::for_home(home.path(), false);
+    assert!(restarted.owns_settings());
+    assert!(matches!(
+        restarted.change_settings(&json!([{"path":["model"],"value":"test/model"}])),
+        SettingsChanged::Ok(_)
+    ));
+    assert!(matches!(paths.read_settings(), SettingsRead::Ok(values) if values["model"] == "test/model"));
+}
+
+#[test]
 fn changing_migrated_settings_does_not_change_opencode() {
     let home = tempfile::tempdir().unwrap();
     let legacy = home.path().join("config/opencode/opencode.json");

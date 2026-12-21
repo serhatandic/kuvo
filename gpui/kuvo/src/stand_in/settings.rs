@@ -57,6 +57,7 @@ pub struct Settings {
     /// The computer being signed in turns every page return down.
     pub refuse_returns: bool,
     config: Value,
+    config_refusal: Option<String>,
     /// This computer's modes (`kuvo/approval`): Full Access confirmed, the default.
     pub approval: super::work_bars::Here,
     browser: Value,
@@ -329,6 +330,7 @@ impl Default for Settings {
             return_port: None,
             refuse_returns: false,
             defer_pasted_codes: false,
+            config_refusal: None,
             config: json!({ "$schema": "https://opencode.ai/config.json", "model": "anthropic/claude-sonnet-5-5", "agents": { "title": { "model": "google/gemini-3-pro" } } }),
             approval: super::work_bars::Here::default(),
             browser: json!({ "searchEngine": "duckDuckGo", "searchEngines": [{ "id": "google", "title": "Google" }, { "id": "duckDuckGo", "title": "DuckDuckGo" }, { "id": "bing", "title": "Bing" }, { "id": "brave", "title": "Brave Search" }, { "id": "kagi", "title": "Kagi" }, { "id": "ecosia", "title": "Ecosia" }], "tidiesAgentTabs": true, "offersToSave": true, "never": ["bank.example", "intranet.example"] }),
@@ -852,7 +854,10 @@ impl Settings {
                     None => (404, json!({ "message": "That isn’t a plan here." })),
                 }
             }
-            ("GET", ["kuvo", "config"]) => (200, self.config.clone()),
+            ("GET", ["kuvo", "config"]) => match &self.config_refusal {
+                Some(message) => (409, json!({"message":message})),
+                None => (200, self.config.clone()),
+            },
             ("GET" | "PUT", ["kuvo", "box", "tray"]) => {
                 if let Some(enabled) = body["enabled"].as_bool() { self.tray_hidden = !enabled; }
                 (200, json!({ "enabled": !self.tray_hidden }))

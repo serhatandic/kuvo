@@ -25,7 +25,7 @@ use super::{
 };
 
 const REVISION: &str = "x-kuvo-host-version";
-const UNAVAILABLE: &str = "Kuvo Code isn't answering for this Mac's keys. Try again in a moment.";
+const UNAVAILABLE: &str = "Kuvo isn't answering for this Mac's keys. Try again in a moment.";
 const STARTING: &str = "This Mac's vault is starting. Try again in a moment.";
 const UNKEPT: &str =
     "This Mac's vault couldn't keep what it changed last in the Keychain. Try again in a moment.";

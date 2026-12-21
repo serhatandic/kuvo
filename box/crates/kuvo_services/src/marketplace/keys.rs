@@ -133,7 +133,7 @@ impl MarketplaceService {
         {
             return Err(no(
                 409,
-                &format!("Wait for Kuvo Code to update on {}.", peer.name),
+                &format!("Wait for Kuvo to update on {}.", peer.name),
             ));
         }
         let host =

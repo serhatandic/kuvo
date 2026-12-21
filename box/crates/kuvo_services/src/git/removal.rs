@@ -98,7 +98,7 @@ fn source(
         || resolved.starts_with(home.canonicalize().unwrap_or_else(|_| home.to_owned()))
     {
         return Err(
-            "That folder contains or belongs to Kuvo Code or your home folder, so it can’t be deleted.",
+            "That folder contains or belongs to Kuvo or your home folder, so it can’t be deleted.",
         );
     }
     for project in projects {
@@ -229,7 +229,7 @@ fn trash_name() -> &'static str {
     if cfg!(target_os = "macos") {
         "the Trash"
     } else {
-        "Kuvo Code’s trash folder"
+        "Kuvo’s trash folder"
     }
 }
 
@@ -500,7 +500,7 @@ impl Removal {
         if !view.advertises(&key, FEATURE) {
             return Err(Refusal::new(
                 StatusCode::NOT_IMPLEMENTED,
-                format!("{name} needs a newer Kuvo Code to remove projects from here. It updates by itself: try again once it has."),
+                format!("{name} needs a newer version of Kuvo to remove projects from here. Try again after Kuvo updates automatically."),
             ));
         }
         drop(view);

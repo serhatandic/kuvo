@@ -531,7 +531,7 @@ impl ToolServer {
         } else {
             (
                 "kuvo/agent-tools",
-                "Kuvo Code on this machine didn't answer. Try again in a moment.",
+                "Kuvo on this machine didn't answer. Try again in a moment.",
             )
         };
         let operation = params["_meta"]["kuvo.operation"].as_str();
@@ -654,8 +654,8 @@ impl ToolServer {
                 return answer.get("result").cloned().unwrap_or_else(|| {
                     text(
                         answer["error"]["message"].as_str().map_or_else(
-                            || format!("Kuvo Code's browser said {}.", status.as_u16()),
-                            |message| format!("Kuvo Code's browser said: {message}"),
+                            || format!("Kuvo's browser said {}.", status.as_u16()),
+                            |message| format!("Kuvo's browser said: {message}"),
                         ),
                         true,
                     )
@@ -664,7 +664,7 @@ impl ToolServer {
             // A response arrived, so the app might already have acted. Never
             // repeat this step on either browser when its outcome is unknown.
             return text(
-                "Kuvo Code on this Mac didn't take the browser's call. Ask the user to open Kuvo Code, then try again.",
+                "Kuvo on this Mac didn't take the browser's call. Ask the user to open Kuvo, then try again.",
                 true,
             );
         }

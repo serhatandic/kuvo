@@ -120,17 +120,7 @@ pub async fn models(ctx: &Context) -> Value {
     );
     let config = match config {
         Ok(config) => config,
-        Err(e) => {
-            return page(
-                "models",
-                "Models",
-                vec![unavailable(
-                    "defaults",
-                    "Defaults",
-                    &said(e, "Settings couldn’t be read.").await,
-                )],
-            );
-        }
+        Err(e) => return unread("models", "Models", said(e, "Model defaults couldn’t be read.").await),
     };
     let thinking = kuvo_store::new_sessions::read(&ctx.settings.home).thinking.map(|level| kuvo_protocol::settings_pages::new_sessions::thinking_title(&level).to_owned());
     let rows = model_rows(&config, offered.as_ref().ok(), thinking);

@@ -226,7 +226,7 @@ async fn checked(
         let warning = if id.is_empty() && !typed.is_empty() {
             Some("A name needs a letter or a number.".into())
         } else if kuvo_store::own_tools::reserved_server(&id) {
-            Some("Kuvo Code uses that name for its own tools.".into())
+            Some("Kuvo uses that name for its own tools.".into())
         } else if let Some(title) = known.integrations.get(&id) {
             Some(format!(
                 "{title} uses that name: add it in Integrations, or pick another name."
