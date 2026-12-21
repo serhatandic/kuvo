@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Library items from another computer now appear even if it was still starting when Kuvo first asked for them.
+- Library items from another computer now appear even if it was still starting when Kuvo first asked for them. Kuvo skips sending a second copy when nothing changed.
 - Computers use less data when they reconnect. They check their saved copies and catch up on changes to shared settings, archived sessions, notifications and the Library.
 
 - Bot faces move more smoothly, keep their eyes inside the outline and show when they’re thinking, waiting for you, blocked or done.

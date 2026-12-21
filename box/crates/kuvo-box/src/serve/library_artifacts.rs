@@ -754,10 +754,12 @@ async fn sync_peer_snapshots(
                                 // same old base after we already sent its delta.
                                 copies.sent.entry(stream).or_insert_with(|| SentCopy { digest, at: tokio::time::Instant::now() });
                             }
-                            // Our request may have arrived before their Library subscribed.
-                            // Delta peers need explicit readiness even for a first copy.
-                            // Older peers infer it from the copy unless they sent a digest.
-                            if request && (deltas || digest.is_some())
+                            // Our first request also tells a delta peer we're ready.
+                            // If we already asked, it may have missed that mail during
+                            // startup. Answer again without asking for a second copy.
+                            // Older peers infer readiness from the copy unless they sent a digest.
+                            let reply = if deltas { copies.requested.contains(key) } else { digest.is_some() };
+                            if request && reply
                                 && let Some(host) = peers.view().roster.member(key).and_then(|m| m.host())
                             {
                                 let _ = relay.sender.mail(host, copies.ready_mail(key, false)).await;
@@ -917,8 +919,10 @@ struct Stream {
 
 impl Stream {
     /// The stream, or how large it is when it can't be shared.
-    fn prepare(field: &'static str, value: &impl serde::Serialize) -> Result<Self, usize> {
-        let bytes = serde_json::to_vec(value).map_err(|_| 0usize)?;
+    fn prepare(field: &'static str, value: &Value) -> Result<Self, usize> {
+        // Hash and delta the same JSON peer mail delivers. In particular,
+        // whole-second item times travel as integers, without a trailing .0.
+        let bytes = kuvo_wire::json::ordinary(value).into_bytes();
         if bytes.first() != Some(&b'{') || bytes.last() != Some(&b'}') {
             return Err(bytes.len());
         }
@@ -969,7 +973,7 @@ fn saved_library(path: &Path) -> Option<Map<String, Value>> {
 fn library_bytes(mut doc: Map<String, Value>) -> Vec<u8> {
     doc.shift_remove("at");
     doc.shift_remove("seen");
-    serde_json::to_vec(&doc).expect("Library copy")
+    kuvo_wire::json::ordinary(&Value::Object(doc)).into_bytes()
 }
 
 struct Copies {
@@ -1118,7 +1122,11 @@ async fn push_snapshot(
     // The relay events invalidate sent and ready together. An older
     // projection of reach must not discard just the digest.
     copies.sent.retain(|(key, _), _| view.roster.member(key).is_some());
-    copies.requested.retain(|key| recipients.iter().any(|member| member.key == *key));
+    // The view can still say away after the peer's request arrived.
+    // Only forget a live exchange once the relay also cleared readiness.
+    copies.requested.retain(|key| view.roster.member(key).is_some_and(|member| {
+        member.address.is_some() && (copies.ready.contains(key) || !view.away(key))
+    }));
     // Relay mail and the peer projection are independently scheduled. A ready
     // request may precede the new roster or Connected view; keep it until a
     // real disconnect/unreachable rather than dropping it on a stale view.
@@ -1129,7 +1137,10 @@ async fn push_snapshot(
         return None;
     }
     for member in &recipients {
-        if view.advertises(&member.key, CHANGES_FEATURE) && !copies.requested.contains(&member.key) {
+        // A Library request can precede the computer's feature announcement.
+        // Start the exchange once, whichever arrives first.
+        let delta_peer = copies.ready.contains(&member.key) && copies.deltas.contains(&member.key);
+        if !copies.requested.contains(&member.key) && (delta_peer || view.advertises(&member.key, CHANGES_FEATURE)) {
             let host = Host {
                 address: member.address.expect("filtered"),
                 key: member.key,
