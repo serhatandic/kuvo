@@ -57,8 +57,8 @@ impl RenderOnce for GroupChatLink {
             );
             if let Some(result) = &d.result {
                 body = body
-                    .child(prose(result.summary.clone()))
-                    .children(result.tasks.iter().map(|t| note(format!("{} · {}", t.task, t.words), cx)));
+                    .child(kuvo_ui::markdown::Markdown::new(SharedString::from(format!("group-chat-card-{}", result.id)), &result.summary))
+                    .children(result.tasks.iter().map(|t| note(format!("{} · {}", kuvo_ui::markdown::plain_text(&t.task), t.words), cx)));
             } else {
                 body = body.children(d.purpose.clone().map(prose));
                 let joined: Vec<_> = d.members.iter().filter(|m| m.admission == Admission::Joined).collect();

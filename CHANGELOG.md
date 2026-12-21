@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- In group chats, messages and the written result show bold text, lists, code, tables and links as other chats do. Copy across messages to keep the Markdown, or select text and choose **Quote** to reply to it.
 - Group chats show each session’s provider icon alongside bot faces and use the same progress line as other chats.
 
 - Agents get background command results while they work. When an agent is idle, commands that finish together share one wake-up and leave your message queue clear.

@@ -419,6 +419,16 @@ pub fn plain_items(text: &str) -> String {
     out
 }
 
+/// Markdown that reads as `text`: its punctuation escaped.
+pub fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for ch in text.chars() {
+        if ch.is_ascii_punctuation() { out.push('\\'); }
+        out.push(ch);
+    }
+    out
+}
+
 /// `runs` with the stretch `range` in `color` (split where it starts and ends).
 pub fn recolor(runs: Vec<TextRun>, range: Range<usize>, color: Hsla) -> Vec<TextRun> {
     let mut out = Vec::with_capacity(runs.len() + 2);

@@ -13,7 +13,7 @@ pub use kuvo_protocol::group_chats::{
 };
 pub use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsCandidatesStatus200CandidatesItemPerson as Person, GetKuvoGroupChatsCandidatesStatus200CandidatesItemPersonMember as Member,
-    GetKuvoGroupChatsIdStatus200MembersItem as Participant, GetKuvoGroupChatsIdStatus200PageMessagesItem as Message,
+    GetKuvoGroupChatsIdStatus200MembersItem as Participant, GetKuvoGroupChatsIdStatus200Result as GroupChatResult, GetKuvoGroupChatsIdStatus200PageMessagesItem as Message,
     GetKuvoGroupChatsStatus200ComputersItem as Computer, GetKuvoGroupChatsStatus200ComputersItemFreshness as Freshness,
     GetKuvoGroupChatsStatus200GroupChatsItemGroupChat as Reference, PostKuvoGroupChatsIdSendRequest as SendMessage, PostKuvoGroupChatsIdStartWorkRequest as StartWork,
     PostKuvoGroupChatsIdStopRequest as Stop, PostKuvoGroupChatsIdViewedRequest as Viewed, PostKuvoGroupChatsRequest as Create,

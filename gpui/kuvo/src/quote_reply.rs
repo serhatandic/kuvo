@@ -44,10 +44,10 @@ impl Quoting {
     }
 
     /// The bar over a selection just finished: Ask in side chat (`aside`, where there are side
-    /// chats) and Quote, above it, flipping at the window's edges by the app's one rule. It takes
+    /// chats) and Quote (`quote`, where there's a composer to answer in), above it, flipping at the window's edges by the app's one rule. It takes
     /// no keyboard, so ⌘C still copies; it goes with the selection, a press outside it, Escape, or
     /// its use (none while a reply box is open).
-    pub fn bar<V: 'static>(&self, selection: &SelectionState, composer: &Entity<Composer>, aside: Option<OnBar<V>>, quote: OnBar<V>, markdown: Option<OnBar<V>>, cx: &mut Context<V>) -> Option<AnyElement> {
+    pub fn bar<V: 'static>(&self, selection: &SelectionState, composer: &Entity<Composer>, aside: Option<OnBar<V>>, quote: Option<OnBar<V>>, markdown: Option<OnBar<V>>, cx: &mut Context<V>) -> Option<AnyElement> {
         if composer.read(cx).replying_to().is_some() {
             return None;
         }
@@ -81,7 +81,7 @@ impl Quoting {
                 cx.notify();
             }))
             .children(aside)
-            .child(div().debug_selector(|| "selection-quote".into()).child(Button::new("selection-quote", "Quote").icon(IconName::Quote).ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, window, cx| quote(this, window, cx)))))
+            .children(quote.map(|quote| div().debug_selector(|| "selection-quote".into()).child(Button::new("selection-quote", "Quote").icon(IconName::Quote).ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, window, cx| quote(this, window, cx))))))
             .children(markdown.map(|copy| div().debug_selector(|| "selection-markdown".into()).child(
                 Button::new("selection-markdown", "Copy as Markdown").ghost().size(ButtonSize::Small)
                     .on_click(cx.listener(move |this, _, window, cx| copy(this, window, cx))),

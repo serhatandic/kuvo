@@ -853,6 +853,7 @@ impl Composer {
 
     pub(crate) fn clear_sent(&mut self, cx: &mut Context<Self>) {
         self.named.clear();
+        self.set_quotes(Vec::new(), cx);
         self.clear_attachments(cx);
         self.field.update(cx, |field, cx| field.set_text("", cx));
     }

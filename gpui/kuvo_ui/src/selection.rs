@@ -368,6 +368,28 @@ impl SelectionState {
         self.range().is_none()
     }
 
+    /// What's selected of a transcript's `rows` (each one's key and units), in words or as
+    /// Markdown (empty: nothing is). Only the rows it reaches are read.
+    pub fn text<T>(&self, rows: &[T], key: impl Fn(&T) -> &str, units: impl Fn(&T) -> Vec<Unit>, markdown: bool) -> String {
+        let Some((start, end)) = self.range() else { return String::new() };
+        let order = self.order();
+        let (first, last) = (Spot::row_start(start.unit.row.clone()), Spot::row_start(end.unit.row.clone()));
+        let rows = rows
+            .iter()
+            .filter(|row| {
+                let at = Spot::row_start(key(row).to_owned());
+                order.cmp(&at, &first) != Some(Ordering::Less) && order.cmp(&at, &last) != Some(Ordering::Greater)
+            })
+            .map(|row| (SharedString::from(key(row).to_owned()), units(row)));
+        crate::markdown::plain_items(&copy_range(&order, rows, &start, &end, markdown))
+    }
+
+    /// What Copy takes, the same in every transcript: words from one message, Markdown across several.
+    pub fn clipboard_text<T>(&self, rows: &[T], key: impl Fn(&T) -> &str, units: impl Fn(&T) -> Vec<Unit>) -> String {
+        let across = self.range().is_some_and(|(start, end)| start.unit.row != end.unit.row);
+        self.text(rows, key, units, across)
+    }
+
     pub fn clear(&self) {
         let mut inner = self.0.borrow_mut();
         inner.selection = None;

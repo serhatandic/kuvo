@@ -825,25 +825,13 @@ impl ConversationView {
     }
 
     fn clipboard_text(&self) -> String {
-        self.selection_text(self.selection.range().is_some_and(|(a, b)| a.unit.row != b.unit.row))
+        let items = self.chat_references.items();
+        self.selection.clipboard_text(&self.entries, Entry::key, |entry| entries::units(entry, &self.open, items.as_deref()))
     }
 
     fn selection_text(&self, markdown: bool) -> String {
-        let Some((start, end)) = self.selection.range() else { return String::new() };
-        let order = self.selection.order();
-        let rows = self.entries.iter().filter(|entry| {
-            let at = selection::Spot::row_start(entry.key().to_owned());
-            order.cmp(&at, &selection::Spot::row_start(start.unit.row.clone())) != Some(std::cmp::Ordering::Less)
-                && order.cmp(&at, &selection::Spot::row_start(end.unit.row.clone())) != Some(std::cmp::Ordering::Greater)
-        });
         let items = self.chat_references.items();
-        let rows = rows.map(|entry| (SharedString::from(entry.key().to_owned()), entries::units(entry, &self.open, items.as_deref())));
-        let text = if markdown {
-            selection::copy_markdown(&order, rows, &start, &end)
-        } else {
-            selection::copy_text(&order, rows, &start, &end)
-        };
-        kuvo_ui::markdown::plain_items(&text)
+        self.selection.text(&self.entries, Entry::key, |entry| entries::units(entry, &self.open, items.as_deref()), markdown)
     }
 
     /// The rows' text as copying sees it (for shots and tests to select in).
@@ -935,7 +923,7 @@ impl ConversationView {
     /// and Quote).
     fn selection_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let aside: Option<crate::quote_reply::OnBar<Self>> = self.ask_aside.is_some().then(|| Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.ask_selection_aside(window, cx)) as crate::quote_reply::OnBar<Self>);
-        self.quoting.bar(&self.selection, &self.composer, aside, Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx)), Some(Rc::new(|this, _, cx| {
+        self.quoting.bar(&self.selection, &self.composer, aside, Some(Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx))), Some(Rc::new(|this, _, cx| {
             selection::copy_to_clipboard(this.selection_text(true), cx);
             this.selection.put_card_away();
             cx.notify();
@@ -2814,7 +2802,7 @@ impl Render for ConversationView {
                     retry: retry_file.clone(),
                     show_changes: this.show_changes.clone(),
                 };
-                let looks = Looks { read: &this.pictures, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone(), previews: Some(this.composer.read(cx).previews().read(cx)), kept: &kept };
+                let looks = Looks { read: &this.pictures, reads: true, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone(), previews: Some(this.composer.read(cx).previews().read(cx)), kept: &kept };
                 let reply = ends.get(ix).copied().flatten();
                 let ends_reply = reply == Some(ix);
                 // Yours being edited: the card in its place, with nothing under it.
