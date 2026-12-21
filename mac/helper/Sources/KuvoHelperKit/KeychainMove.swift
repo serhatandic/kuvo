@@ -285,6 +285,23 @@ public struct KeychainMove: Sendable {
         return journal.items.filter { keychain.read("\(helper).\($0.service)", $0.account).data == nil }.map(\.name)
     }
 
+    /// What the helper asking can read of the box's own items, each read and let go of (`keys
+    /// readable`): whether the Keychain is `locked`, when nothing can be told yet, and what it was
+    /// `refused`, by name, with what macOS said. An update's trial asks it of the release it tries.
+    public func readable() -> (locked: Bool, refused: [String: OSStatus]) {
+        var refused: [String: OSStatus] = [:]
+        for service in Self.services {
+            switch keychain.list("\(helper).\(service)") {
+            case .items(let items):
+                for item in items {
+                    if case .refused(let status) = keychain.read("\(helper).\(service)", item.account) { refused["\(service)/\(item.account)"] = status }
+                }
+            case .refused(let status): refused[service] = status
+            }
+        }
+        return (keychain.isLocked, refused)
+    }
+
     /// The app's keeper's, owed once the move cleared the old place: each original taken away,
     /// once its copy is there, so an older Kuvo Code can't find them and run a second box as this
     /// one. Said in the journal before the first goes (`settling`, which nothing undoes); gone

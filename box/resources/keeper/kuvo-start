@@ -535,16 +535,41 @@ start-guard)
   deadline=$((started_at + 120))
   # Use the trial clock for the log, as for the failure record below.
   echo "$started_at Checking Kuvo $version ($digest)." >&2
+  # A Mac's keys are its Kuvo Helper's to read, and the Helper from before the update runs on for some
+  # seconds after the switch: only a resident the selected release's own Helper started, which has read
+  # them, confirms it. (Not on the way from a beta before Rust, which there's no going back to.)
+  own_helper=
+  if own_mac && { rust_manifest "$K/${old%/bin}/box.json" 2>/dev/null || rust_manifest "$K/$old/.kuvo-release.json" 2>/dev/null; }; then
+    own_helper=--own-helper
+  fi
   still_selected() {
     [ "$(cat "$R/box.pid" 2>/dev/null)" = "$keeper" ] && { is "$keeper" "$K/bin/kuvo-start" || is "$keeper" "$K/bin/.kuvo-start-keeper"; } &&
       [ "$(previous)" = "$old" ] && [ "$(bin_target)" = "$selected" ]
   }
-  reason="No resident answered"
-  while still_selected && [ "$(date +%s)" -lt "$deadline" ]; do
+  reason="No resident answered"; keys=; seen=$started_at; asked=$started_at
+  while still_selected && now=$(date +%s); do
+    if [ -n "$own_helper" ]; then
+      # The time a Mac slept isn't the release's.
+      slept=$((now - seen - 15)); seen=$now
+      [ "$slept" -le 0 ] || deadline=$((deadline + slept))
+      # Whether its Helper can read this Mac's keys. While the Keychain is locked no release could, so
+      # the trial waits for as long as that lasts, then has its time again.
+      if [ $((now - asked)) -ge 10 ]; then
+        asked=$now
+        if said=$(rust_command helper keys 2>&1 >/dev/null </dev/null); then keys=
+        elif [ $? -eq 3 ]; then
+          deadline=$((now + 120))
+          [ "$keys" = "$said" ] || echo "$now $said. The trial waits until it's unlocked." >&2
+          keys=$said
+        else keys=$(printf '%s' "$said" | tr '\r\n' '  ' | cut -c 1-1000)
+        fi
+      fi
+    fi
+    [ "$now" -lt "$deadline" ] || break
     if rust_release; then
       pid=$(cat "$R/link.pid" 2>/dev/null)
       if worker_here "$pid" "$K/bin/kuvo-box serve"; then
-        if reply=$(rust_command resident-info "$pid" 2>&1 >/dev/null </dev/null) && still_selected; then
+        if reply=$(rust_command resident-info "$pid" $own_helper 2>&1 >/dev/null </dev/null) && still_selected; then
           rm -f "$R/update-cannot" "$R/update-cannot-reason" "$R/update-cannot-log" "$R/previous"
           echo "Kuvo confirmed release $version ($digest)." >&2
           exit 0
@@ -562,6 +587,7 @@ start-guard)
   trap 'trap "" HUP INT TERM; unlock' EXIT
   trap 'exit 1' HUP INT TERM
   still_selected || { echo "Kuvo’s release trial has already ended." >&2; exit 0; }
+  [ -z "$keys" ] || reason="$reason. $keys"
   crossing=
   if rust_release && ! rust_manifest "$K/${old%/bin}/box.json" 2>/dev/null &&
      ! rust_manifest "$K/$old/.kuvo-release.json" 2>/dev/null; then

@@ -53,6 +53,9 @@ public final class BoxHelper {
     /// Whether `serve` started without the vault's file key (the Keychain was locked): started again
     /// once it can be read.
     private var serveLacksFileKey = false
+    /// Whether `serve` waits for the Keychain to be unlocked: it can't be this Mac without its link's
+    /// keys, so it would only end, and be started again later and later.
+    private var serveWaitsForKeychain = false
     private var finishing = false
     private var signals: [DispatchSourceSignal] = []
     private var looking: Task<Void, Never>?
@@ -101,6 +104,8 @@ public final class BoxHelper {
     /// `Kuvo Helper [keep] [--home <box>]`: runs the box until launchd stops it, or the box is
     /// turned off (`kuvo-start off`). `keys check|uncopy|back [--app <Kuvo Code.app>]`: one of the
     /// Keychain's steps a box's move owes it (`KeychainMove`), said in JSON; 0 once done.
+    /// `keys readable`: whether this build can read the box's items, for an update's trial: 0 it can,
+    /// 1 some are refused, 3 the Keychain is locked. It changes nothing.
     public nonisolated static func main(_ arguments: [String]) -> Never {
         HostKeychain.neverAsk()
         signal(SIGPIPE, SIG_IGN)
@@ -123,7 +128,10 @@ public final class BoxHelper {
         var keychain = HostKeychain()
         #if DEBUG
         // Tests alone: a keychain file of their own.
-        if let file = option("--test-keychain"), let password = option("--test-keychain-password") { keychain = HostKeychain(testFile: file, password: password) }
+        // (Or in its environment, where a test's keeper runs it.)
+        let own = ProcessInfo.processInfo.environment
+        if let file = option("--test-keychain") ?? own["KUVO_TEST_KEYCHAIN"],
+           let password = option("--test-keychain-password") ?? own["KUVO_TEST_KEYCHAIN_PASSWORD"] { keychain = HostKeychain(testFile: file, password: password) }
         // Nor does a test's build ask macOS what it's allowed: the test says (`screen-recording,accessibility`;
         // nothing unless said), or a file of its own does, read again at each ask (`--test-permissions-file`).
         // (Read once, as this process starts: as macOS answers once for each process.)
@@ -206,7 +214,8 @@ public final class BoxHelper {
             let move = KeychainMove(keychain: keychain, home: home, app: app, helper: prefix)
             // What changes the box's keys never runs beside the helper keeping it (its lock), whose
             // host interface may be changing them meanwhile.
-            if words[1] != "check" {
+            // (`check` and `readable` only read: a trial asks while its own Helper runs.)
+            if !["check", "readable"].contains(words[1]) {
                 let run = home.appending(path: "run")
                 try? FileManager.default.createDirectory(at: run, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 let lock = open(run.appending(path: "helper.lock").path(percentEncoded: false), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
@@ -218,6 +227,10 @@ public final class BoxHelper {
                     let unreadable = try move.unreadable()
                     say(["unreadable": unreadable])
                     exit(unreadable.isEmpty ? 0 : 1)
+                case "readable":
+                    let (locked, refused) = move.readable()
+                    say(["locked": locked, "refused": refused.mapValues(Int.init)])
+                    exit(locked ? 3 : refused.isEmpty ? 0 : 1)
                 case "uncopy":
                     try move.uncopy()
                 case "clear":
@@ -237,7 +250,7 @@ public final class BoxHelper {
                     }
                     try move.back(trusting: URL(filePath: appBundle))
                 default:
-                    fail("Usage: \(BoxHelperBundle.name) keys check|uncopy|clear|back")
+                    fail("Usage: \(BoxHelperBundle.name) keys check|readable|uncopy|clear|back")
                 }
                 say([:])
                 exit(0)
@@ -245,7 +258,7 @@ public final class BoxHelper {
                 fail(error.localizedDescription)
             }
         default:
-            fail("Usage: \(BoxHelperBundle.name) [keep|keep-machine|watch-machine] [--home <box>] | keys check|uncopy|clear|back [--app <Kuvo Code.app>] | permissions")
+            fail("Usage: \(BoxHelperBundle.name) [keep|keep-machine|watch-machine] [--home <box>] | keys check|readable|uncopy|clear|back [--app <Kuvo Code.app>] | permissions")
         }
     }
 
@@ -498,6 +511,10 @@ public final class BoxHelper {
 
     private func startServe() {
         guard !finishing, !goes, let host else { return }
+        serveWaitsForKeychain = host.isLocked
+        guard !serveWaitsForKeychain else {
+            return log.notice("The Keychain is locked: the box's server starts once it's unlocked")
+        }
         let (fileKey, retry) = host.vaultFileKey()
         serveLacksFileKey = fileKey == nil && retry
         let password = HostProof.secret()
@@ -531,8 +548,8 @@ public final class BoxHelper {
     /// How often it looks (a test's build as often as it says: `--test-look-every <seconds>`).
     nonisolated(unsafe) static var lookEvery: Double = 10
 
-    /// Every ten seconds: macOS asking you something noted for the box, and `serve` started again
-    /// once the vault's file key it lacked can be read; every minute, what macOS allows it (which
+    /// Every ten seconds: macOS asking you something noted for the box, and `serve` started once the
+    /// Keychain is unlocked, or again once the vault's file key it lacked can be read; every minute, what macOS allows it (which
     /// the box also asks for as a client asks: `BoxHelperHost`'s `/permissions`).
     private func look() async {
         var round = 0
@@ -545,6 +562,10 @@ public final class BoxHelper {
                 log.info("The vault's key can be read now: the box's server starts again with it")
                 serve.planned = true
                 serve.terminate()
+            }
+            if serveWaitsForKeychain, host?.isLocked == false {
+                log.notice("The Keychain is unlocked: the box's server starts")
+                startServe()
             }
             if goes, keeper?.isRunning != true { return finish(0) }
             // A new build of it put in its place (an update): it goes, what it started with it (the

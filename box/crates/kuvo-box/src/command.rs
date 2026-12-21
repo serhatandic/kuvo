@@ -50,7 +50,11 @@ pub enum AtHome<'a> {
         apply: bool,
     },
     /// What the resident started as this PID says about itself.
-    ResidentInfo(u32),
+    /// `own_helper`: only where the selected release's own Kuvo Helper started it (a Mac's trial).
+    ResidentInfo {
+        pid: u32,
+        own_helper: bool,
+    },
     /// The keeper's release record is repaired.
     Repair,
     /// The WSL distribution named registers its Windows sign-in task.
@@ -395,9 +399,14 @@ impl<'a> Command<'a> {
             [Some("keep"), Some("handover")] => home(H::Keep(kuvo_keeper::Command::Handover)),
             [Some("keep"), Some("probe")] => home(H::Keep(kuvo_keeper::Command::Probe)),
             [Some("keep"), Some("judge")] => home(H::Keep(kuvo_keeper::Command::Judge)),
-            [Some("resident-info"), Some(pid)] => {
-                home(H::ResidentInfo(pid.parse().map_err(plain)?))
-            }
+            [Some("resident-info"), Some(pid)] => home(H::ResidentInfo {
+                pid: pid.parse().map_err(plain)?,
+                own_helper: false,
+            }),
+            [Some("resident-info"), Some(pid), Some("--own-helper")] => home(H::ResidentInfo {
+                pid: pid.parse().map_err(plain)?,
+                own_helper: true,
+            }),
             // COMPAT(2027-03-11): An older keeper says no format version.
             // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             [Some("repair")] | [Some("repair"), Some("--format-version"), Some("0" | "1")] => {
@@ -608,7 +617,14 @@ mod tests {
                 "installer-recovery apply",
                 "AtHome(Recovery { apply: true })",
             ),
-            ("resident-info 42", "AtHome(ResidentInfo(42))"),
+            (
+                "resident-info 42",
+                "AtHome(ResidentInfo { pid: 42, own_helper: false })",
+            ),
+            (
+                "resident-info 42 --own-helper",
+                "AtHome(ResidentInfo { pid: 42, own_helper: true })",
+            ),
             ("repair", "AtHome(Repair)"),
             ("repair --format-version 1", "AtHome(Repair)"),
             ("box wsl-startup Ubuntu", r#"AtHome(WslStartup("Ubuntu"))"#),

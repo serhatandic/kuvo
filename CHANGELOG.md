@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If a Mac update can’t read the keys Kuvo keeps in your Keychain, Kuvo goes back to the version you had by itself. Your keys and conversations stay as they were.
 - Group chats show each session’s provider icon alongside bot faces and use the same progress line as other chats.
 
 - Marketplace shows search in Bots only when there are ready-made bots to search. Only Skills suggests pasting a link.

@@ -597,6 +597,79 @@ private final class InTheTests {}
         #expect(!FileManager.default.fileExists(atPath: hostFile.path))
     }
 
+    /// An update signed with another certificate: the items trust the Helper before it. Its trial asks
+    /// (`keys readable`), and the box is told which item, what macOS said and that unlocking the Mac
+    /// wouldn't help, with nothing made in the items' place.
+    @Test func itemsAnotherHelperMadeAreRefusedByNameNeverAsLocked() async throws {
+        try standIns()
+        #expect(try helper(["keys", "readable"]).status == 0, "a new box has no items yet")
+        for (account, value) in [("key", Self.linkKey), ("secret", Self.relaySecret), ("sign", Self.signingKey)] {
+            #expect(keychain.add("\(Self.helperID).phone-link", account, value, label: nil, trusting: [URL(filePath: "/usr/bin/true")]) == errSecSuccess)
+        }
+        #expect(keychain.add("\(Self.helperID).integrations", "KUVO_KEY_GITHUB_TOKEN", Data("ghp_kept".utf8), label: nil, trusting: [helperInApp]) == errSecSuccess)
+        #expect(keychain.add("\(Self.helperID).vault", "v_abcdefghij", Data(#"{"password":"hunter2"}"#.utf8), label: nil, trusting: [URL(filePath: "/usr/bin/true")]) == errSecSuccess)
+        let asked = try helper(["keys", "readable"])
+        #expect(asked.status == 1, "\(asked.output) \(asked.errors)")
+        #expect(said(asked)["locked"] as? Bool == false)
+        let refused = try #require(said(asked)["refused"] as? [String: Int])
+        #expect(Set(refused.keys) == ["phone-link/key", "phone-link/secret", "phone-link/sign", "vault/v_abcdefghij"])
+        #expect(Set(refused.values).isSubset(of: [Int(errSecAuthFailed), Int(errSecInteractionNotAllowed)]), "\(refused)")
+        #expect(!(asked.output + asked.errors).contains("hunter2"))
+
+        let helper = try keeping()
+        defer { cleanUp([helper]) }
+        let hostFile = run.appending(path: "host.json"), stdin = home.appending(path: "serve.stdin")
+        until { FileManager.default.fileExists(atPath: hostFile.path) && !text(stdin).isEmpty }
+        let identity = try await post(json(hostFile), "/link/identity", [:])
+        #expect(identity.status == 503)
+        #expect(identity.json["reason"] as? String == "refused")
+        #expect(identity.json["item"] as? String == "phone-link/key")
+        #expect(identity.json["status"] as? Int == refused["phone-link/key"])
+        #expect(keychain.items("\(Self.helperID).phone-link")?.count == 3)
+        // One it can't read isn't one that has no values.
+        let given = try #require(try JSONSerialization.jsonObject(with: Data(text(stdin).utf8)) as? [String: Any])
+        let vault = try #require(given["hostVaultSecret"] as? String)
+        #expect(try await post(json(hostFile), "/vault/get", ["id": "v_abcdefghij"], vault: vault).status == 503)
+        #expect(try await post(json(hostFile), "/vault/get", ["id": "v_bcdefghijk"], vault: vault).status == 404)
+    }
+
+    /// Started while the Keychain is locked (a Mac that signs in by itself): the keeper runs, and
+    /// the server starts as soon as it's unlocked instead of ending and being tried later and later.
+    @Test func theServerWaitsForALockedKeychainAndStartsOnceItsUnlocked() async throws {
+        try standIns()
+        for (account, value) in [("key", Self.linkKey), ("secret", Self.relaySecret), ("sign", Self.signingKey)] {
+            #expect(keychain.add("\(Self.helperID).phone-link", account, value, label: nil, trusting: [helperInApp]) == errSecSuccess)
+        }
+        // (A test's Helper unlocks its keychain with the password it's given: here a wrong one.)
+        try Self.ran("/usr/bin/security", ["lock-keychain", keychainFile.path])
+        let wrong = ["--home", box.path, "--test-keychain", keychainFile.path, "--test-keychain-password", "not-its-password"]
+        let program = BoxHelperBundle.executable(of: helperInApp).path
+        let environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+        #expect(try Self.ran(program, ["keys", "readable"] + wrong, environment: environment).status == 3)
+        let process = Process(), ended = Ended()
+        process.terminationHandler = { ended.note($0.terminationStatus) }
+        process.executableURL = URL(filePath: program)
+        process.arguments = ["keep"] + wrong + ["--test-look-every", "0.1"]
+        process.environment = environment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let helper = Kept(process: process, ended: ended)
+        defer { cleanUp([helper]) }
+        let hostFile = run.appending(path: "host.json"), stdin = home.appending(path: "serve.stdin")
+        until { FileManager.default.fileExists(atPath: hostFile.path) && !text(home.appending(path: "keep.parent")).isEmpty }
+        let identity = try await post(json(hostFile), "/link/identity", [:])
+        #expect(identity.status == 503)
+        #expect(identity.json["reason"] as? String == "locked")
+        #expect(!FileManager.default.fileExists(atPath: stdin.path), "no server without this Mac's keys")
+        try Self.ran("/usr/bin/security", ["unlock-keychain", "-p", "trial4", keychainFile.path])
+        until { !text(stdin).isEmpty }
+        #expect(!text(stdin).isEmpty)
+        let given = try #require(try JSONSerialization.jsonObject(with: Data(text(stdin).utf8)) as? [String: Any])
+        #expect((given["vaultFileKey"] as? String)?.isEmpty == false)
+        #expect(try await post(json(hostFile), "/link/identity", [:]).status == 200)
+    }
+
     @Test func keysTheBoxHadAreNeverMadeAgain() async throws {
         try standIns()
         // This box had its link's keys and its vault's key; they're gone from the Keychain now.

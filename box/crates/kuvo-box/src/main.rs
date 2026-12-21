@@ -365,8 +365,15 @@ fn at_home(command: AtHome<'_>) -> Outcome {
             kuvo_keeper::execute(&home, env::vars_os().collect(), keeper, shutdown()).await?;
             Ok(())
         }),
-        AtHome::ResidentInfo(pid) => block_on(async {
+        AtHome::ResidentInfo { pid, own_helper } => block_on(async {
             let reply = kuvo_keeper::resident_info_diagnostic(home.root(), pid).await?;
+            if own_helper {
+                #[cfg(target_os = "macos")]
+                kuvo_keeper::mac_helper::under_selected_helper(&home, pid)
+                    .map_err(io::Error::other)?;
+                #[cfg(not(target_os = "macos"))]
+                return Err(io::Error::other("Only a Mac has Kuvo Helper.").into());
+            }
             println!("{reply}");
             Ok(())
         }),
