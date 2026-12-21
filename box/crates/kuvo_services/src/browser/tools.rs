@@ -53,6 +53,8 @@ pub trait ToolApproval: Send + Sync {
 
 pub struct ToolServer {
     definitions: Definitions,
+    rooms: Vec<Value>,
+    rooms_enabled: OnceLock<bool>,
     dispatcher: OnceLock<WeakDispatcher>,
     browser: OnceLock<super::manager::Browser>,
     skill_editor: OnceLock<Arc<crate::marketplace::routes::skill_editor::Editor>>,
@@ -88,6 +90,8 @@ impl ToolServer {
             .unwrap_or_else(|| "dev".into());
         Ok(Self {
             definitions,
+            rooms: serde_json::from_str(own_tools::ROOM_CATALOG).map_err(io::Error::other)?,
+            rooms_enabled: OnceLock::new(),
             dispatcher: OnceLock::new(),
             browser: OnceLock::new(),
             skill_editor: OnceLock::new(),
@@ -215,12 +219,31 @@ impl ToolServer {
         }
     }
 
-    fn routes_for(&self, bot: bool) -> &str {
-        if bot { &self.definitions.routes_bot } else { &self.definitions.routes_plain }
+    // Feature names are fixed for this resident's lifetime. A failed read
+    // before the dispatcher is available must not permanently hide tools.
+    async fn offers_rooms(&self, cancel: CancellationToken) -> bool {
+        if let Some(enabled) = self.rooms_enabled.get() {
+            return *enabled;
+        }
+        let Some((200, info)) = self.route(Method::GET, "kuvo/info", None, cancel).await else {
+            return false;
+        };
+        let Some(features) = info["features"].as_array() else { return false };
+        *self.rooms_enabled.get_or_init(|| features.iter().any(|feature| feature == kuvo_protocol::rooms::FEATURE))
+    }
+
+    fn routes_for(&self, bot: bool) -> String {
+        if !bot { return self.definitions.routes_plain.clone() }
+        let mut routes = self.definitions.routes_bot.clone();
+        if self.rooms_enabled.get() == Some(&true) {
+            routes.push_str("\n- Use room_open to bring bots or sessions together for a discussion and a written result.");
+        }
+        routes
     }
 
     async fn tool_list(&self, session: Option<&str>, cancel: CancellationToken) -> (Vec<Value>, String) {
-        let ((vault, _), (queue, _)) = tokio::join!(
+        let (rooms, (vault, _), (queue, _)) = tokio::join!(
+            self.offers_rooms(cancel.clone()),
             self.list("kuvo/vault/tools", cancel.clone()),
             self.list("kuvo/work-queue/tools", cancel)
         );
@@ -233,10 +256,13 @@ impl ToolServer {
             None => None,
         };
         let mut tools = self.definitions.tools.clone();
+        if rooms { tools.extend_from_slice(&self.rooms); }
         if bot == Some(false) {
-            tools.retain(|t| !t["name"].as_str().is_some_and(|name| BOT_ONLY.contains(&name)));
+            tools.retain(|t| !t["name"].as_str().is_some_and(|name| {
+                BOT_ONLY.contains(&name) || own_tools::ROOM_BOT_ONLY.contains(&name)
+            }));
         }
-        let routes = bot.map_or("", |bot| self.routes_for(bot));
+        let routes = bot.map(|bot| self.routes_for(bot)).unwrap_or_default();
         let mut note = format!(
             "{}{routes}\n- A tool named here that isn't in your list: find_tools describes it, call_tool runs it.{}",
             self.definitions.instructions, self.definitions.rules
@@ -380,6 +406,8 @@ impl ToolServer {
         } else if name.starts_with("vault_") {
             dynamic = self.list("kuvo/vault/tools", cancel).await.0;
             &dynamic
+        } else if own_tools::ROOM_TOOLS.contains(&name) {
+            &self.rooms
         } else {
             &self.definitions.tools
         };
@@ -471,7 +499,10 @@ impl ToolServer {
         if self.skill_editor.get().is_some_and(|editor| editor.has_run(session)) {
             return text("This turn only writes the unsaved skill through skill_draft.", true);
         }
-        if BOT_ONLY.contains(&name) && !self.bot(session).await {
+        if own_tools::ROOM_TOOLS.contains(&name) && !self.offers_rooms(cancel.clone()).await {
+            return text(format!("Kuvo has no tool named {name} for this conversation."), true);
+        }
+        if (BOT_ONLY.contains(&name) || own_tools::ROOM_BOT_ONLY.contains(&name)) && !self.bot(session).await {
             return text(format!("{name} is a bot's tool, and this conversation isn't a bot's."), true);
         }
         let warning = match self.check_fields(name, &params["arguments"], cancel.clone()).await {
@@ -766,7 +797,7 @@ impl NativeTools for ToolServer {
     }
 
     fn routes(&self, bot: bool) -> String {
-        self.routes_for(bot).to_owned()
+        self.routes_for(bot)
     }
 
     fn request<'a>(
@@ -812,6 +843,20 @@ impl NativeTools for ToolServer {
 #[cfg(test)]
 mod wording_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rooms_require_the_resident_feature() {
+        let home = tempfile::tempdir().unwrap();
+        let server = ToolServer::new(home.path().into(), false).unwrap();
+        for enabled in [false, true] {
+            if enabled { server.rooms_enabled.set(true).unwrap(); }
+            let (tools, guide) = server.tool_list(Some("ses_bot"), CancellationToken::new()).await;
+            assert_eq!(guide.contains("room_open"), enabled);
+            for name in own_tools::ROOM_TOOLS {
+                assert_eq!(tools.iter().filter(|tool| tool["name"] == *name).count(), usize::from(enabled));
+            }
+        }
+    }
 
     #[test]
     fn agent_tools_only_describe_current_permission_modes() {

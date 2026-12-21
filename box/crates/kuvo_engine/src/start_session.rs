@@ -148,7 +148,7 @@ fn bad(message: impl Into<String>) -> Refusal {
 }
 
 async fn create(engine: &Engine, given: &Map<String, Value>) -> Result<Value, Refusal> {
-    create_as(engine, given, None, None, None).await
+    create_as(engine, given, None, None, None, None).await
 }
 
 async fn create_as(
@@ -157,6 +157,7 @@ async fn create_as(
     remote: Option<&RemoteLead>,
     local: Option<&ParentLead>,
     steps: Option<&dyn StartSteps>,
+    room: Option<(&str, &str)>,
 ) -> Result<Value, Refusal> {
     let string = |field| {
         given
@@ -170,7 +171,7 @@ async fn create_as(
     let title = string("title");
     let wait = flag("wait");
     let starter = given.get("startedBy").filter(|value| !value.is_null());
-    if task.is_none() && (wait || starter.is_some() || remote.is_some()) {
+    if room.is_none() && task.is_none() && (wait || starter.is_some() || remote.is_some()) {
         return Err(bad("Say what it's to do (task)."));
     }
     let (key, name) = this_computer(engine).await;
@@ -473,7 +474,7 @@ async fn create_as(
     };
     // A starter's model by name or effort, by the one rule every client's picker offers by;
     // else, a lead on another computer's own where it runs here, else this computer's default.
-    let model = if (remote.is_some() || local.is_some()) && (model_named.is_some() || effort.is_some()) {
+    let model = if (room.is_some() || remote.is_some() || local.is_some()) && (model_named.is_some() || effort.is_some()) {
         // (Its kept models stand in for OpenCode's; it starts for it only where it never ran.)
         let own = model_named.or(own_model.as_ref());
         let _running = start_unknown(engine, own).await;
@@ -579,7 +580,9 @@ async fn create_as(
     if let Some(under) = under.as_ref().filter(|under| **under != folder) {
         notes["filed"] = json!({ "folder": folder, "project": under });
     }
-    if let Some(parent) = &parent {
+    if let Some((_, receipt)) = room {
+        notes["roomAdmission"] = json!(receipt);
+    } else if let Some(parent) = &parent {
         notes["startedBy"] = json!(parent.id);
         let mut line = parent_notes("line")
             .as_array()
@@ -655,7 +658,7 @@ async fn create_as(
         }
         None => None,
     };
-    let result = create_on_agents(engine, agents.as_ref(), body).await;
+    let result = create_reserved(engine, agents.as_ref(), body, room.map(|(id, _)| id)).await;
     let made = match result {
         Ok(info) if info["id"].as_str().is_some_and(sessions::valid_id) => info,
         result => {
@@ -692,7 +695,7 @@ async fn create_as(
         }
     }
     // (A side chat's mode is its own: it doesn't become the one new conversations start in.)
-    if parent.is_none() && side.is_none() && requested.is_some() {
+    if room.is_none() && parent.is_none() && side.is_none() && requested.is_some() {
         let _turn = engine.turn("approval-settings").await;
         if let Ok(latest) = disk::read::<Value>(&approval_file).await {
             let mut updated = latest.filter(Value::is_object).unwrap_or_else(|| json!({}));
@@ -1123,6 +1126,66 @@ pub fn session_note(bot: &str, heard: bool) -> String {
 }
 
 impl Engine {
+    /// A room reserves a real session ID before admission. Its first prompt is
+    /// delivered separately with the floor grant. The reservation is never
+    /// accepted on the public start route.
+    pub async fn start_room_session(
+        &self,
+        invitation: &kuvo_protocol::rooms::Invitation,
+        fresh: &kuvo_protocol::rooms::FreshSession,
+        local_leader: Option<&str>,
+    ) -> Result<String, Refusal> {
+        use kuvo_protocol::rooms::MemberId;
+        let MemberId::Session(id) = &invitation.member else { return Err(bad("Expected a session.")) };
+        if !sessions::valid_id(id) || invitation.operation.is_empty()
+            || fresh.model.trim().is_empty() || fresh.title.trim().is_empty()
+            || fresh.chat == fresh.project.is_some() || (fresh.chat && fresh.worktree == Some(true))
+            || fresh.project.as_deref().is_some_and(|p| p.trim().is_empty())
+        {
+            return Err(bad("Choose a session name, model and either a chat or a project."));
+        }
+        let _turn = self.turn(id).await;
+        let _write = crate::session_move::admit(self, id, None).await?;
+        let receipt = keys::encode(&kuvo_wire::json::digest(&json!([invitation, fresh])));
+        if let Some((_,existing)) = self.agent_session(id).await? {
+            if existing.get("metadata").is_some_and(|notes| notes["kuvo"]["roomAdmission"] == receipt) {
+                return Ok(id.clone());
+            }
+            return Err(Refusal::new(StatusCode::CONFLICT, "That conversation already exists."));
+        }
+        if invitation.answer_by <= kuvo_store::now_ms_u64() {
+            return Err(bad("The invitation has expired."));
+        }
+        let model = match &fresh.account {
+            Some(account) => {
+                let Some((provider, model)) = fresh.model.split_once('/') else {
+                    return Err(bad("Give the account's model as provider/model."));
+                };
+                let base = provider.split('@').next().unwrap_or_default();
+                let selected = if account == base || account.starts_with(&format!("{base}@")) {
+                    account.clone()
+                } else {
+                    format!("{base}@{account}")
+                };
+                if account.trim().is_empty() || (provider != base && provider != selected) {
+                    return Err(bad("The account doesn't match the chosen model."));
+                }
+                format!("{selected}/{model}")
+            }
+            None => fresh.model.clone(),
+        };
+        let mut given = json!({
+            "title":fresh.title, "model":model, "effort":fresh.effort, "chat":fresh.chat,
+            "project":fresh.project, "worktree":fresh.worktree.unwrap_or(!fresh.chat),
+            "approval":"askFirst", "startedBy":local_leader
+        });
+        let started = create_as(self, given.as_object_mut().unwrap(), None, None, None, Some((id, &receipt))).await?;
+        if started["session"] != *id {
+            return Err(bad("The reserved conversation couldn't be confirmed."));
+        }
+        Ok(id.clone())
+    }
+
     /// A session started here for a lead on another computer, as `steps` keep it going.
     pub async fn start_for_lead(
         &self,
@@ -1130,7 +1193,7 @@ impl Engine {
         lead: &RemoteLead,
         steps: &dyn StartSteps,
     ) -> Result<Value, Refusal> {
-        create_as(self, given, Some(lead), None, Some(steps)).await
+        create_as(self, given, Some(lead), None, Some(steps), None).await
     }
 
     /// A session started by the conversation `given.startedBy` here, with its agent's tool.
@@ -1140,7 +1203,7 @@ impl Engine {
         lead: &ParentLead,
         steps: &dyn StartSteps,
     ) -> Result<Value, Refusal> {
-        create_as(self, given, None, Some(lead), Some(steps)).await
+        create_as(self, given, None, Some(lead), Some(steps), None).await
     }
 }
 
@@ -1184,13 +1247,25 @@ pub(crate) async fn create_on_agents(
     source: &dyn crate::AgentSessionSource,
     body: Value,
 ) -> Result<Value, Made> {
+    create_reserved(engine, source, body, None).await
+}
+
+async fn create_reserved(
+    engine: &Engine,
+    source: &dyn crate::AgentSessionSource,
+    body: Value,
+    reserved: Option<&str>,
+) -> Result<Value, Made> {
     let Value::Object(mut body) = body else {
         return Err(Made::Agents(std::io::ErrorKind::InvalidInput.into()));
     };
     let mut take = |key: &str| body.remove(key);
     let new = crate::NewAgentSession {
-        id: send::new_id_with(engine, "ses")
+        id: match reserved {
+            Some(id) => id.to_owned(),
+            None => send::new_id_with(engine, "ses")
             .map_err(|_| Made::Agents(std::io::Error::other("No session ID could be made.")))?,
+        },
         directory: take("location")
             .and_then(|location| location["directory"].as_str().map(str::to_owned))
             .unwrap_or_default(),

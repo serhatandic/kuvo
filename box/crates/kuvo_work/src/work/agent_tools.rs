@@ -9,6 +9,7 @@ mod limits;
 mod listing;
 mod own;
 mod receipts;
+mod rooms;
 mod sessions;
 mod show;
 mod start;
@@ -192,7 +193,8 @@ impl Work {
             async move {
                 let given: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
                 let name = given["name"].as_str().unwrap_or_default();
-                if !AGENT_TOOLS.contains(&name) {
+                let room = kuvo_store::own_tools::ROOM_TOOLS.contains(&name);
+                if !AGENT_TOOLS.contains(&name) && !(room && work.rooms.get().is_some()) {
                     let message = format!(
                         "Send {{name, arguments, session}}: name one of {}.",
                         // Keep the hidden tool callable by agents with older tool lists,
@@ -225,13 +227,14 @@ impl Work {
                             | "show_widget"
                             | "mark_final"
                     );
-                    let operation = receipts::Operation::of(
-                        &work.home.join("run"),
-                        &headers,
-                        &given,
-                        name,
-                    )?
-                    .filter(|_| !reads);
+                    // Rooms bind retries to the actual native step. The host
+                    // commits its receipt atomically with the room revision.
+                    let operation = if room {
+                        None
+                    } else {
+                        receipts::Operation::of(&work.home.join("run"), &headers, &given, name)?
+                            .filter(|_| !reads)
+                    };
                     let _turn = if checkout_start {
                         match &operation {
                             Some(operation) => Some(operation.hold_checkout().await.map_err(|error| {
@@ -254,6 +257,7 @@ impl Work {
                         // A replay belongs to the original step, not a later tool of the same arguments.
                         work.mark_session_step(session, &answer).await;
                         answer.as_object_mut().map(|fields| {
+                            fields.remove("workSource");
                             fields.remove("wakeResult");
                             fields.remove("wakeCall");
                             fields.remove("startedSession");
@@ -273,8 +277,10 @@ impl Work {
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };
+                    let mut source = None;
                     let mut answer = match work
-                        .agent_tool(
+                        .tool_with_source(
+                            &mut source,
                             name,
                             &args,
                             session,
@@ -286,6 +292,7 @@ impl Work {
                     {
                         Ok(answer) => {
                             let mut value = json!({ "text": answer.text, "isError": answer.refused });
+                            if let Some(source) = source { value["workSource"] = json!(source); }
                             if matches!(name, "schedule_wake_up" | "cancel_wake_up")
                                 && let Some((row, step)) = active.as_ref().and_then(|tool| tool.call.as_ref())
                             {
@@ -358,6 +365,7 @@ impl Work {
                         operation.finish(&answer);
                     }
                     answer.as_object_mut().map(|fields| {
+                        fields.remove("workSource");
                         fields.remove("wakeResult");
                         fields.remove("wakeCall");
                         fields.remove("startedSession");
@@ -513,6 +521,22 @@ impl Work {
         in_view: Option<bool>,
         cancel: &CancellationToken,
     ) -> Result<Said, String> {
+        self.tool_with_source(&mut None, name, args, session, operation, in_view, cancel).await
+    }
+
+    async fn tool_with_source(
+        &self,
+        source: &mut Option<crate::rooms::WorkSource>,
+        name: &str,
+        args: &Map<String, Value>,
+        session: Option<&str>,
+        operation: Option<&receipts::Operation>,
+        in_view: Option<bool>,
+        cancel: &CancellationToken,
+    ) -> Result<Said, String> {
+        if kuvo_store::own_tools::ROOM_TOOLS.contains(&name) {
+            return Ok(self.room_tool(name, args, session).await);
+        }
         if matches!(name, "group_pass" | "group_hand_out") {
             return Ok(self.group_tool(name, args, session).await);
         }
@@ -570,13 +594,24 @@ impl Work {
         {
             return Ok(refused(why));
         }
-        // Do this before choosing a computer. A subagent acts for the same
-        // root conversation, and starting a new session must not bypass a split.
-        if matches!(name, "send_message" | "start_session")
-            && let Some(caller) = caller.as_ref().filter(|caller| caller.bot.is_some())
-            && !self.list.engine().bot_can_delegate(&caller.session).await
+        // A subagent is bound to its root's sources on every computer.
+        // Resolve letter recipients before checking a session assignment.
+        if matches!(name, "start_session" | "send_message" | "set_job") && session.is_some()
+            && caller.as_ref().is_none_or(|c| c.data["parentID"].is_string()
+                || c.data["metadata"]["kuvo"]["engineFor"].is_string())
         {
-            return Ok(refused("This turn can’t hand out work. Propose the work in the group, or ask the user."));
+            return Ok(refused("Couldn't verify which conversation is doing this work."));
+        }
+        if name == "start_session" && let Some(caller) = &caller {
+            let words = args.get("task").and_then(Value::as_str).unwrap_or_default();
+            match self.action_source(caller, words, None, args.get("item"), false).await {
+                Ok(verified) => *source = verified,
+                Err(reason) => return Ok(refused(reason.to_string())),
+            }
+        }
+        if name == "set_job" && let Some(caller) = &caller
+            && !matches!(self.list.engine().delegation(&caller.session, "", None).await, kuvo_engine::group_turn::Delegation::Ordinary) {
+            return Ok(refused("A discussion or report cannot change your job."));
         }
         let here = self.own_name_here();
         Ok(match name {
@@ -676,7 +711,7 @@ impl Work {
             },
             "list_agents" => self.list_agents_tool(&finder, caller.as_ref(), args).await,
             "send_message" => {
-                self.send_message_tool(Some(&finder), caller.as_ref(), args, operation)
+                self.send_message_tool(Some(&finder), caller.as_ref(), args, operation, source)
                     .await?
             }
             "read_conversation" => {

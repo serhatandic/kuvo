@@ -160,9 +160,54 @@ pub struct StartLink(
     Arc<std::sync::Mutex<std::collections::HashMap<String, HashSet<String>>>>,
 );
 
+fn assigned(item: &Item, session: &str, bot: &str, words: &str, target: Option<&str>) -> bool {
+    let mine = match item.saved.get("assignee") {
+        Some(who) if !who.is_null() => who["kind"] == "bot" && who["id"] == bot,
+        _ => item.owner == session,
+    };
+    // append_event retains only the last 50 changes. With incomplete
+    // history the current text alone cannot establish who supplied it.
+    mine && !item.waiting && item.removed.is_none() && !status::closed(&item.status)
+        && item.saved.get("created").is_some_and(|created| created["by"]["user"] == true)
+        && !words.is_empty() && (item.title.trim() == words || item.body.trim() == words)
+        && item.events.len() < 50
+        && !item.events.iter().any(|event| event["kind"] == "edited" && event["by"]["user"] != true
+            && event["fields"].as_array().is_none_or(|fields| fields.iter()
+                .any(|field| matches!(field.as_str(), Some("title" | "body" | "assignee")))))
+        && target.is_none_or(|id| item.sessions.iter().any(|link| link["session"] == id))
+}
+
 impl StartLink {
     pub(super) fn new(writer: Writer) -> Self {
         Self(writer, Default::default())
+    }
+
+    /// An assignment is independent evidence only for its actual work.
+    /// A session link, note, suggested assignee or an agent writing a new
+    /// task during this turn cannot supply the user's authorization.
+    pub(crate) async fn assigned_task(
+        &self, session: &str, bot: &str, reference: Option<&str>, words: &str, target: Option<&str>,
+    ) -> Option<String> {
+        let writer = self.0.clone();
+        writer.store.check_ready().ok()?;
+        let (session, bot, reference, words, target) = (
+            session.to_owned(), bot.to_owned(), reference.map(str::to_owned),
+            words.trim().to_owned(), target.map(str::to_owned),
+        );
+        tokio::task::spawn_blocking(move || {
+            let all = writer.store.items().ok()?;
+            let named = match &reference {
+                Some(name) => Some(writer.refs.find(&all, &writer.refs.parse(name)?)?.id.as_str()),
+                None => None,
+            };
+            let mut matches = all.iter().filter(|item| {
+                named.is_none_or(|id| item.id == id)
+                    && assigned(item, &session, &bot, &words, target.as_deref())
+            });
+            let item = matches.next()?;
+            if matches.next().is_some() || writer.admit(&session).is_err() { return None; }
+            Some(item.id.clone())
+        }).await.ok()?
     }
 
     pub async fn link(&self, item: Option<&Value>, task: &str, starter: Value, session: &str) {
@@ -605,6 +650,24 @@ pub(super) fn record_new_work(row: &mut Value, args: &Value, who: &Value, auto_s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_assignment_needs_the_saved_task_and_its_owner() {
+        let mut row = working_item();
+        row["created"] = json!({"at":1,"by":{"user":true}});
+        row["assignee"] = json!({"kind":"bot","id":"bot_lead"});
+        row["title"] = json!("Check the screenshot");
+        let read = |row: &Value| Item::read("ses_lead", row).unwrap();
+        let allowed = |row: &Value| assigned(&read(row), "ses_lead", "bot_lead", "Check the screenshot", Some("ses_one"));
+        assert!(allowed(&row));
+        assert!(!assigned(&read(&row), "ses_lead", "bot_lead", "Deploy", Some("ses_one")));
+        assert!(!assigned(&read(&row), "ses_lead", "bot_other", "Check the screenshot", None));
+        row["events"] = json!([{"at":2,"kind":"edited","fields":["title"],"by":{"session":"ses_cpu","name":"Manager"}}]);
+        assert!(!allowed(&row));
+        row["events"] = json!([]);
+        row["created"]["by"] = json!({"session":"ses_cpu","name":"Manager"});
+        assert!(!allowed(&row));
+    }
 
     fn working_item() -> Value {
         let mut row = json!({

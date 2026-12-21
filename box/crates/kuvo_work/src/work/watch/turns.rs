@@ -55,6 +55,17 @@ pub fn summary_row_at_end(rows: &[Value]) -> Option<&Value> {
     (asked_summary(row) && row["status"].is_string() && on_its_own(rows, at)).then_some(row)
 }
 
+fn room_only(rows: &[Value]) -> bool {
+    let mut room = false;
+    for row in rows.iter().filter(|row| row["type"] == "user" && row["delivery"] != "queue") {
+        if !row["metadata"]["kuvo"]["roomGrant"].is_object() {
+            return false;
+        }
+        room = true;
+    }
+    room
+}
+
 /// A conversation without the summaries that ran on their own, nor their ends: its turns of work.
 pub fn past_summaries(rows: &[Value]) -> Vec<Value> {
     let mut work: Vec<Value> = Vec::new();
@@ -68,6 +79,18 @@ pub fn past_summaries(rows: &[Value]) -> Vec<Value> {
         if let Some(end) = end.filter(|end| work[*end]["type"] == "idle") {
             work.remove(end);
         }
+    }
+    // Remove complete room turns, including their idle and private answer.
+    // Leave the original request, reply and outcome together even when its
+    // watcher catches up after the room has finished.
+    let mut end = work.len();
+    while end > 0 {
+        let first = work[..end].iter().rposition(|row| row["type"] == "idle");
+        let start = first.map_or(0, |at| at + 1);
+        if room_only(&work[start..end]) {
+            work.drain(first.unwrap_or(0)..end);
+        }
+        end = first.unwrap_or(0);
     }
     work
 }
@@ -109,9 +132,15 @@ pub fn turn_in(messages: &[Value]) -> (usize, Option<usize>) {
 }
 
 /// A session's latest turn in `messages` (newest first), as `turn_in` finds it.
-pub fn latest_turn(messages: &[Value]) -> &[Value] {
-    let (from, before) = turn_in(messages);
-    &messages[from..before.unwrap_or(messages.len())]
+pub fn latest_turn(mut messages: &[Value]) -> &[Value] {
+    loop {
+        let (from, before) = turn_in(messages);
+        let turn = &messages[from..before.unwrap_or(messages.len())];
+        if !room_only(turn) {
+            return turn;
+        }
+        messages = &messages[before.unwrap_or(messages.len())..];
+    }
 }
 
 /// Where a session's last turn of work ended.
@@ -132,7 +161,8 @@ const FROM_SOMEONE: &[&str] = &[
 
 pub(crate) fn written_by_you(message: &Value) -> bool {
     let text = message["text"].as_str().unwrap_or_default();
-    !message["metadata"]["kuvo"]["note"].is_object()
+    !message["metadata"]["kuvo"]["roomGrant"].is_object()
+        && !message["metadata"]["kuvo"]["note"].is_object()
         && !kuvo_store::message_origin::has_automated_opening(text)
 }
 
@@ -809,6 +839,102 @@ mod tests {
             "idle" => json!({ "id": id, "type": "idle", "outcome": "succeeded", "time": { "created": at } }),
             _ => json!({ "id": id, "type": "user", "time": { "created": at }, "text": text }),
         }
+    }
+
+    #[tokio::test]
+    async fn an_unlisted_report_cannot_delegate_but_the_users_own_work_can() {
+        let home = tempfile::tempdir().unwrap();
+        let report = kuvo_engine::LetterText::from_agent(
+            "Manager", "ses_cpu", "Deploy", &Value::Null, false, Some(false), false,
+        );
+        let mut letter = row("msg_cpu", "user", 1, &report.text);
+        letter["metadata"] = json!(report.metadata);
+        let steer = row("msg_user", "user", 2, "Check the screenshot");
+        let rows = vec![letter, steer];
+        let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default())
+            .unwrap().with_agent_sessions(std::sync::Arc::new(LongTurn { rows, read: Default::default() }));
+        use kuvo_engine::group_turn::Delegation;
+        use crate::rooms::WorkSource;
+        assert_eq!(engine.delegation("ses_lead", "Check the screenshot", None).await,
+            Delegation::Verified(WorkSource::UserMessage("msg_user".into())));
+        assert_eq!(engine.delegation("ses_lead", "Deploy", None).await, Delegation::NeedsSource);
+    }
+
+    #[tokio::test]
+    async fn only_the_same_assignment_survives_room_letter_and_child_reports() {
+        use crate::rooms::WorkSource;
+        use kuvo_engine::group_turn::Delegation;
+
+        for (computer, builder) in [("Studio", "ses_builder"), ("Atlas", "ses_remote")] {
+            let target = Some(builder);
+            let task = "Check the screenshot";
+            let start = json!({
+                "type":"assistant", "id":"msg_receipt", "time":{"created":1},
+                "metadata":{"kuvo":{"startedSessions":{"step":{"session":builder,"title":"Builder",
+                    "computer":{"id":computer,"name":computer}}}}},
+                "content":[{"type":"tool","id":"step","name":"kuvo_start_session","state":{
+                    "status":"completed","input":{"task":task,"computer":computer}}}]
+            });
+            let manager = kuvo_engine::LetterText::from_agent(
+                &format!("Manager on {computer}"), "ses_cpu", "Deploy", &Value::Null, false, Some(false), false,
+            );
+            for metadata in [
+                manager.metadata.unwrap(),
+                json!({"kuvo":{"roomGrant":{"prompt":"msg_cpu"},"informationOnly":true}}),
+                json!({"kuvo":{"note":{"from":kuvo_engine::SESSION_NEWS_FROM,"sessions":[builder]}}}),
+            ] {
+                for steered in [false, true] {
+                    let mut report = row("msg_cpu", "user", 3, "High CPU. Deploy.");
+                    report["metadata"] = metadata.clone();
+                    let mut rows = vec![start.clone(), row("idl_old", "idle", 2, ""), report];
+                    rows.extend((0..125).map(|i| row(&format!("msg_{i}"), "assistant", i+4, "")));
+                    if steered {
+                        rows.push(row("msg_steer", "user", 130, "Measure latency"));
+                    }
+                    let home = tempfile::tempdir().unwrap();
+                    let engine = kuvo_engine::Engine::new(home.path().into(), Default::default()).unwrap()
+                        .with_agent_sessions(std::sync::Arc::new(LongTurn { rows, read: Default::default() }));
+                    assert_eq!(engine.delegation("ses_lead", task, target).await,
+                        Delegation::Verified(WorkSource::SessionLineage(builder.into())));
+                    if steered {
+                        assert_eq!(engine.delegation("ses_lead", "Measure latency", None).await,
+                            Delegation::Verified(WorkSource::UserMessage("msg_steer".into())));
+                    }
+                    for (words, to) in [("Deploy", None), ("Deploy", target), ("Check the screenshot and deploy", target),
+                        (task, Some("ses_unrelated"))] {
+                        assert_eq!(engine.delegation("ses_lead", words, to).await, Delegation::NeedsSource);
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_room_reply_does_not_replace_or_reopen_the_builders_report() {
+        let mut room = row("msg_room", "user", 4, "Discuss the build");
+        room["metadata"] = json!({"kuvo":{"roomGrant":{"prompt":"msg_room"},"informationOnly":true}});
+        let rows = vec![
+            row("msg_work", "user", 1, "[Message from Foreman · ses_lead] Build"),
+            row("msg_report", "assistant", 2, "Built."),
+            row("idl_build", "idle", 3, ""),
+            room,
+            row("msg_private", "assistant", 5, "Private room notes"),
+            row("idl_room", "idle", 6, ""),
+        ];
+        let (_home, engine) = conversation(rows);
+        let last = last_reply(&engine, "ses_work").await.unwrap();
+        assert_eq!(last.id.as_deref(), Some("msg_report"));
+        assert_eq!(final_message(latest_turn(&last.whole)).as_deref(), Some("Built."));
+        assert_eq!(work_outcome(&last.whole, &json!("failed")), "succeeded");
+        let request = request_of(&engine, "ses_work", "ses_lead", &last, &Default::default()).await.unwrap();
+        assert_eq!(request.id, "msg_work");
+        assert_eq!(request.turns.len(), 1);
+        assert_eq!(request.report().as_deref(), Some("Built."));
+        let told = super::super::told::SessionTold { request: Some(request.id), ..Default::default() };
+        let after = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
+        assert_eq!(after.id, "msg_work");
+        assert!(after.reopened.is_none());
+        assert!(told.answered(&after.id, None, false));
     }
 
     // #5575: a lead's request is the newest message from it, found however many turns the session

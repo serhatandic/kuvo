@@ -1,6 +1,7 @@
 //! Hidden contract. Advertising a capability, mounting routes and registering
 //! tools belong to the resident integration. No legacy group or seat fallback.
 pub mod types;
+pub mod voice;
 pub use types::*;
 
 use futures_util::future::BoxFuture;
