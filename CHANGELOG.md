@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Bring Your Bots Over scrolls past the last bot’s details while the action bar stays in place. Closing it returns you to where you started, including your place in Marketplace.
 - Agents get background command results while they work. When an agent is idle, commands that finish together share one wake-up and leave your message queue clear.
 - Bots and sessions can start a review or send follow-up instructions when one of their sessions finishes or asks a question.
 - When a computer restarts, conversations and bot chats keep the model name and effort while Kuvo checks which models are available again.

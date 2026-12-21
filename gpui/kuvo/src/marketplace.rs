@@ -3472,7 +3472,8 @@ impl Render for MarketplaceView {
                     .id("market-scroll")
                     .size_full()
                     .overflow_y_scroll()
-                    .track_scroll(&self.page_scroll)
+                    // A short loading view would clamp the saved catalog position to zero.
+                    .when(self.area().is_some(), |d| d.track_scroll(&self.page_scroll))
                     .child(
                         div().w_full().flex().justify_center().px(px(36.)).pt(space::S6).pb(px(48.)).child(
                             div()
