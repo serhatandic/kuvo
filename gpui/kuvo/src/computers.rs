@@ -35,6 +35,7 @@ use kuvo_ui::{
 use crate::areas::{Reading, reading};
 use crate::join_setup::{JoinEvent, JoinSetup};
 use crate::settings::page::sheet;
+use crate::this_kuvo::{Stands, ThisKuvo, Unchecked};
 use crate::workspace::{HeldUpdate, UpdateDoes, behind_words, held_words};
 
 #[path = "computers_joining.rs"]
@@ -127,6 +128,9 @@ enum Item {
     /// The setup's one update, said once over all your computers: its title, its words, whether it's
     /// under way, and Update All where it's ready.
     Update { title: String, words: String, busy: bool, update_all: bool },
+    /// This computer's own Kuvo stopped, is being started, or couldn't start: what's said of it,
+    /// with the one way on.
+    Stopped { stands: Stands, title: String, words: String },
     /// Installed version when there is no update message for the card.
     Version(String),
     /// One of your computers in the list: a quiet tag after its name ("This Mac", a sandbox's plan),
@@ -396,6 +400,10 @@ pub struct ComputersView {
     /// The box's quiet line for each computer it knows is away, by key (#994).
     stale: HashMap<String, crate::stale::Line>,
     _stale_read: Option<Task<()>>,
+    /// Everything known of your computers is only what the box last said, and how its Kuvo stands.
+    unchecked: Option<Unchecked>,
+    /// This computer's own Kuvo, to start it again.
+    this_kuvo: Option<Entity<ThisKuvo>>,
 }
 
 impl EventEmitter<ComputersEvent> for ComputersView {}
@@ -466,6 +474,8 @@ impl ComputersView {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             stale: HashMap::new(),
             _stale_read: None,
+            unchecked: None,
+            this_kuvo: None,
         };
         let sized = kuvo_ui::theme::remeasure_on_text_size(&view.list, cx);
         view._subscriptions.push(sized);
@@ -548,6 +558,7 @@ impl ComputersView {
     pub fn said(&self, key: &str) -> Option<(String, String)> {
         self.items.iter().find_map(|item| match item {
             Item::Notice { key: at, title, words, .. } if at == key => Some((title.clone(), words.clone())),
+            Item::Stopped { title, words, .. } if key == "kuvo-stopped" => Some((title.clone(), words.clone())),
             Item::Fact { key: at, title, value, .. } if at == key => Some((title.clone(), value.clone())),
             Item::Note { key: at, words, .. } if at == key => Some((words.clone(), String::new())),
             Item::Failed { key: at, words } if at == key => Some((words.clone(), String::new())),
@@ -901,6 +912,20 @@ impl ComputersView {
         }
     }
 
+    /// While what's known of your computers is only what the box last said (none: it's current), and
+    /// this computer's own Kuvo, to start it again.
+    pub fn set_unchecked(&mut self, unchecked: Option<Unchecked>, this_kuvo: Option<Entity<ThisKuvo>>, cx: &mut Context<Self>) {
+        self.this_kuvo = this_kuvo;
+        if self.unchecked != unchecked {
+            self.unchecked = unchecked;
+            self.rebuild(cx);
+        }
+    }
+
+    pub fn unchecked(&self) -> Option<&Unchecked> {
+        self.unchecked.as_ref()
+    }
+
     pub fn set_fleet(&mut self, rows: HashMap<String, Computer>, cx: &mut Context<Self>) {
         if self.fleet_rows != rows {
             self.fleet_rows = rows;
@@ -1087,7 +1112,7 @@ impl ComputersView {
             // (The window's own computer's Overview also says what's about all of them.)
             Shown::This => {
                 let mut items = self.page_items(self.this(), cx);
-                let setup = self.setup_items();
+                let setup = if self.unchecked.is_some() { Vec::new() } else { self.setup_items() };
                 items.splice(1.min(items.len())..1.min(items.len()), setup);
                 items
             }
@@ -1371,6 +1396,9 @@ impl ComputersView {
     /// Details, and a few quiet actions.
     fn page_items(&mut self, computer: Computer, cx: &App) -> Vec<Item> {
         self.shown_sandbox = computer.sandbox.as_ref().map(|sandbox| (computer.key.clone(), sandbox.id.clone()));
+        if let Some(unchecked) = self.unchecked.clone() {
+            return self.unchecked_items(computer, &unchecked);
+        }
         let renaming = self.renaming.as_ref().is_some_and(|(key, _)| *key == computer.key);
         let urgent = computer.sandbox.as_ref().and_then(|sandbox| sandbox.banner.as_ref()).is_some_and(|banner| banner.heading.is_some());
         // (Not answering: the box's line under its head, before anything kept of it; the head
@@ -1501,6 +1529,36 @@ impl ComputersView {
         }
         for (ix, why) in whys.into_iter().enumerate() {
             items.push(Item::Note { key: if ix == 0 { "manage-why".into() } else { format!("manage-why-{ix}") }, words: why, busy: false });
+        }
+        items.push(Item::End);
+        items
+    }
+
+    /// A computer's page while it can't be checked: who it is, and what doesn't change (its system).
+    /// Nothing the box last said of how it stands, what's at work there, or its updates.
+    fn unchecked_items(&self, computer: Computer, unchecked: &Unchecked) -> Vec<Item> {
+        let here = computer.here;
+        let line = if here {
+            let title = self.here_title(&computer);
+            format!("The {} you’re on", title.strip_prefix("This ").unwrap_or(&title))
+        } else {
+            String::new()
+        };
+        let key = if here { String::new() } else { computer.key.clone() };
+        let others = matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| !computer.here));
+        let system = computer.system.clone();
+        let mut items = vec![Item::Head { computer: Box::new(computer), line, urgent: false, renaming: false }];
+        match unchecked.stands.words(others).filter(|_| here) {
+            Some(words) => items.push(Item::Stopped { title: words.title, words: unchecked.stands.why().or(words.detail).unwrap_or_default(), stands: unchecked.stands.clone() }),
+            None => items.push(Item::Notice { key: "notice-unchecked".into(), tone: Tone::Waiting, title: unchecked.line(self.now.unwrap_or_else(crate::time::now_ms)), words: String::new(), action: None }),
+        }
+        items.push(Item::Settings { place: crate::settings::box_key(&key, "") });
+        if let Some(system) = system {
+            items.push(Item::Group("Details".into()));
+            items.push(Item::Details { open: self.details, line: system.clone() });
+            if self.details {
+                items.push(Item::Fact { key: "fact-system".into(), title: "System".into(), value: system, first: false, last: true });
+            }
         }
         items.push(Item::End);
         items
@@ -1908,6 +1966,21 @@ impl ComputersView {
                 .into_any_element(),
             Item::Group(label) => ListHeader::new(("computers-group", ix), label).selector(format!("computers-group-{ix}")).into_any_element(),
             Item::Top => div().h(if overview { space::S6 } else { space::S8 }).into_any_element(),
+            Item::Stopped { stands, title, words } => {
+                let mark: AnyElement = match stands {
+                    Stands::Starting => spinner("kuvo-stopped-spin", IconSize::Nav, c.text_muted).into_any_element(),
+                    _ => Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning).into_any_element(),
+                };
+                let button = stands.button().map(|label| {
+                    Button::new("kuvo-stopped-start", label).size(ButtonSize::Row).primary().on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(this_kuvo) = this.this_kuvo.clone() {
+                            this_kuvo.update(cx, |this_kuvo, cx| this_kuvo.start(window, cx));
+                        }
+                    }))
+                });
+                let row = ListRow::new("kuvo-stopped", title).wrap_title().description(words).in_card(true, true).status_mark(mark).when_some(button, |row, button| row.end_slot(button));
+                div().pt(space::S4).child(row).into_any_element()
+            }
             Item::Version(title) => ListRow::new("computer-version", title)
                 .status_mark(Icon::new(IconName::Info).size(IconSize::Nav).color(c.icon))
                 .in_card(true, false)

@@ -225,6 +225,8 @@ pub struct SettingsView {
     /// Your computers' view: a computer's Overview is its page, and Add a Computer and Plans are
     /// pages of your own.
     computers_page: Option<Entity<crate::computers::ComputersView>>,
+    /// Whether the page was last worked out while your computers couldn't be checked.
+    drawn_unchecked: bool,
     _computers_page_observed: Option<Subscription>,
     /// Settings › Account (#5112), drawn from the setup's account.
     account: Option<Entity<crate::plans::account::AccountView>>,
@@ -540,6 +542,7 @@ impl SettingsView {
         });
         let mut view = SettingsView {
             computers_page: None,
+            drawn_unchecked: false,
             _computers_page_observed: None,
             account: None,
             _subscriptions_account: None,
@@ -688,6 +691,12 @@ impl SettingsView {
                 if matches!(item, Item::ComputerPage | Item::ComputerManage) {
                     this.list.splice(ix..ix + 1, 1);
                 }
+            }
+            // (Its own rows go while its box doesn't answer, and come back with it.)
+            let unchecked = this.unchecked(cx).is_some();
+            if this.drawn_unchecked != unchecked {
+                this.drawn_unchecked = unchecked;
+                this.rebuild(cx);
             }
             cx.notify();
         }));
@@ -873,6 +882,12 @@ impl SettingsView {
             Reading::NotYet => Some(Ok(())),
             Reading::Failed(why) => Some(Err(why.clone())),
         }
+    }
+
+    /// Why your computers can't be checked now, while what's known of them is only what the box
+    /// last said.
+    pub(crate) fn unchecked(&self, cx: &App) -> Option<crate::this_kuvo::Unchecked> {
+        self.computers_page.as_ref().and_then(|page| page.read(cx).unchecked().cloned())
     }
 
     fn shown_computer(&self) -> Option<&Computer> {
@@ -1424,6 +1439,9 @@ impl SettingsView {
         let unreached = line.clone().filter(crate::stale::Line::unreached);
         // (Its Overview is its page, whatever it stands: its head is always there.)
         let embed = self.embeds_computer_page() && !searching;
+        // This computer's own page while its Kuvo doesn't answer: how that stands, and none of the rows
+        // read before.
+        let silent = embed && !self.elsewhere() && self.unchecked(cx).is_some();
         let wake = line.as_ref().filter(|line| self.away() && !self.open_has_data() && line.state == "wake");
         let head = (self.side == Side::Computer && (self.shows_page() || embed || wake.is_some()) && !searching).then(|| Head {
             name: name.clone(),
@@ -1436,7 +1454,7 @@ impl SettingsView {
         if head != self.head {
             self.head = head;
         }
-        if !searching && self.side == Side::Computer && open == OVERVIEW && self.overview_confirmed
+        if !searching && !silent && self.side == Side::Computer && open == OVERVIEW && self.overview_confirmed
             && self.standing == Standing::Reached && !self.held() && line.is_none()
             && let Some(Reading::Ready(page)) = self.pages.get("computer")
         {
@@ -1451,6 +1469,7 @@ impl SettingsView {
         match (&self.standing, entry) {
             // While searching, what's found on all of them (`search.rs`).
             _ if searching => items = self.found_items(),
+            _ if silent => {}
             _ if let Some(line) = wake => {
                 if line.retry.is_none() {
                     items.push(Item::Note { key: "settings-waking".into(), words: line.words.clone(), busy: true, warning: false });

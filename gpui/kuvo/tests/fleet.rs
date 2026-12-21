@@ -3,6 +3,7 @@
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::Home;
 use kuvo::area::Area;
+use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_ui::{Appearance, Theme};
@@ -138,9 +139,12 @@ fn during_an_update_the_title_bar_shows_only_a_spinner(cx: &mut TestAppContext) 
     for phase in 0..3 {
         stand_in.fleet_phase(phase);
         read_again(&home, cx);
-        assert!(shown(cx, "fleet-chip-spinner"), "a spinner at phase {phase}");
+        // (Prepared, this computer only waits to switch: nothing is at work on it.)
+        let mark = if phase == 0 { "fleet-chip-spinner" } else { "fleet-chip-waiting" };
+        assert!(shown(cx, mark), "{mark} at phase {phase}");
+        assert_eq!(shown(cx, "fleet-chip-spinner"), phase == 0);
         let (chip, bell) = (bounds(cx, "fleet-chip").unwrap(), bounds(cx, "notifications").unwrap());
-        assert_eq!(chip.size, bell.size, "the spinner alone, the size of the bell beside it");
+        assert_eq!(chip.size, bell.size, "the mark alone, the size of the bell beside it");
         assert!(!shown(cx, "fleet-chip-label") && !shown(cx, "fleet-chip-check") && !shown(cx, "fleet-chip-warning"));
     }
     stand_in.fleet_phase(5);
@@ -595,7 +599,8 @@ fn release_timeout_drops_the_last_confirmation(cx: &mut TestAppContext) {
     read_again(&home, cx);
     assert!(!shown(cx, "fleet-chip-check"));
     click(cx, "fleet-chip");
-    assert!(shown(cx, "fleet-version-unknown-key_stand_in") && shown(cx, "fleet-row-app"));
+    assert!(shown(cx, "fleet-row-here") && shown(cx, "fleet-here-again") && shown(cx, "fleet-row-app"));
+    assert!(!shown(cx, "fleet-row-key_stand_in"), "no version is said of it");
 }
 
 #[gpui::test]
@@ -633,4 +638,115 @@ fn what_a_stopped_box_last_said_isnt_current(cx: &mut TestAppContext) {
     server.set_down(false);
     read_again(&home, cx);
     assert_eq!(read(&home, cx), (true, listed));
+}
+
+/// The app is on beta.100 and three computers on beta.67, each up to date by the feed it reads, as a
+/// release that reached the app first leaves them.
+fn behind_the_app(cx: &mut TestAppContext) -> StandIn {
+    let (app, theirs) = ("0.8.0-beta.100", "0.8.0-beta.67");
+    installed(cx, app, false);
+    let server = StandIn::at(Replies::Never, NOW);
+    let row = json!({ "current": theirs, "target": theirs, "state": "up-to-date", "canRetry": false,
+        "line": { "words": "beta.67 · Up to date", "brief": "Up to date", "tone": "done", "phase": "done" } });
+    server.fleet_phase(5);
+    server.fleet_update(
+        json!({ "target": theirs, "stage": "finished", "phase": "done", "done": 4, "updating": 0, "behind": 0, "failed": 0,
+            "dismissed": false, "failures": [], "shown": false }),
+        ["key_stand_in", "key_devbox", "key_studio", "key_old"].map(|key| (key, row.clone())).to_vec(),
+    );
+    server
+}
+
+fn title(home: &Entity<Home>, cx: &mut VisualTestContext) -> String {
+    workspace(home, cx).read_with(cx, |workspace, cx| workspace.update_title(cx)).expect("the update's title")
+}
+
+/// A user's screenshot: for a day, "Preparing" and a spinner on computers with nothing to prepare.
+#[gpui::test]
+fn computers_that_found_nothing_newer_than_they_run_never_spin(cx: &mut TestAppContext) {
+    let server = behind_the_app(cx);
+    for each in [Some("key_devbox"), Some("key_studio"), None] {
+        let computer = each.map_or_else(|| server.clone(), |key| server.peer_box(key).unwrap());
+        computer.info_says("releaseCheck", json!("nothing-newer"));
+        computer.info_says("releaseChecked", json!(NOW - 300_000.));
+    }
+    // (key_old is from before computers said how their checks went.)
+    let (home, cx) = open(cx, server.clone());
+    assert!(shown(cx, "fleet-chip-waiting") && !shown(cx, "fleet-chip-spinner"));
+    click(cx, "fleet-chip");
+    for key in ["key_stand_in", "key_devbox", "key_studio", "key_old"] {
+        assert!(shown(cx, &format!("fleet-mark-checklist-{key}-still")), "{key}: nothing is under way");
+        assert!(!shown(cx, &format!("fleet-mark-checklist-{key}-getting-ready")), "{key}");
+    }
+    assert!(!title(&home, cx).starts_with("Preparing"), "no computer is preparing");
+
+    // Check Now asks each of them, and says so while they look.
+    click(cx, "fleet-card-check");
+    for key in ["key_devbox", "key_studio", "key_old"] {
+        assert_eq!(server.peer_box(key).unwrap().seen_at("POST", "kuvo/update").len(), 1, "{key} is asked once");
+    }
+    assert_eq!(server.seen_at("POST", "kuvo/update").len(), 1);
+    assert!(!shown(cx, "fleet-card-error"));
+    assert!(!shown(cx, "fleet-card-check"), "they're looking already");
+    assert!(!shown(cx, "fleet-chip-spinner"), "looking isn't updating");
+}
+
+/// One computer downloads, one is asleep, one is off: only the first spins, each says which it is.
+#[gpui::test]
+fn only_the_computer_that_is_downloading_spins(cx: &mut TestAppContext) {
+    let server = behind_the_app(cx);
+    server.info_says("releaseCheck", json!("found"));
+    server.info_says("releaseTarget", json!("0.8.0-beta.100"));
+    server.info_says("releaseStep", json!("getting-ready"));
+    server.peer_box("key_devbox").unwrap().info_says("releaseCheck", json!("never"));
+    server.peer_box("key_old").unwrap().set_down(true);
+    let sandbox = Sandbox::new("nap", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z")
+        .saying(json!({ "standby": { "words": "Standby · wakes automatically" } }), json!({ "reach": "away", "title": "Available" }));
+    server.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+    let (home, cx) = open(cx, server.clone());
+    assert!(shown(cx, "fleet-chip-spinner"));
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-mark-checklist-key_stand_in-getting-ready"));
+    assert!(shown(cx, "fleet-mark-checklist-key_devbox-still"));
+    assert!(shown(cx, "fleet-mark-checklist-key_old-off"));
+    assert!(shown(cx, "fleet-mark-checklist-key_sb_nap-off"), "asleep");
+    assert_eq!(title(&home, cx), "Preparing Kuvo 0.8.0-beta.100");
+
+    // It stops, as an updater that waits to try again does: its spinner stops with it.
+    server.info_says("releaseStep", json!("found"));
+    click(cx, "fleet-chip");
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-mark-checklist-key_stand_in-still"));
+    assert!(shown(cx, "fleet-chip-waiting") && !shown(cx, "fleet-chip-spinner"));
+}
+
+#[gpui::test]
+fn a_refused_check_now_names_the_computer(cx: &mut TestAppContext) {
+    let server = behind_the_app(cx);
+    server.info_says("releaseCheck", json!("found"));
+    server.peer_box("key_devbox").unwrap().refuses_checks("This computer’s box is stopped.");
+    let (_, cx) = open(cx, server);
+    click(cx, "fleet-chip");
+    click(cx, "fleet-card-check");
+    assert!(shown(cx, "fleet-card-error"));
+}
+
+/// This Mac's Kuvo runs and gives no answer: that's said, not a version or an update of it, and it
+/// can be asked again.
+#[gpui::test]
+fn a_kuvo_that_gives_no_answer_is_said_to_and_asked_again(cx: &mut TestAppContext) {
+    let server = behind_the_app(cx);
+    server.info_says("releaseCheck", json!("nothing-newer"));
+    let (home, cx) = open(cx, server.clone());
+    click(cx, "fleet-chip");
+    assert!(!shown(cx, "fleet-here-ways") && shown(cx, "fleet-row-key_stand_in"));
+    server.set_down(true);
+    click(cx, "fleet-chip");
+    click(cx, "fleet-chip");
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-row-here") && shown(cx, "fleet-here-again") && !shown(cx, "fleet-row-key_stand_in"));
+    assert!(shown(cx, "fleet-chip-waiting") && !shown(cx, "fleet-chip-spinner") && !shown(cx, "fleet-here-start"));
+    server.set_down(false);
+    click(cx, "fleet-here-again");
+    assert!(shown(cx, "fleet-row-key_stand_in") && !shown(cx, "fleet-here-ways"));
 }

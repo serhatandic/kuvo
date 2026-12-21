@@ -25,16 +25,17 @@ use std::time::Duration;
 use gpui::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::BoxClient;
 use kuvo_box::boxes::Boxes;
-use kuvo_box::install::{Download, End, Installer, MoveFacts, OnlyAttaches, Outcome, Progress, Step, Verb};
+use kuvo_box::install::{Download, End, Installer, MoveFacts, OnlyAttaches, Outcome, Progress, Ran, Step, Verb};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, small::spinner, theme::space};
 
 use crate::first_run::{card_alone, card_frame, heading, icon_tile, list, two_lines};
 use crate::permissions::HeadsUp;
+use crate::this_kuvo::ThisKuvo;
 use crate::{Home, title_bar};
 
 /// How long, and how often, a box just made or started is waited for before the window says it
 /// didn't start.
-const STARTS_WITHIN: Duration = Duration::from_secs(60);
+pub const STARTS_WITHIN: Duration = Duration::from_secs(60);
 const ASKED_EVERY: Duration = Duration::from_millis(500);
 /// How long a Kuvo that's here already is waited for as the app opens (at login the two start
 /// together; a move just finished starts it).
@@ -48,7 +49,7 @@ pub const WAITS_WITHIN: Duration = Duration::from_secs(30 * 60);
 /// `thisComputer` words it once one answers: This Mac, This PC, This computer).
 pub const HERE: &str = if cfg!(target_os = "macos") { "This Mac" } else if cfg!(windows) { "This PC" } else { "This computer" };
 
-const HERE_IN_WORDS: &str = if cfg!(target_os = "macos") { "this Mac" } else if cfg!(windows) { "this PC" } else { "this computer" };
+pub const HERE_IN_WORDS: &str = if cfg!(target_os = "macos") { "this Mac" } else if cfg!(windows) { "this PC" } else { "this computer" };
 
 const SETTING_UP: &str = if cfg!(target_os = "macos") { "Setting up Kuvo on this Mac…" } else if cfg!(windows) { "Setting up Kuvo on this PC…" } else { "Setting up Kuvo on this computer…" };
 
@@ -162,9 +163,16 @@ enum StepState {
     Ahead,
 }
 
+/// This computer's Kuvo answers, asked for from an open window ([`Launch::again`]).
+pub struct Answers;
+
+impl gpui::EventEmitter<Answers> for Launch {}
+
 pub struct Launch {
     opens: Opens,
     live: bool,
+    /// Started again from an open window: it says [`Answers`] and opens no app of its own.
+    again: bool,
     stage: Stage,
     /// Whether it's drawn in the first run's card (a computer being set up or moved) rather than
     /// the quiet middle of the window (one whose Kuvo is here already).
@@ -199,7 +207,7 @@ impl Launch {
     /// `live`: whether the app it opens follows your boxes (the app), or shows what it's handed
     /// (tests and shots).
     pub fn new(opens: Opens, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Launch {
-        let mut launch = Launch { opens, live, stage: Stage::Asking, card: false, setting_up: false, waited: Duration::ZERO, moving: None, left: None, helper: None, allow: None, focus: cx.focus_handle(), wants_focus: true, _work: None, _home: None };
+        let mut launch = Launch { opens, live, again: false, stage: Stage::Asking, card: false, setting_up: false, waited: Duration::ZERO, moving: None, left: None, helper: None, allow: None, focus: cx.focus_handle(), wants_focus: true, _work: None, _home: None };
         launch.begin(window, cx);
         if live {
             // (Its computer's Kuvo is slow, or being set up: the app is open all the same.)
@@ -212,6 +220,14 @@ impl Launch {
             })
             .detach();
         }
+        launch
+    }
+
+    /// The same start for a window that's open already, whose Kuvo stopped under it: nothing of it is
+    /// drawn, and it says [`Answers`] once this computer's Kuvo is back.
+    pub fn again(opens: Opens, window: &mut Window, cx: &mut Context<Self>) -> Launch {
+        let mut launch = Launch::new(opens, false, window, cx);
+        launch.again = true;
         launch
     }
 
@@ -363,7 +379,9 @@ impl Launch {
                 }
                 self.stage = Stage::Starting;
                 cx.notify();
-                self.await_box(HERE_WITHIN, window, cx);
+                // (Known to be gone a while already where it's started again: it isn't waited for first.)
+                let (first, then) = if self.again { (Duration::ZERO, STARTS_WITHIN) } else { (HERE_WITHIN, HERE_WITHIN) };
+                self.await_box(first, then, window, cx);
             }
             // What's here is left as it is, and the box says so in words (a Mac with two setups):
             // said once its Kuvo answers, before the app opens.
@@ -382,7 +400,7 @@ impl Launch {
                 }
                 self.stage = Stage::Starting;
                 cx.notify();
-                self.await_box(STARTS_WITHIN, window, cx);
+                self.await_box(STARTS_WITHIN, STARTS_WITHIN, window, cx);
             }
             // Whatever stopped it, a box that answers here is still the user's to use (an earlier
             // build's that keeps running until it's moved; one whose update couldn't be checked).
@@ -463,26 +481,38 @@ impl Launch {
         }));
     }
 
-    /// Waits up to `within` for this computer's Kuvo to answer, asking again every half second.
-    fn await_box(&mut self, within: Duration, window: &mut Window, cx: &mut Context<Self>) {
+    /// Waits up to `first` for this computer's Kuvo to answer, asking again every half second; then
+    /// has the installer start it, and waits up to `then`.
+    fn await_box(&mut self, first: Duration, then: Duration, window: &mut Window, cx: &mut Context<Self>) {
         let attach = self.opens.attach.clone();
         let installer = self.opens.installer.clone().ok();
+        let again = self.again;
         self._work = Some(cx.spawn_in(window, async move |this, cx| {
-            let mut waited = Duration::ZERO;
+            let (mut waited, mut within) = (Duration::ZERO, first);
             let mut installer = installer;
+            let mut refused = None;
             loop {
                 let asked = attach.clone();
                 let reached = cx.background_spawn(async move { asked() }).await;
                 let here = reached.as_ref().is_ok_and(|(boxes, _)| boxes.nearest().is_some());
                 if !here && waited >= within && let Some(recovery) = installer.take() {
-                    cx.background_spawn(async move { recovery.run(Verb::New, &mut |_| {}); }).await;
-                    waited = Duration::ZERO;
+                    let ran = cx.background_spawn(async move { recovery.run(Verb::New, &mut |_| {}) }).await;
+                    refused = match ran {
+                        Ran::Answered { exit, answer } if exit != 0 => answer.message,
+                        _ => None,
+                    };
+                    (waited, within) = (Duration::ZERO, then);
+                    // (Asked for just now, and the box says why not: nothing's coming to wait for.)
+                    if again && refused.is_some() {
+                        waited = within;
+                    }
                     continue;
                 }
                 if here || waited >= within {
                     let wait_more = Some("It may still be starting. Try again in a moment.".into());
                     this.update_in(cx, |this, window, cx| match reached {
                         Ok((boxes, first)) if here => this.reached(boxes, first, window, cx),
+                        _ if again && let Some(why) = refused => this.stop("Kuvo didn’t start".into(), why.into(), None, cx),
                         Ok(_) => this.stop("Kuvo didn’t start".into(), NOT_ANSWERING.into(), wait_more, cx),
                         Err(why) => this.stop("Kuvo didn’t start".into(), why.into(), Some("It may still be starting. Try again in a moment.".into()), cx),
                     })
@@ -513,6 +543,7 @@ impl Launch {
             cx.background_spawn(async move { let _ = local.share_release(&release); }).detach();
         }
         let what = match (self.left.take(), &self.moving) {
+            _ if self.again => return self.open(boxes, first, window, cx),
             (Some(words), _) if boxes.nearest().is_some() => Said::Left(words),
             (_, Some(moving)) if moving.finishing => Said::Moved,
             _ => return self.open(boxes, first, window, cx),
@@ -567,8 +598,17 @@ impl Launch {
 
     /// The app, in the window's place, the keyboard in its composer.
     fn open(&mut self, boxes: Boxes, first: BoxClient, window: &mut Window, cx: &mut Context<Self>) {
+        if self.again {
+            self._work = None;
+            cx.emit(Answers);
+            return;
+        }
         let live = self.live;
+        let watched = boxes.nearest().and_then(|nearest| ThisKuvo::watch(self.opens.clone(), nearest, cx));
         let home = cx.new(|cx| Home::new(boxes, first, live, window, cx));
+        if let Some(this_kuvo) = watched {
+            home.update(cx, |home, cx| home.set_this_kuvo(this_kuvo, cx));
+        }
         // This computer's last setup wiped from the app: its installer is asked again, and says
         // what it offers.
         self._home = Some(cx.subscribe_in(&home, window, |this: &mut Launch, _, event: &crate::home::HomeEvent, window, cx| match event {

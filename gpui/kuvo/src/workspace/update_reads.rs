@@ -1,6 +1,7 @@
 //! Each row reads its own authenticated connection. Dropping a row drops
 //! the task that can publish its reply, including on A → B → A.
 use super::*;
+use crate::fleet::{Line, Phase, Standing, Tone};
 use kuvo_box::{
     areas::FleetUpdate,
     boxes::Reach,
@@ -27,6 +28,34 @@ struct Check {
     task: Option<Task<()>>,
 }
 
+impl Check {
+    /// Still being asked: what it shows meanwhile, if anything, is its last answer.
+    fn waiting(&self) -> bool {
+        self.task.is_some() || self.read == Read::Checking
+    }
+
+    /// How long its answer is used before it's asked again.
+    fn lasts(&self, open: bool) -> Duration {
+        match (open, self.read.looking()) {
+            (true, true) => Duration::from_secs(2),
+            (true, false) => Duration::from_secs(12),
+            (false, _) => Duration::from_secs(30),
+        }
+    }
+}
+
+impl Checks {
+    /// Every computer is asked again now. Its last answer stands until it replies, so a mark
+    /// doesn't come and go meanwhile.
+    pub(super) fn ask_again(&mut self) {
+        self.rows.retain(|_, check| check.read != Read::Checking);
+        for check in self.rows.values_mut() {
+            check.request = Request::at(SystemTime::UNIX_EPOCH);
+            check.task = None;
+        }
+    }
+}
+
 fn read(client: BoxClient) -> Read {
     let start = client.transport().refresh();
     match client.get("kuvo/info") {
@@ -39,7 +68,24 @@ pub(crate) struct Menu {
     pub heading: update_menu::Heading,
     pub rows: Vec<FleetRow>,
     pub target: String,
+    /// The computers that can be asked to look for an update now: on an older version, with
+    /// nothing under way.
+    pub can_check: Vec<String>,
+    /// This computer's own Kuvo, first in the card, where it stopped or doesn't answer.
+    pub here: Option<HereSays>,
 }
+
+/// What the card says of this computer's own Kuvo before anything about updates.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum HereSays {
+    /// It stopped, is being started, or couldn't start.
+    Stands(Stands),
+    /// It runs, and gave no answer in the time it has.
+    NoAnswer,
+}
+
+/// This computer's row while its Kuvo stopped or doesn't answer.
+pub(crate) const HERE_ROW: &str = "here";
 
 impl Workspace {
     fn work_computer(&self, cx: &App) -> Option<String> {
@@ -135,16 +181,12 @@ impl Workspace {
                                 return;
                             };
                             let checks = &this.update_reads;
-                            let age = if this.fleet_card.open { 12 } else { 30 };
+                            let open = this.fleet_card.open;
                             if checks.last.is_some_and(|last| {
                                 last.elapsed().map_or(true, |d| d > Duration::from_secs(5))
                             }) || checks.wake != sources.wake_count()
                                 || checks.rows.iter().any(|(key, check)| {
-                                    let expiry = if check.read == Read::Checking {
-                                        Request::TIMEOUT
-                                    } else {
-                                        Duration::from_secs(age)
-                                    };
+                                    let expiry = if check.waiting() { Request::TIMEOUT } else { check.lasts(open) };
                                     check.request.age(SystemTime::now()) >= expiry
                                         || check.generation
                                             != sources
@@ -173,6 +215,7 @@ impl Workspace {
         for row in &list.rows {
             let key = row.key().to_owned();
             let listed = &row.computer.fleet_update;
+            let asleep = row.computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.standby.is_some());
             let selected = checks.work.as_ref() == Some(&key);
             if !selected && !self.fleet_card.open {
                 checks.rows.remove(&key);
@@ -182,29 +225,37 @@ impl Workspace {
             let generation = client
                 .as_ref()
                 .map(|client| client.transport().known_generation());
+            let mut last = None;
             if let Some(check) = checks.rows.get_mut(&key)
+                && (check.read == Read::Asleep) == asleep
                 && check.generation == generation
                 && check.reach == row.reach
                 && &check.listed == listed
             {
                 let age = check.request.age(SystemTime::now());
-                if check.read == Read::Checking && age >= Request::TIMEOUT {
+                if check.waiting() {
+                    if age < Request::TIMEOUT {
+                        continue;
+                    }
                     check.task = None;
                     check.read = Read::Timeout;
                 }
-                if age < Duration::from_secs(if self.fleet_card.open { 12 } else { 30 }) {
+                if age < check.lasts(self.fleet_card.open) {
                     continue;
                 }
+                last = matches!(check.read, Read::Answer(_)).then(|| check.read.clone());
             }
             let mut check = Check {
                 generation,
                 reach: row.reach.clone(),
                 listed: listed.clone(),
-                read: Read::Checking,
+                read: last.unwrap_or(Read::Checking),
                 request: Request::at(SystemTime::now()),
                 task: None,
             };
-            if matches!(row.reach, Reach::Away(_)) {
+            if asleep {
+                check.read = Read::Asleep;
+            } else if matches!(row.reach, Reach::Away(_)) {
                 check.read = Read::Offline;
             } else if let Some(client) = client {
                 if self.live {
@@ -238,7 +289,47 @@ impl Workspace {
         }
     }
 
+    /// The update card: your computers and their updates; or, where this computer's own Kuvo
+    /// stopped or doesn't answer, that alone, whatever is being updated.
     pub(crate) fn updates_menu(&self, cx: &App) -> Option<Menu> {
+        let menu = self.listed_updates(cx);
+        let stands = self.kuvo_stands(cx);
+        let local = self.update_sources.as_ref().and_then(|sources| sources.nearest_key());
+        let others = self.switching().is_some_and(|list| list.rows.iter().any(|row| !row.computer.here));
+        let (here, heading, row) = if let Some(words) = stands.words(others) {
+            let (mark, tone, phase) = match stands {
+                Stands::Starting => (Mark::Switching, Tone::Working, Some(Phase::GettingReady(None))),
+                _ => (Mark::Failed, Tone::Warning, None),
+            };
+            (HereSays::Stands(stands), update_menu::Heading { title: words.title, detail: words.detail, mark }, (tone, phase, words.row))
+        } else {
+            let unanswered = local.as_ref().is_some_and(|key| self.update_reads.work.as_ref() == Some(key) && self.update_reads.rows.get(key).is_some_and(|check| check.read == Read::Timeout));
+            // (An app that waits to restart, or couldn't update, is still what's said first.)
+            if !unanswered || menu.as_ref().is_none_or(|menu| menu.heading.mark != Mark::Away) {
+                return menu;
+            }
+            let heading = update_menu::Heading {
+                title: format!("Kuvo on {} isn’t answering", crate::launch::HERE_IN_WORDS),
+                detail: Some("It may be busy. Its version and updates can’t be checked until it answers.".into()),
+                mark: Mark::Away,
+            };
+            (HereSays::NoAnswer, heading, (Tone::Off, Some(Phase::Off), "No answer"))
+        };
+        let (tone, phase, words) = row;
+        let line = Line { tone, phase, words: words.into(), brief: words.into(), short: None };
+        let first = FleetRow { key: HERE_ROW.into(), name: crate::launch::HERE.into(), standing: Standing { line, target: String::new(), target_sha256: None, can_update: false } };
+        // Only the open app beside it: the others wait until the list of them is current. (Nor is the
+        // app said to be up to date by it.)
+        let facts = self.app_update(cx);
+        let mut app = Status::app(&facts.version, &facts.version, facts.ready.as_deref(), facts.back.as_ref());
+        if app.mark == Mark::Current {
+            app.mark = Mark::Behind;
+        }
+        let rows = vec![first, menu_row("app", OPEN_APP.into(), &app, None)];
+        Some(Menu { heading, rows, target: menu.map(|menu| menu.target).unwrap_or_default(), can_check: Vec::new(), here: Some(here) })
+    }
+
+    fn listed_updates(&self, cx: &App) -> Option<Menu> {
         let list = self.switching()?;
         let checks = &self.update_reads;
         let target = checks
@@ -259,7 +350,8 @@ impl Workspace {
             facts.ready.as_deref(),
             facts.back.as_ref(),
         );
-        let mut rows = vec![menu_row("app", "Kuvo app".into(), &app, None)];
+        let mut rows = vec![menu_row("app", OPEN_APP.into(), &app, None)];
+        let mut can_check = Vec::new();
         let mut work = None;
         let local = self.update_sources.as_ref().and_then(|b| b.nearest_key());
         let mut computers = list.rows.iter().collect::<Vec<_>>();
@@ -289,7 +381,10 @@ impl Workspace {
                 current_sha256: u.current_sha256.as_deref(),
                 target_sha256: u.target_sha256.as_deref(),
             });
-            let status = read.status_with_build(name, &target, build);
+            let status = read.status_with_build(name, &target, build, self.now());
+            if status.mark == Mark::Behind && !read.looking() {
+                can_check.push(key.to_owned());
+            }
             if selected {
                 work = Some((name.as_str(), status.clone()));
             }
@@ -312,15 +407,64 @@ impl Workspace {
             heading,
             rows,
             target,
+            can_check,
+            here: None,
         })
+    }
+
+    /// The update card's title.
+    pub fn update_title(&self, cx: &App) -> Option<String> {
+        self.updates_menu(cx).map(|menu| menu.heading.title)
+    }
+
+    /// Check Now, from the update's card: each computer in it that's on an older version with
+    /// nothing under way looks for an update itself (`kuvo/update`), as its own Settings asks it.
+    pub(crate) fn fleet_check_now(&mut self, cx: &mut Context<Self>) {
+        if self.fleet_card.checking || self.fleet_card.retrying.is_some() {
+            return;
+        }
+        let Some(menu) = self.updates_menu(cx) else { return };
+        let (Some(sources), Some(list)) = (self.update_sources.as_ref(), self.switching.as_ref()) else { return };
+        let asked: Vec<(String, BoxClient)> = menu.can_check.iter().filter_map(|key| {
+            let row = list.rows.iter().find(|row| row.key() == key)?;
+            Some((row.computer.name.clone(), sources.client(key)?))
+        }).collect();
+        self.fleet_card.error = None;
+        let work = move || {
+            // (Side by side: a slow one doesn't hold up the others.)
+            let asks: Vec<_> = asked.into_iter().map(|(name, client)| std::thread::spawn(move || {
+                client.update_here().err().map(|error| format!("{name}: {}", kuvo_box::accounts::said(&error)))
+            })).collect();
+            asks.into_iter().filter_map(|ask| ask.join().ok().flatten()).next()
+        };
+        if !self.live {
+            let error = work();
+            return self.fleet_checked(error, cx);
+        }
+        self.fleet_card.checking = true;
+        cx.notify();
+        self.fleet_card._task = Some(cx.spawn(async move |this, cx| {
+            let error = cx.background_executor().spawn(async move { work() }).await;
+            this.update(cx, |this, cx| this.fleet_checked(error, cx)).ok();
+        }));
+    }
+
+    fn fleet_checked(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.fleet_card.checking = false;
+        self.fleet_card.error = error;
+        self.update_reads.ask_again();
+        cx.notify();
     }
 }
 
+/// The open app's own row.
+const OPEN_APP: &str = "Open app";
+
 fn menu_row(key: &str, name: String, status: &Status, update: Option<&FleetUpdate>) -> FleetRow {
-    use crate::fleet::{Line, Phase, Standing, Tone};
     let (tone, phase) = match status.mark {
         Mark::Current => (Tone::Done, Some(Phase::Done)),
-        Mark::Checking => (Tone::Working, Some(Phase::GettingReady(None))),
+        Mark::Checking | Mark::Behind => (Tone::Off, Some(Phase::Still)),
+        Mark::Preparing => (Tone::Working, Some(Phase::GettingReady(None))),
         Mark::Prepared => (Tone::Working, Some(Phase::Ready)),
         Mark::Switching => (Tone::Working, Some(Phase::Switching)),
         Mark::Away => (Tone::Off, Some(Phase::Off)),

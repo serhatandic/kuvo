@@ -14,6 +14,7 @@ use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
 use kuvo::launch::{Attached, Launch, Opens, Said, Stage};
 use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::{Replies, StandIn};
+use kuvo::this_kuvo::{STOPPED_AFTER, Stands};
 use kuvo_box::install::stand_in::Bundle;
 use kuvo_box::install::{Installer, OnlyAttaches, Progress, Step, Verb};
 use kuvo_ui::{Appearance, Theme};
@@ -32,6 +33,10 @@ struct Here {
 impl Here {
     fn answers(&self, stand_in: &StandIn) {
         *self.stand_in.lock().unwrap() = Some(stand_in.clone());
+    }
+
+    fn stops(&self) {
+        *self.stand_in.lock().unwrap() = None;
     }
 
     fn asked(&self) -> usize {
@@ -678,4 +683,175 @@ fn launch_hands_its_release_even_to_an_old_box(cx: &mut TestAppContext) {
     assert!(handed_release(&box_here, &carried_release));
     assert_eq!(verbs(&bundle), ["status"]);
     assert!(!shown(cx, "update-now"));
+}
+
+const OURS: &str = r#"{"verdict":"ours","verb":null,"status":{}}"#;
+const OURS_SWITCHING: &str = r#"{"verdict":"ours","verb":null,"switching":true,"status":{}}"#;
+
+/// The app open on a Mac whose Kuvo runs, with your other computers.
+fn running<'a>(cx: &'a mut TestAppContext, folder: &Path) -> (Bundle, Here, StandIn, Entity<Launch>, &'a mut VisualTestContext) {
+    let (bundle, installer) = carried(folder);
+    bundle.says("status", None, 0, &[OURS]);
+    let here = Here::default();
+    let box_here = StandIn::at(Replies::Never, NOW);
+    here.answers(&box_here);
+    let (launch, cx) = open(cx, installer, &here);
+    assert!(opened(&launch, cx));
+    (bundle, here, box_here, launch, cx)
+}
+
+fn stops(here: &Here, box_here: &StandIn) {
+    here.stops();
+    box_here.set_stopped(true);
+}
+
+fn runs(here: &Here, box_here: &StandIn) {
+    box_here.set_stopped(false);
+    here.answers(box_here);
+}
+
+fn stands(launch: &Entity<Launch>, cx: &mut VisualTestContext) -> Stands {
+    launch.read_with(cx, |launch, cx| launch.home().unwrap().read(cx).this_kuvo().expect("this Mac's Kuvo is looked after").read(cx).stands().clone())
+}
+
+/// Long enough for a stop to be said: its wait, and a look either side of it.
+const SAID_BY: Duration = Duration::from_secs(STOPPED_AFTER.as_secs() + 6);
+
+#[gpui::test]
+fn a_kuvo_that_stops_is_said_once_and_started_from_the_card(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, here, box_here, launch, cx) = running(cx, made.path());
+    stops(&here, &box_here);
+    wait(cx, STOPPED_AFTER / 2);
+    assert_eq!(stands(&launch, cx), Stands::Away);
+    assert!(!shown(cx, "fleet-card"), "it may be back in a moment");
+    wait(cx, SAID_BY / 2);
+    assert_eq!(stands(&launch, cx), Stands::Stopped);
+    assert!(shown(cx, "fleet-card") && shown(cx, "fleet-chip-warning") && shown(cx, "fleet-here-start"));
+
+    // Closed, it stays closed for this stop, and opens from the title bar.
+    click(cx, "fleet-chip");
+    wait(cx, STOPPED_AFTER * 5);
+    assert!(!shown(cx, "fleet-card") && shown(cx, "fleet-chip-warning"));
+    click(cx, "fleet-chip");
+
+    // Start Kuvo is the start screen's own way: what's here is asked, then `new` starts it.
+    let before = verbs(&bundle).len();
+    bundle.says("new", None, 0, &[r#"{"result":"nothing","verdict":"ours","started":true,"status":{}}"#]);
+    click(cx, "fleet-here-start");
+    assert_eq!(stands(&launch, cx), Stands::Starting);
+    assert_eq!(verbs(&bundle)[before..], ["status", "new"]);
+    assert!(shown(cx, "fleet-card") && shown(cx, "fleet-chip-spinner") && !shown(cx, "fleet-here-start"));
+    runs(&here, &box_here);
+    wait(cx, Duration::from_secs(1));
+    assert_eq!(stands(&launch, cx), Stands::Running);
+    assert!(opened(&launch, cx));
+    assert!(!shown(cx, "fleet-chip-warning") && !shown(cx, "fleet-here-ways"));
+
+    // Another stop is said again.
+    if shown(cx, "fleet-card") {
+        click(cx, "fleet-chip");
+    }
+    stops(&here, &box_here);
+    wait(cx, SAID_BY);
+    assert!(shown(cx, "fleet-card") && shown(cx, "fleet-here-start"));
+    // And a Kuvo that's back by itself (its helper, or the person) takes it away.
+    runs(&here, &box_here);
+    wait(cx, Duration::from_secs(4));
+    assert_eq!(stands(&launch, cx), Stands::Running);
+    assert!(!shown(cx, "fleet-here-ways"));
+}
+
+#[gpui::test]
+fn a_restart_or_an_update_of_this_mac_s_kuvo_never_opens_the_card(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, here, box_here, launch, cx) = running(cx, made.path());
+    // Restarts, one after another, each back within the time a start may take.
+    for _ in 0..3 {
+        stops(&here, &box_here);
+        wait(cx, STOPPED_AFTER / 2);
+        assert_eq!(stands(&launch, cx), Stands::Away);
+        runs(&here, &box_here);
+        wait(cx, Duration::from_secs(4));
+        assert_eq!(stands(&launch, cx), Stands::Running);
+        assert!(!shown(cx, "fleet-card"));
+    }
+    // A slow update: the box's installer says a release is being put in place, however long.
+    bundle.says("status", None, 0, &[OURS_SWITCHING]);
+    stops(&here, &box_here);
+    wait(cx, STOPPED_AFTER * 3);
+    assert_eq!(stands(&launch, cx), Stands::Away);
+    assert!(!shown(cx, "fleet-card"));
+    // It never came back from it: said then.
+    bundle.says("status", None, 0, &[OURS]);
+    wait(cx, SAID_BY);
+    assert_eq!(stands(&launch, cx), Stands::Stopped);
+    assert!(shown(cx, "fleet-card"));
+}
+
+#[gpui::test]
+fn a_kuvo_that_couldnt_start_says_why_and_tries_again(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, here, box_here, launch, cx) = running(cx, made.path());
+    stops(&here, &box_here);
+    wait(cx, SAID_BY);
+    // The box says why: at once, in its words.
+    let full = "This Mac’s disk is full.";
+    bundle.says("new", None, 1, &[&format!(r#"{{"result":"failed","message":"{full}"}}"#)]);
+    click(cx, "fleet-here-start");
+    assert_eq!(stands(&launch, cx), Stands::Failed { why: full.into(), download: None });
+    assert!(shown(cx, "fleet-here-why") && shown(cx, "fleet-here-start") && shown(cx, "fleet-chip-warning"));
+    // It started and never answered: said once its time is up.
+    bundle.says("new", None, 0, &[r#"{"result":"nothing","verdict":"ours","started":true,"status":{}}"#]);
+    click(cx, "fleet-here-start");
+    assert_eq!(stands(&launch, cx), Stands::Starting);
+    assert!(!shown(cx, "fleet-here-why"));
+    wait(cx, SAID_BY);
+    assert_eq!(stands(&launch, cx), Stands::Failed { why: NOT_RUNNING.into(), download: None });
+    // Try Again brings it back.
+    click(cx, "fleet-here-start");
+    runs(&here, &box_here);
+    wait(cx, Duration::from_secs(1));
+    assert_eq!(stands(&launch, cx), Stands::Running);
+}
+
+/// Settings while this Mac's Kuvo is stopped: your computers by name, and nothing it last said of them.
+#[gpui::test]
+fn settings_shows_nothing_old_while_this_mac_s_kuvo_is_stopped(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, here, box_here, launch, cx) = running(cx, made.path());
+    box_here.fleet_phase(0);
+    box_here.peer_box("key_devbox").unwrap().set_older(true);
+    assert!(opened(&launch, cx));
+    let workspace = launch.read_with(cx, |launch, cx| launch.home().unwrap().read(cx).workspace().clone());
+    let show = |key: &str, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers(key, window, cx));
+        cx.run_until_parked();
+    };
+    show("this", cx);
+    assert!(shown(cx, "settings-computer-key_devbox") && !shown(cx, "settings-computers-unchecked"));
+    assert!(!shown(cx, "kuvo-stopped") && !shown(cx, "settings-computer-here-standing"));
+
+    stops(&here, &box_here);
+    wait(cx, SAID_BY);
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "kuvo-stopped") && shown(cx, "kuvo-stopped-start"));
+    assert!(shown(cx, "settings-computers-unchecked") && shown(cx, "settings-computer-here-standing"));
+    for key in ["key_devbox", "key_studio", "key_old"] {
+        assert!(shown(cx, &format!("settings-computer-{key}")), "{key} is still listed");
+        assert!(!shown(cx, &format!("settings-computer-{key}-standing")), "{key}: nothing of how it stood");
+    }
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Settings).unwrap().read(cx).computers_page().unwrap().clone());
+    let old = |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.said("setup-update").is_some());
+    assert!(!old(cx), "the update it last spoke of isn't drawn");
+
+    // Started from the page, everything's read again.
+    bundle.says("new", None, 0, &[r#"{"result":"nothing","verdict":"ours","started":true,"status":{}}"#]);
+    click(cx, "kuvo-stopped-start");
+    assert_eq!(stands(&launch, cx), Stands::Starting);
+    assert!(shown(cx, "kuvo-stopped") && !shown(cx, "kuvo-stopped-start"));
+    runs(&here, &box_here);
+    wait(cx, Duration::from_secs(1));
+    assert!(opened(&launch, cx));
+    assert!(!shown(cx, "kuvo-stopped") && !shown(cx, "settings-computers-unchecked"));
 }

@@ -168,6 +168,10 @@ impl Workspace {
         self.fleet_card.retrying.as_deref()
     }
 
+    pub fn fleet_checking(&self) -> bool {
+        self.fleet_card.checking
+    }
+
     pub fn fleet_error(&self) -> Option<&str> {
         self.fleet_card.error.as_deref()
     }
@@ -177,7 +181,7 @@ impl Workspace {
         if self.fleet_card.open {
             return self.close_fleet_card(cx);
         }
-        self.update_reads = Default::default();
+        self.update_reads.ask_again();
         if let Some(updates) = crate::updates::Updates::get(cx) {
             updates.update(cx, |updates, cx| updates.ask(cx));
         }
@@ -566,10 +570,11 @@ impl Workspace {
             }
             said.computers
         });
-        if self.computers_reachability != reachability {
-            self.computers_reachability = reachability;
-            cx.notify();
+        if reachability == Reachability::Reached {
+            self.computers_checked = Some(self.now());
         }
+        let turned = self.computers_reachability != reachability;
+        self.computers_reachability = reachability;
         let mut computers = areas::reading(read, &self.computers);
         // Keep the list on a failed read, but don't replay a past sleep or wake.
         if reachability != Reachability::Reached && let Reading::Ready(rows) = &mut computers {
@@ -595,12 +600,105 @@ impl Workspace {
             }
             cx.notify();
         }
+        if turned {
+            self.sync_unchecked(cx);
+            cx.notify();
+        }
     }
 
     /// Whether the kept list, and what was said with it, is what the box says now. While it isn't
     /// answering, they're only what it last said.
     pub fn computers_current(&self) -> bool {
         self.computers_reachability == Reachability::Reached
+    }
+
+    /// Follows how this computer's own Kuvo stands: its stop is said once, in the title bar's card.
+    pub(crate) fn set_this_kuvo(&mut self, this_kuvo: Entity<ThisKuvo>, cx: &mut Context<Self>) {
+        let stands = cx.observe(&this_kuvo, |this: &mut Workspace, _, cx| this.follow_this_kuvo(cx));
+        let says = cx.subscribe(&this_kuvo, |this: &mut Workspace, _, event: &ThisKuvoEvent, cx| match event {
+            ThisKuvoEvent::Stopped => {
+                if !this.fleet_card.open {
+                    this.close_title_card(cx);
+                    this.fleet_card = FleetCard { open: true, ..FleetCard::default() };
+                    cx.notify();
+                }
+            }
+            ThisKuvoEvent::Back => {
+                if matches!(this.box_state, BoxState::Unreachable(_)) {
+                    this.reach_again_now(cx);
+                }
+                this.update_reads.ask_again();
+                this.read_until_current(cx);
+            }
+            ThisKuvoEvent::Wiped => cx.emit(Switch::Reinstall),
+        });
+        self._this_kuvo = vec![stands, says];
+        self.this_kuvo = Some(this_kuvo);
+        self.follow_this_kuvo(cx);
+    }
+
+    /// Takes in how this computer's own Kuvo stands now.
+    fn follow_this_kuvo(&mut self, cx: &mut Context<Self>) {
+        // (Its process is gone: what it last said stopped being current now.)
+        if self.kuvo_stands(cx) != Stands::Running && self.computers_current() {
+            if self._computers_follow.is_some() {
+                self.computers_checked = Some(self.now());
+            }
+            self.computers_reachability = Reachability::Unreachable;
+        }
+        self.sync_unchecked(cx);
+        cx.notify();
+    }
+
+    /// How this computer's own Kuvo stands (running, where this app doesn't look after it).
+    pub(crate) fn kuvo_stands(&self, cx: &App) -> Stands {
+        self.this_kuvo.as_ref().map_or(Stands::Running, |this_kuvo| this_kuvo.read(cx).stands().clone())
+    }
+
+    /// Start Kuvo, or Try Again, from the title bar's card.
+    pub(crate) fn start_this_kuvo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(this_kuvo) = self.this_kuvo.clone() {
+            this_kuvo.update(cx, |this_kuvo, cx| this_kuvo.start(window, cx));
+        }
+    }
+
+    /// Try Again where this computer's Kuvo gave no answer: every computer in the card is asked now.
+    pub(crate) fn ask_updates_again(&mut self, cx: &mut Context<Self>) {
+        self.update_reads = Default::default();
+        self.read_computers(cx);
+        cx.notify();
+    }
+
+    /// Reads your computers again until the list is what the box says now.
+    fn read_until_current(&mut self, cx: &mut Context<Self>) {
+        self.read_computers(cx);
+        if !self.live {
+            return;
+        }
+        self._computers_again = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(crate::this_kuvo::LOOKS_EVERY).await;
+                let again = this.update(cx, |this, cx| {
+                    let again = !this.computers_current() && this.kuvo_stands(cx) == Stands::Running;
+                    if again {
+                        this.read_computers(cx);
+                    }
+                    again
+                });
+                if !again.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Tells Settings while what it has of your computers is only what the box last said.
+    pub(super) fn sync_unchecked(&self, cx: &mut Context<Self>) {
+        let Some(view) = self.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned()) else { return };
+        let listed = matches!(self.computers, Reading::Ready(_));
+        let unchecked = (listed && !self.computers_current() && self.client.here()).then(|| Unchecked { stands: self.kuvo_stands(cx), checked: self.computers_checked });
+        let this_kuvo = self.this_kuvo.clone();
+        view.update(cx, |view, cx| view.set_unchecked(unchecked, this_kuvo, cx));
     }
 
     /// Your rented computers, by key, as the box lists them.
