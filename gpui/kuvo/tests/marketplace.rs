@@ -1759,6 +1759,24 @@ fn a_bots_own_face_lasts_through_loading_search_and_reading_again(cx: &mut TestA
 }
 
 #[gpui::test]
+fn bot_search_only_appears_for_a_nonempty_catalog(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_bots(cx, vec![], CatalogCheck::Current);
+    assert!(shown(cx, "market-empty") && !shown(cx, "market-search"));
+    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
+    click(cx, "market-section-skills");
+    assert!(shown(cx, "market-search"));
+    let hint = |cx: &mut VisualTestContext| workspace.read_with(cx, |ws, cx| ws.marketplace().read(cx).search_placeholder(cx).to_owned());
+    let skills_hint = hint(cx);
+    click(cx, "market-section-agents");
+    assert!(shown(cx, "market-search"));
+    assert_ne!(hint(cx), skills_hint);
+    click(cx, "market-search");
+    cx.simulate_input("zebra");
+    later(cx, 300);
+    assert!(shown(cx, "market-empty") && shown(cx, "market-search"));
+}
+
+#[gpui::test]
 fn import_close_returns_to_the_same_place_in_marketplace_bots(cx: &mut TestAppContext) {
     let bots = (0..16).map(|i| {
         let mut bot = StandIn::catalog_bot();
