@@ -1,6 +1,6 @@
 //! Two real resident directories, relay sockets, encrypted mail, Rooms services
-//! and route dispatchers. The relay forwards sealed frames. Scripted ports
-//! stand in for the independent storage, actor and agent slices.
+//! and route dispatchers. The relay forwards sealed frames. Both services
+//! use their own on-disk Store. The actor and voices are scripted.
 #[path = "../../kuvo_peers/tests/support/relay.rs"]
 mod relay;
 
@@ -16,7 +16,7 @@ use kuvo_wire::{
     frames,
     keys::{Host, address_of, encode},
 };
-use kuvo_work::rooms::{service::Rooms, *};
+use kuvo_work::rooms::{service::Rooms, store::Store, *};
 use relay::{TestRelay, public};
 use serde_json::{Value, json};
 use std::{
@@ -30,7 +30,7 @@ const STUDIO: [u8; 32] = [11; 32];
 const ATLAS: [u8; 32] = [12; 32];
 
 struct Side {
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
     resident: ResidentPeers,
     script: Arc<Script>,
     rooms: Rooms,
@@ -94,19 +94,24 @@ impl Side {
                 .insert((RecordScope::Session, "ses_neon".into()));
         }
         resident.local(local).await;
+        (Self::open(home, resident).await, wire)
+    }
+
+    async fn open(home: tempfile::TempDir, resident: ResidentPeers) -> Self {
+        let store = Arc::new(Store::new(home.path()));
         let (tx, prompts) = mpsc::unbounded_channel();
         let script = Arc::new(Script {
+            store: store.clone(),
             saved: Mutex::default(),
-            journal: Mutex::default(),
             dispatch: Mutex::default(),
             prompts: tx,
         });
         let rooms = Rooms::open(
             resident.reader(),
             resident.relay_handle(),
+            store,
             script.clone(),
-            script.clone(),
-            script.clone(),
+            Arc::new(OtherEffects),
             |dispatch| {
                 *script.dispatch.lock().unwrap() = Some(dispatch);
                 script.clone()
@@ -114,16 +119,27 @@ impl Side {
         )
         .await
         .unwrap();
-        (
-            Self {
-                _home: home,
-                resident,
-                script,
-                rooms,
-                prompts,
-            },
-            wire,
-        )
+        Self {
+            home,
+            resident,
+            script,
+            rooms,
+            prompts,
+        }
+    }
+
+    // Keep the authenticated connection, discard every room object, and
+    // resume only from the files left in this computer's temporary home.
+    async fn reopen(self) -> Self {
+        let Self {
+            home,
+            resident,
+            rooms,
+            script,
+            prompts,
+        } = self;
+        drop((rooms, script, prompts));
+        Self::open(home, resident).await
     }
 
     async fn ready(&self) {
@@ -197,53 +213,29 @@ async fn pair(enabled: bool) -> (Side, Side, tokio::task::JoinHandle<()>) {
 
 struct Script {
     saved: Mutex<Option<watch::Sender<Arc<Room>>>>,
-    journal: Mutex<Vec<PeerJournal>>,
+    store: Arc<Store>,
     dispatch: Mutex<Option<Arc<dyn Dispatch>>>,
     prompts: mpsc::UnboundedSender<(Grant, ReadPage)>,
 }
-impl RoomStore for Script {
-    fn list(&self) -> Reply<Vec<RoomId>> {
-        Ok(self
-            .saved
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|s| s.borrow().room.id.clone())
-            .collect())
+impl Script {
+    fn commit(&self, room: &Room) -> Reply<()> {
+        let previous = (room.revision > 1).then(|| room.revision - 1);
+        self.store.save(room, previous)?;
+        self.publish(room.clone());
+        Ok(())
     }
-    fn load(&self, id: &RoomId) -> Reply<Room> {
-        self.saved
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|s| &s.borrow().room.id == id)
-            .map(|s| s.borrow().as_ref().clone())
-            .ok_or(RoomError::Missing)
-    }
-    fn save(&self, room: &Room, _: Option<u64>) -> Reply<()> {
+
+    fn publish(&self, room: Room) {
         let mut saved = self.saved.lock().unwrap();
         if let Some(tx) = saved.as_ref() {
-            tx.send_replace(Arc::new(room.clone()));
+            tx.send_replace(Arc::new(room));
         } else {
-            *saved = Some(watch::channel(Arc::new(room.clone())).0)
+            *saved = Some(watch::channel(Arc::new(room)).0)
         }
-        Ok(())
-    }
-    fn journals(&self) -> Reply<Vec<PeerJournal>> {
-        Ok(self.journal.lock().unwrap().clone())
-    }
-    fn save_journal(&self, j: &PeerJournal) -> Reply<()> {
-        let mut entries = self.journal.lock().unwrap();
-        entries.retain(|old| {
-            !(old.peer == j.peer
-                && old.direction == j.direction
-                && old.mail.delivery == j.mail.delivery)
-        });
-        entries.push(j.clone());
-        Ok(())
     }
 }
-impl Dispatch for Script {
+struct OtherEffects;
+impl Dispatch for OtherEffects {
     fn deliver(&self, _: Arc<Room>, _: Delivery) -> Pending<'_, ()> {
         Box::pin(async { Err(RoomError::Unsupported) })
     }
@@ -283,7 +275,7 @@ impl RoomActor for Script {
         Box::pin(async move {
             let client = |operation: String| -> Reply<Outcome> {
                 Ok(Outcome::Receipt(Response::Client(serde_json::from_value(
-                    json!({"operation":operation,"room":r,"revision":1,"status":"accepted"}),
+                    json!({"operation":operation,"room":r,"revision":self.store.load(&r.id)?.revision,"status":"accepted"}),
                 )?)))
             };
             match c {
@@ -295,48 +287,50 @@ impl RoomActor for Script {
                         "kuvo":1,"room":r,"creator":"user","leader":body.leader,"name":"New Room","createdAt":NOW,"updatedAt":NOW,"revision":1,
                         "state":"awaitingPurpose","members":[],"agenda":[],"messages":[],"viewedThrough":0,"mentions":[],"requests":[],"checks":[],"tasks":[],"outbox":[],"receipts":[]
                     }))?;
-                    self.save(&room, None)?;
+                    self.commit(&room)?;
                     client(body.operation)
                 }
                 Command::Client {
                     command: ClientCommand::Send(body),
                     ..
                 } => {
-                    let mut room = self.load(&r.id)?;
+                    let mut room = self.store.load(&r.id)?;
                     room.state = RoomState::Planning;
                     room.purpose = Some(body.text.clone());
                     post(&mut room, None, body.text);
-                    self.save(&room, None)?;
+                    self.commit(&room)?;
                     client(body.operation)
                 }
                 Command::Client {
                     command: ClientCommand::Viewed(body),
                     ..
                 } => {
-                    let mut room = self.load(&r.id)?;
+                    let mut room = self.store.load(&r.id)?;
                     room.viewed_through = body.through.as_u64().unwrap();
                     room.revision += 1;
-                    self.save(&room, None)?;
+                    self.commit(&room)?;
                     client(body.operation)
                 }
                 Command::Client {
                     command: ClientCommand::Stop(body),
                     ..
                 } => {
-                    let mut room = self.load(&r.id)?;
+                    let mut room = self.store.load(&r.id)?;
                     room.state = RoomState::Closed;
                     room.revision += 1;
-                    self.save(&room, None)?;
+                    self.commit(&room)?;
                     client(body.operation)
                 }
-                Command::Tool(call) if call.grant == self.load(&r.id)?.grant.map(|g| g.key) => {
+                Command::Tool(call)
+                    if call.grant == self.store.load(&r.id)?.grant.map(|g| g.key) =>
+                {
                     let RoomTool::RoomSay(say) = call.tool else {
                         return Err(RoomError::Conflict);
                     };
-                    let mut room = self.load(&r.id)?;
+                    let mut room = self.store.load(&r.id)?;
                     post(&mut room, Some(call.member), say.text);
                     room.grant = None;
-                    self.save(&room, None)?;
+                    self.commit(&room)?;
                     Ok(Outcome::Receipt(Response::Tool(ToolReceipt {
                         operation: call.operation,
                         room: r,
@@ -346,7 +340,11 @@ impl RoomActor for Script {
                         },
                     })))
                 }
-                Command::Delivered { .. } | Command::Resume => Ok(Outcome::Applied),
+                Command::Delivered { .. } => Ok(Outcome::Applied),
+                Command::Resume => {
+                    self.publish(self.store.load(&r.id)?);
+                    Ok(Outcome::Applied)
+                }
                 _ => Err(RoomError::Conflict),
             }
         })
@@ -389,7 +387,7 @@ async fn a_released_peer_is_named_but_never_offered_a_room() {
             )
             .await;
         assert!(err.to_string().contains("Update Atlas to join rooms."));
-        assert!(a.script.journals().unwrap().is_empty());
+        assert!(a.script.store.journals().unwrap().is_empty());
         relay.abort();
     })
     .await
@@ -421,7 +419,7 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_room_without_t
         b.route(&format!("{path}/send"), Some(first), 200).await;
         let mut detail = b.rooms.detail(r.clone(), 0).await.unwrap();
         assert_eq!(detail.borrow().page.as_ref().unwrap().messages.len(), 1);
-        let mut room = a.script.load(&r.id).unwrap();
+        let mut room = a.script.store.load(&r.id).unwrap();
         let key = GrantKey {
             room: r.clone(),
             revision: room.revision,
@@ -457,7 +455,7 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_room_without_t
         });
         room.grant = Some(grant.clone());
         room.revision += 1;
-        a.script.save(&room, None).unwrap();
+        a.script.commit(&room).unwrap();
         let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
         let delivery = Delivery {
             id: key.grant.clone(),
@@ -591,20 +589,7 @@ async fn a_cancel_arriving_before_the_grant_still_fences_it_after_reopening_the_
             )
             .await
             .unwrap();
-        drop(b.rooms);
-        b.rooms = Rooms::open(
-            b.resident.reader(),
-            b.resident.relay_handle(),
-            b.script.clone(),
-            b.script.clone(),
-            b.script.clone(),
-            |dispatch| {
-                *b.script.dispatch.lock().unwrap() = Some(dispatch);
-                b.script.clone()
-            },
-        )
-        .await
-        .unwrap();
+        b = b.reopen().await;
         let member = ReaderMember {
             member: key.member.clone(),
             computer: key.computer.clone(),
@@ -682,14 +667,15 @@ async fn the_next_grant_follows_a_moved_leader_but_the_room_stays_on_studio() {
         let remote=b.rooms.here();
         let receipt=a.route("kuvo/rooms",Some(json!({"operation":"lead","leader":"bot_ivy","host":host})),200).await;
         let r:RoomRef=serde_json::from_value(receipt["room"].clone()).unwrap();
-        let mut room=a.script.load(&r.id).unwrap();
+        let mut room=a.script.store.load(&r.id).unwrap();
         let leader=MemberId::Bot("bot_ivy".into());
         let spec=MemberSpec::Bot("bot_ivy".into());
         room.members.push(Member{spec:spec.clone(),name:"Ivy".into(),computer_name:Some("Studio".into()),model:None,
             admission:AdmissionReceipt{operation:"admit".into(),member:Some(leader.clone()),status:Admission::Joined,computer:Some(host.clone()),conversation:Some("ses_ivy".into()),reason:None},
             answer_by:None,unavailable:None,read_through:0});
         room.state=RoomState::Planning;
-        a.script.save(&room,None).unwrap();
+        room.revision+=1;
+        a.script.commit(&room).unwrap();
         // Publish the actual directories after the transfer completes.
         let mut old=(*a.resident.reader().view().local).clone();
         old.ownership.held.clear();
@@ -703,16 +689,16 @@ async fn the_next_grant_follows_a_moved_leader_but_the_room_stays_on_studio() {
         b.resident.local(new).await;
         let mut reader=a.resident.reader();
         let member=loop{
-            if let Ok(member)=service::member(&reader,&*a.script,&r,&spec,"admit")
+            if let Ok(member)=service::member(&reader,&*a.script.store,&r,&spec,"admit")
                 && member.admission.computer.as_ref()==Some(&remote){break member}
             reader.changed().await.unwrap();
         };
         assert_eq!(member.admission.status,Admission::Joined);
-        let key=GrantKey{room:r.clone(),revision:2,grant:"lead_next".into(),member:leader,computer:remote,conversation:member.admission.conversation.unwrap(),prompt:"prompt_next".into()};
+        let key=GrantKey{room:r.clone(),revision:room.revision+1,grant:"lead_next".into(),member:leader,computer:remote,conversation:member.admission.conversation.unwrap(),prompt:"prompt_next".into()};
         let grant=Grant{key,kind:GrantKind::Choose,question:"What did you decide?".into(),needs:vec![],answer_by:NOW as u64+60_000};
-        room.revision=2;
+        room.revision+=1;
         room.grant=Some(grant.clone());
-        a.script.save(&room,None).unwrap();
+        a.script.commit(&room).unwrap();
         let dispatch=a.script.dispatch.lock().unwrap().clone().unwrap();
         dispatch.deliver(Arc::new(room),Delivery{id:grant.key.grant.clone(),effect:Effect::Prompt(grant.clone()),status:DeliveryStatus::Pending,reason:None}).await.unwrap();
         assert_eq!(b.prompts.recv().await.unwrap().0,grant);
@@ -721,4 +707,54 @@ async fn the_next_grant_follows_a_moved_leader_but_the_room_stays_on_studio() {
         assert_eq!(detail.borrow().members[0].person.computer.name,"Atlas");
         relay.abort();
     }).await.unwrap()
+}
+
+#[tokio::test]
+async fn reopening_both_stores_recovers_the_question_and_the_original_send_receipt() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, b, relay) = pair(true).await;
+        let host = a.rooms.here();
+        let create = json!({"operation":"create","host":host,"leader":"bot_ivy"});
+        let receipt = b.route("kuvo/rooms", Some(create), 200).await;
+        let room: RoomRef = serde_json::from_value(receipt["room"].clone()).unwrap();
+        let path = format!("kuvo/rooms/{}/send", room.id);
+        let command = json!({"room":room,"operation":"first","text":"What should we index?"});
+        let original = b.route(&path, Some(command.clone()), 200).await;
+        assert_eq!(original["status"], "accepted");
+        let snapshot = a.script.store.load(&room.id).unwrap();
+        assert_eq!(snapshot.messages.len(), 1);
+        assert_eq!(original["revision"], snapshot.revision);
+        let a = a.reopen().await;
+        let b = b.reopen().await;
+        let list = a.route("kuvo/rooms", None, 200).await;
+        assert_eq!(list["rooms"][0]["room"], json!(room));
+        // Replay at both boundaries. The serving computer can return its
+        // receipt locally, but the host must also handle a late relay copy.
+        let late = b
+            .script
+            .store
+            .journals()
+            .unwrap()
+            .into_iter()
+            .find(|j| {
+                j.direction == Direction::Outgoing
+                    && matches!(
+                        &j.mail.body,
+                        MailKind::Client {
+                            command: ClientCommand::Send(_)
+                        }
+                    )
+            })
+            .unwrap();
+        a.rooms.receive(b.rooms.here(), late.mail).await.unwrap();
+        assert_eq!(b.route(&path, Some(command), 200).await, original);
+        let detail = b.rooms.detail(room.clone(), 0).await.unwrap();
+        let detail = detail.borrow();
+        assert_eq!(detail.purpose.as_deref(), Some("What should we index?"));
+        assert_eq!(detail.page.as_ref().unwrap().messages.len(), 1);
+        assert_eq!(a.script.store.load(&room.id).unwrap(), snapshot);
+        relay.abort();
+    })
+    .await
+    .unwrap();
 }
