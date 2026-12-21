@@ -12,6 +12,8 @@ mod rail;
 mod ring;
 #[cfg(feature = "shots")]
 pub mod tray;
+#[cfg(feature = "shots")]
+pub mod vault_access;
 
 use gpui::{
     AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement, Pixels, Render, SharedString, Size, Styled, Window,
