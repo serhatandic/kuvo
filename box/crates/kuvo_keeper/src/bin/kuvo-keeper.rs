@@ -2,16 +2,14 @@
 
 use std::{env, io, process::ExitCode};
 
-use kuvo_keeper::{Command, SELECTOR};
+use kuvo_keeper::{Command, SELECTOR, build_stamp};
 use kuvo_os::platform::{Account, Environment, Platform};
 use kuvo_store::home::Home;
 
 fn main() -> ExitCode {
+    build_stamp::retain();
     if env::args_os().skip(1).eq(["--build-stamp"]) {
-        println!(
-            "{}",
-            option_env!("KUVO_BUILD_COMMIT").unwrap_or("development")
-        );
+        println!("{}", build_stamp::COMMIT.unwrap_or("development"));
         return ExitCode::SUCCESS;
     }
     match run() {

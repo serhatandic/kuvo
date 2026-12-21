@@ -4,6 +4,7 @@
 use std::{path::Path, sync::Arc, time::{Duration, Instant}};
 
 use http::StatusCode;
+use kuvo_keeper::build_stamp::COMMIT;
 use kuvo_protocol::routes::{
     get_kuvo_analytics, get_kuvo_analytics_sent, post_kuvo_analytics_events, put_kuvo_analytics,
 };
@@ -32,9 +33,6 @@ const NOTE_MORE: &str = "Learn more →";
 const NOTE_KEEP_ON: &str = "Keep On";
 const NOTE_TURN_OFF: &str = "Turn Off";
 const NOTE_CLOSES_AFTER_MS: u64 = 120_000;
-
-/// The commit a release was built from, where its build said.
-const COMMIT: Option<&str> = option_env!("KUVO_BUILD_COMMIT");
 
 /// Start this computer's sender. It records nothing until the first-launch note was shown.
 pub(super) fn start(home: &Path) -> Option<Analytics> {

@@ -44,6 +44,7 @@ use kuvo_store::home::Home;
 pub(crate) static PROCESS_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 fn main() -> ExitCode {
+    kuvo_keeper::build_stamp::retain();
     let _ = PROCESS_STARTED.set(std::time::Instant::now());
     kuvo_os::process::raise_open_files();
     match run() {
