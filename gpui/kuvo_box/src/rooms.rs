@@ -19,14 +19,6 @@ pub use kuvo_protocol::routes::types::{
     PostKuvoRoomsIdStopRequest as Stop, PostKuvoRoomsIdViewedRequest as Viewed, PostKuvoRoomsRequest as Create,
 };
 
-fn route(room: &Reference, suffix: &str) -> String {
-    format!("kuvo/rooms/{}{suffix}", paths::segment(&room.id))
-}
-
-fn read(room: &Reference, suffix: &str, after: u64) -> String {
-    format!("{}?host={}&after={after}", route(room, suffix), paths::query_value(&room.host))
-}
-
 /// Unlike a complete snapshot, a page cannot replace an unread page.
 /// On overflow discard the subscription and resume from the last drawn cursor.
 pub struct Feed<T> {
@@ -35,9 +27,9 @@ pub struct Feed<T> {
 }
 
 impl<T: DeserializeOwned + Send + 'static> Feed<T> {
-    fn new(client: &BoxClient, path: String) -> Self {
+    fn channel() -> (impl Fn(Said) + Send + Sync + 'static, async_channel::Receiver<Result<Option<T>>>) {
         let (tx, updates) = async_channel::bounded(32);
-        let watch = client.line().watch(path, move |said| {
+        let sink = move |said| {
             let event = match said {
                 Said::Data(value) => serde_json::from_value(value).map(Some).map_err(|e| Error::BadAnswer(e.to_string())),
                 Said::Gap | Said::Fresh => Ok(None),
@@ -46,8 +38,8 @@ impl<T: DeserializeOwned + Send + 'static> Feed<T> {
             if tx.try_send(event).is_err() {
                 tx.close();
             }
-        });
-        Self { _watch: watch, updates }
+        };
+        (sink, updates)
     }
 
     /// None asks the reader to resubscribe.
@@ -62,7 +54,9 @@ impl BoxClient {
     }
 
     pub fn follow_rooms(&self) -> Feed<RoomList> {
-        Feed::new(self, "kuvo/rooms/stream".into())
+        let (sink, updates) = Feed::channel();
+        let watch = self.line().watch("kuvo/rooms/stream".into(), sink);
+        Feed { _watch: watch, updates }
     }
 
     pub fn room_candidates(&self) -> Result<Candidates> {
@@ -70,24 +64,29 @@ impl BoxClient {
     }
 
     pub fn room(&self, room: &Reference, after: u64) -> Result<RoomDetail> {
-        self.get(&read(room, "", after))
+        self.get(&format!("kuvo/rooms/{}?host={}&after={after}", paths::segment(&room.id), paths::query_value(&room.host)))
     }
 
     pub fn follow_room(&self, room: &Reference, after: u64) -> Feed<RoomDetail> {
-        Feed::new(self, read(room, "/events", after))
+        let (sink, updates) = Feed::channel();
+        let watch = self.line().watch(
+            format!("kuvo/rooms/{}/events?host={}&after={after}", paths::segment(&room.id), paths::query_value(&room.host)),
+            sink,
+        );
+        Feed { _watch: watch, updates }
     }
 
     pub fn room_command(&self, command: &ClientCommand) -> Result<ClientReceipt> {
         use ClientCommand::*;
         use serde_json::json;
-        let (path, body, operation) = match command {
-            Create(c) => ("kuvo/rooms".to_owned(), json!(c), &c.operation),
-            Send(c) => (route(&c.room, "/send"), json!(c), &c.operation),
-            Stop(c) => (route(&c.room, "/stop"), json!(c), &c.operation),
-            Viewed(c) => (route(&c.room, "/viewed"), json!(c), &c.operation),
-            StartWork(c) => (route(&c.room, "/start-work"), json!(c), &c.operation),
+        let (request, operation) = match command {
+            Create(c) => (Request::post("kuvo/rooms", json!(c)), &c.operation),
+            Send(c) => (Request::post(format!("kuvo/rooms/{}/send", paths::segment(&c.room.id)), json!(c)), &c.operation),
+            Stop(c) => (Request::post(format!("kuvo/rooms/{}/stop", paths::segment(&c.room.id)), json!(c)), &c.operation),
+            Viewed(c) => (Request::post(format!("kuvo/rooms/{}/viewed", paths::segment(&c.room.id)), json!(c)), &c.operation),
+            StartWork(c) => (Request::post(format!("kuvo/rooms/{}/start-work", paths::segment(&c.room.id)), json!(c)), &c.operation),
         };
-        let receipt: ClientReceipt = self.value(&Request::post(path, body))?;
+        let receipt: ClientReceipt = self.value(&request)?;
         if receipt.operation != *operation {
             return Err(Error::BadAnswer("Couldn’t confirm this request.".into()));
         }
