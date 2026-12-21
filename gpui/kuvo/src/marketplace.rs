@@ -318,9 +318,9 @@ pub struct MarketplaceView {
     typing: Option<Task<()>>,
     /// Reads the page again when the box said it's still completing it.
     again: Option<Task<()>>,
-    /// Bots have been listed since the area was opened: Search stays, with what's typed in it,
-    /// while they're read again.
-    bots_answered: bool,
+    /// The last known catalog on this visit had bots to search. Keep the field
+    /// while reading matches so it doesn't lose focus between keystrokes.
+    bots_searchable: bool,
     /// The next read's answer waits for this (a test's).
     #[cfg(feature = "stand-in")]
     held_read: Option<async_channel::Receiver<()>>,
@@ -393,7 +393,7 @@ impl MarketplaceView {
             reading: None,
             typing: None,
             again: None,
-            bots_answered: false,
+            bots_searchable: false,
             #[cfg(feature = "stand-in")]
             held_read: None,
             sheet_again: None,
@@ -665,13 +665,11 @@ impl MarketplaceView {
                     cx.background_executor().timer(Duration::from_millis(ms.clamp(500, 30_000))).await;
                     this.update(cx, |this, cx| this.read(false, cx)).ok();
                 }));
-                if !market.search_placeholder.is_empty() && self.search.read(cx).placeholder_text() != market.search_placeholder {
-                    let words = market.search_placeholder.clone();
-                    self.search.update(cx, |field, _| field.set_placeholder(words));
-                }
                 let bots = self.section == Section::Agents;
                 let unread = market.bots_problem().filter(|_| bots).map(str::to_owned);
-                self.bots_answered |= bots && unread.is_none() && market.area(Section::Agents.id()).is_some();
+                if bots && unread.is_none() && let Some(area) = market.area(Section::Agents.id()) {
+                    self.bots_searchable = area.count > 0;
+                }
                 self.market = match unread {
                     Some(why) => Reading::Failed(why),
                     None => Reading::Ready(market),
@@ -714,7 +712,7 @@ impl MarketplaceView {
         if self.section == section && self.category.is_none() && !self.added && !self.missing {
             return;
         }
-        self.bots_answered = false;
+        self.bots_searchable = false;
         // (Why Bots couldn't be read says nothing about another area.)
         if self.section == Section::Agents && matches!(self.market, Reading::Failed(_)) {
             self.market = Reading::NotYet;
@@ -2084,10 +2082,21 @@ impl MarketplaceView {
 
     /// Whether Search shows: once there's a list to narrow, and for Bots through every read after.
     fn searchable(&self) -> bool {
-        self.area().is_some() || (self.section == Section::Agents && self.bots_answered)
+        match self.section {
+            Section::Agents => self.bots_searchable,
+            _ => self.area().is_some(),
+        }
     }
 
-    fn search_box(&self, _cx: &mut Context<Self>) -> gpui::Div {
+    fn search_box(&self, cx: &mut Context<Self>) -> gpui::Div {
+        // Only Skills handles links on Enter. The box sends one hint for all tabs.
+        let hint = match (&self.section, &self.market) {
+            (Section::Skills, Reading::Ready(market)) if !market.search_placeholder.is_empty() => market.search_placeholder.as_str(),
+            _ => "Search",
+        };
+        if self.search.read(cx).placeholder_text() != hint {
+            self.search.update(cx, |field, _| field.set_placeholder(hint.to_owned()));
+        }
         div().flex_1().min_w_0().child(kuvo_ui::SearchField::new("market-search", &self.search).filled())
     }
 
@@ -3442,6 +3451,11 @@ impl MarketplaceView {
         }
     }
 
+    #[cfg(feature = "stand-in")]
+    pub fn search_placeholder<'a>(&self, cx: &'a App) -> &'a str {
+        self.search.read(cx).placeholder_text()
+    }
+
     /// Typed into the search field, as typing does.
     pub fn type_search(&mut self, words: &str, cx: &mut Context<Self>) {
         self.search.update(cx, |field, cx| field.set_text(words.to_owned(), cx));
@@ -3472,7 +3486,8 @@ impl Render for MarketplaceView {
                     .id("market-scroll")
                     .size_full()
                     .overflow_y_scroll()
-                    .track_scroll(&self.page_scroll)
+                    // A short loading view would clamp the saved catalog position to zero.
+                    .when(self.area().is_some(), |d| d.track_scroll(&self.page_scroll))
                     .child(
                         div().w_full().flex().justify_center().px(px(36.)).pt(space::S6).pb(px(48.)).child(
                             div()

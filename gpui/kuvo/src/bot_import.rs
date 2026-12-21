@@ -1579,8 +1579,8 @@ impl BotImport {
         Some(
             div()
                 .relative()
-                .flex_1()
-                .min_h_0()
+                .w_full()
+                .min_h_full()
                 .flex()
                 .flex_col()
                 .items_center()
@@ -1843,7 +1843,7 @@ impl Render for BotImport {
         }
         let c = cx.theme().colors.clone();
 
-        let main: AnyElement = if let Some(one_bot) = self.one_bot_stage(cx) {
+        let content = if let Some(one_bot) = self.one_bot_stage(cx) {
             one_bot
         } else {
             let (title, subtitle, body) = match self.step {
@@ -1877,18 +1877,9 @@ impl Render for BotImport {
                 .pb(space::S8)
                 .child(div().pb(space::S1_5).child(head))
                 .children(body);
-            div()
-                .id("bot-import-body")
-                .debug_selector(|| "bot-import-body".into())
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .flex()
-                .justify_center()
-                .px(space::S6)
-                .child(column)
-                .into_any_element()
+            // Centre inside the scroller. A flex row on the scroller itself stretches
+            // the column to the viewport height, hiding its overflow from GPUI.
+            div().w_full().flex().justify_center().px(space::S6).child(column).into_any_element()
         };
 
         div()
@@ -1910,7 +1901,16 @@ impl Render for BotImport {
             .flex()
             .flex_col()
             .bg(c.surface)
-            .child(main)
+            .child(
+                div()
+                    .id("bot-import-body")
+                    .debug_selector(|| "bot-import-body".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(content),
+            )
             .children(self.footer(cx))
             .children(self.add_key.as_ref().map(|(sheet, _)| sheet.clone()))
     }

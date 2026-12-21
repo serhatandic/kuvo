@@ -194,6 +194,8 @@ enum Item {
 /// unpicked is the box's to choose.
 #[derive(Clone, Debug, PartialEq, Default)]
 struct Form {
+    /// Import opened from this draft. Returning to it keeps the fields and scroll.
+    away_for_import: bool,
     /// The suggestion it started from.
     template: Option<String>,
     /// The look picked (none: the one New Bot shows, [`BotsView::form_look`]).
@@ -642,6 +644,8 @@ impl BotsView {
 
     /// Shows what the sidebar's row `key` names (none: nothing picked), reading what it's drawn from.
     pub fn show(&mut self, key: Option<&str>, cx: &mut Context<Self>) {
+        let resume_draft = self.form.away_for_import;
+        self.form.away_for_import = key == Some(crate::workspace::IMPORT_PAGE) && (self.shown == Shown::New || resume_draft);
         let shown = match key.and_then(|key| key.split_once(':')) {
             Some(("bot", id)) => Shown::Bot(id.to_owned()),
             Some(("elsewhere", id)) => Shown::Elsewhere(id.to_owned()),
@@ -673,7 +677,7 @@ impl BotsView {
             self.work = Reading::NotYet;
             self.list.scroll_to(gpui::ListOffset::default());
             // Keep the request and its fields if creation is still pending or failed while away.
-            if self.shown == Shown::New && !self.form.creating && self.form.error.is_none() {
+            if self.shown == Shown::New && !resume_draft && !self.form.creating && self.form.error.is_none() {
                 self.start_form(cx);
             }
         }

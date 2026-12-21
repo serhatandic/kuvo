@@ -614,7 +614,7 @@ impl Workspace {
         match event {
             ImportEvent::Close => {
                 if let Some(view) = self.area_view(Area::Bots).cloned().filter(|view| view.read(cx).selected() == Some(IMPORT_PAGE)) {
-                    view.update(cx, |view, cx| view.select(None, cx));
+                    self.back_from_page(&view, window, cx);
                 }
             }
             ImportEvent::OpenBot { bot, session } => {
@@ -632,6 +632,11 @@ impl Workspace {
                 }
             }
         }
+        // The import page was dropped. Neither Back from an imported bot nor
+        // Forward after closing can show it again.
+        let import = Nav::Area(Area::Bots, Some(IMPORT_PAGE.into()));
+        self.at -= self.history[..self.at].iter().filter(|step| step.nav == import).count();
+        self.history.retain(|step| step.nav != import);
     }
 
     /// A bot's page in Bots (its settings, where its reminder shows), not its conversation.
