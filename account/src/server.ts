@@ -33,7 +33,7 @@ const deps: Deps = {
   creem: new CreemClient(CREEM_BASE_URLS[config.creem.mode], config.creem.apiKey),
   humanCheck: config.turnstileSecret ? new Turnstile(config.turnstileSecret) : noHumanCheck,
 };
-const service = createService(deps);
+const service = await createService(deps);
 const server = createHttpServer(service, { trustProxy: config.trustProxy });
 server.listen(config.port, config.host, () => {
   const on = config.rentals;

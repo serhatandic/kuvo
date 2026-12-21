@@ -42,6 +42,7 @@ describe("Creem webhooks", () => {
     const held = await hold(token, "pro");
     const paid = creem().pay(checkoutIdOf(held.json.checkoutUrl));
     const body = JSON.stringify(paid.events[0]);
+    const before = creem().calls.length;
     for (const signature of [undefined, "", "0".repeat(64), sign(body, "whsec_someone_else_0123456789abcdef0123456789"), sign(`${body} `)]) {
       const answer = await call("POST", "/v1/webhooks/creem", { rawBody: body, headers: signature === undefined ? {} : { "creem-signature": signature } });
       assert.equal(answer.status, 401);
@@ -49,7 +50,7 @@ describe("Creem webhooks", () => {
     }
     assert.deepEqual(sandboxRows(), []);
     // Nothing was read back from Creem for a forged event.
-    assert.equal(creem().calls.filter((c) => c.method === "GET").length, 0);
+    assert.equal(creem().calls.length, before);
   });
 
   it("a repeated event is ignored, and the sale recorded once", async () => {

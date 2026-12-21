@@ -17,7 +17,7 @@ import { Db, databasePath } from "../src/db.ts";
 import type { Deps } from "../src/deps.ts";
 import { noHumanCheck } from "../src/human-check.ts";
 import { ResendMailer } from "../src/mail.ts";
-import { clock, dataFolder, db as liveDb, mail, signIn, testEnv, useService } from "./http.ts";
+import { clock, creem, dataFolder, db as liveDb, mail, signIn, testEnv, useService } from "./http.ts";
 
 useService();
 
@@ -26,14 +26,14 @@ const MIGRATIONS = readdirSync(join(ACCOUNT_DIR, "migrations")).filter((f) => f.
 
 /** What a service opened on a restored copy runs on, with the same settings as the one backed up. */
 function restoredDeps(): Omit<Deps, "db"> {
-  const config = parseConfig(testEnv());
+  const config = parseConfig(testEnv({ CREEM_MODE: "live" }));
   return {
     clock,
     mailer: mail,
     config,
     hasher: new Hasher(config.signinSecret),
     providers: new ProviderRegistry([]),
-    creem: new CreemClient("http://127.0.0.1:9", config.creem.apiKey),
+    creem: new CreemClient(creem().base, config.creem.apiKey),
     humanCheck: noHumanCheck,
   };
 }
@@ -85,7 +85,7 @@ describe("backups", () => {
       try {
         assert.equal(db.get<{ integrity_check: string }>("PRAGMA integrity_check")?.integrity_check, "ok");
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
-        const service = createService({ ...restoredDeps(), db });
+        const service = await createService({ ...restoredDeps(), db });
         const me = await service.handle(new Request("http://account.local/v1/me", { headers: { authorization: `Bearer ${token}` } }), "127.0.0.1");
         assert.equal(me.status, 200);
         assert.equal(((await me.json()) as any).account.email, "kept@example.com");
@@ -436,7 +436,7 @@ describe("migration order", () => {
     return path;
   }
 
-  it("adding owner settings preserves the previous database and keeps new rentals off", () => {
+  it("adding owner settings preserves the previous database and keeps new rentals off", async () => {
     const scratch = mkdtempSync(join(tmpdir(), "kuvo-owner-migrate-"));
     try {
       const path = built(scratch, files().slice(0, files().indexOf(named("owner_settings"))));
@@ -450,7 +450,7 @@ describe("migration order", () => {
         assert.ok(db.get("SELECT 1 FROM feedback_receipts WHERE id='opaque'"));
         assert.ok(db.get("SELECT 1 FROM accounts WHERE email='owner@example.com'"));
         assert.deepEqual(db.all("SELECT * FROM owner_settings"), []);
-        createService({ ...restoredDeps(), db });
+        await createService({ ...restoredDeps(), db });
         assert.ok(db.get("SELECT 1 FROM owner_settings WHERE new_rentals = 'off'"));
         assert.throws(() => db.run("UPDATE owner_settings SET new_rentals = 'unknown'"));
         assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
