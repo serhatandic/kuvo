@@ -121,3 +121,9 @@ pub trait RoomService: Send + Sync {
     fn list(&self) -> Pending<'_, watch::Receiver<Arc<RoomList>>>;
     fn detail(&self, room: RoomRef, after: u64) -> Pending<'_, watch::Receiver<Arc<RoomDetail>>>;
 }
+
+pub mod discussion;
+pub mod result;
+pub mod rules;
+pub mod runner;
+pub mod work;

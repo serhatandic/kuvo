@@ -89,6 +89,7 @@ struct Record {
 }
 
 struct Running {
+    finished: watch::Receiver<bool>,
     session: String,
     cancel: CancellationToken,
     suppress: Arc<AtomicBool>,
@@ -296,7 +297,7 @@ impl BackgroundCommands {
         let source = Arc::new(FileCommand {
             log: log.clone(),
             cancel: cancel_child.clone(),
-            done: done_rx,
+            done: done_rx.clone(),
         });
         {
             let mut running = self
@@ -307,6 +308,7 @@ impl BackgroundCommands {
             running.insert(
                 id.clone(),
                 Running {
+                    finished: done_rx,
                     session: session.to_owned(),
                     cancel: cancel_child.clone(),
                     suppress: suppress.clone(),
@@ -372,6 +374,7 @@ impl BackgroundCommands {
             record.state = State::Done;
             record.woken = false;
             let _ = write_record(&record_path, &record);
+            done.send_replace(true);
             let woke = self.wake_finished(&engine, &record).await;
             record.woken = woke;
             let _ = write_record(&record_path, &record);
@@ -705,4 +708,89 @@ fn interrupted_message(record: &Record) -> String {
         "Background command interrupted by a restart.\nThe command was interrupted by a restart and did not finish.\nNote: {}\nCommand: {}\nLog: {}\n",
         record.note, record.command, record.log
     )
+}
+
+impl super::Work {
+    pub fn room_checks(&self) -> BackgroundCommands {
+        self.background_commands.clone()
+    }
+}
+
+impl BackgroundCommands {
+    /// Require the live command and its owning conversation at binding.
+    pub fn room_running(&self, session: &str, event: &str) -> bool {
+        self.inner.running.lock().unwrap_or_else(|e| e.into_inner())
+            .get(event).is_some_and(|running| running.session == session && !*running.finished.borrow())
+    }
+
+    /// Subscribe before rereading the record. A completion between validation
+    /// and observation, including across restart, is still visible. No command
+    /// text, paths or log output can cross this boundary.
+    pub async fn room_outcome(&self, session: &str, event: &str) -> crate::rooms::CheckOutcome {
+        use crate::rooms::CheckOutcome;
+        if !event.strip_prefix("bg_").is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return CheckOutcome::Lost;
+        }
+        let mut finished = self.inner.running.lock().unwrap_or_else(|e| e.into_inner())
+            .get(event).filter(|r| r.session == session).map(|r| r.finished.clone());
+        let path = self.inner.dir.join(format!("{event}.json"));
+        loop {
+            let Ok(Some(record)) = kuvo_store::files::read_state::<Record>(&path) else {return CheckOutcome::Lost};
+            if record.id != event || record.session != session {return CheckOutcome::Lost}
+            match record.state {
+                State::Done => return match record.exit {
+                    Some(0) => CheckOutcome::Completed("The command succeeded.".into()),
+                    Some(code) => CheckOutcome::Failed(format!("The command exited with code {code}.")),
+                    None => CheckOutcome::Failed("The command ended without an exit code.".into()),
+                },
+                State::Stopped => return CheckOutcome::Cancelled,
+                State::Interrupted => return CheckOutcome::Lost,
+                State::Running => {
+                    let Some(mut signal) = finished.take() else {return CheckOutcome::Lost};
+                    if signal.wait_for(|done| *done).await.is_err() {return CheckOutcome::Lost}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+    use crate::rooms::CheckOutcome;
+
+    #[tokio::test]
+    async fn room_check_replays_only_the_owners_exit_status_after_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let commands = BackgroundCommands::new(home.path());
+        let event = "bg_1234567890abcdef";
+        let path = commands.inner.dir.join(format!("{event}.json"));
+        kuvo_store::files::create_private_dirs(&commands.inner.dir).unwrap();
+        let mut command = Record {
+            id: event.into(), session: "ses_builder".into(), command: "private".into(),
+            note: "private".into(), folder: "private".into(), log: "private".into(),
+            state: State::Running, started: 10, pid: None, start_identity: None,
+            exit: None, duration_ms: None, woken: false,
+        };
+        write_record(&path, &command).unwrap();
+        let (done, finished) = watch::channel(false);
+        commands.inner.running.lock().unwrap().insert(event.into(), Running {
+            session: command.session.clone(), finished, cancel: CancellationToken::new(),
+            suppress: Arc::new(AtomicBool::new(false)),
+        });
+        assert!(commands.room_running("ses_builder", event));
+        let waiting = commands.room_outcome("ses_builder", event);
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+        command.state = State::Done;
+        command.exit = Some(9);
+        write_record(&path, &command).unwrap();
+        done.send_replace(true);
+        let result = waiting.await;
+        assert!(matches!(&result, CheckOutcome::Failed(words) if words.contains('9') && !words.contains("private")));
+        let recovered = BackgroundCommands::new(home.path());
+        assert_eq!(recovered.room_outcome("ses_builder", event).await, result);
+        assert_eq!(recovered.room_outcome("ses_guest", event).await, CheckOutcome::Lost);
+        assert!(!recovered.room_running("ses_builder", event));
+    }
 }
