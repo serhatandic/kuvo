@@ -119,20 +119,13 @@ pub struct Art {
     pub logo_plate: Hsla,
 }
 
-/// The lightness and chroma (OKLCH) a bot's own colour is painted at: muted, all at one
-/// lightness, so a list of them sits calmly beside a quiet interface. On a dark theme a little
-/// darker, so none glows.
+/// The ten saved colours in picker order, plus Sky on Loaf.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BotTone {
-    pub body_lightness: f32,
-    pub body_chroma: f32,
-    /// What an offline bot's body fades towards: far enough from the theme's surfaces that the
-    /// face still shows (the mark floor), its colour faded.
+    pub palette: [Hsla; 11],
+    pub eye: Hsla,
     pub offline_lightness: f32,
-    /// The eyes: a soft deep shade of the bot's own colour, not black.
-    pub eye_lightness: f32,
-    pub eye_chroma: f32,
-    pub eye_offline_lightness: f32,
+    pub selected_row: Hsla,
 }
 
 /// The library's picture of an item with no thumbnail: a page of a document, a page's window, a
@@ -368,10 +361,15 @@ fn art(dark: bool, p: &Palette) -> Art {
         chart_area: chart.opacity(if dark { 0.13 } else { 0.095 }),
         chart_bar: chart.opacity(if dark { 0.72 } else { 0.62 }),
         chart_grid: if dark { white().opacity(0.06) } else { black().opacity(0.055) },
-        bot: if dark {
-            BotTone { body_lightness: 0.68, body_chroma: 0.072, offline_lightness: 0.6, eye_lightness: 0.31, eye_chroma: 0.04, eye_offline_lightness: 0.28 }
-        } else {
-            BotTone { body_lightness: 0.81, body_chroma: 0.078, offline_lightness: 0.7, eye_lightness: 0.41, eye_chroma: 0.055, eye_offline_lightness: 0.42 }
+        bot: BotTone {
+            palette: if dark {
+                [0x25dba1, 0x32bfff, 0x8292ff, 0xbb88ff, 0xff77b9, 0xff7661, 0xff963a, 0xf7c12e, 0xa2d640, 0x9ca9be, 0x5c9fff]
+            } else {
+                [0x10b181, 0x00a9ec, 0x6675fc, 0xac6bee, 0xef509c, 0xff614f, 0xf57b1d, 0xd89500, 0x7bb426, 0x868fa0, 0x388afa]
+            }.map(hex),
+            eye: hex(0x150f21),
+            offline_lightness: if dark { 0.69 } else { 0.65 },
+            selected_row: p.sidebar.blend(p.selected),
         },
         thumb: if dark {
             Thumb {

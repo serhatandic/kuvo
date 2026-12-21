@@ -673,7 +673,7 @@ impl BotsView {
                     let named = crate::queue::marks::color_name(color);
                     move |_, cx| kuvo_ui::menu::Tooltip::new(named.clone()).build(cx)
                 })
-                .child(div().size(px(22.)).rounded(radius::PILL).bg(kuvo_ui::bot::swatch(color, &tone)))
+                .child(div().size(px(22.)).rounded(radius::PILL).bg(kuvo_ui::bot::face_fill(kuvo_ui::bot::Shape::of(&look.shape), color, &tone)))
         });
         let colors: Vec<_> = colors.collect();
         let shapes: Vec<_> = looks
@@ -739,14 +739,14 @@ pub(super) fn model_mark(provider: &str, size: IconSize) -> Option<AnyElement> {
 }
 
 pub(super) fn profile_face(id: &str, look: &Look, size: gpui::Pixels) -> AnyElement {
-    use kuvo_ui::bot::{Motion, Shape, State, paint::paint_profile_bot, seed_of};
+    use kuvo_ui::bot::{Motion, Shape, State, paint_bot, seed_of};
     let pose = Motion::settled_in(seed_of(id), &look.face, State::Idle).pose(f32::from(size));
     let shape = Shape::of(&look.shape);
     let color = look.color.clone();
     gpui::canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
-            paint_profile_bot(bounds, shape, &color, &pose, &cx.theme().colors.art.bot, window);
+            paint_bot(bounds, shape, &color, &pose, &cx.theme().colors.art.bot, window);
         },
     )
     .size(size)
