@@ -174,6 +174,7 @@ fn status(room: &Room) -> &'static str {
 }
 pub fn summary(room: &Room, host_name: String, now: u64) -> RoomSummary {
     let last = room.messages.last();
+    let activity_at = last.map_or(room.created_at, |m| m.at);
     RoomSummary {
         room: link(&room.room),
         host_name,
@@ -182,11 +183,11 @@ pub fn summary(room: &Room, host_name: String, now: u64) -> RoomSummary {
         state: room.state,
         end: room.result.as_ref().map(|r| r.end),
         revision: room.revision.into(),
-        activity_at: room.updated_at.into(),
+        activity_at: activity_at.into(),
         activity: last
             .map(|m| m.text.chars().take(160).collect())
             .unwrap_or_else(|| status(room).into()),
-        time_words: when(room.updated_at, now),
+        time_words: when(activity_at, now),
         unread: last.is_some_and(|m| m.sequence > room.viewed_through),
         attention: room
             .result

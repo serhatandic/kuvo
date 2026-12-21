@@ -70,6 +70,7 @@ impl Side {
             saved: Mutex::default(),
             dispatch: Mutex::default(),
             prompts: tx,
+            busy: watch::channel(false).0,
         });
         let rooms = Rooms::open(
             resident.reader(),
@@ -231,6 +232,7 @@ async fn pair(enabled: bool) -> (Side, Side, tokio::task::JoinHandle<()>) {
 }
 
 struct Script {
+    busy: watch::Sender<bool>,
     saved: Mutex<Option<watch::Sender<Arc<Room>>>>,
     store: Arc<Store>,
     dispatch: Mutex<Option<Arc<dyn Dispatch>>>,
@@ -265,7 +267,9 @@ impl Voice for Script {
     }
     fn prompt(&self, g: Grant, p: ReadPage) -> Pending<'_, ()> {
         Box::pin(async move {
+            let mut busy = self.busy.subscribe();
             self.prompts.send((g, p)).unwrap();
+            let _ready = busy.wait_for(|held| !held).await.unwrap();
             Ok(())
         })
     }
@@ -577,6 +581,305 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_room_without_t
     })
     .await
     .unwrap()
+}
+
+fn room_frames(peers: &ResidentPeers) -> mpsc::UnboundedReceiver<Value> {
+    let mut events = peers.relay_handle().unwrap().subscribe().unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut parts = kuvo_peers::PeerMailParts::default();
+        while let Ok(event) = events.recv().await {
+            let kuvo_peers::relay::RelayEvent::Mail { envelope, key, .. } = &*event else {
+                continue;
+            };
+            let mail = envelope.0.get("rooms").cloned().or_else(|| {
+                parts
+                    .take_part(&encode(key), envelope.0.get("roomsPart")?)
+                    .map(|p| p.0)
+            });
+            // Detail reads are round-trip barriers. Their subscribe and
+            // close packets are unrelated to the delivery being measured.
+            if let Some(mail) = mail
+                && !mail["delivery"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("watch_") || id.starts_with("close_watch_"))
+                && tx.send(mail).is_err()
+            {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+#[tokio::test]
+async fn a_busy_remote_member_receives_one_prompt_until_it_reaches_the_conversation() {
+    tokio::time::timeout(Duration::from_secs(84), async {
+        let (a, mut b, relay) = pair(true).await;
+        b.script.busy.send_replace(true);
+        let mut sent = room_frames(&b.resident);
+        let mut replies = room_frames(&a.resident);
+        let receipt = a
+            .route(
+                "kuvo/rooms",
+                Some(json!({"operation":"new","host":a.rooms.here(),"leader":"bot_ivy"})),
+                200,
+            )
+            .await;
+        let r: RoomRef = serde_json::from_value(receipt["room"].clone()).unwrap();
+        let mut room = a.script.store.load(&r.id).unwrap();
+        post(&mut room, None, "A page of history. ".repeat(6000));
+        room.state = RoomState::Discussing;
+        let grant = Grant {
+            key: GrantKey {
+                room: r.clone(),
+                revision: room.revision,
+                grant: "busy".into(),
+                member: MemberId::Session("ses_neon".into()),
+                computer: b.rooms.here(),
+                conversation: "ses_neon".into(),
+                prompt: "later".into(),
+            },
+            kind: GrantKind::Speak,
+            question: "Ready?".into(),
+            needs: vec![],
+            answer_by: NOW as u64 + 600_000,
+        };
+        room.grant = Some(grant.clone());
+        a.script.commit(&room).unwrap();
+        let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
+        dispatch
+            .deliver(
+                Arc::new(room),
+                Delivery {
+                    id: "busy".into(),
+                    effect: Effect::Prompt(grant.clone()),
+                    status: DeliveryStatus::Pending,
+                    reason: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(b.prompts.recv().await.unwrap().0, grant);
+        let original = sent.recv().await.unwrap();
+        assert_eq!(original["body"]["kind"], "grant");
+        // Complete the first round trip before advancing the relay clock.
+        drop(b.rooms.detail(r.clone(), 1).await.unwrap());
+        // Four old retry intervals, with a real round trip as a barrier each time.
+        for _ in 0..4 {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(16)).await;
+            tokio::time::resume();
+            let snapshot = b.rooms.detail(r.clone(), 1).await.unwrap();
+            assert_eq!(snapshot.borrow().summary.state, RoomState::Discussing);
+        }
+        let mut grants = 1;
+        while let Ok(mail) = sent.try_recv() {
+            if mail["body"]["kind"] == "grant" {
+                grants += 1;
+            }
+        }
+        assert_eq!(grants, 1);
+        let duplicate: RoomMail = serde_json::from_value(original.clone()).unwrap();
+        b.rooms
+            .receive(a.rooms.here(), duplicate.clone())
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let queued = loop {
+                let mail = replies.recv().await.unwrap();
+                if mail["body"]["delivery"] == original["delivery"] {
+                    break mail;
+                }
+            };
+            assert_eq!(queued["body"]["kind"], "queued");
+            assert_eq!(queued["body"]["delivery"], original["delivery"]);
+        }
+        b.script.busy.send_replace(false);
+        let done = replies.recv().await.unwrap();
+        assert_eq!(done["body"]["kind"], "delivered");
+        assert_eq!(done["body"]["through"], 1);
+        b.rooms.receive(a.rooms.here(), duplicate).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap(), done);
+        assert!(b.prompts.try_recv().is_err());
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_unconfirmed_final_reply_survives_restart_and_backs_off() {
+    tokio::time::timeout(Duration::from_secs(75), async {
+        let (a, b, relay) = pair(true).await;
+        let mut replies = room_frames(&a.resident);
+        // Simulate a missing original sender. There is no outgoing request
+        // on Studio, so it cannot confirm Atlas's refusal.
+        let report = RoomMail {
+            kuvo: 1,
+            delivery: "q_report".into(),
+            body: MailKind::TaskReport {
+                room: RoomRef {
+                    host: b.rooms.here(),
+                    id: "room_missing".parse().unwrap(),
+                },
+                task: "absent".into(),
+                status: TaskStatus::Completed,
+            },
+        };
+        b.rooms.receive(a.rooms.here(), report).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap()["body"]["kind"], "queued");
+        let refused = replies.recv().await.unwrap();
+        assert_eq!(refused["body"]["kind"], "refused");
+        let b = b.reopen().await;
+        assert_eq!(replies.recv().await.unwrap(), refused);
+        // A second refusal serves as a barrier on the same relay stream.
+        for (step, expected) in [(1, 1), (2, 0), (3, 1)] {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(16)).await;
+            tokio::time::resume();
+            if expected == 1 {
+                assert_eq!(replies.recv().await.unwrap(), refused);
+            }
+            let id = format!("barrier_{step}");
+            b.rooms
+                .receive(
+                    a.rooms.here(),
+                    RoomMail {
+                        kuvo: 1,
+                        delivery: id.clone(),
+                        body: MailKind::Read {
+                            room: RoomRef {
+                                host: b.rooms.here(),
+                                id: "room_missing".parse().unwrap(),
+                            },
+                            after: 0,
+                        },
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                replies.recv().await.unwrap()["delivery"],
+                format!("reply_{id}")
+            );
+        }
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_remote_directory_batches_visible_changes_and_skips_internal_saves() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (a, b, relay) = pair(true).await;
+        let mut frames = room_frames(&b.resident);
+        let mut rows = b.rooms.list().await.unwrap();
+        let _ = rows
+            .wait_for(|l| {
+                l.computers
+                    .iter()
+                    .all(|c| serde_json::to_value(c).unwrap()["freshness"] == "fresh")
+            })
+            .await
+            .unwrap();
+        assert_eq!(frames.recv().await.unwrap()["body"]["kind"], "directory");
+        let receipt = a
+            .route(
+                "kuvo/rooms",
+                Some(json!({"operation":"new","host":a.rooms.here(),"leader":"bot_ivy"})),
+                200,
+            )
+            .await;
+        let r: RoomRef = serde_json::from_value(receipt["room"].clone()).unwrap();
+        let mut room = a.script.store.load(&r.id).unwrap();
+        for text in ["First", "Second"] {
+            post(&mut room, None, text.into());
+            a.script.commit(&room).unwrap();
+            tokio::task::yield_now().await;
+        }
+        let _ = rows
+            .wait_for(|l| l.rooms.iter().any(|r| r.activity == "Second"))
+            .await
+            .unwrap();
+        room.revision += 1;
+        room.updated_at += 1000;
+        a.script.commit(&room).unwrap();
+        // Detail subscriptions still see the internal revision immediately.
+        let detail = b.rooms.detail(r.clone(), 0).await.unwrap();
+        assert_eq!(
+            detail.borrow().summary.revision.as_u64(),
+            Some(room.revision)
+        );
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(3)).await;
+        tokio::time::resume();
+        post(&mut room, None, "Third".into());
+        a.script.commit(&room).unwrap();
+        let _ = rows
+            .wait_for(|l| l.rooms.iter().any(|r| r.activity == "Third"))
+            .await
+            .unwrap();
+        let mut activity = vec![];
+        while let Ok(mail) = frames.try_recv() {
+            if mail["body"]["kind"] == "directory" {
+                activity.push(mail["body"]["list"]["rooms"][0]["activity"].clone());
+            }
+        }
+        assert_eq!(activity, ["Second", "Third"]);
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_remote_directory_limits_closed_rooms_and_serves_the_rest_on_request() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (a, b, relay) = pair(true).await;
+        let host = a.rooms.here();
+        let receipt = a
+            .route(
+                "kuvo/rooms",
+                Some(json!({"operation":"new","host":host,"leader":"bot_ivy"})),
+                200,
+            )
+            .await;
+        let r: RoomRef = serde_json::from_value(receipt["room"].clone()).unwrap();
+        let mut closed = a.script.store.load(&r.id).unwrap();
+        closed.state = RoomState::Closed;
+        for i in 0..35 {
+            closed.room.id = format!("room_saved_{i:02}").parse().unwrap();
+            a.script.store.save(&closed, None).unwrap();
+        }
+        let _a = a.reopen().await;
+        let mut list = b.rooms.list().await.unwrap();
+        let initial = list
+            .wait_for(|l| l.rooms.iter().any(|s| s.room.id == r.id.as_str()))
+            .await
+            .unwrap()
+            .clone();
+        assert_eq!(initial.rooms.len(), 33);
+        let cursor = &initial.rooms.last().unwrap().room.id;
+        let older = b
+            .route(
+                &format!("kuvo/rooms?host={host}&before={cursor}"),
+                None,
+                200,
+            )
+            .await;
+        let ids = older["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["room"]["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["room_saved_32", "room_saved_33", "room_saved_34"]);
+        relay.abort();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

@@ -101,6 +101,10 @@ pub enum MailKind {
         list: RoomList,
         candidates: Candidates,
     },
+    // One page of closed rooms after a row in the host directory.
+    Older {
+        before: RoomId,
+    },
     Read {
         room: RoomRef,
         after: u64,
@@ -141,6 +145,11 @@ pub enum MailKind {
     Receipt {
         request: String,
         receipt: ToolReceipt,
+    },
+    // The receiving computer has sealed the request. Only the separate
+    // final reply can advance a read cursor or authorize an assignment.
+    Queued {
+        delivery: String,
     },
     Delivered {
         key: GrantKey,

@@ -6,7 +6,14 @@ use std::{collections::BTreeMap, sync::Mutex, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 type Local = BTreeMap<RoomRef, RoomSummary>;
-type Topic = (String, Option<(RoomRef, u64)>);
+const CLOSED_PAGE: usize = 32;
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Page {
+    Directory,
+    Older(RoomId),
+    Detail(RoomRef, u64),
+}
+type Topic = (String, Page);
 struct Feed {
     token: String,
     latest: Option<MailKind>,
@@ -66,11 +73,18 @@ impl Rooms {
             let summary =
                 view::summary(room, rooms.0.reader.view().roster.local().name, rooms.now());
             let news = &rooms.0.news;
-            news.state
-                .lock()
-                .unwrap()
-                .local
-                .insert(room.room.clone(), summary);
+            let mut state = news.state.lock().unwrap();
+            if let Some(old) = state.local.get(&room.room) {
+                // A receipt changes the revision and relative time can drift
+                // between saves. Neither is new activity in the directory.
+                let mut visible = summary.clone();
+                visible.revision = old.revision.clone();
+                visible.time_words.clone_from(&old.time_words);
+                if &visible == old {
+                    return;
+                }
+            }
+            state.local.insert(room.room.clone(), summary);
             news.changed.send_replace(());
         };
         publish(self, &rx.borrow_and_update());
@@ -91,7 +105,7 @@ impl Rooms {
         let state = self.0.news.state.lock().unwrap();
         let mut rooms = state.local.values().cloned().collect::<Vec<_>>();
         for c in computers.iter_mut().skip(1) {
-            let feed = state.feeds.get(&(c.key.clone(), None));
+            let feed = state.feeds.get(&(c.key.clone(), Page::Directory));
             let copy = feed.and_then(|feed| feed.latest.as_ref());
             if c.freshness == Freshness::Fresh
                 && (copy.is_none() || !feed.is_some_and(|f| f.connected))
@@ -124,6 +138,61 @@ impl Rooms {
         }
     }
 
+    fn directory_page(&self, before: Option<&RoomId>) -> Reply<RoomList> {
+        let mut list = self.snapshot(false);
+        if let Some(id) = before {
+            let index = list
+                .rooms
+                .iter()
+                .position(|r| r.room.id == id.as_str() && r.state == RoomState::Closed)
+                .ok_or(RoomError::Missing)?;
+            list.rooms.drain(..=index);
+            list.rooms.retain(|r| r.state == RoomState::Closed);
+        }
+        let mut closed = 0;
+        list.rooms.retain(|r| {
+            if r.state != RoomState::Closed {
+                return true;
+            }
+            closed += 1;
+            closed <= CLOSED_PAGE
+        });
+        Ok(list)
+    }
+
+    pub(super) async fn older_rooms(&self, cursor: RoomRef) -> Reply<RoomList> {
+        if cursor.host == self.here() {
+            return self.directory_page(Some(&cursor.id));
+        }
+        let topic = (cursor.host, Page::Older(cursor.id));
+        let mut changed = self.0.news.changed.subscribe();
+        let _guard = self.subscribe(topic.clone())?;
+        tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                if self.computer(&topic.0)?.freshness != Freshness::Fresh {
+                    return Err(RoomError::Unavailable(
+                        "Waiting for the other computer.".into(),
+                    ));
+                }
+                {
+                    let state = self.0.news.state.lock().unwrap();
+                    let feed = state.feeds.get(&topic).ok_or(RoomError::Missing)?;
+                    if feed.connected {
+                        return match &feed.latest {
+                            Some(MailKind::Directory { list, .. }) => Ok(list.clone()),
+                            _ => Err(RoomError::Missing),
+                        };
+                    }
+                }
+                changed.changed().await.map_err(|_| RoomError::Missing)?;
+            }
+        })
+        .await
+        .map_err(|_| {
+            RoomError::Unavailable("Couldn’t reach the room’s computer. Try again.".into())
+        })?
+    }
+
     pub(super) fn lists(&self) -> Reply<watch::Receiver<Arc<RoomList>>> {
         let mut changed = self.0.news.changed.subscribe();
         let mut reader = self.0.reader.clone();
@@ -143,7 +212,7 @@ impl Rooms {
                 feeds.retain(|key, _| list.computers.iter().skip(1).any(|c| &c.key == key));
                 for c in list.computers.iter().skip(1) {
                     if !feeds.contains_key(&c.key)
-                        && let Ok(guard) = rooms.subscribe((c.key.clone(), None))
+                        && let Ok(guard) = rooms.subscribe((c.key.clone(), Page::Directory))
                     {
                         feeds.insert(c.key.clone(), guard);
                     }
@@ -203,7 +272,7 @@ impl Rooms {
             });
             return Ok(out);
         }
-        let topic = (room.host.clone(), Some((room.clone(), after)));
+        let topic = (room.host.clone(), Page::Detail(room.clone(), after));
         let mut changed = self.0.news.changed.subscribe();
         let mut deliveries = self.delivery_changes();
         let guard = self.subscribe(topic.clone())?;
@@ -339,11 +408,14 @@ impl Rooms {
                     } else if retry.is_none() {
                         active = Some(feed.token.clone());
                         let body = match &topic.1 {
-                            Some((room, after)) => MailKind::Read {
+                            Page::Detail(room, after) => MailKind::Read {
                                 room: room.clone(),
                                 after: *after,
                             },
-                            None => directory(empty()),
+                            Page::Directory => directory(empty()),
+                            Page::Older(before) => MailKind::Older {
+                                before: before.clone(),
+                            },
                         };
                         Some(RoomMail {
                             kuvo: 1,
@@ -405,7 +477,7 @@ impl Rooms {
             };
             let mut body = mail.body.clone();
             match (&mut body, topic) {
-                (MailKind::Directory { list, .. }, None) => {
+                (MailKind::Directory { list, .. }, Page::Directory | Page::Older(_)) => {
                     if list
                         .rooms
                         .iter()
@@ -445,7 +517,7 @@ impl Rooms {
                         list.rooms = rows.into_values().collect();
                     }
                 }
-                (MailKind::Detail { request, detail }, Some((room, after)))
+                (MailKind::Detail { request, detail }, Page::Detail(room, after))
                     if request == subscription
                         && view::reference(&detail.summary.room)? == *room =>
                 {
@@ -488,6 +560,25 @@ impl Rooms {
         }
         if !mail.delivery.starts_with("watch_") {
             return Ok(false);
+        }
+        if let MailKind::Older { before } = &mail.body {
+            let body = match self.directory_page(Some(before)) {
+                Ok(list) => directory(list),
+                Err(e) => MailKind::Refused {
+                    delivery: mail.delivery.clone(),
+                    reason: e.to_string(),
+                },
+            };
+            self.send(
+                sender,
+                &RoomMail {
+                    kuvo: 1,
+                    delivery: format!("snapshot_{}", mail.delivery),
+                    body,
+                },
+            )
+            .await?;
+            return Ok(true);
         }
         let target = match &mail.body {
             MailKind::Directory { list, .. }
@@ -554,7 +645,7 @@ impl Rooms {
             }
             let body = match &mut detail {
                 None => {
-                    let list = self.snapshot(false);
+                    let list = self.directory_page(None)?;
                     if previous.as_ref() != Some(&list) {
                         let old = previous.replace(list.clone());
                         let mut frame = list;
@@ -627,6 +718,10 @@ impl Rooms {
                 }
                 None => {
                     tokio::select! {r=changed.changed()=>if r.is_err(){break},r=reader.changed()=>if r.is_err(){break}}
+                    // Batch from the first change. Later saves never push
+                    // this deadline out. The initial snapshot is immediate.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    changed.borrow_and_update();
                 }
             }
         }
@@ -646,7 +741,9 @@ impl Drop for Subscription {
                     (self.0.clone(), self.1.0.clone(), feed.token.clone());
                 state.feeds.remove(&self.1);
                 news.changed.send_replace(());
-                rooms.leave(peer, delivery);
+                if !matches!(self.1.1, Page::Older(_)) {
+                    rooms.leave(peer, delivery);
+                }
             }
         }
     }

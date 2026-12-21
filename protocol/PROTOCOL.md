@@ -568,6 +568,11 @@ sent to the box that lists `to`.
   (45 s for a start, 20 s for a read) the tool says it couldn't confirm, so nothing starts late or
   twice.
 - **Rows** push sessions whose lead lives on the receiver; an empty `leads` clears them.
+- **Rooms** (`rooms.v1`). Each remote host contributes all open rooms and up to
+  32 closed rooms to the live list. For more closed rooms, call
+  `GET kuvo/rooms?host=<key>&before=<id>` with that host’s last closed room ID.
+  Continue with the last ID of each full page. The detail route still accepts
+  any saved room link. Use the detail revision for actions.
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
   another box takes its turn in its own conversation there, and only words travel: the home tells
   that conversation the chat's new lines once per turn id and sends back its answer. A bot busy

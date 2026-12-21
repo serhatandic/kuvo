@@ -53,6 +53,9 @@ impl Room {
     }
 
     pub(super) fn due(&self) -> Option<u64> {
+        if self.state == RoomState::Closed {
+            return None;
+        }
         self.grant
             .iter()
             .map(|g| g.answer_by)
@@ -171,7 +174,7 @@ impl Room {
         Ok(())
     }
 
-    fn revoke(&mut self) {
+    fn revoke_grant(&mut self) {
         if let Some(g) = self.grant.take() {
             self.enqueue(format!("cancel_{}", g.key.grant), Effect::Cancel(g.key));
         }
@@ -180,20 +183,22 @@ impl Room {
                 o.grant = None
             }
         }
-        for c in &mut self.checks {
-            if c.outcome.is_none() {
-                c.outcome = Some(CheckOutcome::Cancelled)
-            }
-        }
         for d in &mut self.outbox {
-            if matches!(d.effect, Effect::Prompt(_) | Effect::Observe(_))
-                && d.status == DeliveryStatus::Pending
-            {
+            if matches!(d.effect, Effect::Prompt(_)) && d.status == DeliveryStatus::Pending {
                 d.status = DeliveryStatus::Failed;
                 d.reason = Some("You interrupted the discussion.".into());
             }
         }
         self.mentions.clear();
+    }
+
+    fn stop_checks(&mut self) {
+        for c in &mut self.checks {
+            if c.outcome.is_none() {
+                c.outcome = Some(CheckOutcome::Cancelled)
+            }
+        }
+        // Closing the room retires the Observe deliveries with the other effects.
     }
 
     fn send(&mut self, host: &dyn Host, text: String, mentions: Vec<MemberId>) -> Reply<u64> {
@@ -202,7 +207,7 @@ impl Room {
             "Send a message to an open room.",
         )?;
         let first = self.purpose.is_none();
-        self.revoke();
+        self.revoke_grant();
         let mut targets = vec![];
         for id in mentions {
             if !targets.contains(&id) {
@@ -486,6 +491,9 @@ impl Room {
     }
 
     fn evidence(&mut self, op: &Evidence, outcome: CheckOutcome) {
+        if self.state == RoomState::Closed {
+            return;
+        }
         let Some(c) = self
             .checks
             .iter_mut()
@@ -520,7 +528,7 @@ impl Room {
                 self.admitted(receipt)?;
             }
         }
-        if let Some(c) = self
+        while let Some(c) = self
             .checks
             .iter()
             .find(|c| c.outcome.is_none() && c.wait.needed_by <= now)
@@ -851,7 +859,8 @@ impl Room {
             ),
             ClientCommand::Stop(c) if c.room == room => {
                 if self.state != RoomState::Closed {
-                    self.revoke();
+                    self.revoke_grant();
+                    self.stop_checks();
                     result::partial(self, true, "The discussion stopped.");
                 }
                 None

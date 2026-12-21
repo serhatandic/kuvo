@@ -120,6 +120,7 @@ pub trait RoomService: Send + Sync {
     fn receive(&self, sender: String, mail: RoomMail) -> Pending<'_, ()>;
     fn candidates(&self) -> Pending<'_, Candidates>;
     fn list(&self) -> Pending<'_, watch::Receiver<Arc<RoomList>>>;
+    fn older(&self, cursor: RoomRef) -> Pending<'_, RoomList>;
     fn detail(&self, room: RoomRef, after: u64) -> Pending<'_, watch::Receiver<Arc<RoomDetail>>>;
 }
 

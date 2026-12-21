@@ -22,6 +22,7 @@ struct Book {
     received: Journals,
     processing: HashSet<Key>,
     following: HashSet<String>,
+    retrying: HashSet<Key>,
 }
 pub(super) struct Network {
     relay: Option<RelayHandle>,
@@ -240,6 +241,27 @@ impl Rooms {
                 .collect::<Vec<_>>();
             (pending, grants)
         };
+        // The sealed request is the inbox. A missing final reply means the
+        // receiving computer still owes work, even after sending Queued.
+        let inbox = {
+            let mut b = self.0.network.book.lock().unwrap();
+            let pending = b
+                .received
+                .iter()
+                .filter(|((peer, id), j)| {
+                    deferred(&j.mail)
+                        && !b.sent.contains_key(&(peer.clone(), format!("reply_{id}")))
+                })
+                .map(|(key, j)| (key.clone(), j.mail.clone()))
+                .collect::<Vec<_>>();
+            pending
+                .into_iter()
+                .filter(|(key, _)| b.processing.insert(key.clone()))
+                .collect::<Vec<_>>()
+        };
+        for ((peer, _), mail) in inbox {
+            self.process_inbox(peer, mail);
+        }
         let started = {
             let b = self.0.network.book.lock().unwrap();
             b.received
@@ -279,6 +301,16 @@ impl Rooms {
             .contains_key(&(peer.into(), id.into()))
     }
 
+    // The delivery prefix opts into a separate queue receipt and retried
+    // final reply. Keep any pre-upgrade ID, including its original receipt.
+    pub(super) fn deferred_id(&self, peer: &str, id: String) -> String {
+        if self.queued(peer, &id) {
+            id
+        } else {
+            format!("q_{id}")
+        }
+    }
+
     pub(super) fn enqueue(&self, peer: String, id: String, body: MailKind) -> Reply<()> {
         self.computer(&peer)?;
         let mail = RoomMail {
@@ -306,11 +338,23 @@ impl Rooms {
     }
 
     fn retry(&self, peer: String, mail: RoomMail) {
+        let key = (peer.clone(), mail.delivery.clone());
+        if !self
+            .0
+            .network
+            .book
+            .lock()
+            .unwrap()
+            .retrying
+            .insert(key.clone())
+        {
+            return;
+        }
         let weak = Arc::downgrade(&self.0);
         let mut changed = self.0.network.changed.subscribe();
         let mut reader = self.0.reader.clone();
         tokio::spawn(async move {
-            let key = (peer.clone(), mail.delivery.clone());
+            let mut delay = INITIAL_RETRY;
             let mut next = None;
             loop {
                 let Some(inner) = weak.upgrade() else { break };
@@ -327,14 +371,14 @@ impl Rooms {
                 if done {
                     break;
                 }
-                let ready = rooms
+                let connected = rooms
                     .computer(&peer)
-                    .is_ok_and(|c| c.freshness == Freshness::Fresh)
-                    && !blocked;
-                if !ready {
-                    next = None
+                    .is_ok_and(|c| c.freshness == Freshness::Fresh);
+                if !connected {
+                    next = None;
+                    delay = INITIAL_RETRY;
                 }
-                if ready && next.is_none() {
+                if connected && !blocked && next.is_none() {
                     if let MailKind::Invite { invitation } | MailKind::Start { invitation, .. } =
                         &mail.body
                         && (invitation.answer_by <= rooms.now()
@@ -374,7 +418,8 @@ impl Rooms {
                     if allowed.is_ok() {
                         let _ = rooms.send(&peer, &mail).await;
                     }
-                    next = Some(tokio::time::Instant::now() + Duration::from_secs(15));
+                    next = Some(tokio::time::Instant::now() + delay);
+                    delay = (delay * 2).min(MAX_RETRY);
                 }
                 drop(rooms);
                 tokio::select! {
@@ -382,6 +427,9 @@ impl Rooms {
                     r=changed.changed()=>if r.is_err(){break},
                     _=async{if let Some(time)=next{tokio::time::sleep_until(time).await}else{std::future::pending().await}}=>next=None,
                 }
+            }
+            if let Some(inner) = weak.upgrade() {
+                inner.network.book.lock().unwrap().retrying.remove(&key);
             }
         });
     }
@@ -515,13 +563,51 @@ impl Rooms {
         if self.stream_mail(&sender, &mail).await? {
             return Ok(());
         }
+        if let MailKind::Queued { delivery } = &mail.body {
+            let key = (sender, delivery.clone());
+            if mail.delivery != format!("queued_{delivery}")
+                || !self
+                    .0
+                    .network
+                    .book
+                    .lock()
+                    .unwrap()
+                    .sent
+                    .get(&key)
+                    .is_some_and(|j| deferred(&j.mail))
+            {
+                return Err(RoomError::Conflict);
+            }
+            return self.mark_sent(&key);
+        }
         if let Some(id) = mail.delivery.strip_prefix("reply_") {
-            return self.answer(&sender, id, &mail).await;
+            // The final reply is itself durable mail. Confirm it only after
+            // applying and sealing it, including on replay after a lost ack.
+            if id.starts_with("reply_q_")
+                && matches!(&mail.body, MailKind::Ack { delivery } if delivery == id)
+            {
+                return self.mark_sent(&(sender, id.into()));
+            }
+            self.answer(&sender, id, &mail).await?;
+            if id.starts_with("q_") {
+                self.send(
+                    &sender,
+                    &RoomMail {
+                        kuvo: 1,
+                        delivery: format!("reply_{}", mail.delivery),
+                        body: MailKind::Ack {
+                            delivery: mail.delivery,
+                        },
+                    },
+                )
+                .await?;
+            }
+            return Ok(());
         }
         let key = (sender.clone(), mail.delivery.clone());
         let response = (sender.clone(), format!("reply_{}", mail.delivery));
         let entry = journal(&sender, mail.clone(), Direction::Incoming, false)?;
-        let saved = {
+        let (saved, first) = {
             let mut b = self.0.network.book.lock().unwrap();
             if let Some(old) = b.received.get(&key) {
                 if old.digest != entry.digest {
@@ -530,15 +616,32 @@ impl Rooms {
             } else {
                 self.0.store.save_journal(&entry)?;
                 b.received.insert(key.clone(), entry);
+                if matches!(mail.body, MailKind::Result { .. }) {
+                    self.0.network.changed.send_replace(());
+                }
             }
             let saved = b.sent.get(&response).map(|j| j.mail.clone());
-            if saved.is_none() && !b.processing.insert(key.clone()) {
-                return Ok(());
-            }
-            saved
+            let first = saved.is_none() && b.processing.insert(key.clone());
+            (saved, first)
         };
         if let Some(answer) = saved {
             return self.send(&sender, &answer).await;
+        }
+        if deferred(&mail) {
+            let queued = RoomMail {
+                kuvo: 1,
+                delivery: format!("queued_{}", mail.delivery),
+                body: MailKind::Queued {
+                    delivery: mail.delivery.clone(),
+                },
+            };
+            if first {
+                self.process_inbox(sender.clone(), mail);
+            }
+            return self.send(&sender, &queued).await;
+        }
+        if !first {
+            return Ok(());
         }
         let outcome = self.apply(&sender, &mail).await;
         let answer = match outcome {
@@ -574,12 +677,86 @@ impl Rooms {
         sent
     }
 
+    fn process_inbox(&self, peer: String, mail: RoomMail) {
+        let weak = Arc::downgrade(&self.0);
+        let mut reader = self.0.reader.clone();
+        let mut changes = self.0.network.changed.subscribe();
+        tokio::spawn(async move {
+            let id = format!("reply_{}", mail.delivery);
+            let mut delay = INITIAL_RETRY;
+            loop {
+                let Some(inner) = weak.upgrade() else { return };
+                let rooms = Rooms(inner);
+                // On restart the directory can still be catching up. The
+                // saved sender must still belong to this setup.
+                if !rooms
+                    .computer(&peer)
+                    .is_ok_and(|c| c.freshness == Freshness::Fresh)
+                {
+                    drop(rooms);
+                    if reader.changed().await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                let result = rooms.apply(&peer, &mail).await;
+                let answer = match result {
+                    Ok(body) => Some(body),
+                    Err(RoomError::Io(_) | RoomError::Unavailable(_)) => None,
+                    Err(error) => Some(MailKind::Refused {
+                        delivery: mail.delivery.clone(),
+                        reason: error.to_string(),
+                    }),
+                };
+                if let Some(body) = answer
+                    && rooms
+                        .enqueue(peer.clone(), id.clone(), body.clone())
+                        .is_ok()
+                {
+                    rooms
+                        .0
+                        .network
+                        .book
+                        .lock()
+                        .unwrap()
+                        .processing
+                        .remove(&(peer, mail.delivery));
+                    match (&mail.body, body) {
+                        (_, MailKind::Delivered { key, .. }) => {
+                            let _ = rooms.follow(key);
+                        }
+                        (MailKind::StartTask { part }, MailKind::Ack { .. }) => {
+                            let _ = rooms.follow_task(part.clone());
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                drop(rooms);
+                // Wait locally for the missing result or owner. Backoff also
+                // covers a transient write failure with no directory change.
+                tokio::select! {
+                    r = reader.changed(), if matches!(mail.body, MailKind::TaskReport { .. }) => if r.is_err(){return},
+                    r = changes.changed(), if matches!(mail.body, MailKind::CheckTask { .. } | MailKind::StartTask { .. }) => if r.is_err(){return},
+                    _ = tokio::time::sleep(delay) => delay = (delay * 2).min(MAX_RETRY),
+                }
+            }
+        });
+    }
+
     async fn answer(&self, sender: &str, id: &str, reply: &RoomMail) -> Reply<()> {
         let key = (sender.to_owned(), id.to_owned());
         let request = {
             let b = self.0.network.book.lock().unwrap();
             let request = b.sent.get(&key).ok_or(RoomError::Conflict)?;
-            if request.acknowledged {
+            if let Some(saved) = b.received.get(&(sender.into(), reply.delivery.clone())) {
+                if saved.mail != *reply {
+                    return Err(RoomError::Conflict);
+                }
+                drop(b);
+                return self.mark_sent(&key);
+            }
+            if request.acknowledged && !deferred(&request.mail) {
                 return Ok(());
             }
             request.mail.body.clone()
@@ -669,6 +846,9 @@ impl Rooms {
             .unwrap()
             .received
             .insert((sender.into(), reply.delivery.clone()), entry);
+        // Queued may already have stopped the request retries. Wake callers
+        // waiting for the final receipt even when that bit did not change.
+        self.0.network.changed.send_replace(());
         self.mark_sent(&key)
     }
 
@@ -812,6 +992,20 @@ impl Rooms {
         }
     }
 }
+const INITIAL_RETRY: Duration = Duration::from_secs(15);
+const MAX_RETRY: Duration = Duration::from_secs(300);
+
+fn deferred(mail: &RoomMail) -> bool {
+    mail.delivery.starts_with("q_")
+        && matches!(
+            mail.body,
+            MailKind::Grant { .. }
+                | MailKind::CheckTask { .. }
+                | MailKind::StartTask { .. }
+                | MailKind::TaskReport { .. }
+        )
+}
+
 fn cancelled(b: &Book, key: &GrantKey) -> bool {
     b.received
         .values()
