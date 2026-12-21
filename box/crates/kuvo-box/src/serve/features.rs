@@ -18,6 +18,7 @@ pub(super) fn advertised(
     permits_pairing: bool,
     agent_accounts: bool,
     rental: bool,
+    rooms: Option<RoomFactory>,
 ) -> Vec<&'static str> {
     // Advertise only the capabilities actually implemented.
     let mut features = vec![
@@ -73,7 +74,7 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_services::marketplace::FEATURES);
     features.extend_from_slice(kuvo_work::wakes::FEATURES);
     features.extend_from_slice(kuvo_work::groups::FEATURES);
-    if ROOMS.is_some() {
+    if rooms.is_some() {
         features.push(kuvo_protocol::rooms::FEATURE);
     }
     features.extend_from_slice(kuvo_work::asks::FEATURES);
@@ -305,7 +306,7 @@ mod tests {
             .unwrap();
         let mut routes = kuvo_server::Registry::new();
         setup.handle().register_enrollment(&mut routes);
-        super::advertised(routes.route_features(), mac, true, true, false)
+        super::advertised(routes.route_features(), mac, true, true, false, super::ROOMS)
     }
 
     #[tokio::test]
