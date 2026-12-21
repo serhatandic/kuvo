@@ -120,6 +120,10 @@ test("an existing key stays optional while a bot waits for a new named key", { t
   const route = `kuvo/sessions/${session.id}/asks`;
   const current = async () => (await ask("GET", route, undefined, header)).json?.asks?.find(card => card.kind === "vault");
   const card = await until(current, "Missing request");
+  const posted = (await pending).json;
+  assert.equal(posted.isError, false);
+  assert.ok(posted.text.includes(card.id) && !posted.text.includes(old.name));
+  assert.equal(card.posted, true);
   assert.equal(card.addApiKey?.name, args.name);
   assert.ok(card.choices.some(choice => choice.item === old.id));
   assert.ok(!card.keys?.return);
@@ -136,10 +140,9 @@ test("an existing key stays optional while a bot waits for a new named key", { t
   assert.notEqual(item.id, old.id);
   assert.equal((await current())?.id, card.id);
   assert.equal((await reply({ answer: "allowKey", item: item.id, changed: item.changed, revision })).status, 200);
-  const answer = (await pending).json;
-  assert.ok(answer.text.includes(item.name) && !answer.text.includes(old.name));
-  assert.ok(!answer.text.includes(value) && !proc.log().includes(value));
   await box.agents.finishTurn(session.id);
+  const answer = await until(() => box.agents.prompts().find(prompt => prompt.includes(card.id) && prompt.includes(item.name)), "The saved item never reached the bot.", 30000);
+  assert.ok(!answer.includes(old.name) && !answer.includes(value) && !proc.log().includes(value));
 });
 
 test("a request asked on one computer and answered from the app on another leaves both bells", {
@@ -209,8 +212,12 @@ test("a bot's overnight Vault request survives restart, can be answered, and wak
   const pending = ask("POST", VAULT + "/tools", { session: session.id, name: "vault_ask", arguments: args });
   pending.catch(() => {});
   const card = await until(async () => (await ask("GET", VAULT + "/asks", undefined, header)).json?.asks?.[0], "The request never arrived.");
-  // The turn and its HTTP waiter can go away without withdrawing the request.
+  const posted = (await pending).json;
+  assert.ok(!posted.isError && posted.text.includes(card.id));
+  const counts = async () => (await ask("GET", "kuvo/waiting", undefined, header)).json;
+  assert.equal((await counts()).bots, 0, "a working bot is not waiting for its answer");
   await box.agents.finishTurn(session.id);
+  await until(async () => (await counts()).bots === 1, "A stopped bot with a Vault request should need an answer.", 20000);
   await first.stop();
   const record = await box.start().ready();
   const resumed = box.connect(record);

@@ -134,7 +134,9 @@ elsewhere.
   gets an inline form for a new item of that kind. The requested name is a suggestion, numbered
   if it matches a known name or ID, including items listed before their copy arrives. The
   suggested name and site go through the same value checks as the reason before the request is
-  recorded. A site can order the choices but never selects one. Giving an existing item
+  recorded. The card suggests an eligible exact name first, then a unique exact site
+  match of the requested kind. The suggestion grants nothing. Other items and the inline form
+  stay available through the picker and the option to add a new item. Giving an existing item
   requires its ID. The owner verifies the live caller and reserves the request before the save.
   It excludes IDs already present locally or in its accepted catalogue from the save receipt.
   Decline, withdrawal and Save compete for that same decision. A definite refusal releases
@@ -146,7 +148,9 @@ elsewhere.
   waits for that copy before answering. One use binds the conversation to the item id, changed
   stamp and revision. Commands check the same version under the value reader's writer lock.
   When no item matches, older clients still get the `note` pointing to Give… under Waiting for You. Both answer routes refuse an item of another kind. Only a person's answer answers an ask: a call
-  that stops first is told it stopped (a bot's ask stays waiting), never that nothing was given.
+  that stops first is told it stopped, never that nothing was given. A bot's item request is
+  posted immediately. Its tool gets the request ID and the owner delivers the answer through
+  the same durable reply path as after a restart. Commands still wait for permission.
 - The Backup row and the import and restore steps are offered only to the app on the same computer. A
   page from an older box keeps its older shape (Website Sign-ins, SSH Keys, Other Saved Items), which
   the app still draws.

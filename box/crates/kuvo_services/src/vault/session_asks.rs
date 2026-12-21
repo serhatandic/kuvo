@@ -48,6 +48,7 @@ pub struct VaultWaiting {
     pub session: String,
     pub at: u64,
     pub need: VaultNeed,
+    pub posted: bool,
     pub title: String,
     pub why: Option<String>,
     pub group: Option<String>,
@@ -365,6 +366,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
     };
     let title = title(ask);
     let mut choices = Vec::new();
+    let mut suggested = None;
     let mut add_api_key = None;
     let mut add_item = None;
     let note = if !client {
@@ -435,11 +437,22 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
                     });
                     (!matches, item.name.to_lowercase())
                 });
+                // A name takes precedence. A site alone can't distinguish two
+                // accounts. Only suggest an unambiguous, exact host and kind.
+                suggested = ask.want_name.as_deref()
+                    .and_then(|name| by_site.iter().copied().find(|item| item.name == name))
+                    .or_else(|| {
+                        let site = ask.site.as_ref()?;
+                        ask.want_kind.as_ref()?;
+                        let mut matches = by_site.iter().copied().filter(|item| item.sites.contains(site));
+                        let first = matches.next()?;
+                        matches.next().is_none().then_some(first)
+                    });
                 for item in by_site {
                     let name = &item.name;
                     choices.push(choice(
                         ChoiceAnswer::Once,
-                        "Give",
+                        "Give Once",
                         format!("Gives it “{name}” this once"),
                         Some(format!("Give {name}, this once")),
                         Some(item),
@@ -472,6 +485,9 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         command: ask.command.clone(),
         site: nullable(ask.site.clone()),
         note: nullable(note),
+        posted: ask.posted().then_some(true),
+        suggested_item: suggested.map(|item| item.id.clone()),
+        suggested_title: suggested.map(|item| format!("Let {who} use {}?", item.name)),
         add_api_key,
         add_item,
         choices,
@@ -686,7 +702,7 @@ mod tests {
         let key = add(serde_json::json!({"kind":"key","name":"FIXTURE_API_KEY","values":{"value":"fixture-key-value"}}));
         let shown = card(resident.session_asks(&sessions, &request).await.ok().unwrap());
         assert_eq!(offered(&shown), [key.id.clone(), key.id.clone()], "Give and Always Give, of the key alone");
-        assert!(serde_json::to_value(&shown).unwrap()["addApiKey"].is_object());
+        assert_eq!(serde_json::to_value(&shown).unwrap()["suggestedItem"], key.id);
         assert!(matches!(shown.note, Nullable::Null(_)));
         resident.decide_session_ask(reply(VaultDecision::Once, Some(&key.id))).await.ok().expect("given");
         let mut delivered = answer.await.unwrap().ok().expect("the answer");

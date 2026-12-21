@@ -308,6 +308,13 @@ impl Resident {
         question.why = Some(why);
         question.words = Some(heard.mark);
         question.site = site;
+        if question.durable() {
+            let id = self.broker.asks.post_item(question, cancel)?;
+            return Ok(Answer::spoken(format!(
+                "Vault request {id} is open. Carry on with other work. The answer will arrive in this conversation. Use vault_withdraw if you no longer need it."
+            )));
+        }
+        // Only bots have a durable return address for later Vault answers.
         let given = self.broker.wait(question, cancel).await?;
         let (answer, once) = self.give_item(caller, given).await?;
         if let Some(item) = once { self.broker.allow_once(caller, &item); }
@@ -427,7 +434,7 @@ fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "vault_ask", "title": "Ask for a vault item",
-            "description": "Ask the user for something vault_items doesn't list: a sign-in, an SSH key, an API key, a file or a note. Give the kind and suggested name so they can save a new item, pick one or say no; you get its name. If the turn stops waiting, the request stays open and you get the answer in a later turn. Withdraw it with vault_withdraw if you no longer need it.",
+            "description": "Ask for a sign-in, SSH key, API key, file or note. Kuvo checks the Vault automatically for a matching name or site and kind. The user can give an existing item, add one or decline. Bots can keep working while the request is open and get the answer in their conversation. Withdraw it with vault_withdraw if you no longer need it.",
             "inputSchema": { "type": "object", "properties": {
               "need": { "type": "string", "description": "What you need, in a few words, like “a sign-in for play.google.com” or “an OpenAI API key”." },
               "why": { "type": "string", "description": "Why you need it, in one sentence the user reads." },
@@ -526,13 +533,16 @@ mod tests {
     /// Calls `tool` as Scout, reads its request while it waits, then answers it.
     async fn ask(root: &Path, resident: &Arc<Resident>, tool: &'static str, args: Value, answer: asks::Answer) -> (Asked, Answer) {
         let mut waiting = resident.session_waiting();
-        let mut asking = tokio::spawn({
-            let resident = resident.clone();
-            async move { call(&resident, tool, &args, &CancellationToken::new()).await }
-        });
-        tokio::select! {
-            changed = waiting.changed() => changed.unwrap(),
-            _ = &mut asking => panic!("{tool} ended without asking"),
+        let cancel = CancellationToken::new();
+        let mut asking = std::pin::pin!(call(resident, tool, &args, &cancel));
+        let posted = tool == "vault_ask";
+        if posted {
+            assert!(!asking.as_mut().await.unwrap().is_error);
+        } else {
+            tokio::select! {
+                changed = waiting.changed() => changed.unwrap(),
+                _ = &mut asking => panic!("{tool} ended without asking"),
+            }
         }
         let notice = waiting.borrow_and_update()[0].clone();
         let question = resident.broker.asks.list().remove(0);
@@ -544,14 +554,23 @@ mod tests {
             notice.title.clone(),
             notice.why.clone().unwrap_or_default(),
         ].join("\n");
-        assert!(resident.broker.asks.reply(&question.id, Some(SESSION), answer).is_ok());
-        let answered = asking.await.unwrap().unwrap();
+        let answered = if posted {
+            Answer::spoken(late(resident, &question.id, answer).await)
+        } else {
+            assert!(resident.broker.asks.reply(&question.id, Some(SESSION), answer).is_ok());
+            asking.await.unwrap()
+        };
         (Asked { need: question.need, why: question.why, notice, everywhere }, answered)
     }
 
     /// Calls `tool` as Scout and stops waiting once its request is out: the request's id, and what
     /// the call was told, without that id.
     async fn leave(resident: &Arc<Resident>, tool: &str, args: Value) -> (String, String) {
+        if tool == "vault_ask" {
+            let told = call(resident, tool, &args, &CancellationToken::new()).await.unwrap().text;
+            let id = resident.session_waiting().borrow().iter().find(|row| told.contains(&row.id)).unwrap().id.clone();
+            return (id.clone(), told.replace(&id, "<id>"));
+        }
         let (mut waiting, cancel) = (resident.session_waiting(), CancellationToken::new());
         let (told, ()) = tokio::join!(call(resident, tool, &args, &cancel), async {
             waiting.changed().await.unwrap();
@@ -572,6 +591,57 @@ mod tests {
         let told = book.deliveries().into_iter().find(|(ask, _)| ask.id == id).expect("the late answer").1;
         book.remove(id, None).unwrap();
         told.replace(id, "<id>")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bot_can_keep_working_until_its_vault_request_is_answered() {
+        let root = tempfile::tempdir().unwrap();
+        let resident = resident(root.path());
+        let args = json!({"need":"a key","why":"Check limits"});
+        let cancel = CancellationToken::new();
+        let posted = call(&resident, "vault_ask", &args, &cancel).await.unwrap();
+        let id = resident.session_waiting().borrow()[0].id.clone();
+        assert!(!posted.is_error && posted.text.contains(&id));
+        let again = call(&resident, "vault_ask", &args, &cancel).await.unwrap();
+        assert_eq!(again.text, posted.text);
+        assert_eq!(resident.session_waiting().borrow().len(), 1);
+        late(&resident, &id, asks::Answer::default()).await;
+        assert!(resident.session_waiting().borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_vault_request_suggests_a_name_or_one_matching_site_and_kind_without_granting_access() {
+        use kuvo_server::{Caller, DispatchRequest, LocalOrigin, Transport};
+        let root = tempfile::tempdir().unwrap();
+        let resident = resident(root.path());
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        let key = |name: &str| add(&resident, json!({
+            "kind":"key", "name":name, "sites":["billing.test"], "values":{"value":TOKEN}
+        }), Some(&[]));
+        let staging = key("Staging");
+        let request = DispatchRequest {
+            method: http::Method::GET,
+            path: format!("kuvo/sessions/{SESSION}/asks"),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        let mut args = json!({"need":"a key","kind":"api-key","site":"billing.test","why":"Check limits"});
+        let (id, _) = leave(&resident, "vault_ask", args.clone()).await;
+        let shown = || async {
+            resident.session_asks(&[SESSION.into()], &request).await.ok().unwrap().remove(0).card
+        };
+        assert_eq!(shown().await.suggested_item.as_ref(), Some(&staging.id));
+        let live = key("Live");
+        assert_eq!(shown().await.suggested_item, None);
+        assert!(resident.cancel_session_ask(SESSION, &id));
+        args["name"] = json!(live.name);
+        leave(&resident, "vault_ask", args).await;
+        let card = shown().await;
+        assert_eq!(card.suggested_item, Some(live.id));
+        assert!(card.suggested_title.unwrap().contains(&live.name));
+        assert_eq!(card.choices.iter().filter(|choice| choice.item.is_some()).count(), 4);
+        assert!(!resident.broker.has_once(&scout(), &staging, false));
     }
 
     #[tokio::test]
@@ -842,7 +912,7 @@ mod tests {
         let (asked, answered) = ask(root.path(), &resident, "vault_ask", given, give).await;
         assert_eq!((asked.need.as_deref(), asked.why.as_deref()), (Some(need), Some(why)));
         assert_eq!(asked.notice.title, format!("Scout needs {need}"));
-        assert!(answered.text.starts_with("The user gave you “Fixture key”"), "{}", answered.text);
+        assert!(answered.text.contains("The user gave you “Fixture key”"), "{}", answered.text);
         assert!(!answered.text.contains(TOKEN));
         let key = resident.with(|local| local.vault.item(id)).unwrap().unwrap();
         assert!(resident.broker.has_once(&scout(), &key, true));
@@ -927,6 +997,8 @@ mod tests {
                 let card = &cards[0].card;
                 assert_eq!(card.id, id);
                 assert!(card.choices.iter().any(|choice| choice.item.as_ref() == Some(&old.id)));
+                assert_eq!(card.posted, Some(true));
+                assert_eq!(card.suggested_item.as_ref(), (name == "Existing").then_some(&old.id));
                 let offered = serde_json::to_value(card).unwrap();
                 let form = if kind == "api-key" { &offered["addApiKey"] } else {
                     assert!(offered["addApiKey"].is_null());

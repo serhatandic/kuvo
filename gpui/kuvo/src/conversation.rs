@@ -2986,9 +2986,9 @@ impl ConversationView {
         } else {
             let card = self.asks.read(cx);
             let (asking, beside) = (card.is_asking(), card.leaves_composer());
-            // One this app can't answer sits over the composer, which stays usable.
+            // Questions and Vault item requests sit above the usable composer.
             if asking && beside {
-                over.push(div().pb(space::S2).child(self.asks.clone()).into_any_element());
+                over.push(div().min_h_0().flex().flex_col().pb(space::S2).child(self.asks.clone()).into_any_element());
             }
             over.extend(self.queue_view(cx));
             over.extend(self.import_reminder_view(cx));
@@ -3014,7 +3014,7 @@ impl ConversationView {
                     } else {
                         self.composer.update(cx, |composer, cx| composer.row(notices, window, cx))
                     };
-                    div().debug_selector(|| "composer-in-place".into()).w_full().flex().flex_col().child(in_place).child(row).into_any_element()
+                    div().debug_selector(|| "composer-in-place".into()).w_full().min_h_0().flex().flex_col().child(in_place).child(row).into_any_element()
                 }
                 None => {
                     let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));

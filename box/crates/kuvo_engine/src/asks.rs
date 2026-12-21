@@ -1226,7 +1226,7 @@ pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting])
             Pending {
                 session: ask.session.clone(),
                 at: ask.at,
-                posted: false,
+                posted: ask.posted,
                 asks: Words {
                     kind: kind.into(),
                     summary: summary.into(),

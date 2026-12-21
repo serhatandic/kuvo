@@ -9,6 +9,7 @@
 mod integration;
 mod key;
 mod stack;
+mod vault;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -173,6 +174,7 @@ pub struct AskCard {
     /// own answer. Open while it shows.
     words: Entity<TextField>,
     key: Option<key::KeyFields>,
+    saved: vault::Saved,
     controls: Vec<integration::Control>,
     // A press belongs to one presentation, even when a replacement
     // request has the same controls or reuses the ID with a new URL.
@@ -262,6 +264,7 @@ impl AskCard {
             drafts: HashMap::new(),
             words,
             key: None,
+            saved: vault::Saved::default(),
             controls: Vec::new(),
             presentation: 0,
             instead: false,
@@ -325,7 +328,7 @@ impl AskCard {
         // A number can now point to another item on the same request. Give
         // the new choices the same pause as a new card, preserving any entry.
         if let Some(Ask::Vault(old)) = self.shown()
-            && asks.asks.iter().any(|ask| matches!(ask, Ask::Vault(new) if new.id == old.id && new.choices != old.choices))
+            && asks.asks.iter().any(|ask| matches!(ask, Ask::Vault(new) if new.id == old.id && (new.choices != old.choices || new.suggested_item != old.suggested_item)))
         {
             self.quiet_since = Some(cx.background_executor().now());
         }
@@ -345,7 +348,7 @@ impl AskCard {
         self.quiet_since.is_none_or(|since| cx.background_executor().now().saturating_duration_since(since) >= QUIET)
     }
 
-    /// Whether anything waits (the card shows in the composer's place).
+    /// Whether any card or folded stack is showing.
     pub fn is_asking(&self) -> bool {
         self.place.shown().is_some()
     }
@@ -353,7 +356,11 @@ impl AskCard {
     /// A posted question can sit beside a later command, even one
     /// waiting for its own permission. Only the latter needs a warning.
     pub(crate) fn waits_for_answer(&self) -> bool {
-        self.asks.iter().any(|ask| !matches!(ask, Ask::Question(q) if q.posted))
+        self.asks.iter().any(|ask| match ask {
+            Ask::Question(q) => !q.posted,
+            Ask::Vault(vault) => !vault.posted,
+            _ => true,
+        })
     }
 
     pub fn place(&self) -> &AskPlace {
@@ -403,6 +410,7 @@ impl AskCard {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.moved_on();
         self.presentation = self.presentation.wrapping_add(1);
+        self.saved = vault::Saved::default();
         self.controls = self.integration_controls(cx);
         self.key = self.key_offer().filter(|_| self.client.local_vault().is_some()).map(|offer| key::KeyFields::new(&offer, cx));
         self.quiet_since = Some(cx.background_executor().now());
@@ -505,7 +513,7 @@ impl AskCard {
     fn choices(&self) -> Vec<Choice> {
         match self.shown() {
             Some(Ask::Permission(permission)) => permission.choices.clone(),
-            Some(Ask::Vault(vault)) => offered(&vault.choices),
+            Some(Ask::Vault(vault)) => self.saved.choices(vault),
             _ => Vec::new(),
         }
     }
@@ -668,12 +676,12 @@ impl AskCard {
         self.focus.clone()
     }
 
-    /// Whether the card leaves the composer usable below it: an ask this app can't answer (the
-    /// box's own, a form it can't take) doesn't hold the conversation up.
+    /// Questions, Vault item requests and asks this app can't answer leave the composer usable.
     pub fn leaves_composer(&self) -> bool {
         match self.shown() {
-            Some(Ask::Question(_) | Ask::Other { .. }) => true,
-            Some(Ask::Vault(vault)) => offered(&vault.choices).is_empty(),
+            Some(ask) if Self::foldable(ask) => true,
+            Some(Ask::Other { .. }) => true,
+            Some(Ask::Vault(vault)) => vault.choices.is_empty(),
             _ => false,
         }
     }
@@ -700,7 +708,7 @@ impl AskCard {
 
     /// Number keys pick, Return takes the first answer (Allow Once), Escape opens Instead's line.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.collapsed() { return; }
+        if self.collapsed() || self.saved.searching() { return; }
         let key = event.keystroke.key.as_str();
         let modified = event.keystroke.modifiers.modified();
         // What's typed in the card's line is words, never an answer.
@@ -894,7 +902,11 @@ impl AskCard {
         parts
     }
 
-    /// The numbered answers of what the box asks itself, as this app offers them.
+    fn failure(&self) -> Option<kuvo_ui::Notice> {
+        self.failed.clone().filter(|_| self.failed_for.as_deref() == self.place.shown())
+            .map(|why| kuvo_ui::Notice::said("ask-failed", kuvo_ui::Tone::Warning, why))
+    }
+
     fn choice_rows(&self, choices: &[Choice], cx: &mut Context<Self>) -> AnyElement {
         let presentation = self.presentation;
         let rows: Vec<AnyElement> = choices.iter().cloned().enumerate().map(|(at, choice)| {
@@ -906,53 +918,6 @@ impl AskCard {
             }, cx)
         }).collect();
         div().flex().flex_col().gap(space::S0_5).children(rows).into_any_element()
-    }
-
-    /// What the agent asks of the vault: an item to use or one it needs, its words, and its
-    /// answers (an item it needs, given by name).
-    fn vault(&self, vault: &Vault, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
-        let offer = self.key_offer();
-        let entry = self.key.as_ref().zip(offer.as_ref());
-        let title = entry.map_or(&vault.title, |(_, offer)| &offer.form.title);
-        let mut parts = vec![self.header(IconName::Shield, title.clone().into(), false, cx)];
-        if let Some(message) = vault.message.as_ref().filter(|message| !message.trim().is_empty()) {
-            parts.push(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message.clone()).into_any_element());
-        }
-        // The command it would run with them, its long lines wrapped (nothing to scroll to), folded
-        // to its first lines as drawn with a button that shows it whole.
-        if let Some(command) = &vault.command {
-            let (id, whole) = (vault.id.clone(), self.whole_command.as_deref() == Some(vault.id.as_str()));
-            let card = cx.entity().downgrade();
-            parts.push(
-                OutputWell::new(SharedString::from(format!("ask-command-{}", vault.id)), command.clone())
-                    .wrapped(self.command_width.clone())
-                    .whole(whole)
-                    .on_toggle(move |_, cx| {
-                        let id = id.clone();
-                        card.update(cx, |card, cx| {
-                            card.whole_command = (card.whole_command.as_deref() != Some(id.as_str())).then_some(id);
-                            cx.notify();
-                        }).ok();
-                    })
-                    .into_any_element(),
-            );
-        }
-        if let Some(site) = &vault.site {
-            parts.push(div().flex().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child("For").child(div().text_mono(TypeSize::Caption).child(site.clone())).into_any_element());
-        }
-        if let Some((fields, offer)) = entry && let Some((reject, existing)) = vault.choices.split_last() {
-            parts.push(fields.draw(&offer.form, &reject.title, self.answering.is_some(), cx));
-            if !existing.is_empty() {
-                parts.push(self.choice_rows(existing, cx));
-            }
-            return parts;
-        }
-        if let Some(note) = &vault.note {
-            parts.push(div().debug_selector({ let note = self.named("ask-note"); move || note }).text_ui(TypeSize::Small).text_color(c.text_muted).child(note.clone()).into_any_element());
-        }
-        parts.push(self.choice_rows(&vault.choices, cx));
-        parts
     }
 
     fn question(&self, question: &Question, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1055,7 +1020,7 @@ impl Render for AskCard {
             ],
             Some(Ask::Unknown) | None => Vec::new(),
         };
-        let failed = self.failed.clone().filter(|_| self.failed_for.as_deref() == self.place.shown()).map(|why| kuvo_ui::Notice::said("ask-failed", kuvo_ui::Tone::Warning, why));
+        let failed = if matches!(self.shown(), Some(Ask::Vault(_))) { None } else { self.failure() };
         // Beside a message box, the card that has the keyboard says so, as a focused field does.
         let ring = (self.beside.is_some() && self.numbers).then(|| kuvo_ui::button::focus_ring(c.focus_ring));
         let selector = self.named("ask-card");
@@ -1070,7 +1035,7 @@ impl Render for AskCard {
                     let body = div().id(("integration-card", self.presentation)).flex().flex_col().gap(space::S3).p(space::S4).children(parts).children(failed);
                     frame.child(kuvo_ui::Card::new().flush().child(body))
                 } else {
-                    frame.flex().flex_col().gap(space::S3).p(space::S4)
+                    frame.min_h_0().flex().flex_col().gap(space::S3).p(space::S4)
                         .rounded(radius::CARD).bg(c.surface).border_1().border_color(c.border_strong)
                         .shadow(ring.unwrap_or_else(|| theme.card_shadow()))
                         .children(parts).children(failed)

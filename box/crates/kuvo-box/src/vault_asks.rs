@@ -175,6 +175,7 @@ fn joined(
                 session: row.session.clone(),
                 at: row.at,
                 kind: ExternalAskKind::Vault,
+                posted: row.posted,
             })
             .chain(resets.iter().cloned())
             .chain(browser.card_waiting())

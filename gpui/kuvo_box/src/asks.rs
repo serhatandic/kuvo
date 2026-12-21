@@ -208,6 +208,12 @@ pub struct Vault {
     pub id: String,
     pub session: String,
     pub need: String,
+    #[serde(default)]
+    pub posted: bool,
+    #[serde(rename = "suggestedItem")]
+    pub suggested_item: Option<String>,
+    #[serde(rename = "suggestedTitle")]
+    pub suggested_title: Option<String>,
     pub title: String,
     pub message: Option<String>,
     pub site: Option<String>,
