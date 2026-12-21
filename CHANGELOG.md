@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On Windows, clock times are your PC’s own, summer time included. They used to be in UTC.
+
 - In group chats, messages and the written result show bold text, lists, code, tables and links as other chats do. Copy across messages to keep the Markdown, or select text and choose **Quote** to reply to it.
 - Group chats show each session’s provider icon alongside bot faces and use the same progress line as other chats.
 
