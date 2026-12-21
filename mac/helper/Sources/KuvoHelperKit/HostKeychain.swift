@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import Security
+import os
 
 /// Kuvo Code's items for a Mac's box in the legacy (file) keychain, where they've always been: a
 /// generic password each, by service (`<bundle ID>.phone-link`, `.integrations`, `.vault`) and
@@ -82,6 +83,26 @@ public struct HostKeychain: Sendable {
         return status & SecKeychainStatus(kSecUnlockStateStatus) == 0
     }
 
+    /// What the Keychain last refused of each item, so the log says it once: as it starts, as what
+    /// macOS says of it changes, and as it's over (`serve` asks again and again).
+    private static let refusals = OSAllocatedUnfairLock(initialState: [String: OSStatus]())
+    private static let log = Logger(subsystem: "run.kuvo.code", category: "keychain")
+
+    /// Logs a refusal of the item `name`: what was asked of it and the `OSStatus`, never a value.
+    private func noted(_ status: OSStatus, _ name: String, _ asked: String) {
+        let over = status == errSecSuccess || status == errSecItemNotFound
+        let key = "\(asked) \(name)"
+        let changed = Self.refusals.withLock { known in
+            guard known[key] != (over ? nil : status) else { return false }
+            known[key] = over ? nil : status
+            return true
+        }
+        guard changed else { return }
+        if over { return Self.log.notice("The Keychain lets this program \(asked, privacy: .public) \(name, privacy: .public) again") }
+        let why = isLocked ? "it's locked" : (SecCopyErrorMessageString(status, nil) as String?) ?? "no reason given"
+        Self.log.error("The Keychain refused to \(asked, privacy: .public) \(name, privacy: .public): OSStatus \(status), \(why, privacy: .public)")
+    }
+
     private static func base(_ service: String, _ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
@@ -89,7 +110,9 @@ public struct HostKeychain: Sendable {
     /// An item's secret. `askingIfNeeded`: where the item doesn't name this program, macOS may ask
     /// you whether it may use it (`secret`'s rules).
     public func read(_ service: String, _ account: String, askingIfNeeded: Bool = false) -> Read {
-        secret(Self.base(service, account), askingIfNeeded: askingIfNeeded).read
+        let read = secret(Self.base(service, account), askingIfNeeded: askingIfNeeded).read
+        if case .refused(let status) = read { noted(status, "\(service)/\(account)", "read") } else { noted(errSecSuccess, "\(service)/\(account)", "read") }
+        return read
     }
 
     /// The secret `query` finds. A locked Keychain is refused, never asked to be unlocked. Asking
@@ -176,7 +199,9 @@ public struct HostKeychain: Sendable {
                 (item[kSecAttrAccount as String] as? String).map { Item(account: $0, label: item[kSecAttrLabel as String] as? String) }
             }.sorted { $0.account < $1.account })
         case errSecItemNotFound: return .items([])
-        default: return .refused(status)
+        default:
+            noted(status, service, "list")
+            return .refused(status)
         }
     }
 
@@ -235,9 +260,10 @@ public struct HostKeychain: Sendable {
     /// An item's secret changed, or the item made (by and for this program) where there's none.
     @discardableResult
     public func set(_ service: String, _ account: String, _ data: Data, label: String?) -> OSStatus {
-        let updated = update(service, account, [kSecValueData as String: data])
-        guard updated == errSecItemNotFound else { return updated }
-        return add(service, account, data, label: label)
+        var status = update(service, account, [kSecValueData as String: data])
+        if status == errSecItemNotFound { status = add(service, account, data, label: label) }
+        noted(status, "\(service)/\(account)", "save")
+        return status
     }
 
     /// Replaces the data and label in one write. A missing item stays missing.
@@ -255,7 +281,9 @@ public struct HostKeychain: Sendable {
     @discardableResult
     public func delete(_ service: String, _ account: String) -> OSStatus {
         guard let query = scoped(Self.base(service, account)) else { return errSecNoSuchKeychain }
-        return SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        noted(status, "\(service)/\(account)", "delete")
+        return status
     }
 
     // MARK: Sign-ins Kuvo Code 0.7 kept (internet passwords)

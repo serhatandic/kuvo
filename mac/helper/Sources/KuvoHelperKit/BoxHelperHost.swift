@@ -112,7 +112,7 @@ public final class BoxHelperHost {
     }
 
     /// An item it may make, as the box first asks: found; else made where the box never had it.
-    enum Kept { case found(Data), made(Data), missing, refused }
+    enum Kept { case found(Data), made(Data), missing, refused(OSStatus) }
 
     func keep(_ service: String, _ account: String, label: String, valid: (Data) -> Bool, make: () -> Data) -> Kept {
         let name = "\(service)/\(account)"
@@ -131,13 +131,17 @@ public final class BoxHelperHost {
                 note([name])
                 return .found(kept)
             }
-            guard status == errSecSuccess else { return .refused }
+            guard status == errSecSuccess else { return .refused(status) }
             note([name])
             return .made(data)
-        case .refused:
-            return .refused
+        case .refused(let status):
+            return .refused(status)
         }
     }
+
+    /// Whether the Keychain is locked: nothing in it can be read until you unlock it, whichever
+    /// program asks.
+    var isLocked: Bool { keychain.isLocked }
 
     // MARK: The vault's files
 
@@ -190,7 +194,15 @@ public final class BoxHelperHost {
     }
 
     private static var failed: HTTPResponse { said(503, "Your Keychain didn’t take it. Try again, or check Keychain Access.") }
-    private static var locked: HTTPResponse { said(503, "This Mac’s Keychain can’t be read now. Unlock your Mac, then try again.") }
+    /// An item (`phone-link/key`) the Keychain wouldn't give out. For the box and its log: which
+    /// one, what macOS said, and whether the Keychain is only `locked` or it's open and this
+    /// program isn't one the item names (`refused`), which unlocking the Mac doesn't change.
+    private func unread(_ item: String, _ status: OSStatus,
+                        _ message: String = "This Mac’s Keychain can’t be read now. Unlock your Mac, then try again.") -> HTTPResponse {
+        var answer = HTTPResponse.json(["message": message, "reason": isLocked ? "locked" : "refused", "item": item, "status": Int(status)])
+        answer.status = 503
+        return answer
+    }
 
     func respond(to request: HTTPRequest) async -> HTTPResponse {
         let format = request.headers["x-kuvo-host-version"]
@@ -225,7 +237,7 @@ public final class BoxHelperHost {
             switch keychain.read(keys, name) {
             case .found(let data): return .json(["value": String(decoding: data, as: UTF8.self)])
             case .missing: return HTTPResponse(status: 404)
-            case .refused: return Self.locked
+            case .refused(let status): return unread("integrations/\(name)", status)
             }
         case "/keys/set":
             guard let name, HostProof.isKey(name), let value = given["value"] as? String, !value.isEmpty else { return HTTPResponse(status: 400) }
@@ -246,6 +258,9 @@ public final class BoxHelperHost {
             }
             let (files, read) = readFiles()
             if let files { return .json(["generations": files.generations, "adopt": files.adopt == true]) }
+            if case .refused(let status) = read {
+                return unread("vault/files", status, "This Mac’s Keychain can’t be read now, so its vault waits. Unlock your Mac, then try again.")
+            }
             guard read == .missing else { return Self.said(503, "This Mac’s Keychain can’t be read now, so its vault waits. Unlock your Mac, then try again.") }
             return .json(["generations": [String: Int](), "adopt": false])
         case "/vault/get", "/vault/set", "/vault/delete":
@@ -254,7 +269,10 @@ public final class BoxHelperHost {
             let vault = "\(prefix).vault"
             switch request.path {
             case "/vault/get":
-                guard let data = keychain.read(vault, id).data, let values = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] else { return HTTPResponse(status: 404) }
+                // (One the Keychain wouldn't give out isn't one without values.)
+                let read = keychain.read(vault, id)
+                if case .refused(let status) = read { return unread("vault/\(id)", status) }
+                guard let data = read.data, let values = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] else { return HTTPResponse(status: 404) }
                 return .json(["values": values])
             case "/vault/set":
                 guard let values = given["values"] as? [String: String], let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return HTTPResponse(status: 400) }
@@ -335,8 +353,8 @@ public final class BoxHelperHost {
             if let rotated = LinkIdentityRotation.read(data) { return rotated.answer }
             guard LinkIdentityRotation.isLegacy(data, in: keychain, service: linkService) else { return Self.failed }
             return legacyIdentity()
-        case .refused:
-            return Self.locked
+        case .refused(let status):
+            return unread("phone-link/key", status)
         case .missing:
             return legacyIdentity()
         }
@@ -347,7 +365,7 @@ public final class BoxHelperHost {
         switch keychain.read(linkService, "key") {
         case .found(let data): staticKey = data
         case .missing: return Self.missingIdentity
-        case .refused: return Self.locked
+        case .refused(let status): return unread("phone-link/key", status)
         }
         let changed = Self.said(409, "This Mac’s link identity changed before it could be renewed.")
         let current: String?
@@ -390,8 +408,8 @@ public final class BoxHelperHost {
             case .found(let data), .made(let data): given[part.account] = data.base64URLText
             case .missing:
                 return Self.missingIdentity
-            case .refused:
-                return Self.locked
+            case .refused(let status):
+                return unread("phone-link/\(part.account)", status)
             }
         }
         return .json(given)

@@ -216,12 +216,13 @@ impl Session {
             .header(VERSION_HEADER, "1")
             .json(&json!({"nonce": nonce}))
             .send()
-            .await?;
+            .await
+            .map_err(unreachable("/hello"))?;
         #[derive(Deserialize)]
         struct Hello {
             proof: String,
         }
-        let hello: Hello = version(hello)?.error_for_status()?.json().await?;
+        let hello: Hello = answered("/hello", hello).await?;
         let proof = hex::decode(hello.proof).map_err(|_| Error::Invalid("Mac helper proof"))?;
         let mut want = Hmac::<Sha256>::new_from_slice(host.password.as_bytes())
             .expect("HMAC accepts any key length");
@@ -251,7 +252,34 @@ impl Session {
             .bearer_auth(&self.password)
             .json(&input)
             .send()
-            .await?;
-        Ok(version(answer)?.error_for_status()?.json().await?)
+            .await
+            .map_err(unreachable(path))?;
+        answered(path, answer).await
     }
+}
+
+/// An error in reaching the Helper. Its address is a port that means nothing later, so it's left out.
+fn unreachable(path: &str) -> impl FnOnce(reqwest::Error) -> Error {
+    let path = path.to_owned();
+    move |source| Error::HelperUnreachable {
+        path,
+        source: source.without_url(),
+    }
+}
+
+/// What the Helper answered, or why it didn't do what it was asked, in its own words.
+async fn answered<T: serde::de::DeserializeOwned>(
+    path: &str,
+    answer: Response,
+) -> Result<T, Error> {
+    let answer = version(answer)?;
+    let http = answer.status();
+    if !http.is_success() {
+        return Err(Error::Helper {
+            path: path.into(),
+            http: http.as_u16(),
+            said: answer.json().await.unwrap_or_default(),
+        });
+    }
+    answer.json().await.map_err(unreachable(path))
 }

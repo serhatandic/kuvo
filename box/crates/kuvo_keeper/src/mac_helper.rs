@@ -448,7 +448,9 @@ pub fn command(home: &Home, args: &[std::ffi::OsString]) -> io::Result<u8> {
         println!(
             "{}",
             json!({"helper":program.is_file(),"agent":owns,"loaded":loaded,"running":running,
-            "handOver":handover::status(home)?})
+            "handOver":handover::status(home)?,
+            // Why the Helper that started last didn't start Kuvo, in its own words.
+            "trouble":files::text_of(&home.run().join("helper-trouble"))})
         );
         return Ok(0);
     }

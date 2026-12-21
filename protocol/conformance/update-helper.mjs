@@ -417,14 +417,16 @@ esac
   assert.equal(extract("KeepAlive.SuccessfulExit"), "false");
   assert.equal(extract("AbandonProcessGroup"), "true");
   assert.deepEqual(JSON.parse(call("status").stdout), {
-    helper: true, agent: true, loaded: false, running: false, handOver: null,
+    helper: true, agent: true, loaded: false, running: false, handOver: null, trouble: null,
   });
+  // Why the Helper that started last didn't start Kuvo, as it left it.
+  write(path.join(home, "run/helper-trouble"), "It can't read phone-link/key");
   const loaded = call("install", "--load");
   assert.equal(loaded.status, 0, loaded.stderr);
   assert.equal(JSON.parse(loaded.stdout).loaded, true);
   assert.equal(read(log), "print\nbootout\nprint\nprint\nbootstrap\nbootstrap\n");
   assert.deepEqual(JSON.parse(call("status").stdout), {
-    helper: true, agent: true, loaded: true, running: null, handOver: null,
+    helper: true, agent: true, loaded: true, running: null, handOver: null, trouble: "It can't read phone-link/key",
   });
   assert.equal(JSON.parse(call("start").stdout).started, true);
   assert.equal(JSON.parse(call("start", "--if-missing").stdout).left, true);
