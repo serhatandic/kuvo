@@ -214,6 +214,8 @@ impl RenderOnce for OptionCard {
         let c = cx.theme().colors.clone();
         let tint = if self.danger { c.danger } else { c.accent };
         let selected = self.selected;
+        let name = self.title.clone();
+        let description = self.description.clone();
         let clickable = !self.disabled && self.on_click.is_some();
         let selector = self.selector.clone().unwrap_or_else(|| self.id.clone());
         let raised = self.raised && self.row.is_none();
@@ -261,6 +263,11 @@ impl RenderOnce for OptionCard {
             .children(self.below.into_iter().map(|below| if raised { div().pt(space::S1_5 + space::S1).child(below).into_any_element() } else { below }));
         let base = div()
             .id(ElementId::Name(self.id))
+            .when(self.on_click.is_some(), |row| {
+                let role = if self.mark == OptionMark::Check { gpui::Role::CheckBox } else { gpui::Role::RadioButton };
+                row.role(role).aria_label(name).aria_toggled(selected.into())
+                    .when_some(description, |row, text| row.aria_description(text))
+            })
             .debug_selector(move || selector.to_string())
             .w_full()
             .flex()

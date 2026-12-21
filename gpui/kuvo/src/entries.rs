@@ -439,6 +439,7 @@ pub fn render(
             outgoing(ix, entry.key(), &shown_words(&sent), shown, state, (open, toggle), sel, own, cx)
         }
         Entry::Message(message) => match &**message {
+            message if let Some(card) = crate::rooms::RoomLink::of(message) => card.into_any_element(),
             Message::User(user) if user.is_letter() => {
                 let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
                 from_agents(&user.id, &letters(user), user.time.created, open, toggle, around, &sel, looks, cx)

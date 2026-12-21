@@ -31,6 +31,7 @@ use crate::area::Area;
 use crate::bot_face::SidebarMark;
 use crate::bots::{BotsEvent, BotsView, There};
 use crate::computers::{ComputersEvent, ComputersView};
+use crate::rooms::{self, Rooms};
 use crate::groups::{GroupsEvent, GroupsView};
 use crate::moves::RemoteSource;
 use crate::queue::marks::{label_dot, no_label_dot};
@@ -195,6 +196,7 @@ pub struct AreaView {
     page: Option<gpui::Entity<BotsView>>,
     _page: Vec<gpui::Subscription>,
     /// The group chats' main view, in Bots: a chat, its editor, New Group.
+    rooms: Option<gpui::Entity<Rooms>>,
     groups: Option<gpui::Entity<GroupsView>>,
     _groups: Vec<gpui::Subscription>,
     /// The Work Queue's main view: the queue and an item's page.
@@ -379,7 +381,18 @@ impl AreaView {
             });
             (follow, task)
         });
-        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
+        let rooms = (area == Area::Bots).then(|| cx.new(|cx| Rooms::new(client.clone(), live, cx)));
+        let mut groups_subscriptions: Vec<_> = groups_subscriptions;
+        if let Some(view) = &rooms {
+            groups_subscriptions.push(cx.observe(view, |_, _, cx| cx.notify()));
+            groups_subscriptions.push(cx.subscribe(view, |this: &mut Self, _, event: &rooms::Event, cx| match event {
+                rooms::Event::Pick(key) => this.pick(key.clone(), cx),
+                rooms::Event::Back => cx.emit(Go::Back),
+                rooms::Event::Answer(bot, session) => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: None }),
+                rooms::Event::Item(id) => cx.emit(Go::BotItem(id.clone())),
+            }));
+        }
+        AreaView { rooms, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -419,6 +432,8 @@ impl AreaView {
     }
 
     /// The group chats' main view, in the Bots area.
+    pub(crate) fn rooms(&self) -> Option<&gpui::Entity<Rooms>> { self.rooms.as_ref() }
+
     pub fn groups(&self) -> Option<&gpui::Entity<GroupsView>> {
         self.groups.as_ref()
     }
@@ -614,6 +629,9 @@ impl AreaView {
     /// Whether Bots' main view is on screen (Bots shown, no bot's conversation over it): a group
     /// chat is followed and marked read only then.
     pub fn set_on_screen(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(rooms) = &self.rooms {
+            rooms.update(cx, |rooms, cx| rooms.on_screen(on, cx));
+        }
         if let Some(groups) = &self.groups {
             groups.update(cx, |groups, cx| groups.set_on_screen(on, cx));
         }
@@ -634,6 +652,9 @@ impl AreaView {
     pub fn main(&self) -> Option<gpui::AnyView> {
         if let Some(page) = &self.queue_page {
             return Some(page.clone().into());
+        }
+        if self.selected.as_deref().is_some_and(rooms::is_room) {
+            return self.rooms.clone().map(Into::into);
         }
         if self.selected.as_deref().is_some_and(is_group_key)
             && let Some(groups) = &self.groups
@@ -852,6 +873,9 @@ impl AreaView {
                     let (chats, all) = (bots.groups.clone(), bots.bots.clone());
                     groups.update(cx, |groups, cx| groups.set_listed(chats, all, &bots.elsewhere, cx));
                 }
+                if let Some(view) = &self.rooms {
+                    view.update(cx, |rooms, cx| rooms.refresh(self.selected(), self.has_fresh_bots(), cx));
+                }
                 if let Some(key) = rehomed {
                     self.select(Some(key), cx);
                     cx.emit(Go::BotRehomed);
@@ -999,8 +1023,11 @@ impl AreaView {
             self.selected = Some(settings.read(cx).place());
         }
         if let Some(page) = &self.page {
-            let key = self.selected.clone().filter(|key| !is_group_key(key));
+            let key = self.selected.clone().filter(|key| !is_group_key(key) && !rooms::is_room(key));
             page.update(cx, |page, cx| page.show(key.as_deref(), cx));
+        }
+        if let Some(view) = &self.rooms {
+            view.update(cx, |rooms, cx| rooms.show(self.selected(), cx));
         }
         if let Some(groups) = &self.groups {
             let key = self.selected.clone();
@@ -1024,6 +1051,8 @@ impl AreaView {
             "elsewhere" => ready(&self.bots).and_then(|bots| bots.there().into_iter().find(|there| there.id == id).map(|there| there.name)),
             _ if key == "new" => Some("New Bot".into()),
             _ if key == crate::workspace::IMPORT_PAGE => Some("Bring Your Bots Over".into()),
+            rooms::NEW => Some("Create Room".into()),
+            "room" => self.rooms.as_ref().and_then(|v| v.read(cx).title(cx)).or_else(|| Some("Room".into())),
             _ if key == "new-group" => Some("New Group".into()),
             "edit-group" => ready(&self.bots).and_then(|bots| bots.groups.iter().find(|group| group.id == id).map(|group| format!("Edit {}", group.name))),
             _ if key == "add" => Some("Add a Computer".into()),
@@ -1129,7 +1158,7 @@ impl AreaView {
         }
     }
 
-    fn row_click(&self, key: String, cx: &mut Context<Self>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+    fn row_click(&self, key: String, cx: &Context<Self>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this, _, _, cx| this.pick(key.clone(), cx))
     }
 
@@ -1150,6 +1179,7 @@ impl AreaView {
             let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
             let face = bot_face(&bot.id, &bot.look, COMPACT_FACE);
             rows.push(self.avatar_row(format!("bot:{}", bot.id), &bot.id, tooltip, face, gutter, None, cx));
+            rows.extend(self.room_rows(Some(&bot.id), true, cx));
         }
         for listed in bots.elsewhere_chief_first() {
             let there = There::of(listed);
@@ -1171,7 +1201,10 @@ impl AreaView {
             };
             let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
             rows.push(self.avatar_row(format!("elsewhere:{}", there.id), &there.id, tooltip, face, gutter, RemoteSource::of(listed), cx));
+            rows.extend(self.room_rows(Some(&there.id), true, cx));
         }
+        rows.extend(self.room_controls(true, cx));
+        rows.extend(self.room_rows(None, true, cx));
         rows
     }
 
@@ -1239,11 +1272,100 @@ impl AreaView {
         }
     }
 
-    fn failed_list(&self, id: &'static str, title: &'static str, why: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn failed_list(&self, id: &'static str, title: &'static str, why: &str, cx: &Context<Self>) -> AnyElement {
         CouldntLoad::new(id, title).then(why.to_owned()).dense()
             .on_retry(cx.listener(|this, _, _, cx| this.read_list(cx)))
             .retrying(self.reading.is_some())
             .into_any_element()
+    }
+
+    fn room_controls(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !self.client.advertises(kuvo_box::rooms::FEATURE) { return vec![]; }
+        let Some(view) = &self.rooms else { return vec![] };
+        let rooms = view.read(cx);
+        let mut rows = vec![];
+        if !compact {
+            if let Some(why) = &rooms.problem {
+                rows.push(self.failed_list("rooms-error", "Couldn’t refresh rooms.", why, cx));
+            } else if let Some(list) = &rooms.list {
+                rows.extend(list.computers.iter().filter_map(rooms::computer_notice).map(|text|
+                    div().px(space::S2).text_role(TextRole::RowDetail).text_color(cx.theme().colors.text_muted).child(text).into_any_element()));
+            } else {
+                rows.push(loading("rooms-loading", "Loading rooms…"));
+            }
+        }
+        let click = self.row_click(rooms::NEW.into(), cx);
+        let selected = self.is_selected(rooms::NEW);
+        let disabled = !self.has_fresh_bots();
+        rows.push(div().debug_selector(|| "new-room".into()).child(if compact {
+            Button::icon_only("new-room", kuvo_ui::IconName::Plus, "Create Room").tooltip("Create Room").ghost()
+                .disabled(disabled).selected(selected).on_click(click).into_any_element()
+        } else {
+            NavRow::new("new-room", "Create Room").icon(kuvo_ui::IconName::Plus)
+                .disabled(disabled).selected(selected).on_click(click).into_any_element()
+        }).into_any_element());
+        rows
+    }
+
+    fn room_rows(&self, leader: Option<&str>, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use kuvo_box::rooms::{Freshness, RoomState};
+        use kuvo_ui::IconName as I;
+        if !self.client.advertises(kuvo_box::rooms::FEATURE) { return vec![]; }
+        let Some(view) = &self.rooms else { return vec![] };
+        let rooms = view.read(cx);
+        let Some(list) = &rooms.list else { return vec![] };
+        let Some(bots) = ready(&self.bots) else { return vec![] };
+        let mut rows = vec![];
+        let mut folded = false;
+        let expanded = rooms.expanded.contains(leader.unwrap_or_default());
+        for summary in &list.rooms {
+            let belongs = match leader {
+                Some(id) => id == summary.leader,
+                None => !bots.bots.iter().any(|b| b.id == summary.leader) && !bots.elsewhere.iter().any(|b| b.id == summary.leader),
+            };
+            if !belongs { continue; }
+            let key = rooms::key(&summary.room);
+            let selected = self.is_selected(&key);
+            let selector = format!("room-{}", summary.room.id);
+            let fresh = rooms.problem.is_none() && summary.freshness == Freshness::Fresh;
+            let detail = if fresh { summary.attention.clone().unwrap_or_else(|| summary.activity.clone()) }
+                else { summary.notice.clone().unwrap_or_else(|| format!("Reconnecting to {}…", summary.host_name)) };
+            if compact {
+                if selected || self.chat_open.as_deref() == leader || leader.is_none() {
+                    let text = format!("{} · {detail}", summary.name);
+                    rows.push(Button::icon_only(SharedString::from(selector), I::Message, text.clone()).tooltip(text).ghost()
+                        .selected(selected).on_click(self.row_click(key, cx)).into_any_element());
+                }
+                continue;
+            }
+            let older = summary.state == RoomState::Closed && !summary.unread && summary.attention.is_none();
+            if older && !selected {
+                folded = true;
+                if !expanded { continue; }
+            }
+            let mut row = NavRow::new(SharedString::from(selector.clone()), summary.name.clone())
+                .icon(I::Message).selected(selected).on_click(self.row_click(key, cx));
+            if older && fresh {
+                row = row.trailing(div().text_role(TextRole::RowDetail).child(summary.time_words.clone()));
+            } else {
+                row = row.detail(detail, 1);
+                if summary.unread {
+                    row = row.trailing(div().text_role(TextRole::RowDetail).text_color(cx.theme().colors.accent_text).child("Unread"));
+                }
+            }
+            rows.push(div().ml(space::S6).debug_selector(move || selector).child(row).into_any_element());
+        }
+        if folded {
+            let id = leader.unwrap_or_default().to_owned();
+            let view = view.clone();
+            rows.push(div().pl(space::S6).child(NavRow::new(SharedString::from(format!("older-{id}")), "Earlier results")
+                .icon(if expanded { I::ChevronUp } else { I::ChevronDown })
+                .on_click(move |_, _, cx| view.update(cx, |v, cx| {
+                    if !v.expanded.remove(&id) { v.expanded.insert(id.clone()); }
+                    cx.notify();
+                }))).into_any_element());
+        }
+        rows
     }
 
     fn bots_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1335,7 +1457,9 @@ impl AreaView {
                     .children(trailing);
             // (One whose making never finished only goes: it doesn't move.)
             rows.push(if bot.unfinished { row.into_any_element() } else { self.move_menu(&key, row, target, None) });
+            rows.extend(self.room_rows(Some(&bot.id), false, cx));
         }
+        rows.extend(self.room_controls(false, cx));
         // The bots that live on your other computers, as the box says each last told it.
         if !bots.elsewhere.is_empty() {
             rows.push(SectionHeader::new("elsewhere", "On Other Computers").into_any_element());
@@ -1406,8 +1530,10 @@ impl AreaView {
                     None => row.into_any_element(),
                 };
                 rows.push(row);
+                rows.extend(self.room_rows(Some(&there.id), false, cx));
             }
         }
+        rows.extend(self.room_rows(None, false, cx));
         // Group chats: those that live on this box, and New Group beside their header.
         let new_group = Button::icon_only("new-group", kuvo_ui::IconName::Plus, "New Group").ghost().size(ButtonSize::Small).icon_size(kuvo_ui::IconSize::Medium).tooltip("New Group").selected(self.is_selected("new-group")).disabled(self.client.gate().is_held()).on_click(self.row_click("new-group".into(), cx));
         rows.push(SectionHeader::new("groups", "Group Chats").action(div().debug_selector(|| "new-group".into()).child(new_group)).into_any_element());

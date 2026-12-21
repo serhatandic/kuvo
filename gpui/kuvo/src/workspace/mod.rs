@@ -686,6 +686,11 @@ impl Workspace {
         if let Some((_, bots)) = areas.iter().find(|(area, _)| *area == Area::Bots) {
             // A group chat picked takes the keyboard in its composer; New Group and Edit, in its name.
             area_subscriptions.push(cx.subscribe_in(bots, window, |_: &mut Workspace, view, _: &Picked, window, cx| {
+                if view.read(cx).selected().is_some_and(crate::rooms::is_room)
+                    && let Some(rooms) = view.read(cx).rooms()
+                {
+                    window.focus(&rooms.focus_handle(cx), cx);
+                }
                 let groups = view.read(cx).groups().cloned().filter(|_| view.read(cx).selected().is_some_and(crate::areas::is_group_key));
                 if let Some(groups) = groups {
                     window.focus(&groups.focus_handle(cx), cx);
