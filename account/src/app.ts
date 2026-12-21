@@ -1,6 +1,7 @@
 // The service: HTTP routes over the modules, and the minute job. Requests and answers are the
 // web's Request and Response; http.ts carries them over node:http.
 
+import { paidPage } from "./paid-page.ts";
 import { html } from "./html.ts";
 import { browserSession, ownerPage, webSignIn } from "./admin.ts";
 import { initOwnerSettings } from "./owner-settings.ts";
@@ -133,18 +134,6 @@ function noStore(response: Response): Response {
   response.headers.set("cache-control", "no-store");
   return response;
 }
-
-/** The after-payment page's look: plain and centred, the system's font, light or dark as the system is. */
-const PAID_STYLE = [
-  ":root{color-scheme:light dark;--bg:#fafafa;--fg:#1c1c1e;--muted:#5f5f66}",
-  "@media (prefers-color-scheme:dark){:root{--bg:#161618;--fg:#f2f2f4;--muted:#a1a1a8}}",
-  "html,body{margin:0;height:100%}",
-  "body{display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:var(--bg);color:var(--fg);",
-  "font:16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;-webkit-font-smoothing:antialiased}",
-  "main{max-width:28rem;text-align:center}",
-  "h1{margin:0 0 12px;font-size:24px;font-weight:600;letter-spacing:-0.01em}",
-  "p{margin:0;color:var(--muted)}",
-].join("");
 
 function text(value: unknown, maxLength: number): string {
   if (typeof value !== "string" || value.length === 0 || value.length > maxLength) throw new ApiError("invalid_request");
@@ -351,10 +340,7 @@ export async function createService(deps: Deps): Promise<Service> {
   // Where Creem sends the buyer's browser once a sandbox is paid (CHECKOUT_SUCCESS_URL's default).
   // Anyone may open it: it reads nothing from the request (Creem's query included) and says
   // nothing about the purchase. The app shows the sandbox itself.
-  route("GET", SANDBOX_PAID_PATH, () => html(
-    "<main><h1>Payment received.</h1><p>Your sandbox is getting ready in Kuvo, where it shows under Computers as “Getting ready…”. You can close this tab.</p></main>",
-    200, { title: "Payment received · Kuvo", style: PAID_STYLE, noindex: true },
-  ));
+  route("GET", SANDBOX_PAID_PATH, paidPage);
 
   // Creem's webhooks: the raw body, so its signature can be checked.
   route("POST", "/v1/webhooks/creem", async (c) => {
