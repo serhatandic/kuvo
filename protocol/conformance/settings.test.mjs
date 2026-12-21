@@ -2551,7 +2551,7 @@ test("Vault access list loads existing grants and keeps new choices across resta
   // that same Vault with the program under test.
   const v = await vaultBox(t, "Vault access list", {
     startWith:boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN),
-    bots:{bot_scout:"Scout",bot_ranger:"Ranger",bot_fixture:"bot_fixture"}
+    bots:{bot_scout:"Scout",bot_ranger:"Ranger",bot_fixture:"Builder",bot_named:"bot_fixture"}
   });
   v.client = CONFIRMS;
   const key = await v.github();
@@ -2563,7 +2563,8 @@ test("Vault access list loads existing grants and keeps new choices across resta
   await v.restart();
   const before = item(await v.page(),id);
   const form = action(before,"who").form;
-  assert.ok(!JSON.stringify(form).includes("bot_fixture"));
+  assert.equal(form.fields.find(f=>f.id==="bot-bot_fixture").title,"Builder");
+  assert.equal(form.fields.find(f=>f.id==="bot-bot_named").title,"bot_fixture");
   assert.equal(form.accessTitle,"Add access to GitHub");
   // The app follows the whole tab. Its typed stream must carry the same
   // recipient fields as the standalone settings request.
@@ -2580,9 +2581,10 @@ test("Vault access list loads existing grants and keeps new choices across resta
   assert.equal(check.json.fields.find(f=>f.id==="bot-bot_scout").words,"My bots · Without asking");
   assert.equal(form.fields.find(f=>f.id==="bot-bot_scout").face.bot,"bot_scout");
   assert.deepEqual(opened(before,"who"),{
-    "bot-bot_scout":"own","bot-bot_ranger":"no","project-/work/web":"ask",bots:"own",everyone:"no",paused:false
+    "bot-bot_scout":"own","bot-bot_ranger":"no","bot-bot_fixture":"no","bot-bot_named":"no",
+    "project-/work/web":"ask",bots:"own",everyone:"no",paused:false
   });
-  const changes = {...opened(before,"who"),"bot-bot_ranger":"own","bot-bot_scout":"no",
+  const changes = {...opened(before,"who"),"bot-bot_ranger":"own","bot-bot_scout":"no","bot-bot_named":"ask",
     "project-/work/web":"own",bots:"ask",everyone:"ask",paused:true};
   const sent = await v.act(before,"who",changes);
   assert.equal(sent.status,200,sent.text);

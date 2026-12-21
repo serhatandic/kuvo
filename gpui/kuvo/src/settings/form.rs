@@ -1077,10 +1077,7 @@ impl Render for FormSheet {
             }
             modal
         } else {
-            let mut fields: Vec<_> = self.form.fields.iter().filter(|field| field.is_shown(&values)).cloned().collect();
-            if self.target.section == "vault" && self.target.action == "who" {
-                access::legacy_fields(&mut fields);
-            }
+            let fields: Vec<_> = self.form.fields.iter().filter(|field| field.is_shown(&values)).cloned().collect();
             modal.children(fields.iter().map(|field| self.field(field, &values, cx))).footer_start(
                 div()
                     .flex()

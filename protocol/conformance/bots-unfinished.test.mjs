@@ -49,6 +49,54 @@ async function withBox(prepare, check) {
   }
 }
 
+test("startup retires only the exact backup test folder and keeps other unfinished bots", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Restore");
+  const bots = path.join(box.home, "bots");
+  const folder = path.join(bots, "bot_fixture");
+  const note = path.join(folder, "notes.md");
+  const marker = "Notes kept by the bot.";
+  const other = path.join(bots, "bot_other", "notes.md");
+  write(other, marker);
+  write(note, marker);
+  async function listed() {
+    const proc = box.start();
+    try {
+      const ask = box.connect(await proc.ready());
+      const result = await ask("GET", "kuvo/bots", undefined, headers);
+      assert.equal(result.status, 200, result.text);
+      return result.json.bots.map(b => b.id).sort();
+    } finally {
+      await proc.stop();
+    }
+  }
+  const both = ["bot_fixture", "bot_other"];
+  write(path.join(folder, "session"), "ses_real");
+  assert.deepEqual(await listed(), both);
+  assert.equal(fs.readFileSync(path.join(folder, "session"), "utf8"), "ses_real");
+  fs.unlinkSync(path.join(folder, "session"));
+  write(note, marker + "\n");
+  assert.deepEqual(await listed(), both);
+  assert.equal(fs.readFileSync(note, "utf8"), marker + "\n");
+  if (process.platform !== "win32") {
+    fs.unlinkSync(note);
+    fs.symlinkSync(other, note);
+    assert.deepEqual(await listed(), both);
+    fs.unlinkSync(note);
+    fs.rmdirSync(folder);
+    fs.symlinkSync(path.dirname(other), folder);
+    await listed();
+    assert.ok(fs.lstatSync(folder).isSymbolicLink());
+    fs.unlinkSync(folder);
+  }
+  write(note, marker);
+  assert.deepEqual(await listed(), ["bot_other"]);
+  assert.ok(!fs.existsSync(folder));
+  assert.deepEqual(await listed(), ["bot_other"]);
+  assert.equal(fs.readFileSync(path.join(box.home, "trash/backup-test/bot_fixture/notes.md"), "utf8"), marker);
+  assert.equal(fs.readFileSync(other, "utf8"), marker);
+});
+
 test("a bot folder its making left without a description is listed as unfinished, and Delete takes it whole", { timeout: 60000 }, () => {
   const [id, session] = ["bot_1gsvs4vlas", "ses_15a1becbc001YqNDhk8yGy5IYu"];
   return withBox((home) => unfinished(home, id, session, "testbot"), async (home, ask) => {

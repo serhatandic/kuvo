@@ -669,6 +669,25 @@ fn type_in(sheet: &Entity<FormSheet>, cx: &mut VisualTestContext, field: &str, t
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn an_older_computers_vault_offers_every_bot_it_sent(cx: &mut TestAppContext) {
+    let mut page = vault_page("list", Some(("GitHub", "octo", "edit")), 0);
+    page["groups"][0]["rows"][0]["items"][0]["actions"][0] = json!({
+        "id": "who", "title": "Who Can Use It…", "form": { "title": "GitHub", "submit": "Save", "fields": [
+            { "id": "bot-bot_fixture", "title": "Builder", "kind": "choice", "value": "ask",
+              "choices": [{"id": "ask", "title": "Ask"}, {"id": "no", "title": "No"}] },
+            { "id": "add-bot", "title": "Add", "kind": "choice", "value": "none",
+              "choices": [{"id": "none", "title": "None"}, {"id": "bot_named", "title": "bot_fixture"}] }
+        ] }
+    });
+    let (_, sheet, cx) = open_vault(cx, Appearance::Light, page, "item-v_abcdefghij", "who");
+    click(cx, "settings-form-bot-bot_fixture-no");
+    click(cx, "settings-form-add-bot-bot_named");
+    let values = sheet.read_with(cx, |sheet, cx| sheet.values(cx));
+    assert_eq!(values["bot-bot_fixture"], "no");
+    assert_eq!(values["add-bot"], "bot_named");
+}
+
 /// #5844: an API key added while the Vault changes elsewhere (another computer, a bot) saves. The
 /// sheet reads its form again from the page the box answers with, quietly, keeping what was typed,
 /// as it's checked and as it's saved, and it's never left with Save off; what it adds goes on top
