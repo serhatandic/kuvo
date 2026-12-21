@@ -220,6 +220,36 @@ impl Input {
                 .is_some_and(|kuvo| kuvo["routineAt"].is_u64())
     }
 
+    pub(crate) fn is_background_result(&self) -> bool {
+        self.is_routine() && self.metadata.as_ref()
+            .and_then(|metadata| metadata.get("kuvo"))
+            .and_then(|kuvo| kuvo.pointer("/wake/occurrence"))
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with(kuvo_store::message_origin::BACKGROUND_COMMAND))
+    }
+
+    /// Keep the first deadline and acknowledge retries of every constituent,
+    /// both while gathering and after the aggregate reaches the transcript.
+    pub(crate) fn append_background_result(&mut self, result: &Input) {
+        let mut aliases: Vec<_> = self.routine_aliases().map(str::to_owned).collect();
+        aliases.push(result.id.clone());
+        let summary = format!("{} background commands ended", aliases.len() + 1);
+        let kuvo = self.metadata.as_mut().and_then(|metadata| metadata.get_mut("kuvo"))
+            .expect("background result has wake metadata");
+        // The agent sees only text. Give it the same heading as the card,
+        // leaving the command notes and log excerpts intact underneath.
+        const MARKER: &str = "[Wake-up] ";
+        let previous = kuvo["wake"]["summary"].as_str().unwrap_or_default();
+        let body = self.text.strip_prefix(MARKER).unwrap_or(&self.text);
+        let body = body.strip_prefix(&format!("{previous}\n\n")).unwrap_or(body);
+        let next = result.text.strip_prefix(MARKER).unwrap_or(&result.text);
+        self.text = format!("{MARKER}{summary}\n\n{body}\n\n{next}");
+        kuvo["routineAliases"] = serde_json::json!(aliases);
+        kuvo["wake"]["summary"] = summary.into();
+        // A small-model decision about the old text cannot decide this revision.
+        self.revision = self.revision.saturating_add(1);
+    }
+
     pub(crate) fn routine_deferred(&self) -> bool {
         self.is_routine() && self.metadata.as_ref().and_then(|m| m.get("kuvo"))
             .is_some_and(|kuvo| kuvo["routineDeferred"] == true)

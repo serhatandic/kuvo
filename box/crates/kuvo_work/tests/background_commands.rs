@@ -209,6 +209,9 @@ async fn a_command_started_through_the_tool_wakes_the_conversation_once_with_exi
     .await;
     let prompts = agent.prompts();
     assert_eq!(prompts.len(), 1, "{prompts:?}");
+    let wake = &prompts[0]["metadata"]["kuvo"];
+    assert!(wake["routineAt"].is_u64());
+    assert_eq!(wake["wake"]["occurrence"], format!("background-command:{}", started.id));
     let text = prompts[0]["text"].as_str().unwrap_or_default();
     assert!(text.starts_with("[Wake-up] "), "{text}");
     assert!(text.contains("Note: Run the tests"), "{text}");
@@ -365,6 +368,9 @@ async fn an_interrupted_command_after_a_restart_wakes_once_and_is_not_listed_as_
     );
     let prompts = agent.prompts();
     assert_eq!(prompts.len(), 1, "{prompts:?}");
+    let wake = &prompts[0]["metadata"]["kuvo"];
+    assert!(wake["routineAt"].is_u64());
+    assert_eq!(wake["wake"]["occurrence"], "background-command:bg_interrupted");
     let text = prompts[0]["text"].as_str().unwrap_or_default();
     assert!(text.starts_with("[Wake-up] "), "{text}");
     assert!(text.contains("interrupted by a restart"), "{text}");

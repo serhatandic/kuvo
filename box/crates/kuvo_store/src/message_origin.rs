@@ -1,5 +1,8 @@
 //! Shared text markers for messages Kuvo writes or passes on, including those without metadata.
 
+/// Wake occurrence prefix shared by the command runner and the conversation inbox.
+pub const BACKGROUND_COMMAND: &str = "background-command:";
+
 const AUTOMATED: &[&str] = &[
     "[Message from ",
     "[Wake-up]",
