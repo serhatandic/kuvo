@@ -541,6 +541,13 @@ impl Writer {
             waiting::stage(&store, &kept)
         }).await?;
         self.waiting_changed.notify_one();
+        // Room delivery is an outbox job. Its caller needs a confirmed
+        // write, while ordinary tools return the waiting explanation.
+        if matches!(kind, Kind::Tool) && entry.act["operation"].as_str()
+            .is_some_and(|id| id.starts_with("room-note-"))
+        {
+            return self.room_acknowledgement(entry.id).await;
+        }
         match kind {
             Kind::Tool => {
                 let what = if entry.shown.create {
@@ -1038,6 +1045,67 @@ async fn refusal_value(reply: kuvo_server::Reply) -> Value {
     }
 }
 
+impl Writer {
+    async fn room_acknowledgement(&self, id: String) -> Result<Value, Refusal> {
+        let mut writes = store::writes();
+        loop {
+            let (store, id) = (self.store.clone(), id.clone());
+            let saved = blocking(move || {
+                if waiting::entries(&store)?.iter().any(|e| e.id == id) {
+                    return Ok(None);
+                }
+                Ok(Some(!store.root.join("refused").join(format!("{id}.json")).try_exists()?))
+            }).await?;
+            match saved {
+                Some(true) => return Ok(tools::said("Room result saved.")),
+                Some(false) => return Err(bad("The main computer refused the room note. Check the Work Queue notice.")),
+                None => writes.changed().await.map_err(internal)?,
+            }
+        }
+    }
+}
+
+impl StartLink {
+    /// Use only the stable item resolved at open and the immutable result.
+    /// A restart rejoins an existing offline write. A replay after the main
+    /// committed the note finds the same tool receipt under the writer lock.
+    pub async fn room_note(&self, room: &crate::rooms::Room) -> crate::rooms::Reply<()> {
+        use crate::rooms::{RoomError, result};
+        let link = room.item.as_ref().ok_or(RoomError::Missing)?;
+        let result = room.result.as_ref().ok_or(RoomError::Missing)?;
+        let leader = room.member(&room.leader_id()).ok_or(RoomError::Missing)?;
+        let session = leader.admission.conversation.clone().ok_or(RoomError::Missing)?;
+        let operation = format!("room-note-{}", key(json!([room.room, result.id])));
+        let writer = &self.0;
+        let _flight = writer.tool_operations.enter(&operation)
+            .map_err(|_| RoomError::Unavailable("The result is already being saved.".into()))?;
+        let caller = ActiveTool {
+            call: None, root: session.clone(), session, name: Some(leader.name.clone()),
+            group: None, seat: false, directory: None,
+        };
+        let args = json!({"item":link.id, "note":result::note(room)?});
+        let (store, op) = (writer.store.clone(), operation.clone());
+        let queued = blocking(move || Ok(waiting::entries(&store)?.into_iter()
+            .find(|e| e.act["operation"] == op).map(|e| e.id))).await;
+        let answer = match queued {
+            Ok(Some(id)) => writer.room_acknowledgement(id).await,
+            Ok(None) => writer.run_tool("queue_update", args, caller, Some(operation), &writer.engine, false).await,
+            Err(error) => Err(error),
+        };
+        match answer {
+            Ok(value) if value["isError"] == true => Err(RoomError::Refused(value["text"].as_str()
+                .unwrap_or("The Work Queue refused the room note.").to_owned())),
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let transient = error.status().is_server_error();
+                let reply = refusal_value(error.reply()).await;
+                let reason = reply["message"].as_str().unwrap_or("The room note couldn’t be saved.").to_owned();
+                Err(if transient { RoomError::Unavailable(reason) } else { RoomError::Refused(reason) })
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1063,5 +1131,66 @@ mod tests {
         // (Its words and other fields aren't references: one that only says #7 goes.)
         assert!(!own.named("wqi_main", &json!({"name":"queue_update","args":{"item":"#3","note":"Like #7","progress":7}})));
         assert!(!Own::default().named("wqi_own", &json!({"args":{"parent":"#7"}})));
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+    use kuvo_peers::{
+        devices::Devices, session::ComputerKind, setup_lists::{ResidentPeers, system_clock},
+    };
+
+    // A real standalone queue. Replay after losing the acknowledgement
+    // must leave one ordinary note, without linking or starting any work.
+    #[tokio::test]
+    async fn room_note_replay_preserves_the_item() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = folder.path();
+        let setup = kuvo_setup::SetupRuntime::prepare(home, "Test".into(), false, None)
+            .await.unwrap().start_resident(None).unwrap();
+        let bootstrap = Devices::load(home, "Test".into(), ComputerKind::Machine).await.unwrap();
+        let peers = ResidentPeers::start(home, bootstrap.roster, None, None, Arc::new(system_clock)).await.unwrap();
+        let accepted = setup.handle();
+        let owners = ownership::Handle::new(peers.reader(), None, bootstrap.devices, move || accepted.ownership_state());
+        let memory = kuvo_peers::memory_read::Handle::new(peers.reader(), None, || None);
+        let mut registry = Registry::new();
+        let engine = Engine::new(home.to_owned(), Default::default()).unwrap();
+        let sessions = engine.register(&mut registry);
+        let queue = crate::queue::register(&mut registry, home, sessions, engine, setup.handle(),
+            crate::queue::Network { peers: peers.reader(), relay: None, owners, memory }).await.unwrap();
+        queue.load(Default::default()).await.unwrap();
+        let link = queue.start_link();
+        let writer = &link.0;
+        let caller = ActiveTool {
+            call: None, root: "ses_owner".into(), session: "ses_owner".into(),
+            group: None, seat: false, directory: None, name: None,
+        };
+        writer.run_tool("queue_add", json!({"title":"Ship","status":"todo"}), caller,
+            None, &writer.engine, false).await.unwrap_or_else(|e| panic!("{}", e.status()));
+        let before = writer.store.items().unwrap()[0].clone();
+        let room: crate::rooms::Room = serde_json::from_value(json!({
+            "kuvo":1,"room":{"host":"A","id":"room_review"},"creator":{"bot":"bot_lead"},
+            "leader":"bot_lead","name":"Review","item":{"id":before.id,"number":418},"purpose":"Ready?",
+            "createdAt":1,"updatedAt":2,"revision":2,"state":"closed",
+            "members":[{"spec":{"bot":"bot_lead"},"name":"Lead","readThrough":0,
+                "admission":{"operation":"op","member":{"bot":"bot_lead"},"computer":"A",
+                    "conversation":"ses_lead","status":"joined"}}],
+            "agenda":[],"messages":[],"viewedThrough":0,"mentions":[],"requests":[],"checks":[],
+            "result":{"id":"result_review","end":"decided","fallback":false,"summary":"Hold.",
+                      "decided":[],"open":[],"assignments":[]},"tasks":[],"outbox":[],"receipts":[]
+        })).unwrap();
+        link.room_note(&room).await.unwrap();
+        queue.start_link().room_note(&room).await.unwrap();
+        let rows = writer.store.items().unwrap();
+        assert_eq!(rows.len(), 1);
+        let after = &rows[0];
+        assert_eq!(after.notes.len(), 1);
+        assert_eq!(after.notes[0]["text"], crate::rooms::result::note(&room).unwrap());
+        assert_eq!(after.notes[0]["by"]["session"], "ses_lead");
+        assert_eq!(after.owner, before.owner);
+        assert_eq!(after.number, before.number);
+        assert_eq!(after.status, before.status);
+        assert_eq!(after.sessions, before.sessions);
     }
 }
