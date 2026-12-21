@@ -688,7 +688,7 @@ impl Render for Chat {
                     div()
                         .w_full()
                         .max_w(px(440.))
-                        .child(Empty::new("room-waiting", "What would you like to work on?").quiet().then(format!(
+                        .child(Empty::new("room-waiting", "What Would You Like to Work On?").quiet().then(format!(
                             "Send a question or task. {name} will invite anyone else it needs and write up the result."
                         ))),
                 )
