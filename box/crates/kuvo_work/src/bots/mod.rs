@@ -19,6 +19,7 @@ pub mod move_port;
 pub mod now;
 pub mod own_keys;
 pub(crate) mod reach;
+mod replies;
 mod routes;
 mod seen;
 pub mod setup;
@@ -80,6 +81,7 @@ struct Inner {
     computer: String,
     goes: FolderGoes,
     told: Mutex<Told>,
+    replies: replies::Replies,
     changes: watch::Sender<u64>,
     held: held::State,
     model_names: model_names::State,
@@ -151,6 +153,7 @@ impl Bots {
                 peers,
                 sessions,
                 told: Mutex::new(Told::default()),
+                replies: replies::Replies::default(),
                 changes: watch::channel(0).0,
                 held: held::State::default(),
                 model_names: model_names::State::default(),
@@ -330,6 +333,7 @@ impl Bots {
             .iter()
             .map(|bot| (bot.here.id.clone(), bot.here.session.clone()))
             .collect();
+        let mut replies = self.replies(&list, &own);
         let mut counts = now::counts(list.rows(), &self.seen(), &own);
         let view = self.inner.peers.view();
         let mut told = self.inner.told.lock().expect("bot states");
@@ -363,6 +367,9 @@ impl Bots {
                     turns = Some(turns.map_or(turn, |soonest| soonest.min(turn)));
                 }
                 let mut value = bot.value;
+                if let Some(reply) = replies.remove(&bot.here.id) {
+                    value.insert("lastReply".into(), Value::String(reply));
+                }
                 value.insert(
                     "now".into(),
                     json!(told.now_of(&bot.here.id, count, rest, at)),
@@ -460,7 +467,7 @@ impl Bots {
             .filter_map(|bot| {
                 let id = bot.get("id")?.as_str()?.to_owned();
                 let mut activity = Map::new();
-                for field in ["session", "name", "now", "paused", "wakes", "look", "job", "unfinished"] {
+                for field in ["session", "name", "now", "paused", "wakes", "look", "job", "unfinished", "lastReply"] {
                     if let Some(value) = bot.get(field) {
                         activity.insert(field.into(), value.clone());
                     }

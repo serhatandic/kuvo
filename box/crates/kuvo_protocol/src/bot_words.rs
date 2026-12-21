@@ -245,7 +245,15 @@ pub fn word(row: &mut Value, elsewhere: bool, at: f64) -> Option<i64> {
         }),
     };
     let ((line, next), mark) = (facts.line(at), facts.mark());
+    // Keep the activity line for older clients. Only offer a reply as
+    // subtitle when nothing more important needs this space.
+    let show_reply = !facts.unfinished && !said("updating")
+        && !facts.there.is_some_and(|t| t.away || t.refused || t.waiting)
+        && facts.doing.is_some_and(|d| d.asking == 0 && !matches!(d.state, "blocked" | "needsYou" | "offline"));
     let fields = row.as_object_mut()?;
+    if !show_reply {
+        fields.remove("lastReply");
+    }
     for (name, value) in [("line", line.map(|line| json!(line))), ("mark", mark.map(|mark| json!(mark)))] {
         match value {
             Some(value) => fields.insert(name.into(), value),
@@ -298,6 +306,29 @@ mod tests {
 
     fn here(now: Value) -> (Value, Value) {
         said(json!({ "now": now }), false)
+    }
+
+    #[test]
+    fn a_reply_yields_to_attention_and_offline_marks_without_replacing_the_activity_line() {
+        for elsewhere in [false, true] {
+            let mut row = json!({"computer":"Studio", "now":{"state":"working","working":1}, "lastReply":"Ready."});
+            word(&mut row, elsewhere, AT);
+            assert_eq!(row["lastReply"], "Ready.");
+            assert_eq!(row["mark"]["kind"], "atWork");
+            assert_eq!(row["line"]["words"], if elsewhere { "1 at work · Studio" } else { "1 at work" });
+            for now in [json!({"state":"blocked"}), json!({"state":"needsYou"}), json!({"working":1,"asking":1})] {
+                let mut urgent = row.clone();
+                urgent["now"] = now;
+                word(&mut urgent, elsewhere, AT);
+                assert!(urgent.get("lastReply").is_none());
+            }
+            if elsewhere {
+                row["away"] = json!(true);
+                word(&mut row, true, AT);
+                assert_eq!(row["mark"]["kind"], "offline");
+                assert!(row.get("lastReply").is_none());
+            }
+        }
     }
 
     #[test]

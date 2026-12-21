@@ -55,7 +55,7 @@ pub fn summary_row_at_end(rows: &[Value]) -> Option<&Value> {
     (asked_summary(row) && row["status"].is_string() && on_its_own(rows, at)).then_some(row)
 }
 
-fn group_chat_only(rows: &[Value]) -> bool {
+pub(crate) fn group_chat_only(rows: &[Value]) -> bool {
     let mut group_chat = false;
     for row in rows.iter().filter(|row| row["type"] == "user" && row["delivery"] != "queue") {
         if !row["metadata"]["kuvo"]["groupChatGrant"].is_object() {

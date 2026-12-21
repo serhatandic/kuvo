@@ -134,6 +134,9 @@ pub struct Elsewhere {
     pub updating: bool,
     #[serde(default)]
     pub now: Option<crate::areas::BotNow>,
+    /// Plain subtitle when the bot's last reply takes priority over activity.
+    #[serde(default, rename = "lastReply", deserialize_with = "lenient")]
+    pub last_reply: Option<String>,
     /// What its row says, where it lives with it, and the mark beside its name, in the box's
     /// words. None: no mark, or a box from before it worded them.
     #[serde(default, deserialize_with = "lenient")]
@@ -818,6 +821,18 @@ mod tests {
         assert!(delete.delete && delete.fields().is_empty());
         let refused: Refused = serde_json::from_str(r#"{"bot":"bot_scout","box":"k","computer":"studio-mini","message":"studio-mini has no personality “Dry Wit”.","at":9}"#).unwrap();
         assert_eq!(refused.message, "studio-mini has no personality “Dry Wit”.");
+    }
+
+    #[test]
+    fn the_bot_list_reads_local_and_remote_replies_and_accepts_older_rows() {
+        let look = json!({"color":"sky","shape":"round","face":"calm"});
+        let list = said(&json!({
+            "bots": [{"id":"bot_a","session":"ses_a","name":"A","look":look,"lastReply":"Here."}],
+            "elsewhere": [{"id":"bot_b","lastReply":"There."},{"id":"bot_c"}]
+        }));
+        assert_eq!(list.bots[0].last_reply.as_deref(), Some("Here."));
+        assert_eq!(list.elsewhere[0].last_reply.as_deref(), Some("There."));
+        assert_eq!(list.elsewhere[1].last_reply, None);
     }
 
     /// PROTOCOL.md, `kuvo/bots`: what deleting a bot takes with it, the bots of your other
