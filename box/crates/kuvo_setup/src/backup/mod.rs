@@ -299,12 +299,16 @@ struct CaptureSelection<'a> {
 
 impl Backups {
     pub fn new(home: Home) -> Self {
-        Self::with_environment(home, &Default::default())
+        Self {
+            roots: inventory::Roots::live(&home, None),
+            home,
+        }
     }
 
-    pub fn with_environment(home: Home, env: &kuvo_os::platform::Environment) -> Self {
+    /// Only for an older Mac layout with a separate attachment store.
+    pub fn with_mac_attachments(home: Home, attachments: PathBuf) -> Self {
         Self {
-            roots: inventory::Roots::live(&home, env),
+            roots: inventory::Roots::live(&home, Some(attachments)),
             home,
         }
     }

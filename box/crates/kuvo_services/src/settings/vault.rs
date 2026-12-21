@@ -92,7 +92,6 @@ async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
     if let Some(bots) = required(bots)? {
         known.bots = bots["bots"].as_array().into_iter().flatten()
             .filter_map(|b| serde_json::from_value::<Bot>(b.clone()).ok())
-            .filter(|bot| bot.id != "bot_fixture" && bot.name != "bot_fixture")
             .collect();
         known.bots.sort_by_key(|b| b.name.to_lowercase());
     }

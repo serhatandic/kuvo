@@ -129,6 +129,47 @@ fn verify(home: &Path, seed: &Path, id: &PointId) {
 }
 
 #[test]
+fn restoring_a_scratch_home_cannot_write_to_the_calling_agents_computer() {
+    use kuvo_os::platform::{Account, Platform};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let original = directory(scratch.path(), "source");
+    let replacement = directory(scratch.path(), "replacement");
+    let caller = directory(scratch.path(), "caller");
+    let disk = directory(scratch.path(), "disk");
+    // The original backup fixture, before the test included memory and groups.
+    let note = "bots/bot_fixture/notes.md";
+    write(&original, "folder-version.json", br#"{"version":6}"#);
+    write(&original, note, b"Notes kept by the bot.");
+    let external = directory(scratch.path(), "legacy-attachments");
+    write(&external, "ses_fixture/msg_upload/file", b"an attachment");
+    let source = Source::generate().unwrap();
+    let key = RecoveryKey::generate().unwrap();
+    let id = PointId::generate(Reason::Daily, AT).unwrap();
+    let store = DiskStore::open(&disk, &original, &source).unwrap();
+    Backups::with_mac_attachments(Home::new(original).unwrap(), external)
+        .export(&store, &source, &key, &id, AT, &authority())
+        .unwrap();
+
+    // The child selected a scratch home but inherited the agent's folder overrides.
+    let account = Account { name: "test".into(), home: caller.clone(), shell: None };
+    let inherited = [
+        ("KUVO_HOME".into(), replacement.clone().into_os_string()),
+        ("KUVO_BOTS".into(), caller.join("bots").into_os_string()),
+        ("KUVO_MAC_ATTACHMENTS".into(), caller.join("files").into_os_string()),
+    ].into();
+    let home = Home::resolve(&account, Platform::current(), &inherited).unwrap();
+    Backups::new(home)
+        .restore(&store, &source, &key, &id, &authority())
+        .unwrap();
+    assert_eq!(fs::read_dir(caller).unwrap().count(), 0);
+    assert_eq!(fs::read(replacement.join(note)).unwrap(), b"Notes kept by the bot.");
+    let uploads = replacement.join("attachments/ses_fixture");
+    let restored = fs::read_dir(uploads).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(fs::read(restored.join("file")).unwrap(), b"an attachment");
+}
+
+#[test]
 fn a_verified_point_keeps_data_and_holds_pending_work_after_source_loss() {
     let scratch = tempfile::tempdir().unwrap();
     let source_home = directory(scratch.path(), "source");
@@ -467,14 +508,7 @@ fn restore_reopens_external_attachments_and_group_recaps_and_reports_pruned_vers
     let id = PointId::generate(Reason::Wipe, AT).unwrap();
     let store = DiskStore::open(&disk, &home, &source).unwrap();
     let service = |home: &Path, attachments: &Path| {
-        Backups::with_environment(
-            Home::new(home.to_owned()).unwrap(),
-            &[(
-                "KUVO_MAC_ATTACHMENTS".into(),
-                attachments.as_os_str().to_owned(),
-            )]
-            .into(),
-        )
+        Backups::with_mac_attachments(Home::new(home.to_owned()).unwrap(), attachments.to_owned())
     };
     let file = "ses_fixture/msg_upload/.keep";
     let proof = [3, 0, 255];

@@ -27,46 +27,23 @@ use super::{
 pub(super) struct Roots(BTreeMap<&'static str, PathBuf>);
 
 impl Roots {
-    pub fn live(home: &Home, env: &kuvo_os::platform::Environment) -> Self {
+    pub fn live(home: &Home, mac_attachments: Option<PathBuf>) -> Self {
         let root = home.root();
-        let app = kuvo_os::mac_box::started_by_mac_app_in(env)
-        .then(|| root.parent())
-        .flatten();
-        let override_path = |name, path| {
-            env.get(std::ffi::OsStr::new(name))
-                .filter(|value| !value.is_empty())
-                .map_or(path, PathBuf::from)
-        };
+        // Capture and restore belong to the selected home. A calling agent can
+        // inherit another installation's folders even when KUVO_HOME changes.
         let mut roots = BTreeMap::from([
             ("home", root.into()),
-            ("bots", override_path("KUVO_BOTS", home.bots())),
-            (
-                "groups",
-                override_path("KUVO_GROUPS", app.unwrap_or(root).join("groups")),
-            ),
-            ("wakes", override_path("KUVO_WAKES", home.wakes())),
-            (
-                "engine",
-                override_path(
-                    "KUVO_ENGINE_DB_FOLDER",
-                    override_path("KUVO_ENGINE_DATA", home.engine_data()),
-                ),
-            ),
-            (
-                "agents",
-                override_path("KUVO_AGENTS_HOME", app.unwrap_or(root).join("agents")),
-            ),
-            (
-                "artifacts",
-                override_path("KUVO_ARTIFACTS", root.join("artifacts")),
-            ),
+            ("bots", home.bots()),
+            ("groups", home.groups()),
+            ("wakes", home.wakes()),
+            ("engine", home.engine_data()),
+            ("agents", root.join("agents")),
+            ("artifacts", root.join("artifacts")),
             ("attachments", home.attachments()),
         ]);
-        if let Some(path) = env
-            .get(std::ffi::OsStr::new("KUVO_MAC_ATTACHMENTS"))
-            .filter(|value| !value.is_empty())
-        {
-            roots.insert("macAttachments", PathBuf::from(path));
+        // The older Mac app also kept attachments outside its home.
+        if let Some(path) = mac_attachments {
+            roots.insert("macAttachments", path);
         }
         Self(roots)
     }

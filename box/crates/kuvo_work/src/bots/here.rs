@@ -14,6 +14,56 @@ use crate::wakes::folder::text;
 /// The version of `bot.json` this reads (the app's `Bot.Descriptor`).
 pub const DESCRIPTION: u64 = 1;
 
+/// An early restore test could put its lone note in the caller's bots folder.
+/// Move that exact folder to Kuvo's trash before unfinished bots are listed.
+/// The move is also the receipt. Never overwrite it or delete a conversation.
+pub(super) fn retire_backup_fixture(home: &Path) -> io::Result<()> {
+    use kuvo_os::files::{EntryKind, PinnedDirectory, place_exclusive};
+    use std::io::Read;
+
+    const ID: &str = "bot_fixture";
+    fn is_fixture(parent: &PinnedDirectory) -> io::Result<bool> {
+        const NOTE: &[u8] = b"Notes kept by the bot.";
+        let folder = parent.open_dir(ID)?;
+        if folder.entries()? != [("notes.md".into(), EntryKind::File)] {
+            return Ok(false);
+        }
+        let mut bytes = Vec::new();
+        folder.open_entry("notes.md")?
+            .take(NOTE.len() as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        folder.check()?;
+        Ok(bytes == NOTE)
+    }
+
+    let bots = home.join("bots");
+    let source = bots.join(ID);
+    if !source.try_exists()? {
+        return Ok(());
+    }
+    let parent = PinnedDirectory::open(&bots)?;
+    // Check the spelling on case-insensitive file systems too.
+    if !parent.entries()?.contains(&(ID.into(), EntryKind::Directory)) || !is_fixture(&parent)? {
+        return Ok(());
+    }
+    let trash = home.join("trash");
+    kuvo_store::files::create_private_dirs(&trash)?;
+    let trash_root = PinnedDirectory::open(&trash)?;
+    let batch = trash.join("backup-test");
+    kuvo_store::files::create_private_dirs(&batch)?;
+    let retired = trash_root.open_dir("backup-test")?;
+    let destination = batch.join(ID);
+    parent.check()?;
+    place_exclusive(&source, &destination)?;
+    // A writer could have added something between inspection and the rename.
+    if !matches!(is_fixture(&retired), Ok(true)) {
+        parent.check()?;
+        retired.check()?;
+        place_exclusive(&destination, &source)?;
+    }
+    Ok(())
+}
+
 /// A bot's id, as its folder is named.
 pub fn bot_id(id: &str) -> bool {
     id.strip_prefix("bot_")

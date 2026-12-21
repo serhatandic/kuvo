@@ -14,20 +14,6 @@ pub(super) struct Picker {
     _events: Subscription,
 }
 
-/// Older computers can still include test data. Filter only the displayed copy,
-/// leaving the opened values intact when the user edits another permission.
-pub(super) fn legacy_fields(fields: &mut Vec<Field>) {
-    fields.retain_mut(|field| {
-        if field.id == "add-bot" {
-            field
-                .choices
-                .retain(|choice| choice.id != "bot_fixture" && choice.title != "bot_fixture");
-            return field.choices.len() > 1;
-        }
-        field.id != "bot-bot_fixture" && field.title != "bot_fixture"
-    });
-}
-
 fn mark(field: &Field, cx: &App) -> AnyElement {
     if let Some(face) = &field.face {
         return crate::bot_face::bot_face(&face.bot, &face.look, AvatarSize::Medium.pixels());

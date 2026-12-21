@@ -118,6 +118,9 @@ impl Bots {
             name,
             is_mac,
         } = setting;
+        if let Err(error) = here::retire_backup_fixture(&home) {
+            eprintln!("Kuvo could not move a backup test folder to trash: {error}");
+        }
         let here = if is_mac { "this Mac" } else { "this machine" };
         let computer = if name.is_empty() {
             here.to_owned()
