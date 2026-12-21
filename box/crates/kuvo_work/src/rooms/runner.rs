@@ -249,6 +249,8 @@ impl Actor {
         >::new();
         let mut active = HashMap::<String, AbortHandle>::new();
         let mut alarm = None;
+        let mut retry = Duration::from_secs(1);
+        let mut reload = false;
         let mut clock = (Instant::now(), 0u64);
         loop {
             let elapsed = || clock.1.saturating_add(clock.0.elapsed().as_millis() as u64);
@@ -271,7 +273,21 @@ impl Actor {
             };
             clock = (Instant::now(), now);
             let resume = matches!(c, Command::Resume);
-            let changed = self.process(c, now);
+            // A failed seal may have already replaced the file. Read and
+            // seal the published revision before replaying its deadlines.
+            let changed = (|| {
+                if reload {
+                    let saved = self.store.load(&self.key.id)?;
+                    if saved.room != self.key {
+                        return Err(RoomError::Conflict);
+                    }
+                    if let Some(tx) = self.snapshot.lock().unwrap().as_ref() {
+                        tx.send_replace(Arc::new(saved));
+                    }
+                    reload = false;
+                }
+                self.process(c, now)
+            })();
             let blocked = matches!(
                 changed,
                 Err(RoomError::Io(_)
@@ -279,29 +295,46 @@ impl Actor {
                     | RoomError::Version(_)
                     | RoomError::Json(_))
             );
+            let current = self.current();
+            let due = current.as_ref().and_then(|room| room.due());
+            let overdue = due.is_some_and(|d| d <= now);
+            if blocked || (overdue && changed.is_err()) {
+                reload = current.is_some();
+            }
             if let Some(answer) = answer {
                 let _ = answer.send(changed);
             } else if let Err(e) = changed {
                 eprintln!("Couldn’t update the room. {e}")
             }
-            if blocked {
+            if blocked || reload {
                 jobs.clear();
                 active.clear();
-                alarm = None;
+            }
+            // Never re-arm an elapsed deadline immediately, even if the
+            // reducer could not advance it. Storage failures also need a
+            // wake-up when they interrupted the last outstanding effect.
+            if reload || overdue {
+                alarm = Some(Instant::now() + retry);
+                retry = (retry * 2).min(Duration::from_secs(60));
                 continue;
             }
-            let Some(room) = self.current() else { continue };
-            alarm = room.due().and_then(|d| {
+            retry = Duration::from_secs(1);
+            alarm = due.map(|d| {
                 clock
                     .0
                     .checked_add(Duration::from_millis(d.saturating_sub(now)))
+                    .unwrap_or_else(|| Instant::now() + Duration::from_secs(86400))
             });
+            let Some(room) = current else { continue };
             let pending = |d: &Delivery| match &d.effect {
                 Effect::Prompt(g) => room.grant.as_ref().is_some_and(|live| live.key == g.key),
-                Effect::Observe(w) => room
-                    .checks
-                    .iter()
-                    .any(|c| c.wait == *w && c.outcome.is_none()),
+                Effect::Observe(w) => {
+                    d.status == DeliveryStatus::Pending
+                        && room
+                            .checks
+                            .iter()
+                            .any(|c| c.wait == *w && c.outcome.is_none())
+                }
                 _ => d.status == DeliveryStatus::Pending,
             };
             active.retain(|id, handle| {
@@ -839,6 +872,105 @@ mod tests {
             },
             outcome: CheckOutcome::Completed("Passed".into()),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_progress_question_keeps_the_running_check_as_evidence() {
+        let s = release().await;
+        s.send(s.client(
+            "send",
+            json!({"operation":"progress","text":"How’s it going?"}),
+        ))
+        .await;
+        assert!(
+            s.room()
+                .outbox
+                .iter()
+                .any(|d| matches!(d.effect, Effect::Observe(_))
+                    && d.status == DeliveryStatus::Pending)
+        );
+        s.send(completion()).await;
+        s.act("room_finish",json!({"summary":"Ready","decided":[{"point":"p","text":"Proceed","why":"Feed passed","cites":{"evidence":["feed"]}}],"open":[]})).await;
+        s.closed(EndKind::Decided);
+        let result = s.room().result.unwrap();
+        assert_eq!(result.decided[0].cites.evidence, ["feed"]);
+        assert!(result.open.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_deadline_write_recovers_without_another_command() {
+        let s = Script::new();
+        s.open(json!([])).await;
+        let mut updates = s.actor.watch(&s.key).unwrap();
+        let file = s.home.path().join("rooms/room_test/room.json");
+        let saved = file.with_extension("saved");
+        std::fs::rename(&file, &saved).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        tokio::time::advance(Duration::from_secs(601)).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        assert_eq!(updates.borrow().state, RoomState::Planning);
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(saved, file).unwrap();
+        let _closed = tokio::time::timeout(
+            Duration::from_secs(30),
+            updates.wait_for(|r| r.state == RoomState::Closed),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        s.closed(EndKind::Incomplete);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deadline_conflict_reloads_the_published_revision_after_backoff() {
+        let s = Script::new();
+        s.open(json!([])).await;
+        let mut updates = s.actor.watch(&s.key).unwrap();
+        let mut newer = s.room();
+        let previous = newer.revision;
+        newer.name = "Renamed".into();
+        newer.revision += 1;
+        store::Store::new(s.home.path())
+            .save(&newer, Some(previous))
+            .unwrap();
+        let deadline = newer.grant.unwrap().answer_by;
+        assert!(matches!(
+            s.actor
+                .submit(s.key.clone(), Command::Resume, deadline)
+                .await,
+            Err(RoomError::Conflict)
+        ));
+        tokio::time::advance(Duration::from_millis(500)).await;
+        assert!(!updates.has_changed().unwrap());
+        let closed = tokio::time::timeout(
+            Duration::from_secs(5),
+            updates.wait_for(|r| r.state == RoomState::Closed),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(closed.name, "Renamed");
+        assert_eq!(closed.revision, previous + 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn evidence_after_a_progress_question_cannot_reopen_a_finished_room() {
+        let s = release().await;
+        s.send(s.client(
+            "send",
+            json!({"operation":"progress","text":"How’s it going?"}),
+        ))
+        .await;
+        s.act(
+            "room_finish",
+            json!({"summary":"Hold","decided":[],"open":[]}),
+        )
+        .await;
+        s.closed(EndKind::Open);
+        let closed = s.room();
+        s.send(completion()).await;
+        assert_eq!(s.room(), closed);
     }
 
     #[tokio::test(start_paused = true)]

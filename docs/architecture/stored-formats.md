@@ -171,6 +171,15 @@ dispatch work from there. The ordinary home wipe covers the entire directory.
 The peer journal filename is the lowercase hex SHA-256 digest of the compact
 JSON array `[peer,direction,delivery]`. Retries may only advance the acknowledgement.
 
+A `q_` delivery ID opts a grant, task check, start or report into two receipts.
+The destination seals the incoming request before sending an ephemeral
+`queued` receipt. This stops retries of the request. The destination resumes
+any such request without a saved `reply_<id>` after restart. The final reply
+(`delivered`, `ack` or `refused`) has its own outgoing journal and retries
+until the sender confirms it with `reply_reply_<id>`. Only this final reply
+settles the request. Earlier senders keep their original IDs and single
+reply. Earlier receivers can still answer directly.
+
 ## Notes and offline edits
 
 - Offline proposals carry plain text: session text notes (`run/work/notes/<session>.ordinary.json`), Work Queue notes (`note:<id>`; a legacy note gets a stable ID on the first revision-aware read) and item descriptions (`body`).

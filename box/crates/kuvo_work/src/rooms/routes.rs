@@ -20,6 +20,26 @@ fn refusal(error: RoomError) -> Refusal {
     Refusal::new(status, error.to_string())
 }
 
+fn older(path: &str) -> Result<Option<RoomRef>, Refusal> {
+    let Some((_, query)) = path.split_once('?') else {
+        return Ok(None);
+    };
+    let invalid = || Refusal::new(StatusCode::BAD_REQUEST, "Check the room link.");
+    let mut host = None;
+    let mut before = None;
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match &*key {
+            "host" if host.is_none() && !value.is_empty() => host = Some(value.into_owned()),
+            "before" if before.is_none() => before = Some(value.parse().map_err(|_| invalid())?),
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(Some(RoomRef {
+        host: host.ok_or_else(invalid)?,
+        id: before.ok_or_else(invalid)?,
+    }))
+}
+
 fn reference(call: &RouteCall<()>) -> Result<(RoomRef, u64), Refusal> {
     let invalid = || Refusal::new(StatusCode::BAD_REQUEST, "Check the room link.");
     let id = call
@@ -140,8 +160,14 @@ pub fn register_resident(
         get_kuvo_rooms,
         get_kuvo_rooms_stream,
         svc,
-        _call,
-        svc.list().await
+        call,
+        match older(&call.request.path)? {
+            Some(cursor) => svc
+                .older(cursor)
+                .await
+                .map(|page| tokio::sync::watch::channel(Arc::new(page)).1),
+            None => svc.list().await,
+        }
     );
     read!(get_kuvo_rooms_id, get_kuvo_rooms_id_events, svc, call, {
         let (room, after) = reference(&call)?;

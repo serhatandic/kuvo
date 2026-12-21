@@ -403,6 +403,11 @@ impl Rooms {
         };
         let id = digest(&("effect", &room.room, &delivery.id))?;
         let peer = body.0;
+        let id = if matches!(body.1, MailKind::Grant { .. }) {
+            self.deferred_id(&peer, id)
+        } else {
+            id
+        };
         if !self.queued(&peer, &id) {
             self.enqueue(peer.clone(), id.clone(), body.1)?;
         }
@@ -555,6 +560,9 @@ impl RoomService for Rooms {
     }
     fn list(&self) -> Pending<'_, watch::Receiver<Arc<RoomList>>> {
         Box::pin(async { self.lists() })
+    }
+    fn older(&self, cursor: RoomRef) -> Pending<'_, RoomList> {
+        Box::pin(self.older_rooms(cursor))
     }
     fn detail(&self, room: RoomRef, after: u64) -> Pending<'_, watch::Receiver<Arc<RoomDetail>>> {
         Box::pin(self.details(room, after))

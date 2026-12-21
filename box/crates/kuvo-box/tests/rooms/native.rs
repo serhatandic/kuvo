@@ -1086,3 +1086,133 @@ async fn a_remote_specialist_joins_once_on_the_requested_model_without_a_starter
         relay.abort()
     }).await.unwrap()
 }
+
+#[tokio::test]
+async fn a_remote_directory_delay_does_not_lose_the_task_report() {
+    timeout(LIMIT, async {
+        let (mut a, mut b, relay) = machines().await;
+        let r = a.open("Review", json!([{"session":NEON}])).await;
+        a.take(LEAD).await;
+        let result = a
+            .finish_now(json!({"summary":"Review","decided":[],"open":[],
+            "assignments":[{"member":{"session":NEON},"task":"Review"}]}))
+            .await;
+        let room = a
+            .wait_saved(&r, |r| {
+                r.outbox.iter().all(|d| d.status != DeliveryStatus::Pending)
+            })
+            .await;
+        let start =
+            json!({"room":r,"revision":room.revision,"resultId":result.id,"operation":"start"});
+        request(
+            a.rooms.clone(),
+            a.here(),
+            &format!("kuvo/rooms/{}/start-work", r.id),
+            Some(start),
+            200,
+        )
+        .await;
+        b.take(NEON).await;
+        a.wait_saved(&r, |room| room.tasks[0].status == TaskStatus::Started)
+            .await;
+        let original = (*b.peers.reader().view().local).clone();
+        let mut away = original.clone();
+        away.ownership
+            .held
+            .remove(&(RecordScope::Session, NEON.into()));
+        away.list.as_mut().unwrap().sessions.remove(NEON);
+        b.peers.local(away).await;
+        let mut reader = a.peers.reader();
+        while reader
+            .view()
+            .owner_of(RecordScope::Session, NEON, reader.now())
+            .is_some()
+        {
+            reader.changed().await.unwrap();
+        }
+        let mut replies = room_frames(&b.peers);
+        b.complete(NEON).await;
+        let queued = replies.recv().await.unwrap();
+        assert_eq!(queued["body"]["kind"], "queued");
+        assert_eq!(a.saved(&r).tasks[0].status, TaskStatus::Started);
+        b.peers.local(original).await;
+        a.wait_saved(&r, |room| room.tasks[0].status == TaskStatus::Completed)
+            .await;
+        let done = replies.recv().await.unwrap();
+        assert_eq!(done["body"]["kind"], "ack");
+        assert_eq!(done["body"]["delivery"], queued["body"]["delivery"]);
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_task_check_waits_locally_for_the_result_before_giving_permission() {
+    timeout(LIMIT, async {
+        let (mut a, b, relay) = machines().await;
+        let room = a.open("Review", json!([{"session":NEON}])).await;
+        a.take(LEAD).await;
+        let member = MemberId::Session(NEON.into());
+        let assignment = Assignment {
+            member: member.clone(),
+            task: "Review".into(),
+            depends_on: vec![],
+        };
+        let part = RoomAssignment {
+            room: room.clone(),
+            leader: "bot_ivy".into(),
+            result: "result".into(),
+            task: "result_task_0".into(),
+            conversation: NEON.into(),
+            assignment: assignment.clone(),
+        };
+        let mut replies = room_frames(&a.peers);
+        b.rooms
+            .receive(
+                a.here(),
+                RoomMail {
+                    kuvo: 1,
+                    delivery: "q_check".into(),
+                    body: MailKind::CheckTask { part },
+                },
+            )
+            .await
+            .unwrap();
+        let queued = replies.recv().await.unwrap();
+        assert_eq!(queued["body"]["kind"], "queued");
+        b.rooms
+            .receive(
+                a.here(),
+                RoomMail {
+                    kuvo: 1,
+                    delivery: "result".into(),
+                    body: MailKind::Result {
+                        room,
+                        member,
+                        result: RoomResult {
+                            id: "result".into(),
+                            end: EndKind::Decided,
+                            fallback: false,
+                            summary: "Review".into(),
+                            decided: vec![],
+                            open: vec![],
+                            assignments: vec![assignment],
+                        },
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        loop {
+            let mail = replies.recv().await.unwrap();
+            if mail["delivery"] == "reply_q_check" {
+                assert_eq!(mail["body"]["kind"], "ack");
+                break;
+            }
+        }
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}

@@ -329,6 +329,7 @@ impl Rooms {
     }
 
     async fn task_request(&self, peer: String, id: String, body: MailKind) -> Reply<()> {
+        let id = self.deferred_id(&peer, id);
         let starting = matches!(body, MailKind::StartTask { .. });
         self.enqueue(peer.clone(), id.clone(), body)?;
         // Once a start is journaled, a lost ack is an unknown outcome.
@@ -425,6 +426,7 @@ impl Rooms {
         let native = self.native()?.clone();
         let weak = Arc::downgrade(&self.0);
         let id = digest(&("task-report", &part))?;
+        let id = self.deferred_id(&part.room.host, id);
         if self.queued(&part.room.host, &id) {
             return Ok(());
         }
