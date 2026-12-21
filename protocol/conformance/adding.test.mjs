@@ -126,6 +126,9 @@ test("a desktop joins through approval without replacing another setup", { timeo
     return until(async () => (last = await join()).state === state && last, () => JSON.stringify({state, last}));
   };
   const issue = () => post(main, "kuvo/computers/add/code", {short: true});
+  const info = await app("GET", "kuvo/info");
+  assert.equal(info.status, 200, info.text);
+  assert.ok(info.json.features.includes("computers.join"), "The joining computer advertises desktop enrollment");
   const ready = await join();
   assert.equal(ready.state, "ready", ready.message);
   const link = path.join(homes.Workshop, "run", "link.json");

@@ -29,10 +29,11 @@ use crate::{
 
 impl SetupHandle {
     pub fn register(&self, routes: &mut Registry) {
-        self.register_with_record_edits(routes, None);
+        self.register_enrollment(routes);
+        self.register_management(routes, None);
     }
 
-    pub fn register_with_record_edits(
+    pub fn register_management(
         &self,
         routes: &mut Registry,
         records: Option<Arc<dyn RecordEdits>>,
@@ -185,6 +186,12 @@ impl SetupHandle {
                 )
             }
         });
+        self.register_computer_edits(routes, records);
+        self.register_personalities(routes);
+    }
+
+    /// These routes use the setup actor alone, so they can be registered before peers start.
+    pub fn register_enrollment(&self, routes: &mut Registry) {
         let setup = self.clone();
         routes.register::<get_kuvo_computers_add_credentials::Spec, _, _>(
             Access::DesktopOrPaired,
@@ -302,6 +309,9 @@ impl SetupHandle {
                 )
             }
         });
+    }
+
+    fn register_computer_edits(&self, routes: &mut Registry, records: Option<Arc<dyn RecordEdits>>) {
         let setup = self.clone();
         let released = records.clone();
         routes.register::<patch_kuvo_computers_key::Spec, _, _>(
@@ -341,7 +351,6 @@ impl SetupHandle {
         self.register_unlink::<post_kuvo_computers_key_unlink::Spec>(routes, Some(false));
         self.register_unlink::<post_kuvo_computers_key_unlink_and_wipe::Spec>(routes, Some(true));
         self.register_edits(routes, records);
-        self.register_personalities(routes);
     }
 
     fn register_unlink<R>(&self, routes: &mut Registry, wipe: Option<bool>)
