@@ -1,7 +1,6 @@
 //! Capabilities exposed by this resident. The route conformance fixture checks their completeness.
 
-// A single switch gates routes, resumption and both announcements. Bind
-// the concrete store, voice, actor and work adapters together at activation.
+// Keep routes, recovery, agent tools and both announcements on one switch.
 type GroupChatFactory = for<'a> fn(
     &'a std::path::Path,
     &'a kuvo_peers::setup_lists::ResidentPeers,
@@ -10,7 +9,7 @@ type GroupChatFactory = for<'a> fn(
     kuvo_agents::session_store::SessionStore,
     kuvo_engine::Engine,
 ) -> kuvo_work::group_chats::Pending<'a, std::sync::Arc<dyn kuvo_work::group_chats::GroupChatService>>;
-pub(super) const GROUP_CHATS: Option<GroupChatFactory> = None;
+pub(super) const GROUP_CHATS: Option<GroupChatFactory> = Some(kuvo_work::group_chats::resident::open);
 
 pub(super) fn advertised(
     enrollment: impl IntoIterator<Item = &'static str>,

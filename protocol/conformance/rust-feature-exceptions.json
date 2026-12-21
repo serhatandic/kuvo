@@ -41,10 +41,6 @@
     "work-queue.pages": "Per-computer Work Queue pages retired when every computer started reading the main computer's copy (#5340). Keep the name recognized for older Rust computers."
   },
   "pending": {
-    "group_chats": {
-      "row": "Group Chats integration",
-      "why": "The contract is reserved until the resident, peers and clients pass the Group Chats scenarios."
-    },
     "agents.voice": {
       "row": "4.1b",
       "why": "The old coding-agent voice capability is not registered by the resident."
