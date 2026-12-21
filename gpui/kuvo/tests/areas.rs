@@ -1,6 +1,6 @@
 //! The rail and its areas as someone uses them, against the stand-in box (nothing real is
 //! reached): switching areas by the rail and by ⌃1 to ⌃5, folding the area's sidebar by its
-//! button and in a narrow window, "Needs you" on top of Sessions, back and forward, and the rings.
+//! button and in a narrow window, "Needs You" on top of Sessions, back and forward, and the rings.
 //! Clicks and keys go through the window as AppKit hands them on.
 
 use gpui::{AppContext as _, Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext, VisualTestContext, point, px, size};
@@ -294,7 +294,7 @@ fn whats_new_shows_titled_highlights_under_their_groups(cx: &mut TestAppContext)
 fn needs_you_lists_whats_waiting_on_you_across_projects_with_what_each_asks(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     // On top, in the box's order (the newest ask first), each with its project and what it asks.
-    let header = bounds(cx, "header-Needs you").expect("Needs you");
+    let header = bounds(cx, "header-Needs You").expect("Needs You");
     let limits = bounds(cx, "needs-ses_limits").expect("the rate limits ask");
     let cms = bounds(cx, "needs-ses_cms").expect("the CMS question");
     let website = bounds(cx, "project-Website").unwrap();
@@ -331,7 +331,11 @@ fn an_answered_ask_leaves_needs_you_as_the_box_says(cx: &mut TestAppContext) {
 fn a_project_shows_the_boxs_sums_of_who_waits_and_who_works(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    assert!(bounds(cx, "project-asking-API").is_some() && bounds(cx, "project-asking-Website").is_some());
+    // (Open, a project leaves it to "Needs You" on top; folded, it says so.)
+    assert!(bounds(cx, "project-asking-API").is_none() && bounds(cx, "project-asking-Website").is_none());
+    click(cx, "project-API");
+    click(cx, "project-Mobile");
+    assert!(bounds(cx, "project-asking-API").is_some());
     assert!(bounds(cx, "project-asking-Mobile").is_none());
     // The CMS question is answered: Website has one at work and none waiting. Folded, it says so.
     stand_in.set_facts("ses_cms", |facts| {
@@ -361,7 +365,8 @@ fn a_session_at_work_shows_no_time_and_its_time_comes_back_once_it_stops(cx: &mu
         facts.as_object_mut().unwrap().remove("asked");
     });
     let (workspace, cx) = open(cx, stand_in.clone());
-    assert!(bounds(cx, "session-said-ses_signup-").is_some(), "at work: no time");
+    assert!(bounds(cx, "session-project-ses_signup").is_some());
+    assert!(bounds(cx, "session-when-project-ses_signup").is_none(), "at work: no time, and no room kept for one");
     assert!(bounds(cx, "session-said-ses_signup-3m").is_none());
     stand_in.set_facts("ses_signup", |facts| {
         facts["running"] = serde_json::json!(false);
@@ -995,7 +1000,7 @@ fn resizable_sidebar_switches_to_avatars_below_the_threshold(cx: &mut TestAppCon
 #[gpui::test]
 fn resizable_sessions_sidebar_fits_rows_and_times_inside_sidebar_width(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_facts("ses_signup", |facts| {
+    stand_in.set_facts("ses_dark", |facts| {
         facts["title"] = serde_json::json!("Fix the sign-up form wiping on a taken email when the previous invitation has expired");
     });
     let (_, cx) = open(cx, stand_in);
@@ -1004,8 +1009,8 @@ fn resizable_sessions_sidebar_fits_rows_and_times_inside_sidebar_width(cx: &mut 
         assert_eq!(resizable_sidebar_width(cx), expected);
         let sidebar = bounds(cx, "area-sidebar").unwrap();
         let search = bounds(cx, "sidebar-search").unwrap();
-        let row = bounds(cx, "session-project-ses_signup").unwrap();
-        let when = bounds(cx, "session-when-project-ses_signup").unwrap();
+        let row = bounds(cx, "session-project-ses_dark").unwrap();
+        let when = bounds(cx, "session-when-project-ses_dark").unwrap();
         assert!(search.right() <= sidebar.right(), "search fits in sidebar: {search:?} / {sidebar:?}");
         assert!(row.right() <= sidebar.right(), "nested project row fits in sidebar: {row:?} / {sidebar:?}");
         assert!(when.right() <= sidebar.right(), "time label stays inside sidebar: {when:?} / {sidebar:?}");

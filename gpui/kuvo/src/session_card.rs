@@ -181,24 +181,39 @@ fn tint(state: PullState, cx: &App) -> Hsla {
     }
 }
 
-/// The slot before a row's time: the state's mark where it has a pull request, else empty (but
-/// still there, so every row's marks and times line up).
-pub fn slot(session: &str, pull: Option<&Pull>, row_bg: Option<Hsla>, cx: &App) -> AnyElement {
-    let state = pull.and_then(|pull| pull.display.as_ref()).map(|display| display.state);
-    let mark = state.and_then(|state| glyph(state).map(|glyph| (state, glyph)));
-    let selector = mark.map(|(state, _)| format!("pull-mark-{session}-{}", state.wire()));
-    div()
+/// A state's colour in the sidebar: only where you have something to do (red to fix, amber where
+/// changes were asked for). Everything else goes on by itself, in grey.
+fn row_tint(state: PullState, cx: &App) -> Hsla {
+    let c = &cx.theme().colors;
+    match state {
+        PullState::Failing | PullState::Conflicts => c.danger,
+        PullState::ChangesRequested => c.warning,
+        PullState::Draft | PullState::WaitingReview | PullState::Running | PullState::Approved | PullState::Merged | PullState::Closed | PullState::Unknown => c.icon,
+    }
+}
+
+/// [`row_tint`] for a state as its computer names it, for tests.
+#[cfg(feature = "stand-in")]
+pub fn row_color(state: &str, cx: &App) -> Hsla {
+    row_tint(serde_json::from_value(serde_json::json!(state)).unwrap_or(PullState::Unknown), cx)
+}
+
+/// The mark before a row's time where its session has a pull request; none (and no room kept)
+/// where it hasn't.
+pub fn slot(session: &str, pull: Option<&Pull>, row_bg: Option<Hsla>, cx: &App) -> Option<AnyElement> {
+    let state = pull?.display.as_ref()?.state;
+    let glyph = glyph(state)?;
+    let selector = format!("pull-mark-{session}-{}", state.wire());
+    let color = row_tint(state, cx);
+    Some(div()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(SLOT.pixels())
-        .when_some(selector, |d, selector| d.debug_selector(move || selector))
-        .children(mark.map(|(state, glyph)| {
-            let color = tint(state, cx);
-            Icon::new(glyph).size(SLOT).color(row_bg.map_or(color, |bg| ensure_minimum_contrast(color, bg, APCA_MARK)))
-        }))
-        .into_any_element()
+        .debug_selector(move || selector)
+        .child(Icon::new(glyph).size(SLOT).color(row_bg.map_or(color, |bg| ensure_minimum_contrast(color, bg, APCA_MARK))))
+        .into_any_element())
 }
 
 /// What a card says of a session.

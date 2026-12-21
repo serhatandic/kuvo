@@ -5,7 +5,7 @@ use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
-use kuvo_ui::{Appearance, Theme};
+use kuvo_ui::{ActiveTheme, Appearance, Theme};
 use serde_json::json;
 
 const NOW: f64 = 1_794_650_000_000.0;
@@ -85,14 +85,33 @@ fn the_card_lists_what_else_stands_in_the_way_as_the_computer_words_it(cx: &mut 
 }
 
 #[gpui::test]
-fn the_marks_form_one_column_whatever_the_titles_and_times_say(cx: &mut TestAppContext) {
+fn the_marks_form_one_column_before_the_times(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, every_state());
-    let lefts: Vec<Pixels> = NINE.iter().map(|(session, state, _)| bounds(cx, &format!("pull-mark-{session}-{state}")).expect("drawn").left()).collect();
-    assert!(lefts.windows(2).all(|pair| pair[0] == pair[1]), "marks out of line: {lefts:?}");
-    // The time is right of the column, and ends where the row does.
-    let mark = bounds(cx, "pull-mark-ses_signup-running").unwrap();
-    let when = bounds(cx, "session-when-project-ses_signup").unwrap();
-    assert!(mark.right() <= when.left());
+    // (One at work says no time, and keeps no room for it: its mark is at the row's end.)
+    let marks: Vec<(Pixels, Pixels)> = NINE.iter().filter(|(session, ..)| *session != "ses_signup").map(|(session, state, _)| {
+        let mark = bounds(cx, &format!("pull-mark-{session}-{state}")).expect("drawn");
+        (mark.left(), bounds(cx, &format!("session-when-project-{session}")).expect("its time").left() - mark.right())
+    }).collect();
+    assert!(marks.windows(2).all(|pair| pair[0].0 == pair[1].0), "marks out of line: {marks:?}");
+    assert!(marks.iter().all(|(_, gap)| *gap >= Pixels::ZERO), "the time is right of the mark");
+    assert!(bounds(cx, "session-when-project-ses_signup").is_none());
+    assert!(bounds(cx, "pull-mark-ses_signup-running").unwrap().left() > marks[0].0);
+}
+
+/// A mark has a colour only where you have something to do: checks failed, a conflict, changes
+/// asked for. Everything else goes on by itself, in grey.
+#[gpui::test]
+fn only_what_you_must_act_on_is_coloured(cx: &mut TestAppContext) {
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        cx.update(|cx| Theme::init(appearance, cx));
+        for state in ["failing", "conflicts"] {
+            assert_eq!(cx.update(|cx| kuvo::session_card::row_color(state, cx)), cx.update(|cx| cx.theme().colors.danger), "{state}");
+        }
+        assert_eq!(cx.update(|cx| kuvo::session_card::row_color("changes-requested", cx)), cx.update(|cx| cx.theme().colors.warning));
+        for state in ["running", "draft", "merged", "approved", "waiting-review", "closed"] {
+            assert_eq!(cx.update(|cx| kuvo::session_card::row_color(state, cx)), cx.update(|cx| cx.theme().colors.icon), "{state}");
+        }
+    }
 }
 
 #[gpui::test]
@@ -111,7 +130,7 @@ fn a_pull_request_without_the_computers_state_draws_no_mark(cx: &mut TestAppCont
         assert!(bounds(cx, &format!("pull-mark-ses_limits-{state}")).is_none());
         assert!(bounds(cx, &format!("pull-mark-ses_cors-{state}")).is_none());
     }
-    // Its row still keeps the slot: the other rows' marks are where they were.
+    // The other rows' marks are as they were.
     assert!(bounds(cx, "pull-mark-ses_webhook-approved").is_some());
 }
 

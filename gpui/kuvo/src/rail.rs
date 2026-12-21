@@ -79,7 +79,7 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .into_iter()
         .filter(|area| *area == open || appearance.shows_area(area.slug()))
         .map(|area| {
-        let dot = area_dot(workspace, &waiting, area, cx);
+        let dot = area_dot(workspace, &waiting, area, cx).filter(|dot| !(area == open && says_it_itself(workspace, area, *dot, cx)));
         // (A dot from counts the box couldn't confirm now, a computer still starting: as last
         // checked, quieter, as the rings are while their readings wait.)
         let unconfirmed = dot == Some(Dot::NeedsYou) && workspace.waiting_unconfirmed(area, cx);
@@ -263,8 +263,21 @@ fn rail_menu(area: Option<Area>, areas: Vec<Area>, cx: &mut Context<Workspace>) 
     }
 }
 
-/// An area's dot: blue where something waits on you there, as the box counts it (`kuvo/waiting`);
-/// grey where something new you haven't opened is, as its rows say.
+/// Whether an area's own list is on screen, saying on its rows what the area's dot would say.
+fn says_it_itself(workspace: &Workspace, area: Area, dot: Dot, cx: &App) -> bool {
+    match area {
+        // (A new reply in a folded project has no row: the dot stays, and a press opens it.)
+        Area::Sessions if dot == Dot::New => workspace.hidden_unread(cx).is_none(),
+        Area::Bots => workspace.sidebar_shown(),
+        // (A search, or Archived, lists something else.)
+        Area::Sessions => workspace.sidebar_shown() && !workspace.archived_filter() && workspace.search_is_empty(),
+        _ => false,
+    }
+}
+
+/// An area's dot: amber where something waits on you there, as the box counts it (`kuvo/waiting`);
+/// blue where something new you haven't opened is, as its rows say. None on the area open while its
+/// list says it.
 fn area_dot(workspace: &Workspace, waiting: &Waiting, area: Area, cx: &App) -> Option<Dot> {
     let (needs_you, new) = match area {
         Area::Bots => (
