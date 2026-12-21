@@ -2148,7 +2148,7 @@ impl StandIn {
             {"sequence":2,"at":124,"timeWords":"10:15","kind":"speech","author":{"session":"ses_neon"},"text":"We already save titles and tags on this computer."},
             {"sequence":3,"at":125,"timeWords":"10:16","kind":"question","author":{"bot":"bot_mira"},"text":"Neon, can we search both without a connection?"}
         ]});
-        detail["summary"]["activity"] = detail["page"]["messages"][2]["text"].clone();
+        detail["summary"]["activity"] = "Mira: Neon, can we search both without a connection?".into();
         self.state().live_group_chat = Some(detail);
     }
 

@@ -217,6 +217,22 @@ fn status(group_chat: &GroupChat) -> &'static str {
         },
     }
 }
+/// A chat's newest message in one plain line, after who said it: "Mira: The build passed." What it
+/// says of itself ("Mira joined the group chat.") names no one twice, and a pass says nothing.
+/// It travels in `activity`, which every version reads, so a chat on another computer has it too.
+fn last_line(group_chat: &GroupChat) -> Option<String> {
+    group_chat.messages.iter().rev().find_map(|message| {
+        let name = match message.kind {
+            MessageKind::User => Some("You"),
+            MessageKind::Speech | MessageKind::Question => message.author.as_ref().and_then(|author| {
+                group_chat.members.iter().find(|m| m.admission.member.as_ref() == Some(author)).map(|m| m.name.as_str())
+            }),
+            _ => None,
+        };
+        crate::preview::said_by(name, &message.text)
+    })
+}
+
 pub fn summary(group_chat: &GroupChat, host_name: String, now: u64) -> GroupChatSummary {
     let last = group_chat.messages.last();
     let activity_at = last.map_or(group_chat.created_at, |m| m.at);
@@ -237,9 +253,7 @@ pub fn summary(group_chat: &GroupChat, host_name: String, now: u64) -> GroupChat
         end: group_chat.result.as_ref().map(|r| r.end),
         revision: group_chat.revision.into(),
         activity_at: activity_at.into(),
-        activity: last
-            .map(|m| m.text.chars().take(160).collect())
-            .unwrap_or_else(|| status(group_chat).into()),
+        activity: last_line(group_chat).unwrap_or_else(|| status(group_chat).into()),
         time_words: when(activity_at, now),
         unread: last.is_some_and(|m| m.sequence > group_chat.viewed_through),
         attention: group_chat

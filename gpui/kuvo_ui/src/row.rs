@@ -359,12 +359,34 @@ impl RenderOnce for NavRow {
     }
 }
 
-/// The two lines beside a bot face. Keep room for both the name and
-/// the computer, and let the detail yield to the status mark below it.
+/// A bot or a group chat in the sidebar: its face (or its members'), then its [`bot_lines`]. The
+/// one row both have, so a list of them reads as one.
+pub fn bot_row(selector: String, face: AnyElement, lines: Div, selected: bool, cx: &App) -> Stateful<Div> {
+    let c = &cx.theme().colors;
+    let (hover, fill) = (c.hover, c.selected);
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .flex()
+        .items_center()
+        .gap(space::S2)
+        .px(space::S2)
+        .py(space::S2)
+        .mb(space::S0_5)
+        .rounded(radius::NAV)
+        .cursor_pointer()
+        .when(selected, |row| row.bg(fill))
+        .hover(move |row| row.bg(if selected { fill } else { hover }))
+        .child(face)
+        .child(lines)
+}
+
+/// The two lines beside a face. Keep room for both the name and what's beside it (a bot's
+/// computer, when a chat last spoke: its selector and its words), and let the detail yield to the
+/// status mark below it.
 pub fn bot_lines(
-    id: &str,
     name: String,
-    computer: Option<&str>,
+    beside: Option<(String, &str)>,
     detail: AnyElement,
     mark: Option<AnyElement>,
     selected: bool,
@@ -372,17 +394,16 @@ pub fn bot_lines(
 ) -> Div {
     let c = &cx.theme().colors;
     let bg = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
-    let computer = computer.filter(|name| !name.is_empty()).map(|name| {
-        let selector = format!("bot-computer-{id}-{name}");
+    let beside = beside.filter(|(_, words)| !words.is_empty()).map(|(selector, words)| {
         div().debug_selector(move || selector).flex_none().max_w(relative(0.42)).truncate()
             .text_role(TextRole::Meta).text_size(crate::theme::scaled(px(11.)))
             .text_color(ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED))
-            .child(name.to_owned())
+            .child(words.to_owned())
     });
     let line = || div().flex().items_center().min_w_0().gap(space::S1);
     div().flex_1().min_w_0().flex().flex_col()
         .child(line().child(div().flex_1().min_w_0().truncate().text_role(TextRole::RowTitle).semibold()
-            .text_color(ensure_minimum_contrast(c.text, bg, APCA_BODY)).child(name)).children(computer))
+            .text_color(ensure_minimum_contrast(c.text, bg, APCA_BODY)).child(name)).children(beside))
         .child(line().child(div().flex_1().min_w_0().child(detail)).children(mark))
 }
 

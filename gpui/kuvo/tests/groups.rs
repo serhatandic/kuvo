@@ -81,7 +81,7 @@ fn a_chat_shows_who_wrote_each_message_and_whos_talking_now(cx: &mut TestAppCont
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     // The sidebar: each chat with when it last spoke (the box's seconds), one with something unread.
-    assert!(shown(cx, "group-grp_launch-unread"), "a bot said something since you looked");
+    assert!(shown(cx, "group-grp_launch-at-work"), "a bot is talking");
     assert!(shown(cx, "group-grp_launch-when-12m"));
     let chat = chat(&workspace, cx, "grp_launch");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Launch crew"));
@@ -497,45 +497,77 @@ fn a_chat_listed_again_opens_its_conversation_and_a_failed_first_read_isnt_gone(
     assert!(shown(cx, "group-chat") && shown(cx, "author-gm_l5-Mira"));
 }
 
-/// Each chat's faces in the sidebar: in its member order, "+N" past three, the same width
-/// whatever the count (so the names line up).
+/// The members drawn on a chat's row, and the room they take.
 fn faces_drawn(cx: &mut VisualTestContext, group: &str, members: &[&str]) -> (Bounds<Pixels>, Vec<String>) {
     let slot = bounds(cx, &format!("group-{group}-faces")).unwrap_or_else(|| panic!("{group}'s faces"));
     let mut drawn: Vec<(Pixels, String)> = members.iter().filter_map(|bot| bounds(cx, &format!("group-{group}-face-{bot}")).map(|at| (at.left(), bot.to_string()))).collect();
-    drawn.extend((1..10).filter_map(|more| bounds(cx, &format!("group-{group}-more-{more}")).map(|at| (at.left(), format!("+{more}")))));
     drawn.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
     (slot, drawn.into_iter().map(|(_, what)| what).collect())
 }
 
 #[gpui::test]
-fn a_chats_row_shows_its_bots_faces_in_order_and_the_same_width(cx: &mut TestAppContext) {
+fn a_chats_row_is_a_bots_row_with_its_first_two_faces(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let five = ["bot_release", "bot_docs", "bot_mira", "bot_inbox", "bot_wren"];
     stand_in.set_group_members("grp_planning", &five);
-    let (_workspace, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
-    let (three, launch) = faces_drawn(cx, "grp_launch", &["bot_mira", "bot_release", "bot_docs"]);
-    let (two, design) = faces_drawn(cx, "grp_design", &["bot_mira", "bot_inbox"]);
-    let (many, planning) = faces_drawn(cx, "grp_planning", &five);
-    assert_eq!(launch, ["bot_mira", "bot_release", "bot_docs"]);
-    assert_eq!(design, ["bot_mira", "bot_inbox"]);
-    // Past three: the first two, then how many more (one of them on another computer).
-    assert_eq!(planning, ["bot_release", "bot_docs", "+3"]);
-    for slot in [three, two, many] {
-        assert_eq!((slot.left(), slot.size.width), (three.left(), kuvo::groups::avatars::WIDTH), "every name starts at the same x");
-    }
-}
-
-#[gpui::test]
-fn a_chat_of_one_bot_keeps_the_same_width(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_group_members("grp_design", &["bot_inbox"]);
     let (_workspace, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
-    let (one, design) = faces_drawn(cx, "grp_design", &["bot_inbox"]);
-    let (three, _) = faces_drawn(cx, "grp_launch", &["bot_mira", "bot_release", "bot_docs"]);
-    assert_eq!(design, ["bot_inbox"]);
-    assert_eq!((one.left(), one.size.width), (three.left(), kuvo::groups::avatars::WIDTH));
+    let bot = bounds(cx, "bot-bot_mira").expect("a bot's row");
+    let face = bounds(cx, "bot-bot_mira-avatar").expect("its face");
+    for (group, members, faces) in [
+        ("grp_launch", &["bot_mira", "bot_release", "bot_docs"][..], &["bot_mira", "bot_release"][..]),
+        ("grp_planning", &five[..], &["bot_release", "bot_docs"][..]),
+        ("grp_design", &["bot_inbox"][..], &["bot_inbox"][..]),
+    ] {
+        let (slot, drawn) = faces_drawn(cx, group, members);
+        assert_eq!(drawn, faces, "{group}: its first two, in its order");
+        assert_eq!((slot.left(), slot.size), (face.left(), face.size), "{group}: in the room a bot's face has");
+        let row = bounds(cx, &format!("group-{group}")).unwrap();
+        assert_eq!((row.left(), row.size), (bot.left(), bot.size), "{group}: the same row");
+    }
+    // Nothing said yet: what it's for.
+    assert!(shown(cx, "group-line-grp_planning-Plan the week on Monday mornings"));
+}
+
+/// A chat at work, waiting on you and with something new, in the wide sidebar and the compact one:
+/// the bots' marks, where a bot's are, and nothing moves when one comes or goes.
+#[gpui::test]
+fn a_chat_has_the_bots_marks_wide_and_compact(cx: &mut TestAppContext) {
+    // (Launch crew has a bot talking, with something new in it: at work comes first, as on a bot.)
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    let quiet = |cx: &mut VisualTestContext| (bounds(cx, "group-grp_planning"), bounds(cx, "group-grp_planning-faces"), bounds(cx, "group-grp_design"));
+    let before = quiet(cx);
+    let at_rest = ["needs-you", "unread", "at-work"].map(|mark| shown(cx, &format!("group-grp_design-{mark}")));
+    assert_eq!(at_rest, [false; 3], "nothing to say of it: no mark");
+
+    stand_in.group_asking("grp_design", true);
+    stand_in.group_says("grp_planning", "bot_release", "The **week** is planned.");
+    // (The list is read again as its area opens.)
+    click(cx, "rail-sessions");
+    click(cx, "rail-bots");
+    let marks = ["group-grp_launch-at-work", "group-grp_design-needs-you", "group-grp_planning-unread"];
+    for mark in marks {
+        assert!(shown(cx, mark), "{mark}, wide");
+    }
+    assert!(shown(cx, "group-line-grp_planning-Release Captain: The week is planned."), "what was said last, after who said it");
+    assert_eq!(quiet(cx), before, "a mark moves nothing");
+    let end = bounds(cx, marks[0]).unwrap().right();
+    assert!(marks.iter().all(|mark| bounds(cx, mark).unwrap().right() == end), "the marks line up");
+
+    // Compact: the same marks under the faces, in a bot's place.
+    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SidebarWidth(kuvo::sidebar::COMPACT_WIDTH), cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "group-grp_launch-when-12m"), "compact has no words");
+    for mark in marks {
+        assert!(shown(cx, mark), "{mark}, compact");
+    }
+    let (bot, chat) = (bounds(cx, "bot-avatar-bot:bot_mira").unwrap(), bounds(cx, "group-grp_launch").unwrap());
+    assert_eq!((chat.left(), chat.size), (bot.left(), bot.size), "the same tile");
+    let faces = bounds(cx, "group-grp_launch-faces").unwrap();
+    assert!(bounds(cx, marks[0]).unwrap().top() >= faces.bottom(), "never over a face");
 }
 
 /// Deleting the last group chat in the sidebar picks the one above it; with none left, none is

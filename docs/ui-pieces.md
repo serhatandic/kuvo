@@ -69,7 +69,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `WorkingLine`: the one line under a conversation while its agent works, in every kind of chat: a mark (the bot's own body, or the `Worker`'s provider logo), what it's doing in words, how long once that's over a minute, and the turn's `StepCount`. Always one row of one height: change what's in it, never add a row beside it. Its words, and when they may change, are the box's. A finished turn leaves only its `StepCount`, which opens the steps.
 - `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
-- `bot_lines` lays out the name, computer, subtitle and status mark beside a bot face.
+- `bot_row`: a bot or a group chat in the sidebar, a 40 px face (or two of its members') and its two lines. `bot_lines` lays those out: the name with a computer or a time beside it, and under them the subtitle with the status mark at its end.
 - `Avatar`, `AvatarFrame`: someone or something with no face of its own; the frame that holds a face. Bot faces are in `bot`.
 - `Chip`: a short tag (filter, status, label, a file in the composer); `FilterChip` filters a list.
 - `QuoteChip`: what's quoted in a message being written, above its field.

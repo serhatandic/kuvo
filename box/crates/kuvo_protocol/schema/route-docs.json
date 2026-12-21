@@ -762,7 +762,7 @@
     },
     "GET kuvo/groups": {
       "area": "groups",
-      "description": "Each group's last message carries timeWords and timeShort beside time (seconds); a meeting carries nextWords and nextShort."
+      "description": "Each group's last message carries timeWords and timeShort beside time (seconds), and `line`, its words in one plain line after who said them; a meeting carries nextWords and nextShort."
     },
     "GET kuvo/groups/events": {
       "area": "groups"

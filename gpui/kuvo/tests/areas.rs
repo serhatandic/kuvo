@@ -975,9 +975,10 @@ fn resizable_sidebar_switches_to_avatars_below_the_threshold(cx: &mut TestAppCon
     assert!(bounds(cx, "bot-bot_mira").is_none());
     assert!(bounds(cx, "bot-avatar-at-work").is_some());
     assert!(bounds(cx, "bot-avatar-needs-you").is_some());
-    // The compact sidebar keeps group chats as buttons below the bot faces.
-    let group = bounds(cx, "group-grp_launch").expect("compact group chat button");
-    assert_eq!(group.size.width, group.size.height);
+    // The compact sidebar keeps group chats below the bots, in tiles like theirs, marked as they are.
+    let group = bounds(cx, "group-grp_launch").expect("compact group chat");
+    assert_eq!(group.size.width, px(48.));
+    assert!(bounds(cx, "group-grp_launch-at-work").is_some());
     assert!(bounds(cx, "group-grp_launch-when-12m").is_none());
     let mira = bounds(cx, "bot-avatar-bot:bot_mira").unwrap();
     let inbox = bounds(cx, "bot-avatar-bot:bot_inbox").unwrap();

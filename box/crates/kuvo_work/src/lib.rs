@@ -7,6 +7,7 @@ pub mod bots;
 pub mod groups;
 pub mod label_restore;
 pub mod notices;
+mod preview;
 pub mod queue;
 pub mod read_all;
 pub mod group_chats;

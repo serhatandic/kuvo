@@ -154,6 +154,37 @@ impl Doing<'_> {
     }
 }
 
+/// What a group chat's mark is worked out from: the same marks as a bot's, in the same order.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Chat {
+    /// It waits on you: an ask of one of its bots, or your first message.
+    pub asking: bool,
+    /// Its members are at it now.
+    pub working: bool,
+    /// Something was said since you looked.
+    pub unread: bool,
+    /// Its computer can't be reached: what it was doing isn't known to go on.
+    pub away: bool,
+}
+
+impl Chat {
+    pub fn mark(self) -> Option<Mark> {
+        let now = self.asking || self.working;
+        let (kind, words) = if now && self.away {
+            (MarkKind::Offline, "Offline")
+        } else if self.asking {
+            (MarkKind::NeedsYou, WAITING_ON_YOU)
+        } else if self.working {
+            (MarkKind::AtWork, AT_WORK)
+        } else if self.unread {
+            (MarkKind::Unread, "New reply")
+        } else {
+            return None;
+        };
+        Some(mark(kind, words))
+    }
+}
+
 fn mark(kind: MarkKind, words: impl Into<String>) -> Mark {
     Mark { kind, words: words.into(), short: None }
 }
@@ -345,6 +376,20 @@ mod tests {
                 assert!(row.get("lastReply").is_none());
             }
         }
+    }
+
+    #[test]
+    fn a_group_chat_is_marked_as_a_bot_is() {
+        let kind = |chat: Chat| chat.mark().map(|mark| (mark.kind, mark.words));
+        let all = Chat { asking: true, working: true, unread: true, away: false };
+        assert_eq!(kind(all), Some((MarkKind::NeedsYou, "Waiting on you".into())));
+        assert_eq!(kind(Chat { asking: false, ..all }), Some((MarkKind::AtWork, "At work".into())));
+        assert_eq!(kind(Chat { unread: true, ..Chat::default() }), Some((MarkKind::Unread, "New reply".into())));
+        assert_eq!(kind(Chat::default()), None);
+        // Its computer away: what it was doing isn't said to go on; what you haven't read is.
+        assert_eq!(kind(Chat { away: true, ..all }), Some((MarkKind::Offline, "Offline".into())));
+        assert_eq!(kind(Chat { away: true, unread: true, ..Chat::default() }), Some((MarkKind::Unread, "New reply".into())));
+        assert_eq!(kind(Chat { away: true, ..Chat::default() }), None);
     }
 
     #[test]

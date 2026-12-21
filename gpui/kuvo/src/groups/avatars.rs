@@ -1,9 +1,10 @@
-//! A group chat's row in the Bots sidebar starts with its members' faces: up to three, overlapping
-//! left to right in the chat's own member order (the left-most on top), and "+N" in the third
-//! place when there are more. The faces always take the same width, so every chat's name starts
-//! at the same x. Faces are drawn at rest, never animated.
+//! A group chat's members' faces. Its row in the Bots sidebar starts with its first two, one over
+//! the other in the room a bot's face has ([`pair`]), so its name starts where a bot's does. The
+//! title bar has up to three, overlapping left to right in the chat's own member order (the
+//! left-most on top), and "+N" in the third place when there are more ([`faces`]). Faces are drawn
+//! at rest, never animated.
 
-use gpui::{AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, canvas, div, px};
+use gpui::{AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, canvas, div, px};
 use kuvo_box::areas::Look;
 use kuvo_box::group_chats::{GroupChatSummary, Member};
 use kuvo_box::groups::GroupMember;
@@ -20,6 +21,8 @@ const FACE: f32 = 20.;
 /// How far each next face starts from the one before it.
 const STEP: f32 = 12.;
 const PLACES: usize = 3;
+/// How much of a bot's face each of a [`pair`] takes.
+const PAIR_FACE: f32 = 27. / 40.;
 /// Where "+N" starts: past the second face, under its edge only a little, so the "+" shows.
 const MORE_AT: f32 = STEP + FACE - 3.;
 /// The faces' width, the same for every chat: three faces, or two and "+N".
@@ -96,7 +99,59 @@ pub(crate) fn session_face(id: &str, provider: Option<&str>, size: Pixels, stack
     }
 }
 
-/// Sidebar and title bar share the same stack, ringed in the surface behind it.
+/// Two faces in the `size` a bot's has: the first over the second, down and to the right of it. One
+/// on its own sits in the middle.
+pub fn pair(group: &str, places: Vec<Place>, size: Pixels, row: Hsla, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let slot = {
+        let group = group.to_owned();
+        div().debug_selector(move || format!("group-{group}-faces")).relative().flex_none().size(size)
+    };
+    let mut places: Vec<Place> = places.into_iter().filter(|place| !matches!(place, Place::More(_))).collect();
+    places.truncate(2);
+    if places.is_empty() {
+        return slot.flex().items_center().justify_center().child(Icon::new(IconName::Message).size(IconSize::Rail).color(c.icon)).into_any_element();
+    }
+    // (27 of a row's 40.)
+    let face = px((f32::from(size) * PAIR_FACE).round());
+    let alone = places.len() == 1;
+    // Drawn last to first, so the first lies over the second.
+    let children = places.into_iter().enumerate().rev().map(|(ix, place)| {
+        let from = if alone { (size - face) / 2. } else { (size - face) * ix as f32 };
+        let at = div().absolute().left(from).top(from).size(face);
+        let ring = (!alone && ix == 0).then_some(row);
+        place_face(group, place, face, at, ix > 0, ring, cx)
+    });
+    slot.children(children).into_any_element()
+}
+
+/// One member's face at its place, `ring`ed where it lies over another.
+fn place_face(group: &str, place: Place, face: Pixels, at: Div, stacked: bool, ring: Option<Hsla>, cx: &App) -> AnyElement {
+    let group = group.to_owned();
+    match place {
+        Place::Session { id, provider } => {
+            let badge = session_face(&id, provider.as_deref(), face, stacked, ring, cx);
+            at.debug_selector(move || format!("group-{group}-face-{id}")).child(badge).into_any_element()
+        }
+        Place::Face { id, look } => {
+            let pose = Motion::settled_in(seed_of(&id), &look.face, State::Idle, Manner::Calm).pose(f32::from(face));
+            let shape = Shape::of(&look.shape);
+            let halo = ring.map(|row| (row, f32::from(HALO)));
+            at.debug_selector(move || format!("group-{group}-face-{id}"))
+                .child(
+                    canvas(|_, _, _| (), move |bounds, _, window, cx| {
+                        paint_profile_bot_cutout(bounds, shape, &look.color, &pose, halo, &cx.theme().colors.art.bot, window)
+                    })
+                    .size_full(),
+                )
+                .into_any_element()
+        }
+        // (Drawn by [`faces`], the one with room for it.)
+        Place::More(_) => at.into_any_element(),
+    }
+}
+
+/// The title bar's stack, ringed in the surface behind it.
 pub fn faces(group: &str, places: Vec<Place>, row: Hsla, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let id = group.to_owned();
@@ -110,13 +165,6 @@ pub fn faces(group: &str, places: Vec<Place>, row: Hsla, cx: &App) -> AnyElement
         let at = div().absolute().top_0().size(px(FACE));
         let group = group.to_owned();
         match place {
-            Place::Session { id, provider } => {
-                let badge = session_face(&id, provider.as_deref(), px(FACE), ix > 0, (ix < last).then_some(row), cx);
-                at.left(px(ix as f32 * STEP))
-                    .debug_selector(move || format!("group-{group}-face-{id}"))
-                    .child(badge)
-                    .into_any_element()
-            }
             Place::More(more) => at
                 .left(px(MORE_AT))
                 .pl(px(2.))
@@ -133,20 +181,7 @@ pub fn faces(group: &str, places: Vec<Place>, row: Hsla, cx: &App) -> AnyElement
                 .text_color(c.text_muted)
                 .child(format!("+{}", more.min(99)))
                 .into_any_element(),
-            Place::Face { id, look } => {
-                let pose = Motion::settled_in(seed_of(&id), &look.face, State::Idle, Manner::Calm).pose(FACE);
-                let shape = Shape::of(&look.shape);
-                let halo = (ix < last).then_some((row, f32::from(HALO)));
-                at.left(px(ix as f32 * STEP))
-                    .debug_selector(move || format!("group-{group}-face-{id}"))
-                    .child(
-                        canvas(|_, _, _| (), move |bounds, _, window, cx| {
-                            paint_profile_bot_cutout(bounds, shape, &look.color, &pose, halo, &cx.theme().colors.art.bot, window)
-                        })
-                        .size_full(),
-                    )
-                    .into_any_element()
-            }
+            place => place_face(&group, place, px(FACE), at.left(px(ix as f32 * STEP)), ix > 0, (ix < last).then_some(row), cx),
         }
     });
     slot.children(children).into_any_element()

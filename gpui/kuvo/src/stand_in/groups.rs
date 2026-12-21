@@ -409,6 +409,13 @@ fn listed(chat: &Chat, bots: &[Value]) -> Value {
     if let Some(last) = chat.messages.last() {
         let mut last = last.clone();
         last.as_object_mut().map(|last| last.remove("steps"));
+        // (Its words in one plain line, after who said them, as its box puts it.)
+        let said: String = last["text"].as_str().unwrap_or("").replace(['*', '`', '#'], "").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(96).collect();
+        let name = match last["author"].as_str() {
+            Some(author) => bots.iter().find(|bot| bot["id"] == json!(author)).and_then(|bot| bot["name"].as_str()),
+            None => (last["kind"] == json!("message")).then_some("You"),
+        };
+        last["line"] = json!(name.map_or(said.clone(), |name| format!("{name}: {said}")));
         listed["last"] = last;
     }
     listed

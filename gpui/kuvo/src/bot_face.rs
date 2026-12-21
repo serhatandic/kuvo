@@ -64,9 +64,12 @@ impl SidebarMark {
         Self::said(listed.mark.as_ref(), listed.row())
     }
 
-    /// Something in the Bots area that waits on you.
-    pub(crate) fn needs_you() -> Self {
-        Self(Mark { kind: MarkKind::NeedsYou, words: Dot::NeedsYou.words().into(), short: None })
+    /// A group chat, `reached` or not: the same marks as a bot's.
+    pub(crate) fn chat(mark: Option<Mark>, reached: bool) -> Option<Self> {
+        if !reached {
+            return Some(Self(Mark { kind: MarkKind::Offline, words: "Offline".into(), short: None }));
+        }
+        mark.filter(|mark| mark.kind != MarkKind::Other).map(Self)
     }
 
     // COMPAT(2027-03-11): a box from before `mark` leaves it out. Goes with the app's other old-box fallbacks.
@@ -78,6 +81,21 @@ impl SidebarMark {
         format!("{name} · {}", self.words())
     }
 
+    /// Its name, for tests: "at-work".
+    pub(crate) fn slug(&self) -> &'static str {
+        match self.0.kind {
+            MarkKind::NeedsYou => "needs-you",
+            MarkKind::Unread => "unread",
+            MarkKind::AtWork => "at-work",
+            MarkKind::Wake => "wake",
+            MarkKind::Blocked => "blocked",
+            MarkKind::Offline => "offline",
+            MarkKind::ChangeWaiting => "change-waiting",
+            MarkKind::ChangeRefused => "change-refused",
+            MarkKind::Other => "other",
+        }
+    }
+
     /// What it means, in a few words: what its mark says on hover beside the bot's name.
     pub(crate) fn words(&self) -> &str {
         &self.0.words
@@ -86,6 +104,8 @@ impl SidebarMark {
     pub(crate) fn detail_color(&self, colors: &Colors) -> Hsla {
         match self.0.kind {
             MarkKind::Blocked | MarkKind::ChangeRefused => colors.warning,
+            // (Its dot is amber; its words stand out in the text's own colour.)
+            MarkKind::NeedsYou => colors.text,
             MarkKind::Offline => colors.text_faint,
             _ => colors.text_muted,
         }

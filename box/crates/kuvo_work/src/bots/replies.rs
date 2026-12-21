@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use kuvo_engine::{BotEngine, SessionCatalog};
-use markdown::{ParseOptions, mdast::Node, to_mdast};
 use serde_json::Value;
 
 use super::Bots;
@@ -165,38 +164,7 @@ impl History {
         if turns::group_chat_only(&requests) {
             return None;
         }
-        let tree = to_mdast(&text, &ParseOptions::gfm()).ok()?;
-        let mut line = String::new();
-        plain_text(&tree, &mut line);
-        let plain = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        (!plain.is_empty()).then(|| turns::cut(&plain, 96))
-    }
-}
-
-// Keep link labels and image descriptions, never the markup or destinations.
-// Separate blocks without putting spaces between adjacent inline runs.
-fn plain_text(node: &Node, line: &mut String) {
-    match node {
-        Node::Text(text) => line.push_str(&text.value),
-        Node::InlineCode(code) => line.push_str(&code.value),
-        Node::Code(code) => {
-            line.push_str(&code.value);
-            line.push(' ');
-        }
-        Node::Image(image) => line.push_str(&image.alt),
-        Node::ImageReference(image) => line.push_str(&image.alt),
-        Node::Break(_) => line.push(' '),
-        _ => {
-            for child in node.children().into_iter().flatten() {
-                plain_text(child, line);
-            }
-            if matches!(
-                node,
-                Node::Heading(_) | Node::Paragraph(_) | Node::TableCell(_)
-            ) {
-                line.push(' ');
-            }
-        }
+        crate::preview::line(&text)
     }
 }
 

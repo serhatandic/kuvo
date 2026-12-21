@@ -120,6 +120,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             }
             "GET kuvo/groups" | "GET kuvo/groups/events" => {
                 time(answer, &["groups", "*", "last"], "timeWords", "timeShort")?;
+                add(answer, &["groups", "*", "last"], "line", r#""string""#)?;
                 time(
                     answer,
                     &["groups", "*", "meeting"],
@@ -129,6 +130,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             }
             "POST kuvo/groups" | "PATCH kuvo/groups/:id" => {
                 time(answer, &["group", "last"], "timeWords", "timeShort")?;
+                add(answer, &["group", "last"], "line", r#""string""#)?;
                 time(answer, &["group", "meeting"], "nextWords", "nextShort")?;
             }
             "GET kuvo/groups/:id" | "GET kuvo/groups/:id/events" => {

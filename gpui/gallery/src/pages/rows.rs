@@ -97,7 +97,7 @@ fn sidebar(cx: &App) -> impl IntoElement {
         .child(NavRow::new("r-search", "Search").icon(IconName::Search).trailing(time("⌘K", cx)))
         .child(NavRow::new("r-bots", "Bots").icon(IconName::Bot).trailing(count_badge(3, cx)))
         .child(div().flex().px(space::S2).child(kuvo_ui::row::bot_lines(
-            "example", "Mira".into(), Some("Studio"),
+            "Mira".into(), Some(("example-computer".into(), "Studio")),
             time("The backup finished.", cx).into_any_element(),
             Some(status_dot(c.success).halo().into_any_element()), false, cx,
         )))

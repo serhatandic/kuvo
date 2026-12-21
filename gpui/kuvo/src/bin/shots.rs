@@ -1816,6 +1816,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "chief-ready-to-go", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chief_open) },
     Screen { slug: "chief-bots-list", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chief_open) },
     // Bot sidebar status marks (trailing column & compact under-face gutter) and the Outputs popover media strip.
+    Screen { slug: "calm-sessions", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "calm-sessions-many", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "calm-bots", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "calm-bots-compact", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "calm-reply", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "bots-sidebar-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bots-sessions-unreachable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     // A bot on studio-mini, off for three hours: when it was last seen.
@@ -5767,7 +5772,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1010);
+    assert_eq!(screens(&[]).count(), 1015);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -5831,7 +5836,7 @@ fn main() -> anyhow::Result<()> {
                     "sidebar-wide" => 420.,
                     "sidebar-narrow-sessions" => 228.,
                     "site-hero" | "site-plans" => 228.,
-                    "sidebar-narrow-bots" | "bots-compact-states" | "sidebar-search-results" | "sidebar-search-empty" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "bots-compact-states" | "calm-bots-compact" | "sidebar-search-results" | "sidebar-search-empty" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);
@@ -6911,6 +6916,25 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }));
                 stand_in.add_bot("bot_build", "Build Runner", serde_json::json!({ "color": "mint", "shape": "round", "face": "calm" }));
                 stand_in.add_bot("bot_review", "Review Helper", serde_json::json!({ "color": "orange", "shape": "capsule", "face": "bright" }));
+            },
+            "calm-sessions-many" => {
+                for (ix, id) in ["ses_dark", "ses_lighthouse", "ses_push", "ses_webhook"].iter().enumerate() {
+                    stand_in.set_facts(id, |facts| facts["asked"] = serde_json::json!(NOW - (10. + ix as f64) * 86_400_000.));
+                }
+            },
+            "calm-bots" | "calm-bots-compact" => {
+                stand_in.live_group_chat();
+                stand_in.group_asking("grp_design", true);
+                stand_in.group_says("grp_planning", "bot_release", "The **week** is planned. Backups move to Sunday.");
+            },
+            "calm-reply" => {
+                use serde_json::json;
+                stand_in.add_message("ses_dark", json!({ "type": "user", "id": "calm_u", "time": { "created": NOW - 60_000. }, "text": "Why is the export slow, and can we fix it before Friday?" }));
+                stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "calm_a", "time": { "created": NOW - 59_000., "completed": NOW - 50_000. }, "agent": "build", "finish": "stop", "content": [
+                    { "type": "tool", "id": "calm_t1", "name": "read", "state": { "status": "completed", "input": { "filePath": "/w/totals.rs" }, "content": [] } },
+                    { "type": "tool", "id": "calm_t2", "name": "shell", "state": { "status": "completed", "input": { "command": "cargo bench export" }, "content": [] } },
+                    { "type": "text", "text": "The export reads every order twice. The second read isn’t needed, and removing it takes the export from 41 to 6 seconds.\n\n# What’s slow\n\nEach page asks for its orders, then `totals.rs` asks for the same orders again to add them up. With 80 pages that’s 160 reads.\n\n## The fix\n\n1. Add up the totals while the pages are read.\n2. Keep the old path for exports already running.\n3. Delete it next release.\n\n### What I checked\n\nTotals match on all 212 past exports. **One rounding difference** of 0.01 was already there." }
+                ] }));
             },
             "bots-sidebar-states" | "bots-compact-states" => {
                 use serde_json::json;
