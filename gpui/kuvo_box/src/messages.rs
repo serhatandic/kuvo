@@ -15,6 +15,9 @@ use serde_json::Value;
 use crate::parts::Parts;
 use crate::paths;
 
+mod activity;
+pub use activity::Activity;
+
 /// Where a conversation lives on its box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -67,11 +70,14 @@ pub struct Run {
     pub running: bool,
     #[serde(default)]
     pub turn: Option<String>,
+    /// What the turn is doing, where its computer says it (an older one doesn't).
+    #[serde(default, deserialize_with = "activity::or_none")]
+    pub activity: Option<Activity>,
 }
 
 impl From<bool> for Run {
     fn from(running: bool) -> Run {
-        Run { running, turn: None }
+        Run { running, ..Run::default() }
     }
 }
 
@@ -286,37 +292,6 @@ pub struct Stopped {
     pub line: String,
 }
 
-/// A group of the agent's tool steps, as its box groups them (`kuvo.stepGroups`): its key,
-/// which of this step's parts are in it, and, where it folds, its counted line (`line`: every
-/// step; `done`: those finished), the same on every page it reaches. `partial`: it may hold steps
-/// its box didn't read (a very long one, or one from a box that read only the page), so its key
-/// and count aren't the whole group's.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct StepGroup {
-    pub key: String,
-    #[serde(default)]
-    pub parts: Vec<usize>,
-    #[serde(default)]
-    pub line: Option<String>,
-    #[serde(default)]
-    pub done: Option<String>,
-    #[serde(default)]
-    pub partial: bool,
-    /// Its runs of failed steps of one kind, one after another, each one row (#5631): its key, its
-    /// counted line, and its parts on this row.
-    #[serde(default)]
-    pub failed: Vec<FailedRun>,
-}
-
-/// Failed steps of one kind, one after another in a group, as its box puts them together.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct FailedRun {
-    pub key: String,
-    pub line: String,
-    #[serde(default)]
-    pub parts: Vec<usize>,
-}
-
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Step {
     pub id: String,
@@ -354,36 +329,6 @@ impl Step {
     /// the limit's state says them instead.
     pub fn limit_words(&self) -> Vec<usize> {
         self.metadata.as_ref().and_then(|metadata| metadata.pointer("/kuvo/limitWords")).and_then(|parts| serde_json::from_value(parts.clone()).ok()).unwrap_or_default()
-    }
-
-    pub fn step_groups(&self) -> Option<Vec<StepGroup>> {
-        let groups = self.metadata.as_ref()?.get("kuvo")?.get("stepGroups")?.clone();
-        serde_json::from_value(groups).ok()
-    }
-
-    /// The groups a live event says this step's parts are in (`stepGroups`), in place of those it
-    /// had. (Not where those name later parts: the event is from before the read that brought them.)
-    fn take_groups(&mut self, data: &Value) {
-        let last = |groups: &Value| groups.as_array().into_iter().flatten().filter_map(|group| group["parts"].as_array()?.last()?.as_u64()).max();
-        let Some(groups) = data.get("stepGroups").filter(|groups| groups.is_array()) else { return };
-        let had = self.metadata.as_ref().and_then(|metadata| metadata.pointer("/kuvo/stepGroups")).and_then(last);
-        if last(groups) < had {
-            return;
-        }
-        let metadata = self.metadata.get_or_insert(Value::Null);
-        if !metadata.is_object() {
-            *metadata = serde_json::json!({});
-        }
-        if !metadata["kuvo"].is_object() {
-            metadata["kuvo"] = serde_json::json!({});
-        }
-        metadata["kuvo"]["stepGroups"] = groups.clone();
-    }
-
-    /// The group its box put part `n` in, where it did. (Not a `partial` one: its key and count
-    /// aren't the whole group's, and change from one read to the next.)
-    pub fn group_of(&self, n: usize) -> Option<StepGroup> {
-        self.step_groups()?.into_iter().find(|group| group.parts.contains(&n)).filter(|group| !group.partial)
     }
 }
 
@@ -708,6 +653,8 @@ pub struct Opened {
     running: Option<bool>,
     #[serde(default)]
     turn: Option<String>,
+    #[serde(default, deserialize_with = "activity::or_none")]
+    activity: Option<Activity>,
     #[serde(default)]
     on: Option<crate::sessions::OnComputer>,
     #[serde(default)]
@@ -751,7 +698,7 @@ impl Opened {
 
     /// Whether it runs and in which turn, while its computer answers.
     pub fn run(&self) -> Option<Run> {
-        self.running.map(|running| Run { running, turn: self.turn.clone().filter(|_| running) })
+        self.running.map(|running| Run { running, turn: self.turn.clone().filter(|_| running), activity: self.activity.clone().filter(|_| running) })
     }
 
     /// The parts its box read, by message id and the text they're of.
@@ -783,6 +730,8 @@ pub struct Conversation {
     /// What its row says while a turn runs, as its box words it (`workingTitle` where it's
     /// opened in one answer, #5615): none from a box that doesn't.
     pub working_title: Option<String>,
+    /// What the turn under way is doing, as its computer says it: none from an older one.
+    pub activity: Option<Activity>,
     /// The way back to messages before these, while there may be some.
     pub earlier: Option<String>,
     /// The last page shown here, still awaiting a complete newest read.
@@ -875,6 +824,7 @@ impl Conversation {
             running: false,
             turn: None,
             working_title: None,
+            activity: None,
             earlier: None,
             away: None,
             wake: None,
@@ -962,17 +912,24 @@ impl Conversation {
             "session.execution.started" => {
                 self.running = true;
                 self.turn = data.get("turn").and_then(Value::as_str).map(str::to_owned);
+                self.activity = None;
                 Applied::Changed
             }
             "session.idle" if self.running => {
                 self.running = false;
                 self.turn = None;
+                self.activity = None;
                 Applied::ChangedAndReadAgain
             }
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
                 self.running = false;
                 self.turn = None;
+                self.activity = None;
                 Applied::ChangedAndReadAgain
+            }
+            "session.activity.updated" if self.running => {
+                let said = serde_json::from_value(data["activity"].clone()).ok();
+                if self.take_activity(said) { Applied::Changed } else { Applied::Nothing }
             }
             // Transcript events can be replayed on top of a newer runtime read. Only the
             // box's execution events and runtime reads say whether the turn runs.
@@ -999,7 +956,6 @@ impl Conversation {
                         let count = found.content.iter().filter(|c| if text { c.is_text() } else { c.is_reasoning() }).count();
                         if ordinal.is_none_or(|ordinal| ordinal >= count) {
                             found.content.push(if text { Content::Text(String::new()) } else { Content::Reasoning { text: String::new(), done: false } });
-                            found.take_groups(&data);
                         }
                         Applied::Changed
                     }
@@ -1108,7 +1064,6 @@ impl Conversation {
                 step.content.push(Content::Tool {
                     id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), integration: None, title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None, cancel_summary: None, queue_number: None,
                 });
-                step.take_groups(data);
             }
             return Applied::Changed;
         }
@@ -1129,7 +1084,6 @@ impl Conversation {
             ("session.tool.called", Some("streaming" | "pending" | "running")) => {
                 state["status"] = Value::String("running".into());
                 state["input"] = data["input"].clone();
-                step.take_groups(data);
                 Applied::ChangedAndReadAgain
             }
             ("session.tool.progress", Some("running")) => {
@@ -1146,7 +1100,6 @@ impl Conversation {
                 if failed {
                     state["error"] = data["error"].clone();
                 }
-                step.take_groups(data);
                 Applied::ChangedAndReadAgain
             }
             _ => Applied::Nothing,
@@ -1241,9 +1194,17 @@ impl Conversation {
         for id in changed {
             self.changed(&id);
         }
-        if let Some(Run { running, turn }) = run.map(Into::into) {
+        if let Some(Run { running, turn, activity }) = run.map(Into::into) {
+            let turn = turn.filter(|_| running);
+            // (A read may be older than what its events said since, unless it's of another turn.)
+            if !running || turn != self.turn {
+                self.activity = None;
+            }
             self.running = running;
-            self.turn = turn.filter(|_| running);
+            self.turn = turn;
+            if running && activity.is_some() {
+                self.take_activity(activity);
+            }
         }
         for event in during {
             let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1273,6 +1234,19 @@ impl Conversation {
             }
             self.apply(event);
         }
+    }
+
+    /// What the turn is doing now (none: not known), unless something newer was heard. Whether
+    /// that changed it.
+    fn take_activity(&mut self, said: Option<Activity>) -> bool {
+        let said = match (said, &self.activity) {
+            (Some(said), Some(now)) if said.order < now.order => return false,
+            (Some(said), Some(now)) => Some(said.after(now)),
+            (said, _) => said,
+        };
+        let changed = said != self.activity;
+        self.activity = said;
+        changed
     }
 
     fn step(&mut self, id: &str) -> Option<&mut Step> {
@@ -1447,6 +1421,58 @@ mod tests {
         assert!(conversation.revision("m2") > before);
         let Some(Message::Assistant(step)) = conversation.messages.iter().find(|message| message.id() == "m2") else { panic!() };
         assert_eq!(step.posted(), Some(Posted { group: "grp_a".into(), title: "Launch crew".into() }));
+    }
+
+    fn line(order: u64, phase: &str, elapsed: u64) -> serde_json::Value {
+        serde_json::json!({ "phase": phase, "mark": "make", "title": "Editing", "elapsed": elapsed, "steps": 2, "order": order })
+    }
+
+    fn told(activity: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({ "type": "session.activity.updated", "data": { "sessionID": "ses_1", "activity": activity } })
+    }
+
+    fn started(turn: &str) -> serde_json::Value {
+        serde_json::json!({ "type": "session.execution.started", "data": { "sessionID": "ses_1", "turn": turn } })
+    }
+
+    #[test]
+    fn what_a_turn_is_doing_shows_while_it_runs_and_goes_with_it() {
+        let mut conversation = Conversation::new("ses_1", Where::Agents);
+        // (Heard after its turn ended.)
+        assert_eq!(conversation.apply(&told(line(1, "editing", 0))), Applied::Nothing);
+        conversation.apply(&started("t1"));
+        assert_eq!(conversation.apply(&told(line(2, "editing", 90_000))), Applied::Changed);
+        let shown = conversation.activity.clone().unwrap();
+        assert_eq!((shown.title.as_str(), shown.mark.as_str(), shown.steps), ("Editing", "make", Some(2)));
+        assert!(shown.since.unwrap().elapsed().as_secs() >= 90);
+        // Said again a moment later: it began when it did.
+        conversation.apply(&told(line(3, "editing", 89_000)));
+        assert_eq!(conversation.activity.as_ref().unwrap().since, shown.since);
+        // Not known any more, then the end of the turn.
+        assert_eq!(conversation.apply(&told(Value::Null)), Applied::Changed);
+        assert_eq!(conversation.activity, None);
+        conversation.apply(&told(line(4, "editing", 0)));
+        conversation.apply(&serde_json::json!({ "type": "session.execution.succeeded", "data": { "sessionID": "ses_1" } }));
+        assert_eq!(conversation.activity, None);
+    }
+
+    #[test]
+    fn a_read_never_puts_an_older_line_back_and_an_older_box_says_none() {
+        let run = |turn: &str, activity: serde_json::Value| -> Run {
+            serde_json::from_value(serde_json::json!({ "running": true, "turn": turn, "activity": activity })).unwrap()
+        };
+        let mut conversation = Conversation::new("ses_1", Where::Agents);
+        conversation.catch_up(Vec::new(), None, &[], Some(run("t1", line(5, "editing", 0))));
+        conversation.apply(&told(line(7, "running", 0)));
+        conversation.catch_up(Vec::new(), None, &[told(line(7, "running", 0))], Some(run("t1", line(6, "editing", 0))));
+        assert_eq!(conversation.activity.as_ref().unwrap().phase, "running");
+        // An older box's read, or one with a line this app can't read: what was heard stays.
+        conversation.catch_up(Vec::new(), None, &[], Some(run("t1", serde_json::json!("busy"))));
+        assert_eq!(conversation.activity.as_ref().unwrap().phase, "running");
+        // Another turn: nothing of the one before.
+        conversation.catch_up(Vec::new(), None, &[], Some(run("t2", Value::Null)));
+        assert_eq!(conversation.activity, None);
+        assert!(conversation.running);
     }
 
     #[test]

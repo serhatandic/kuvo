@@ -8,7 +8,7 @@ use gpui::{
 use kuvo_box::{BoxClient, group_chats::*};
 use kuvo_ui::{
     ActiveTheme, AvatarFrame, Button, ButtonSize, Card, CouldntLoad, Empty, Icon, IconName as I, IconSize, ListHeader, LoadingLabel, Notice,
-    OptionCard, OptionMark, SearchField, StyledType, TextField, TextFieldEvent, Tone, TypeSize as T, option_list, theme::space::*,
+    OptionCard, OptionMark, SearchField, StyledType, TextField, TextFieldEvent, Tone, TypeSize as T, option_list, bot::{MarkKind, Shape}, theme::space::*, Worker, WorkingLine,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -277,6 +277,14 @@ fn face(p: &Person, size: Pixels, cx: &App) -> AnyElement {
         (Member::Bot(id), Some(look)) => crate::areas::bot_face(&id.bot, &look, size),
         (Member::Bot(_), _) => AvatarFrame::blank(size).into_any_element(),
         (Member::Session(s), _) => crate::groups::avatars::session_face(&s.session, p.provider.as_deref(), size, false, None, cx),
+    }
+}
+/// Whose working line it is: the one speaking, or nobody's.
+fn worker(p: Option<&Person>) -> Worker {
+    match p.map(|p| (p, bot_look(p))) {
+        Some((_, Some(look))) => Worker::Bot { shape: Shape::of(&look.shape), color: look.color.into() },
+        Some((p, None)) => Worker::Agent(p.provider.clone().unwrap_or_default().into()),
+        None => Worker::Agent("".into()),
     }
 }
 fn role(p: &Person) -> String {

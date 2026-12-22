@@ -82,13 +82,12 @@ fn a_refused_send_is_quiet_and_only_one_not_delivered_is_red(cx: &mut TestAppCon
     let (_, cx) = open(cx, stage());
     // The refused one: no message line and no warning; folded among its steps, not shown.
     assert!(bounds(cx, "letter-a_try#2-0").is_none(), "no message line for what wasn't sent");
-    assert!(bounds(cx, "group-a_try").is_some(), "its steps folded to their line");
     assert!(bounds(cx, "tool-a_try:2").is_none(), "no warning while folded");
     // The retry that got through: its line, no warning.
     assert!(bounds(cx, "letter-a_try#3-0").is_some());
     assert!(bounds(cx, "letter-a_try#3-0-error-icon").is_none());
     // Shown whole: the refused one is one step line, with nothing under it or to open.
-    click(cx, "group-a_try");
+    click(cx, "steps-a_try");
     let line = bounds(cx, "tool-a_try:2").expect("the refused send, among its steps");
     let read = bounds(cx, "tool-a_try:0").expect("the step before it");
     assert_eq!(line.size.height, read.size.height, "one line, as a step");
@@ -98,8 +97,7 @@ fn a_refused_send_is_quiet_and_only_one_not_delivered_is_red(cx: &mut TestAppCon
     assert_eq!(bounds(cx, "entry-a_try").unwrap().size.height, whole, "nothing opens under it");
     // Sent and not delivered: red "Not delivered", the only one.
     assert!(bounds(cx, "letter-a_fail-0-error-icon").is_some(), "Not delivered");
-    // Two refused in a row, nothing else: each its quiet line, never summed up as sent.
-    assert!(bounds(cx, "group-a_twice").is_none(), "not folded to a line that says they were sent");
+    // Two refused in a row, nothing else: each its quiet line among the turn's steps.
     assert!(bounds(cx, "tool-a_twice:0").is_some() && bounds(cx, "tool-a_twice:1").is_some());
     assert!(bounds(cx, "letter-a_twice-0").is_none() && bounds(cx, "letter-a_twice#1-0").is_none());
 }

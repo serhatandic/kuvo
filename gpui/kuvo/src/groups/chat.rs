@@ -22,7 +22,8 @@ use kuvo_box::groups::{Activity, Chat, Group, GroupMessage, GroupTask};
 use kuvo_box::messages::{Content, Message, Step, Time, UserMessage};
 use kuvo_box::parts::Parts;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, ListRow, RowSpacing, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, ListRow, RowSpacing, StyledType, TypeSize, Worker, WorkingLine,
+    bot::{MarkKind, Shape},
     chat_list::{ChatListState, chat_list},
     row::{CardCorners as _, card_piece},
     menu::{Menu, MenuEntry},
@@ -679,7 +680,7 @@ impl GroupChatView {
         let toggle = move |fold: Fold, cx: &mut App| toggle_view.update(cx, |this, cx| this.toggle(fold, cx));
         let c = &cx.theme().colors;
         let body: AnyElement = match row {
-            Row::Talking => self.talking(cx),
+            Row::Talking => self.talking(),
             Row::Message { said, drawn } => match (&said.author, said.kind.as_str()) {
                 (None, "message") => entries::message_body(ix, &said.id, drawn, &self.open, toggle, &self.selection, &self.looks(), cx),
                 (None, "meeting") => div()
@@ -833,63 +834,36 @@ impl GroupChatView {
     /// still finishing something of its own (it answers after that), writing its reply, or
     /// working on it.
     pub fn talking_line(&self, name: &str) -> String {
-        let stopped = self.chat.speaking.as_ref().is_some_and(|bot| self.chat.stopped.contains(bot));
-        if stopped {
-            format!("Waiting: {name}’s conversation is stopped")
-        } else if self.chat.busy {
-            format!("{name} is busy · answers after its current task")
-        } else if matches!(self.chat.activity.last(), Some(Activity::Writing)) {
-            format!("{name} is writing…")
-        } else {
-            format!("{name} is working…")
+        match self.talking_mark() {
+            MarkKind::You => format!("Waiting: {name}’s conversation is stopped"),
+            MarkKind::Other => format!("{name} is busy · answers after its current task"),
+            MarkKind::Make => format!("{name} is writing"),
+            _ => format!("{name} is working"),
         }
     }
 
-    /// Who's talking now, and what they're doing (its last step), so a long turn doesn't look stuck.
-    fn talking(&self, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
+    fn talking_mark(&self) -> MarkKind {
+        if self.chat.speaking.as_ref().is_some_and(|bot| self.chat.stopped.contains(bot)) {
+            MarkKind::You
+        } else if self.chat.busy {
+            MarkKind::Other
+        } else if matches!(self.chat.activity.last(), Some(Activity::Writing)) {
+            MarkKind::Make
+        } else {
+            MarkKind::Think
+        }
+    }
+
+    /// Who's talking now, and what they're doing, as a conversation's own working line.
+    fn talking(&self) -> AnyElement {
         let Some(bot) = self.chat.speaking.as_deref() else { return div().into_any_element() };
         let (look, name) = match self.author(bot) {
             Author::Member { name, look, .. } => (look, name),
             Author::Left { name, look } => (Some(look), name),
             Author::Gone => (None, "A bot".into()),
         };
-        let lines: Vec<String> = self
-            .chat
-            .activity
-            .iter()
-            .filter_map(|activity| match activity {
-                Activity::Tool(call) => {
-                    let name = call.get("name").and_then(|name| name.as_str()).unwrap_or("");
-                    let state = call.get("state").cloned().unwrap_or_default();
-                    let said = |field: &str| call.get(field).and_then(|said| said.as_str());
-                    let (_, label, target) = entries::call_label(name, said("title"), said("doing"), &state, true);
-                    Some(match target {
-                        Some(target) => format!("{label} {target}"),
-                        None => label.to_string(),
-                    })
-                }
-                Activity::Thinking(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
-                Activity::Writing => Some("Writing its reply".into()),
-                _ => None,
-            })
-            .collect();
-        div()
-            .debug_selector(|| "talking".into())
-            .flex()
-            .flex_col()
-            .gap(space::S1)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .child(face(bot, look.as_ref(), px(24.)))
-                    .child(div().debug_selector(|| "talking-name".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(self.talking_line(&name)))
-                    .child(spinner("talking-spin", IconSize::Nav, c.text_faint)),
-            )
-            .children(lines.into_iter().map(|line| div().pl(px(INDENT)).truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line)))
-            .into_any_element()
+        let worker = look.map_or(Worker::Agent("".into()), |look| Worker::Bot { shape: Shape::of(&look.shape), color: look.color.into() });
+        div().debug_selector(|| "talking".into()).child(WorkingLine::new("working-row", worker, self.talking_mark(), self.talking_line(&name))).into_any_element()
     }
 
     /// Before anything's been said: who's here, and how it goes.

@@ -279,6 +279,9 @@ fn double_clicking_a_steps_row_leaves_the_selection_and_the_composers_keyboard_a
     let (view, cx) = open(cx, "ses_signup");
     let composer = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
     cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(composer.read(cx), cx), cx));
+    let count = cx.debug_bounds("steps-now").expect("the turn's count");
+    cx.simulate_click(count.center(), Modifiers::default());
+    cx.run_until_parked();
     let row = cx.debug_bounds("tool-msg_s5:3").expect("the failed check's row");
     clicks(row.center(), 2, cx);
     assert!(view.read_with(cx, |view, _| view.selection().is_empty()), "nothing selected");

@@ -892,7 +892,11 @@ fn runtime_run(client: &BoxClient, location: &messages::Location, place: Where, 
     }
     let active: Value = client.get(&format!("{}api/session/active", place.prefix())).ok()?;
     let busy = active.get("data")?.as_object()?.get(session);
-    Some(messages::Run { running: busy.is_some(), turn: busy.and_then(|busy| busy["turn"].as_str()).map(str::to_owned) })
+    Some(messages::Run {
+        running: busy.is_some(),
+        turn: busy.and_then(|busy| busy["turn"].as_str()).map(str::to_owned),
+        activity: busy.and_then(|busy| serde_json::from_value(busy["activity"].clone()).ok()),
+    })
 }
 
 /// Reads as it's asked to (and on its timer while one's set), until it's ended or the conversation's

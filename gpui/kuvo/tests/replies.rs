@@ -266,6 +266,7 @@ fn pointing_at_one_of_an_items_chips_opens_one_card_that_stays(cx: &mut TestAppC
 fn a_work_queue_steps_row_carries_its_items_chip_which_opens_the_item(cx: &mut TestAppContext) {
     let step = json!({ "type": "tool", "id": "call_q1", "name": "kuvo-browser_queue_update", "state": { "status": "completed", "input": { "item": "#234", "status": "in-progress" } } });
     let (workspace, _view, cx) = open(cx, with_turn(json!([step, text("Started on it.")])));
+    click(cx, "steps-msg_turn");
     let row = bounds(cx, "tool-msg_turn:0").expect("the step's row");
     let chip = bounds(cx, "row-item-chip-234").expect("its item's chip, in its row");
     assert!(row.contains(&chip.center()), "in the row: {row:?} / {chip:?}");
@@ -347,6 +348,7 @@ const LONG: &str = "Dark mode for the settings page, and every other page that s
 
 fn chip_row_says(cx: &mut TestAppContext, step: serde_json::Value, said_after: bool) {
     let (_workspace, _view, cx) = open(cx, with_turn(json!([step, text("Started on it.")])));
+    click(cx, "steps-msg_turn");
     let row = bounds(cx, "tool-msg_turn:0-text").expect("the step's row");
     let chip = bounds(cx, "row-item-chip-234").expect("its item's chip");
     assert!(chip.left() >= row.left() && chip.right() <= row.right() + px(0.5), "the chip within its row: {row:?} / {chip:?}");

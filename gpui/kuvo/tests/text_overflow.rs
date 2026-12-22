@@ -1,9 +1,8 @@
-//! Real-view text containment: a conversation's steps-group summary line and expanded step rows
+//! Real-view text containment: a turn's count of its steps and expanded step rows
 //! truncate with an ellipsis inside their column, and a question card's answer options wrap cleanly
 //! inside the card instead of running past the right edge.
 
 use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
-use kuvo::entries::Fold;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -87,37 +86,21 @@ fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
 }
 
 #[gpui::test]
-fn steps_summary_step_rows_and_question_options_stay_within_their_containers(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(cx, stage_overflow_session());
+fn step_counts_step_rows_and_question_options_stay_within_their_containers(cx: &mut TestAppContext) {
+    let (_workspace, cx) = open(cx, stage_overflow_session());
 
-    // Open the steps group so both its summary line and individual step rows are rendered.
-    workspace.update_in(cx, |workspace, _, cx| {
-        let view = workspace.conversation().expect("conversation");
-        view.update(cx, |view, cx| {
-            view.toggle(Fold::Group("msg_ov_a1".to_owned()), cx);
-        });
-    });
+    // Open the turn's steps, so its count and each step's row are drawn.
+    let count = bounds(cx, "steps-msg_ov_a1");
+    cx.simulate_click(count.center(), gpui::Modifiers::default());
     cx.run_until_parked();
 
     let entry = bounds(cx, "entry-msg_ov_a1");
     let entry_inner_right = entry.right() - space::S6;
 
-    // (a) Conversation steps-group summary line stays within its column on one line.
-    let group_row = bounds(cx, "group-msg_ov_a1");
-    let group_text = bounds(cx, "group-msg_ov_a1-text");
-    assert!(
-        group_row.right() <= entry_inner_right + px(0.5),
-        "steps-group summary row overflowed: row={group_row:?}, inner_right={entry_inner_right:?}"
-    );
-    assert!(
-        group_text.right() <= entry_inner_right + px(0.5),
-        "steps-group summary text overflowed: text={group_text:?}, inner_right={entry_inner_right:?}"
-    );
-    assert!(
-        group_row.size.height <= px(28.),
-        "steps-group summary should remain single-line, got {:?}",
-        group_row.size.height
-    );
+    // (a) The turn's count stays within its column on one line.
+    let count = bounds(cx, "steps-msg_ov_a1");
+    assert!(count.right() <= entry_inner_right + px(0.5), "the count overflowed: {count:?}, inner_right={entry_inner_right:?}");
+    assert!(count.size.height <= px(28.), "the count should remain single-line, got {:?}", count.size.height);
 
     // Individual expanded step rows also stay within the column.
     for n in 0..5 {

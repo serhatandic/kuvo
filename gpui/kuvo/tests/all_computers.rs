@@ -115,7 +115,7 @@ fn an_away_computers_conversation_shows_its_last_messages_and_a_quiet_line(cx: &
     let view = read_again(&workspace, "ses_releases", cx);
     // (Its messages' rows: the way back to earlier ones waits until it answers, and whether it's
     // at work isn't known meanwhile.)
-    let rows = |view: &kuvo::conversation::ConversationView| view.entries().iter().filter(|entry| !matches!(entry, kuvo::entries::Entry::Earlier | kuvo::entries::Entry::Working { .. })).map(|entry| entry.key().to_owned()).collect::<Vec<_>>();
+    let rows = |view: &kuvo::conversation::ConversationView| view.entries().iter().filter(|entry| !matches!(entry, kuvo::entries::Entry::Earlier | kuvo::entries::Entry::Working(_) | kuvo::entries::Entry::Count(_))).map(|entry| entry.key().to_owned()).collect::<Vec<_>>();
     let messages = view.read_with(cx, |view, _| rows(view));
     assert!(!messages.is_empty(), "read while devbox answers");
     assert!(view.read_with(cx, |view, _| view.away().is_none()));

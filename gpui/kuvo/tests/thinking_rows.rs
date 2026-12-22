@@ -32,8 +32,9 @@ fn command(id: &str, status: &str, command: &str) -> Value {
     json!({ "type": "tool", "id": id, "name": "shell", "state": { "status": status, "input": { "command": command }, "content": [] } })
 }
 
-fn open(cx: &mut TestAppContext, messages: Vec<Value>) -> &mut VisualTestContext {
+fn open(cx: &mut TestAppContext, running: bool, messages: Vec<Value>) -> &mut VisualTestContext {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_running(SESSION, running);
     stand_in.set_facts(SESSION, |facts| facts["title"] = json!("Words and thinking"));
     for message in messages {
         stand_in.add_message(SESSION, message);
@@ -73,7 +74,7 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 /// The live case: thinking, its answer and a command; thinking and a command; one closing line.
 #[gpui::test]
 fn words_before_the_last_tool_calls_and_after_them_are_both_replies_and_nothing_spins_once_done(cx: &mut TestAppContext) {
-    let cx = open(cx, vec![
+    let cx = open(cx, false, vec![
         json!({ "type": "user", "id": "u1", "time": { "created": NOW - 60_000.0 }, "text": "What about the price feed?" }),
         step("a", NOW - 59_000.0, true, json!([thinking("Weighing the price feed.", NOW - 59_000.0), words("Only the price feed needs attention."), command("t1", "completed", "ls")])),
         step("b", NOW - 58_000.0, true, json!([thinking("Now the wake-up.", NOW - 58_000.0), command("t2", "completed", "date")])),
@@ -83,30 +84,35 @@ fn words_before_the_last_tool_calls_and_after_them_are_both_replies_and_nothing_
     let answer = drawn(cx, "entry-a#1");
     let closing = drawn(cx, "entry-c");
     assert!(answer.bottom() <= closing.top(), "the answer comes before the closing line");
-    // Its first thinking stands alone (one step, drawn as it is), done.
-    drawn(cx, "think-a:0");
-    assert!(bounds(cx, "think-a:0-spin").is_none(), "finished thinking spins");
-    // What it did between its answers folds to a line, done.
-    drawn(cx, "group-a#2");
-    assert!(bounds(cx, "group-a#2-spin").is_none(), "the group spins after the turn ended");
-    // Opened, its thinking is a Thinking row, done.
-    click(cx, "group-a#2");
-    drawn(cx, "think-b:0");
-    assert!(bounds(cx, "think-b:0-spin").is_none(), "finished thinking spins");
+    // What it thought and did shows nothing between them: they read as one text.
+    assert!(bounds(cx, "think-a:0").is_none() && bounds(cx, "tool-a:2").is_none());
+    assert!(closing.top() - answer.bottom() < gpui::px(24.), "spaced as paragraphs: {:?}", closing.top() - answer.bottom());
+    // The turn's one count opens each in its place, done.
+    click(cx, "steps-a");
+    let (first, answer, then, closing) = (drawn(cx, "think-a:0"), drawn(cx, "entry-a#1"), drawn(cx, "think-b:0"), drawn(cx, "entry-c"));
+    assert!(first.bottom() <= answer.top() && answer.top() < then.top() && then.bottom() <= closing.top(), "each under the words it came after");
+    for row in ["think-a:0", "tool-a:2", "think-b:0", "tool-b:1"] {
+        assert!(bounds(cx, &format!("{row}-spin")).is_none(), "{row} spins after the turn ended");
+    }
 }
 
-/// Mid-turn: a group whose thinking and commands are done doesn't spin because a later one runs.
+/// Mid-turn, the live line is the one sign of work; opened, what's done holds still while a later
+/// step runs.
 #[gpui::test]
 fn an_earlier_group_with_its_thinking_done_holds_still_while_a_later_step_runs(cx: &mut TestAppContext) {
-    let cx = open(cx, vec![
+    let cx = open(cx, true, vec![
         json!({ "type": "user", "id": "u1", "time": { "created": NOW - 60_000.0 }, "text": "Find the loop." }),
         step("a", NOW - 59_000.0, true, json!([command("t1", "completed", "ls"), thinking("Not this one.", NOW - 58_900.0), command("t2", "completed", "grep -rn sweep")])),
         step("b", NOW - 58_000.0, true, json!([words("Now the second loop, the worktree watcher.")])),
         step("c", NOW - 57_000.0, false, json!([command("t3", "running", "grep -rn watch")])),
     ]);
     drawn(cx, "entry-b");
-    assert!(bounds(cx, "group-a-spin").is_none(), "the finished group spins");
+    drawn(cx, "working-row");
+    assert!(bounds(cx, "tool-c:0").is_none(), "the running command is the live line's to say");
+    click(cx, "steps-now");
+    for row in ["tool-a:0", "think-a:1", "tool-a:2"] {
+        drawn(cx, row);
+        assert!(bounds(cx, &format!("{row}-spin")).is_none(), "{row} is done and spins");
+    }
     assert!(bounds(cx, "tool-c:0-spin").is_some(), "the running command shows it's under way");
-    click(cx, "group-a");
-    assert!(bounds(cx, "think-a:1-spin").is_none(), "finished thinking spins");
 }

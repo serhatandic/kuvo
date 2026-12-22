@@ -1,4 +1,5 @@
-//! A step that failed, as someone reads a conversation (#949): one short line in the step's own
+//! A step that failed and that the agent carried on from, as someone reads a conversation (#949):
+//! nothing in the chat, only one of the turn's counted steps; there, one short line in the step's own
 //! style, the box's words ("Ran 1 command · blocked"), with no error, tag or path under it; all it
 //! said shows only once it's opened, by a click through the window. Against the stand-in box.
 
@@ -17,7 +18,7 @@ fn user(id: &str, at: f64, text: &str) -> Value {
 }
 
 fn assistant(id: &str, at: f64, tool: Value) -> Value {
-    json!({ "type": "assistant", "id": id, "time": { "created": at, "completed": at + 1_000.0 }, "agent": "build", "finish": "stop", "content": [tool] })
+    json!({ "type": "assistant", "id": id, "time": { "created": at, "completed": at + 1_000.0 }, "agent": "build", "finish": "tool-calls", "content": [tool] })
 }
 
 /// A conversation with a command that ran, one Claude Code's harness refused (as its box words
@@ -32,19 +33,16 @@ fn stage() -> StandIn {
         "type": "tool", "id": "t1", "name": "shell",
         "state": { "status": "completed", "input": { "command": "sleep 240; cd /Users/me/work && scripts/heavy.sh status 2>&1 | grep rust" }, "content": [{ "type": "text", "text": "rust: free" }] }
     })));
-    stand_in.add_message("ses_dark", user("u2", NOW - 50_000.0, "Again."));
     stand_in.add_message("ses_dark", assistant("bad", NOW - 49_000.0, json!({
         "type": "tool", "id": "t2", "name": "shell",
         "state": { "status": "error", "input": { "command": "sleep 240; cd /Users/me/work && scripts/heavy.sh status" }, "error": { "type": "tool", "message": raw }, "content": [{ "type": "text", "text": raw }] },
         "failure": { "line": "Ran 1 command · blocked", "reason": "blocked", "error": REFUSED }
     })));
-    stand_in.add_message("ses_dark", user("u3", NOW - 40_000.0, "Issues?"));
     stand_in.add_message("ses_dark", assistant("mcp", NOW - 39_000.0, json!({
         "type": "tool", "id": "t3", "name": "linear_list_issues", "title": "Linear · List issues", "doing": "Linear · List issues",
         "state": { "status": "error", "input": {}, "error": "MCP error: Error: Request timed out" },
         "failure": { "line": "Linear · List issues · timed out", "reason": "timed out", "error": "Request timed out" }
     })));
-    stand_in.add_message("ses_dark", user("u4", NOW - 30_000.0, "Once more."));
     stand_in.add_message("ses_dark", assistant("older", NOW - 29_000.0, json!({
         "type": "tool", "id": "t4", "name": "read",
         "state": { "status": "error", "input": { "filePath": "/Users/me/work/gone.ts" }, "error": { "type": "tool", "message": "<tool_use_error>File does not exist. Note: your current working directory is /Users/me/work.</tool_use_error>" } }
@@ -85,21 +83,25 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
-/// How far its entry goes on under step `row`: nothing drawn there but the entry's own room.
-fn under(cx: &mut VisualTestContext, entry: &str, row: &str) -> Pixels {
-    drawn(cx, &format!("entry-{entry}")).bottom() - drawn(cx, row).bottom()
-}
-
 #[gpui::test]
-fn a_failed_step_is_one_short_line_until_its_opened(cx: &mut TestAppContext) {
+fn a_failed_step_is_counted_and_among_the_steps_one_short_line_until_its_opened(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, stage());
+
+    // In the chat: none of them, only the turn's one count.
+    for row in ["tool-ok:0", "tool-bad:0", "tool-mcp:0", "tool-older:0"] {
+        assert!(bounds(cx, row).is_none(), "{row} stands in the chat");
+    }
+    click(cx, "steps-ok");
 
     // Closed, each failed step is a row like the step that ran: one line, nothing under it.
     let ran = drawn(cx, "tool-ok:0");
-    let room = under(cx, "ok", "tool-ok:0");
-    for (entry, row) in [("bad", "tool-bad:0"), ("mcp", "tool-mcp:0"), ("older", "tool-older:0")] {
-        assert_eq!(drawn(cx, row).size.height, ran.size.height, "{row} is one line");
-        assert_eq!(under(cx, entry, row), room, "nothing shows under {row} while it's closed");
+    let apart = drawn(cx, "tool-bad:0").top() - ran.bottom();
+    let mut above = ran;
+    for row in ["tool-bad:0", "tool-mcp:0", "tool-older:0"] {
+        let at = drawn(cx, row);
+        assert_eq!(at.size.height, ran.size.height, "{row} is one line");
+        assert_eq!(at.top() - above.bottom(), apart, "nothing shows over {row} while they're closed");
+        above = at;
     }
     assert!(bounds(cx, "step-error").is_none() && bounds(cx, "output-bad:0").is_none(), "no error shows closed");
 
@@ -111,9 +113,10 @@ fn a_failed_step_is_one_short_line_until_its_opened(cx: &mut TestAppContext) {
     // Another tool's opens to its error, in words.
     click(cx, "tool-mcp:0");
     assert!(bounds(cx, "step-error").is_some(), "the timed-out call opens to why");
-    assert!(under(cx, "mcp", "tool-mcp:0") > room);
+    click(cx, "tool-mcp:0");
+    assert!(bounds(cx, "step-error").is_none());
 
     // A box from before it worded failures: still nothing under the row, the error once opened.
     click(cx, "tool-older:0");
-    assert!(under(cx, "older", "tool-older:0") > room, "it opens to its error");
+    assert!(bounds(cx, "step-error").is_some(), "it opens to its error");
 }

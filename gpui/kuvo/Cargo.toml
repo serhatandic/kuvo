@@ -117,3 +117,8 @@ required-features = ["shots"]
 name = "bot_bench"
 path = "src/bin/bot_bench.rs"
 required-features = ["shots"]
+
+[[bin]]
+name = "chat_bench"
+path = "src/bin/chat_bench.rs"
+required-features = ["shots"]

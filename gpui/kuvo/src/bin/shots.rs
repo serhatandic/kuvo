@@ -143,7 +143,7 @@ fn ui1127_create_project(workspace: &mut Workspace, window: &mut Window, cx: &mu
 /// The Work Queue steps, opened: each row with its item's chip.
 fn ui1127_chip_row(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
-        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Group("msg_q_a".to_owned()), cx));
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn("msg_q_a".to_owned()), cx));
     }
 }
 
@@ -773,6 +773,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "show-file-cards", width: 1280., height: 1040., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // A command's output as it prints (#5566), opened by hand: early, busy, just finished; and
     // busy in a folded group of steps, where nothing opens for it (#5812): the line says it runs.
+    // The line at a conversation's end while its agent works, and the count a finished turn leaves.
+    Screen { slug: "line-session", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "line-session-long", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "line-bot", width: 1080., height: 720., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
+    Screen { slug: "line-you", width: 1080., height: 720., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
+    Screen { slug: "line-quiet", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "line-done", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "line-done-open", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-early", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-busy", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-done", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
@@ -4825,11 +4833,7 @@ fn stage_single_picture(stand_in: &StandIn) {
 
 fn tool_groups_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
-        view.update(cx, |view, cx| {
-            for group in ["msg_s5", "msg_s5#6"] {
-                view.toggle(kuvo::entries::Fold::Group(group.to_owned()), cx);
-            }
-        });
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn("msg_s5".to_owned()), cx));
     }
 }
 
@@ -4887,7 +4891,7 @@ fn stage_text_overflow(stand_in: &StandIn) {
 fn text_overflow_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
         view.update(cx, |view, cx| {
-            view.toggle(kuvo::entries::Fold::Group("msg_ov_a1".to_owned()), cx);
+            view.toggle(kuvo::entries::Fold::Turn("msg_ov_a1".to_owned()), cx);
         });
     }
 }
@@ -5087,7 +5091,60 @@ fn stage_message_lines(stand_in: &StandIn) {
     add(idle("ml_i3", t(4.0)));
 }
 
-/// The messages from other agents in view, the longer one opened.
+/// A turn of a few paragraphs with steps between them, one of them blocked: running, its box saying
+/// what it's doing now (`title`, `mark`, how long ago it began), or finished.
+fn live_turn(session: &str, doing: Option<(&str, &str, u64)>, workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    use serde_json::json;
+    // (A bot's chat is the Bots area's own.)
+    let Some(view) = workspace.bot_chat().map(|(_, view)| view).or(workspace.conversation()).cloned() else { return };
+    let words = |text: &str| json!({ "type": "text", "text": text });
+    let shell = |id: &str, command: &str| json!({ "type": "tool", "id": id, "name": "shell", "state": { "status": "completed", "input": { "command": command }, "content": [{ "type": "text", "text": "ok" }] } });
+    let read = |id: &str, file: &str| json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "completed", "input": { "filePath": format!("/Users/sam/Projects/website/{file}") }, "content": [{ "type": "text", "text": "…" }] } });
+    let blocked = json!({ "type": "tool", "id": "line_4", "name": "shell", "state": { "status": "error", "input": { "command": "sleep 240; npm run status" }, "error": { "type": "tool", "message": "Blocked: sleep 240" } } });
+    let mut answer = json!({ "type": "assistant", "id": "line_a", "time": { "created": NOW - 90_000. }, "agent": "build", "content": [
+        words("I'll look at how the settings page picks its colours first."),
+        read("line_1", "src/settings/Theme.tsx"), read("line_2", "src/theme/tokens.ts"),
+        words("The page still names its own greys in four places. I'm moving them onto the theme's tokens, so light and dark stay in step."),
+        shell("line_3", "npx tsc --noEmit"),
+        blocked,
+        words("The types hold. Running the settings tests now."),
+        shell("line_5", "npm test -- settings"),
+    ] });
+    if doing.is_none() {
+        answer["content"].as_array_mut().unwrap().push(words("The settings page follows the theme in light and dark now, and its 42 tests pass."));
+        answer["time"]["completed"] = json!(NOW - 4_000.);
+        answer["finish"] = json!("stop");
+    }
+    let mut newest_first = vec![answer, json!({ "type": "user", "id": "line_u", "time": { "created": NOW - 95_000. }, "text": "Move the settings page onto the dark mode tokens." })];
+    if doing.is_none() {
+        newest_first.insert(0, json!({ "type": "idle", "id": "line_i", "time": { "created": NOW - 4_000. }, "outcome": "succeeded" }));
+    }
+    let mut conversation = kuvo_box::Conversation::new(session, kuvo_box::Where::Agents);
+    conversation.catch_up(serde_json::from_value(json!(newest_first)).expect("messages"), None, &[], Some(doing.is_some()));
+    if let Some((title, mark, elapsed)) = doing {
+        conversation.working_title = Some("Working…".into());
+        conversation.apply(&json!({ "type": "session.activity.updated", "data": { "sessionID": session, "assistantMessageID": "line_a",
+            "activity": { "phase": title, "mark": mark, "title": title, "elapsed": elapsed, "steps": 5, "order": 1 } } }));
+    }
+    view.update(cx, |view, cx| view.take(kuvo_box::ConversationUpdate::Conversation(conversation), cx));
+}
+
+/// The `line-` screens' turns.
+fn line(slug: &str, workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let (session, doing) = match slug {
+        "line-session" => ("ses_dark", Some(("Running a command", "make", 3_000))),
+        "line-session-long" => ("ses_dark", Some(("Running a command", "make", 285_000))),
+        "line-quiet" => ("ses_dark", Some(("No word from the agent for 2 min", "none", 0))),
+        "line-bot" => ("ses_mira", Some(("Reasoning", "think", 3_000))),
+        "line-you" => ("ses_mira", Some(("Waiting on you", "you", 3_000))),
+        _ => ("ses_dark", None),
+    };
+    live_turn(session, doing, workspace, cx);
+    if let Some(view) = workspace.conversation().filter(|_| slug == "line-done-open") {
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn("line_a#1".to_owned()), cx));
+    }
+}
+
 /// The usage limit's row opened to the agent's own words (#5631).
 fn limit_opened(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
@@ -5098,7 +5155,7 @@ fn limit_opened(workspace: &mut Workspace, _window: &mut Window, cx: &mut Contex
 /// The run of failed reads opened to each read and why it failed (#5631).
 fn failed_run_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
-        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Group("failed-msg_run_a#1".to_owned()), cx));
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn("msg_run_a#1".to_owned()), cx));
     }
 }
 
@@ -7276,6 +7333,14 @@ fn main() -> anyhow::Result<()> {
                 cx.update_window(any, |root, _, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
                     queue_page(workspace.read(cx), cx).update(cx, |page, cx| page.act(QueueAct::PickStatus("canceled".into()), cx));
+                })?;
+                cx.run_until_parked();
+            }
+            if screen.slug.starts_with("line-") {
+                // (Over what the chat's own read brought.)
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| line(screen.slug, workspace, cx));
                 })?;
                 cx.run_until_parked();
             }
