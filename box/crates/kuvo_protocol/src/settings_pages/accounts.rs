@@ -127,6 +127,40 @@ pub fn remember_agents(catalog: &mut Value, last: &mut Vec<Value>) {
     }
 }
 
+/// What the accounts' catalog passes on of what an account knows of itself: all that Accounts is
+/// drawn from, and nothing else.
+pub fn shown_metadata(metadata: &Value) -> Value {
+    let mut shown = serde_json::Map::new();
+    for key in ["accountLabel", "accountName", "accountShortName", "plan", "version", "latestVersion"] {
+        if let Some(text) = metadata[key].as_str() {
+            shown.insert(key.into(), text.into());
+        }
+    }
+    for key in ["outdated", "updateAll"] {
+        if let Some(value) = metadata[key].as_bool() { shown.insert(key.into(), value.into()); }
+    }
+    if metadata["settingsDeferred"] == true {
+        for key in ["versionChecked", "unchecked"] {
+            if let Some(value) = metadata[key].as_bool() { shown.insert(key.into(), value.into()); }
+        }
+    }
+    let check = &metadata["updateCheck"];
+    if let Some(state) = check["state"].as_str() {
+        shown.insert("updateCheck".into(), json!({ "state": state, "at": check["at"] }));
+    }
+    let update = &metadata["programUpdate"];
+    if let Some(state) = update["state"].as_str() {
+        let mut kept = json!({ "state": state });
+        for key in ["version", "message", "reason"] {
+            if let Some(text) = update[key].as_str() {
+                kept[key] = text.into();
+            }
+        }
+        shown.insert("programUpdate".into(), kept);
+    }
+    Value::Object(shown)
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UpdateDetails {
     pub label: String,

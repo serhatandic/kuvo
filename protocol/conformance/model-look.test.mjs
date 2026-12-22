@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { request, until, write } from "./adapter.mjs";
+import { openLine, request, until, write } from "./adapter.mjs";
 import { providers as acpProviders, scriptedAcp } from "./acp.mjs";
 import { headers, provider as claude, scriptedClaude } from "./claude.mjs";
 import { provider as codexProvider, scriptedCodex } from "./codex.mjs";
@@ -48,6 +48,26 @@ function client(listener, log) {
     },
     /** The models marked new, by ID. */
     fresh: async provider => (await box.look()).new.filter(row => row.providerID === provider).map(row => row.id).sort(),
+    /** Settings' Accounts, open: `until(is)` is `provider`'s card once `is` says so, nothing asked again. */
+    async accounts(provider) {
+      const page = await openLine(listener, "", "kuvo/settings/tabs/accounts/events", headers, 20000);
+      const frames = page.frames();
+      return {
+        close: page.close,
+        async until(is) {
+          let seen;
+          for (;;) {
+            const { value, done } = await frames.next().catch(() => ({ done: true }));
+            assert.ok(!done, `Accounts never said so: ${JSON.stringify(seen)}`);
+            const rows = (value.sections ?? []).flatMap(section => section.groups).flatMap(group => group.rows);
+            const card = rows.find(row => row.id === `program-${provider}`);
+            if (!card) continue;
+            seen = { busy: !!card.busy, current: card.standing?.icon === "check", failed: card.notice?.tone === "warning", updates: card.actions.some(action => action.id === "update") };
+            if (is(seen)) return seen;
+          }
+        },
+      };
+    },
     async row(provider) {
       const { data } = await ask("GET", "kuvo/agents/api/integration");
       return data.find(row => row.id === provider).metadata;
@@ -252,6 +272,7 @@ test("a check for updates says a version is the newest only when npm said so", {
   const npm = await registry("1.0.0");
   const agent = await scriptedCodex();
   agent.env.KUVO_TEST_NPM_REGISTRY = npm.url;
+  let accounts;
   try {
     write(path.join(agent.root, "codex-version"), "1.0.0");
     const box = client(await agent.start(), agent.log);
@@ -264,17 +285,23 @@ test("a check for updates says a version is the newest only when npm said so", {
         return row.updateCheck?.state !== "checking" && row;
       }, "The check never ended.");
     };
+    accounts = await box.accounts(codexProvider);
+    await accounts.until(card => !card.busy && !card.current);
     assert.equal((await check()).updateCheck.state, "checked");
+    assert.deepEqual(await accounts.until(card => card.current), { busy: false, current: true, failed: false, updates: false });
     npm.said.fails = true;
     const failed = await check();
     assert.equal(failed.updateCheck.state, "failed");
     // What was known stays, as it was.
     assert.equal(failed.latestVersion, "1.0.0");
+    assert.deepEqual(await accounts.until(card => card.failed), { busy: false, current: false, failed: true, updates: false });
     npm.said.fails = false;
     npm.said.latest = "2.0.0";
     const out = await check();
     assert.deepEqual([out.updateCheck.state, out.outdated, out.updateAll], ["checked", true, true]);
+    assert.deepEqual(await accounts.until(card => card.updates), { busy: false, current: false, failed: false, updates: true });
   } finally {
+    accounts?.close();
     await agent.close();
     await npm.close();
   }
