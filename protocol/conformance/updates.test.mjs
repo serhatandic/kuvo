@@ -344,7 +344,12 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable", ends
   const kicked = path.join(here.env.HOME, "launchd-kicked"), warped = path.join(here.env.HOME, "clock-warped");
   write(path.join(tools, "launchctl"), endsAtOnce
     ? '#!/bin/sh\ncase "$1" in kickstart|bootstrap) echo kicked >>"$HOME/launchd-kicked" ;; print) ;; *) exit 1 ;; esac\n'
-    : '#!/bin/sh\ntouch "$HOME/launchd-contacted"\nexit 1\n', { mode: 0o700 });
+    // (A keeper starting only reads which group it runs in: whether cron started it.)
+    : `#!/bin/sh
+case "$#:$1:$2" in 2:print:pid/|2:print:pid/*[!0-9]*) ;; 2:print:pid/*) exit 0 ;; esac
+touch "$HOME/launchd-contacted"
+exit 1
+`, { mode: 0o700 });
   // While that file is there, the trial's clock runs five times as fast from when it says.
   if (endsAtOnce) write(path.join(tools, "date"), `#!/bin/sh
 if [ "$*" = +%s ] && read -r from 2>/dev/null <"$HOME/clock-warped"; then
@@ -873,7 +878,7 @@ test("the Mac app registers its desktop and browser authority, keeps them separa
     };
     const empty = { bundle: null, desktop: null, open: false, updating: false, opening: false, failed: null };
     assert.deepEqual((await read()).json, empty);
-    await check({ desktop }, {}, 403, "Only Kuvo Code on this Mac registers its app.");
+    await check({ desktop }, {}, 403, "Only Kuvo on this Mac registers its app.");
     await check({ desktop }, mac, 403, "Only Kuvo itself says where its desktop app is.");
     for (const invalid of ["Kuvo.app", path.join(here.env.HOME, "Kuvo.txt"), `${here.env.HOME}/../Kuvo.app`, `${here.env.HOME}//Kuvo.app`])
       await check({ desktop: invalid }, app, 400, "Say where the desktop app is: a whole path to it (…/Kuvo.app).");
@@ -908,10 +913,10 @@ test("the Mac app registers its desktop and browser authority, keeps them separa
       assert.equal((await register({ tools: loopback }, mac)).status, 200);
       assert.deepEqual(readJSON(record).tools, loopback);
     }
-    await check({ tools, bundle: "Kuvo Code.app" }, app, 400, "Its bundle is a whole path to the app (…/Kuvo Code.app).");
-    await check({ tools, bundle: null }, app, 400, "Its bundle is a whole path to the app (…/Kuvo Code.app).");
-    await check({ tools, host }, mac, 403, "Only Kuvo Code itself says where its own host answers.");
-    await check({ tools: null, host }, mac, 403, "Only Kuvo Code itself says where its own host answers.");
+    await check({ tools, bundle: "Kuvo Code.app" }, app, 400, "Its bundle is a whole path to the app (…/Kuvo.app).");
+    await check({ tools, bundle: null }, app, 400, "Its bundle is a whole path to the app (…/Kuvo.app).");
+    await check({ tools, host }, mac, 403, "Only Kuvo itself says where its own host answers.");
+    await check({ tools: null, host }, mac, 403, "Only Kuvo itself says where its own host answers.");
     await check({ tools, host: { ...host, url: "http://localhost:12346" } }, app, 400, "Its host answers on this Mac (http://127.0.0.1:<port>), with a password.");
     await check({ tools, host: { ...host, url: "http://127.0.0.1:12346/elsewhere" } }, app, 400, "Its host answers on this Mac (http://127.0.0.1:<port>), with a password.");
     const opened = await register({ bundle, tools, host: { ...host, url: host.url + "/" } });
