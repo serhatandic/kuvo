@@ -22,7 +22,12 @@ impl Wanted {
         Draft {
             kind: KIND,
             key: self.key(),
-            title: self.title.clone(),
+            // (A new value's card names the setting beside what it was and would be: only where
+            // it is stands above.)
+            title: match (&self.action, self.title.rsplit_once(" › ")) {
+                (None, Some((place, _))) => place.to_owned(),
+                _ => self.title.trim_end_matches('…').to_owned(),
+            },
             declined: format!("You left {} as it was.", self.title),
             declined_words: "Not changed".into(),
             quiet: false,
@@ -79,11 +84,11 @@ impl AgentSettings {
         let wanted = Wanted::read(payload)?;
         let ctx = self.context(None)?;
         let where_ = pages::computer_title(&ctx).await;
-        let Some(Control { section, page, row, action }) = self.control(&ctx, &wanted).await? else {
+        let Some(Control { section, row, action, .. }) = self.control(&ctx, &wanted).await? else {
             return Ok(View { stale: Some(GONE.into()), ..View::default() });
         };
         let base = kit::revision(&row, action.as_ref()).as_str().unwrap_or_default().to_owned();
-        let mut view = View { base, line: Some(format!("{} on {where_}", heading(section, &page, &row, action.as_ref()))), ..View::default() };
+        let mut view = View { base, line: Some(format!("Setting on {where_}")), ..View::default() };
         let Some(action) = action else {
             view.changes = vec![Change {
                 key: "value".into(),
@@ -96,7 +101,7 @@ impl AgentSettings {
             if row["value"] == wanted.value {
                 view.stale = Some(SO_ALREADY.into());
             } else if let Some(why) = why_not(&row) {
-                view.stale = Some(why.into());
+                view.stale = Some(not_now(why));
             } else {
                 view.verb = Some("Change".into());
             }
@@ -111,8 +116,12 @@ impl AgentSettings {
         view.destructive = action["style"] == "destructive";
         view.warning = action["confirm"]["body"].as_str().filter(|body| !body.is_empty()).map(str::to_owned);
         match why_not(&action).or_else(|| action["id"].as_str().and_then(|id| kit::why_not_its_menu(&row, id))) {
-            Some(why) => view.stale = Some(why.into()),
+            Some(why) => view.stale = Some(not_now(why)),
             None => view.verb = Some(action["confirm"]["button"].as_str().or(action["form"]["submit"].as_str()).unwrap_or(title).into()),
+        }
+        // (What its page asks says what it's about, and often how many and where.)
+        if let Some(asks) = action["confirm"]["title"].as_str().filter(|asks| !asks.is_empty() && view.stale.is_none()) {
+            view.line = Some(if asks.contains(&where_) { asks.to_owned() } else { format!("{asks} · {where_}") });
         }
         let fields = action["form"]["fields"].as_array().map(Vec::as_slice).unwrap_or_default();
         for (id, value) in wanted.values.as_object().into_iter().flatten() {
@@ -165,6 +174,10 @@ impl AgentSettings {
         let line = format!("You said yes to {}.", title.trim_end_matches('…'));
         Ok(Done { told: format!("{line} It's done, or under way where it takes a while: settings_read says how it is now."), words: "Done, or under way.".into(), title: None, open: None, line })
     }
+}
+
+fn not_now(why: &str) -> String {
+    format!("This can’t be done now. {why}")
 }
 
 fn style(field: &Value, values: [&Value; 2]) -> Style {

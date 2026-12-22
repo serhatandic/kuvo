@@ -856,6 +856,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "proposal-saved", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-not-added", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-setting-delete", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-setting-gone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What the box asks itself: an item from the vault.
     Screen { slug: "asking-project", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-project-folder", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -6411,6 +6413,8 @@ fn main() -> anyhow::Result<()> {
                     "theirs" => Proposal::Theirs,
                     "by-hand" | "by-hand-changed" => Proposal::ByHand,
                     "setting" => Proposal::Setting,
+                    "setting-delete" => Proposal::SettingDelete,
+                    "setting-gone" => Proposal::SettingGone,
                     _ => Proposal::New,
                 }, NOW);
             },

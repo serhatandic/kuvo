@@ -192,7 +192,8 @@ test("one that's the person's to decide goes on a card, in full access too, and 
     assert.match(asked.text, /Nothing is changed yet/);
     const card = await proposal(ask, session);
     assert.equal(card.proposal.reason, "The user told me to.");
-    assert.equal(card.proposal.changes.length, 1);
+    assert.deepEqual([card.title, card.proposal.line], ["Permissions", "Setting on Lab"]);
+    assert.deepEqual(card.proposal.changes.map(({ title, was }) => [title, was]), [[before.title, before.choices.find(choice => choice.id === before.value).title]]);
     assert.ok(card.proposal.accept, JSON.stringify(card));
     assert.equal(row(await page("permissions"), "default-mode").value, before.value, "Asking changes nothing.");
   }
@@ -239,6 +240,7 @@ test("deleting asks on a card that says what it takes with it, and a subagent's 
   assert.equal(asked.isError, false, asked.text);
   const card = await proposal(ask, "ses_full");
   assert.equal(card.proposal.destructive, true);
+  assert.match(card.proposal.line, /Old plans.*Lab/);
   assert.ok(card.proposal.warning, JSON.stringify(card));
   assert.ok(await listed(), "Asking deletes nothing.");
   const yes = await ask("POST", ...seen("ses_full", card, "once"));
