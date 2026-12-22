@@ -217,7 +217,7 @@ async fn a_message_sent_while_paused_goes_ahead_of_session_news() {
     ]))
     .unwrap();
     // (Held, as a Stop holds what was to be steered.)
-    store.put("ses_bot", |queue| queue.keep_held(vec!["msg_newsInLine".into()], &inbox)).await.unwrap();
+    store.put("ses_bot", |queue| queue.keep_held(vec!["msg_newsInLine".into()], &inbox, super::HeldBy::Failure)).await.unwrap();
     let prompt = |id: &str, metadata: Option<Value>| super::Prompt {
         id: id.into(), text: id.into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata,
     };
@@ -257,11 +257,14 @@ struct Ran {
     rows: std::sync::Mutex<Vec<Value>>,
     /// Its turn ends at a limit just before a stop reaches it.
     ends_first: bool,
+    /// The turn that kept it `busy` has ended.
+    ended: std::sync::atomic::AtomicBool,
 }
 
 impl AgentSessionSource for Ran {
     fn running_changes(&self) -> Option<tokio::sync::watch::Receiver<Arc<std::collections::BTreeSet<String>>>> {
-        self.busy.then(|| tokio::sync::watch::channel(Arc::new([SESSION.to_owned()].into())).1)
+        let running = self.busy && !self.ended.load(std::sync::atomic::Ordering::SeqCst);
+        running.then(|| tokio::sync::watch::channel(Arc::new([SESSION.to_owned()].into())).1)
     }
 
     fn current_turn<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<String>> {
@@ -505,6 +508,22 @@ async fn a_limit_a_turn_ended_at_before_the_stop_never_brings_its_restart_back()
     }
 }
 
+// A limit that says only how long it lasts counts from when its turn ended, however late it's heard of.
+#[tokio::test]
+async fn a_limit_that_resets_in_a_while_counts_from_its_turns_end() {
+    use super::{QueueEvent, react};
+    const MINUTE: u64 = 60_000;
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Ran::default());
+    let error = json!({ "type": "limit", "message": "Usage limit reached, resets in 10 minutes." });
+    let heard = crate::disk::now();
+    *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed", "time": { "created": heard - 4 * MINUTE }, "error": error })];
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents);
+    react(&engine, SESSION, QueueEvent::Failed(super::limit::classify(&error, heard)), heard).await.unwrap();
+    let stop = engine.queues.get(SESSION).await.unwrap().limit_stop.unwrap();
+    assert_eq!(stop.resets_at, Some(heard + 6 * MINUTE));
+}
+
 // A conversation put on another model while its turn ran, which then ends at the old model's limit:
 // it isn't held at that limit under the new model's name, and goes on at once on the new one. One
 // still on the model that hit it waits there, under that model.
@@ -564,7 +583,7 @@ async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
         }
         match by {
             "failure" => react(&engine, SESSION, QueueEvent::Failed(None), crate::disk::now()).await.unwrap(),
-            "older version" => drop(engine.queues.put(SESSION, |queue| queue.paused = true).await.unwrap()),
+            "older version" => drop(engine.queues.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Unknown)).await.unwrap()),
             "hold" => {}
             by => {
                 let by = match by { "stop" => StoppedBy::User, "stop at rest" => StoppedBy::UserAtRest, _ => StoppedBy::Lead };
@@ -576,6 +595,103 @@ async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
         assert_eq!(was, if theirs { LedQueue::Paused(1) } else { LedQueue::UsersPause }, "{by}");
         assert_eq!(agents.sent.lock().unwrap().len(), usize::from(theirs), "{by}");
         assert_eq!(engine.queues.get(SESSION).await.unwrap().is_paused(), !theirs, "{by}");
+    }
+}
+
+// Several messages wait in a session's line, the person presses Stop, and starts it again before the
+// stopped turn has ended: by Resume, Steer, Send Now or a message. However it's done, nothing of the
+// stop is left: all that waits goes, in order, and the next turn's usage limit is waited at.
+#[tokio::test]
+async fn starting_again_after_a_stop_leaves_nothing_of_it_whichever_way_its_done() {
+    use super::{QueueEvent, react};
+    let mut wrong = Vec::new();
+    for (way, order) in [
+        ("resume", ["msg_next", "msg_second", "msg_later"]), ("msg_second/steer", ["msg_second", "msg_next", "msg_later"]),
+        ("msg_second/now", ["msg_second", "msg_next", "msg_later"]), ("a message", ["msg_next", "msg_second", "msg_later"]),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Ran { busy: true, ..Default::default() });
+        *agents.waiting.lock().unwrap() = ["msg_next", "msg_second", "msg_later"].map(|id| json!({ "id": id, "delivery": "queue" })).into();
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        assert!(engine.stop_work(SESSION, crate::StoppedBy::User, Vec::new(), None).await.is_ok());
+        assert!(engine.queues.get(SESSION).await.unwrap().is_paused(), "{way}");
+
+        if way == "a message" {
+            react(&engine, SESSION, QueueEvent::Reopen, crate::disk::now()).await.unwrap();
+        } else {
+            let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/{way}"), json!({})).await;
+            assert_eq!(status, StatusCode::OK, "{answer} ({way})");
+        }
+        agents.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        react(&engine, SESSION, QueueEvent::Stopped, crate::disk::now()).await.unwrap();
+        // Each that's let go is taken in and its turn goes through, until none is.
+        let mut went = Vec::new();
+        loop {
+            let taken = {
+                let mut line = agents.waiting.lock().unwrap();
+                line.iter().position(|row| row["delivery"] == "steer").map(|at| line.remove(at))
+            };
+            let Some(taken) = taken else { break };
+            went.push(taken["id"].as_str().unwrap().to_owned());
+            react(&engine, SESSION, QueueEvent::Drain, crate::disk::now()).await.unwrap();
+        }
+        if went != order {
+            wrong.push(format!("{way}: only {went:?} went"));
+        }
+
+        let at = crate::disk::now() + 5;
+        *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed", "time": { "created": at } })];
+        let error = json!({ "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider", "resetsAt": at + 3_600_000 } });
+        react(&engine, SESSION, QueueEvent::Failed(super::limit::classify(&error, at)), at).await.unwrap();
+        if !engine.queues.get(SESSION).await.unwrap().has_limit_stop() {
+            wrong.push(format!("{way}: its next limit isn't waited at"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// A queue that waits at a usage limit and that the person then holds (or stopped, as an older version
+// saved it) is theirs: neither the limit's reset nor another model lets it go, only they do.
+#[tokio::test]
+async fn what_the_person_holds_at_a_limit_stays_held_past_its_reset_and_on_another_model() {
+    use super::{QueueEvent, react};
+    const HOUR: u64 = 3_600_000;
+    for (older, model) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("saved by an older version: {older}, on another model: {model}");
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Ran::default());
+        *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed" })];
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        let prompt = super::Prompt { id: "msg_waits".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
+        assert!(engine.queues.keep_for_turn(SESSION, &prompt, None, None, None, true).await.unwrap());
+        let at = crate::disk::now();
+        let resets = if model { at + HOUR } else { at + 1000 };
+        let error = json!({ "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider", "resetsAt": resets } });
+        react(&engine, SESSION, QueueEvent::Failed(super::limit::classify(&error, at)), at).await.unwrap();
+        assert!(engine.queues.get(SESSION).await.unwrap().has_limit_stop(), "{case}");
+        if older {
+            let file = home.path().join("run/queues.json");
+            let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            saved[SESSION].as_object_mut().unwrap().remove("heldBy");
+            saved[SESSION]["userPaused"] = true.into();
+            std::fs::write(&file, saved.to_string()).unwrap();
+        } else {
+            let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/hold"), json!({})).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+
+        if model {
+            react(&engine, SESSION, QueueEvent::Model { provider: "other-account".into(), model: "one".into() }, crate::disk::now()).await.unwrap();
+        } else {
+            tokio::time::sleep(Duration::from_millis((resets + 10).saturating_sub(crate::disk::now()))).await;
+            super::limit::release(&engine, SESSION).await.unwrap();
+        }
+        react(&engine, SESSION, QueueEvent::Drain, crate::disk::now()).await.unwrap();
+        assert!(agents.sent.lock().unwrap().is_empty(), "went on by itself ({case})");
+        assert!(engine.queues.get(SESSION).await.unwrap().stopped_by_you(), "{case}");
+        let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/resume"), json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(*agents.sent.lock().unwrap(), ["msg_waits"], "{case}");
     }
 }
 
@@ -591,13 +707,13 @@ async fn only_what_waited_at_a_limit_says_the_limit_reset_once_it_is_over_a_week
         let agents = Arc::new(Ran::default());
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
         let now = crate::disk::now();
-        engine.queues.put(SESSION, |queue| queue.paused = true).await.unwrap();
+        engine.queues.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Unknown)).await.unwrap();
         for id in ["msg_oldFirst", "msg_oldSecond"] {
             let prompt = super::Prompt { id: id.into(), text: id.into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
             assert!(engine.queues.keep(SESSION, &prompt, None, None, None).await.unwrap());
         }
         engine.queues.put(SESSION, |queue| {
-            queue.paused = false;
+            queue.held_by = None;
             queue.waiting.iter_mut().for_each(|row| row.at = now - 18 * DAY);
             queue.resumed_limit_at = at_limit.then_some(now - 5 * DAY);
         }).await.unwrap();
@@ -1166,7 +1282,7 @@ async fn automatic_resume_waits_for_a_limit_stop_queued_after_five_seconds() {
         tokio::time::sleep(Duration::from_secs(6)).await;
         queues
             .put(SESSION, |state| {
-                state.paused = true;
+                state.held_by = Some(super::HeldBy::Limit);
                 state.limit_stop = Some(super::LimitStop {
                     message: "Usage limit reached.".into(),
                     cap: None,

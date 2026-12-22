@@ -637,7 +637,8 @@ every client, and with no client connected.
 
 - When a run ends well, the next waiting message goes 1.5 s later, unless the queue is paused. A
   Stop, a failed run, or a queue found idle after an engine restart pauses it. Only Resume, Send
-  Now or a message of yours sent as `steer` unpauses it; a letter, a wake-up or a note doesn't.
+  Now, Steer or a message of yours sent as `steer` unpauses it, also while the stopped run is still
+  ending; a letter, a wake-up or a note doesn't.
 - **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
   id the box gives with `running` and in `session.execution.started`. Once another has begun, that
   one goes on and only the queue is held. Without `turn`, whatever runs is stopped.
@@ -1147,9 +1148,10 @@ and another ask names its own news. Other computers receive the same Activity fa
   (working, waiting at a usage limit, asking, at rest): everything it would do by itself ends. Its
   turn, what it left running, its own wake-ups and watches, and its wait for a limit's reset go; a
   bot's schedule isn't a session's and stays. What waits in its queue is held. With nothing held, a
-  message starts it again; else Resume does. Only the person's stop is `userPaused`. The queue
-  keeps who holds it (`heldBy`), and `resume_session` lets go only what the lead's own stop or a
-  failed turn holds: what the person stopped or held, or nothing says who did, is left to them.
+  message starts it again; else Resume does. The queue keeps who holds
+  it (`heldBy`), and `resume_session` lets go only what the lead's own stop or a failed turn holds:
+  what the person stopped or held, or nothing says who did, is left to them, also at a usage limit's
+  reset or on another model.
 - **Another model for a session.** `switch_model` is the model picker's own change
   (`POST kuvo/agents/api/session/<id>/model`), made by the session's starter, and adds a `system` row
   to the conversation that says who switched it. Nothing starts, except a queue that waits at the old

@@ -328,11 +328,7 @@ async fn a_stopped_bot_keeps_its_wake_ups_and_watches() {
 fn paused(by_user: bool, texts: &[&str]) -> Value {
     let waiting: Vec<Value> = texts.iter().enumerate().map(|(n, text)| json!({ "id": format!("msg_{n}"), "text": text, "words": text, "delivery": "queue", "at": now_ms_u64() })).collect();
     let mut queue = json!({ "paused": true, "held": [], "waiting": waiting, "formatVersion": 1 });
-    if by_user {
-        queue["userPaused"] = json!(true);
-    } else {
-        queue["heldBy"] = json!("lead");
-    }
+    queue["heldBy"] = json!(if by_user { "person" } else { "lead" });
     queue
 }
 
@@ -427,7 +423,7 @@ async fn a_bot_resumes_a_session_it_stopped() {
         assert!(refused == refuses && said.contains(why), "{session}: {said}");
     }
     assert!(fixture.agent.sent.borrow().is_empty());
-    assert_eq!(fixture.queue("ses_user")["userPaused"], true);
+    assert_eq!(fixture.queue("ses_user")["heldBy"], "person");
 
     // A message to one that's paused says so, and how it goes on.
     let (_, said) = fixture.tool("send_message", json!({ "to": "ses_held", "text": "Third" })).await;

@@ -39,6 +39,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - A session its bot stopped while it waited at a usage limit stays stopped when the limit resets, and its row says it’s stopped. **Stop All** stops the sessions waiting at a limit too. A message, or Resume, starts one again. A bot’s own schedule isn’t touched.
 - An agent can move a session it started to another model, effort or account, also to another coding agent, and the session keeps its conversation, folder and queue. The conversation says who switched it.
+- After Stop, choosing Steer on one of several waiting messages sends that one and then the others, in order. If the stopped answer was still ending, the others could stay stuck.
+- What you hold while a conversation waits at a usage limit stays held after the reset and on another model, until you let it go.
 - An agent can let a session go on that it stopped or whose turn failed, with what waited there in order. What you stopped, paused or held stays until you resume it.
 - When you switch a conversation’s model while it works and the old model then hits its usage limit, it goes on at once on the new one. Before, it could wait for the old one’s reset.
 - When a session finishes, the bot that started it now reads the report right away. Before, the report sat in the chat for up to 45 seconds first. Scheduled wake-ups and watches still share a turn.

@@ -11,7 +11,7 @@ pub use kuvo_protocol::usage_limit::limit_reached;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::{LimitStop, drain, inbox};
+use super::{HeldBy, LimitStop, drain, inbox};
 use crate::{Engine, disk};
 
 pub(super) fn classify(value: &Value, at: u64) -> Option<LimitStop> {
@@ -78,17 +78,17 @@ pub(crate) async fn automatic_resume(engine: &Engine, session: &str, error: &Val
         let mut unkept = false;
         loop {
             let queue = engine.queues.get(session).await.ok()?;
-            if let Some(stop) = queue.limit_stop.filter(|stop| stop.cap.is_none()) {
+            if let Some(stop) = queue.limit_stop.as_ref().filter(|stop| stop.cap.is_none()) {
                 if stop.releasing {
                     return Some(LimitResume::WentOn);
                 }
-                return match Status::of(&stop) {
+                return match Status::of(stop) {
                     Status::At { at, tries: false } => Some(LimitResume::Reset(at)),
                     Status::At { tries: true, .. } => Some(LimitResume::Check),
                     Status::You(_) => None,
                 };
             }
-            if queue.paused {
+            if queue.is_paused() {
                 return None;
             }
             if ended.is_some_and(|ended| queue.resumed.is_some_and(|resumed| resumed >= ended)) {
@@ -503,14 +503,14 @@ async fn checked(engine: &Engine, session: &str) -> io::Result<()> {
 
 async fn may_go(engine: &Engine, target: super::Target<'_>, session: &str) -> io::Result<bool> {
     let saved = engine.queues.get(session).await?;
-    if saved.paused || saved.limit_stop.is_some() || !saved.inbox_moved.is_empty() {
+    if saved.is_paused() || saved.limit_stop.is_some() || !saved.inbox_moved.is_empty() {
         return Ok(false);
     }
     if hold_at_cap(engine, target, session).await? {
         return Ok(false);
     }
     // (Pause and Stop don't wait for the turn held here.)
-    Ok(!engine.queues.get(session).await?.paused)
+    Ok(!engine.queues.get(session).await?.is_paused())
 }
 
 impl Engine {
@@ -589,7 +589,7 @@ pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, sess
         return Ok(true);
     }
     let saved = engine.queues.get(session).await?;
-    if saved.paused && saved.limit_stop.as_ref().is_some_and(|s| s.cap.is_some() && !s.releasing) {
+    if saved.is_paused() && saved.limit_stop.as_ref().is_some_and(|s| s.cap.is_some() && !s.releasing) {
         return Ok(true);
     }
     let Some(models) = engine.agent_models.as_ref().filter(|models| models.has_plan_caps()) else { return Ok(false) };
@@ -607,7 +607,7 @@ pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, sess
     let mut cap = reading.context.as_ref().and_then(|context| context.cap(models.as_ref()));
     if cap.is_none() && reading.late {
         let Some(context) = engine.queues.cap_checks.read(session) else {
-            if !saved.paused { check_later(engine, session); }
+            if !saved.is_paused() { check_later(engine, session); }
             return Ok(true);
         };
         cap = context.as_ref().and_then(|context| context.cap(models.as_ref()));
@@ -616,14 +616,14 @@ pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, sess
     let (Some(CapContext { provider, model, .. }), Some(cap)) = (reading.context, cap) else { return Ok(false) };
     // A user Stop or real provider refusal continues to take precedence in the UI.
     // Nevertheless a normal steer cannot slip past the configured cap.
-    if saved.paused { return Ok(true); }
+    if saved.is_paused() { return Ok(true); }
     let entries = inbox(engine, target, session).await.map_err(io::Error::other)?;
     let ids = entries.iter().filter(|item| item.is_message() && !item.send_now).map(|item| item.id.clone()).collect();
     let stop = cap_stop(provider, model, named(engine, cap).await, disk::now());
     engine.queues.put(session, |state| {
-        state.paused = true;
+        state.held_by = Some(HeldBy::Limit);
         let send_now = state.waiting.iter().filter(|row| row.send_now).map(|row| row.id.clone()).collect::<Vec<_>>();
-        state.keep_held(ids, &entries);
+        state.keep_held(ids, &entries, HeldBy::Limit);
         for row in &mut state.waiting {
             if send_now.contains(&row.id) { row.send_now = true; }
         }
@@ -980,7 +980,7 @@ async fn release_now(
             .queues
             .put(session, |state| {
                 if let Some(stop) = state.limit_stop.take_if(|stop| !stop.releasing) {
-                    state.paused = true;
+                    state.held_by = Some(HeldBy::Limit);
                     state.waits_for_you = Some(super::WaitsForYou { reason, since: now, account: stop.account });
                 }
             })
@@ -992,10 +992,9 @@ async fn release_now(
     let saved = engine
         .queues
         .put(session, |state| {
-            if state.user_paused != Some(true)
-                && let Some(stop) = state.limit_stop.as_mut()
-            {
-                state.paused = false;
+            // (What the person or its lead stopped, or the person held, has no limit stop.)
+            if let Some(stop) = state.limit_stop.as_mut() {
+                state.held_by = None;
                 if !stop.releasing {
                     state.resumed = Some(now);
                     state.resumed_limit_at = Some(now);
@@ -1069,7 +1068,6 @@ pub(super) async fn go_on_elsewhere(engine: &Engine, target: super::Target<'_>, 
     let saved = engine
         .queues
         .put(session, |state| {
-            state.paused = false;
             state.held_by = None;
             state.probes = 0;
             state.waits_for_you = None;
