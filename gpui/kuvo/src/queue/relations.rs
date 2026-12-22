@@ -77,10 +77,9 @@ impl QueueView {
                 if event.keystroke.key == "escape" { this.close_relation_picker(cx); }
             }))
             .child(
-                kuvo_ui::Modal::new("link-item-card")
+                kuvo_ui::Modal::new("link-item-card", if picker.kind == "parent-of" { "Add Sub-item" } else { "Link Item" })
                     .occlude()
                     .w(px(500.))
-                    .title(if picker.kind == "parent-of" { "Add Sub-item" } else { "Link Item" })
                     .close("close-link-item", cx.listener(|this, _, _, cx| this.close_relation_picker(cx)))
                     .child(div().flex().flex_wrap().gap(space::S1).children(kinds))
                     .child(

@@ -1346,6 +1346,26 @@ fn feedback_from_help_waits_for_ten_characters_then_sends(cx: &mut TestAppContex
     assert!(bounds(cx, "feedback-sent").is_none());
 }
 
+/// A draft that couldn't be read: the sheet keeps its name and its place, with one way out and one
+/// to try again, and becomes the form once it's read.
+#[gpui::test]
+fn a_feedback_draft_that_couldnt_be_read_keeps_its_sheet_and_is_read_again(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    stand.feedback_unread(true);
+    let (_workspace, cx) = open(cx, stand.clone());
+    click(cx, "rail-help");
+    click(cx, "menu-label-6");
+    let failed = bounds(cx, "feedback-unavailable").expect("the sheet");
+    assert!(bounds(cx, "feedback-load-error-words").is_some());
+    assert!(bounds(cx, "feedback-x").is_none() && bounds(cx, "feedback-close").is_some());
+    click(cx, "feedback-load-error-retry");
+    assert!(bounds(cx, "feedback-unavailable").is_some(), "still not read");
+    stand.feedback_unread(false);
+    click(cx, "feedback-load-error-retry");
+    let form = bounds(cx, "feedback-form").expect("the form");
+    assert_eq!(form, failed, "nothing moves");
+}
+
 fn feedback_sends(stand: &StandIn) -> Vec<serde_json::Value> {
     stand.seen_at("POST", "kuvo/feedback").into_iter()
         .filter_map(|call| call.body.filter(|body| body["send"] == true))

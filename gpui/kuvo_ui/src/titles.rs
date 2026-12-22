@@ -73,7 +73,7 @@ fn literal(call: &str) -> Option<&str> {
 }
 
 /// The second argument of a `::new(id, words)` call starting at `call`.
-fn words_argument(call: &str) -> Option<&str> {
+pub(crate) fn words_argument(call: &str) -> Option<&str> {
     let mut depth = 0;
     let mut in_string = false;
     let mut start = None;
@@ -100,7 +100,7 @@ fn words_argument(call: &str) -> Option<&str> {
     None
 }
 
-fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap_or_else(|error| panic!("reading {}: {error}", dir.display())) {
         let path = entry.expect("a folder entry").path();
         if path.is_dir() {

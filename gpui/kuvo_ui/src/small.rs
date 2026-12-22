@@ -705,8 +705,11 @@ pub fn turning(id: impl Into<ElementId>, icon: IconName, size: IconSize, color: 
         .with_timed_transformation(crate::motion::spin())
 }
 
+/// A read that's quicker says nothing.
+pub(crate) const LOADING_SHOWS_AFTER: Duration = Duration::from_millis(200);
+
 fn loading_is_visible(elapsed: Duration) -> bool {
-    elapsed >= Duration::from_millis(200)
+    elapsed >= LOADING_SHOWS_AFTER
 }
 
 /// Where it's drawn.

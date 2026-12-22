@@ -2435,7 +2435,14 @@ impl MarketplaceView {
     pub(crate) fn frame_parts(&self, key: &'static str, width: f32, title: SheetHead, body: Vec<AnyElement>, left: Vec<AnyElement>, buttons: Vec<AnyElement>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let problem = self.sheet_problem.clone();
-        let sheet = kuvo_ui::Modal::new(key)
+        let words = match &title {
+            SheetHead::Title(title) if !title.is_empty() => title.clone(),
+            SheetHead::Subject { name: SubjectName::Words(name), .. } => name.clone(),
+            // (Still read, or couldn't be: what kind of thing it's about.)
+            _ if matches!(self.sheet, Some(Sheet::App(_))) => "Integration".to_owned(),
+            _ => "Skill".to_owned(),
+        };
+        let sheet = kuvo_ui::Modal::new(key, words)
             .bars()
             .track_focus(&self.sheet_focus)
             .when(matches!(self.sheet, Some(Sheet::Add(_))), |sheet| sheet.capture_action(cx.listener(|this, _: &kuvo_ui::text_field::Cancel, _, cx| {
@@ -2450,16 +2457,17 @@ impl MarketplaceView {
             .w(px(width))
             .max_h(px(680.));
         let sheet = match title {
-            SheetHead::Title(title) => sheet.title(title),
+            SheetHead::Title(_) => sheet,
             SheetHead::Subject { tile, name, words, detail } => {
                 let sheet = sheet.head(tile).description(words).title_detail(detail.unwrap_or_default());
                 match name {
-                    SubjectName::Words(name) => sheet.title(name),
+                    SubjectName::Words(_) => sheet,
                     SubjectName::Drawn(name) => sheet.title_element(name),
                 }
             }
         };
         let mut sheet = sheet
+            .close_beside_buttons()
             .close("market-sheet-close", cx.listener(|this, _, _, cx| this.close_sheet(cx)))
             .when(matches!(self.sheet, Some(Sheet::App(_))), |d| d.track_body_scroll(&self.sheet_scroll))
             .children(body)

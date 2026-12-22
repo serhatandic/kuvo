@@ -795,7 +795,7 @@ impl Render for VaultSheet {
             Step::Pick(picking) => Some(format!("{} of {} selected", picking.picked.len(), picking.read.items.len())),
             _ => None,
         };
-        let mut sheet = kuvo_ui::Modal::new("vault-sheet")
+        let mut sheet = kuvo_ui::Modal::new("vault-sheet", title.clone())
             .bars()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -815,7 +815,6 @@ impl Render for VaultSheet {
                     .children(mark)
                     .child(div().debug_selector(|| "vault-sheet-title".into()).flex_1().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(title)),
             )
-            .close("vault-sheet-x", cx.listener(|this, _, _, cx| this.close(cx)))
             .when_some(line, |d, line| d.description_element(div().debug_selector(|| "vault-sheet-line".into()).child(line)))
             .children(body)
             .footer_start(

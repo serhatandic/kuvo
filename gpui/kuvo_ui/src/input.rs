@@ -26,6 +26,7 @@ use gpui::{
 };
 
 use crate::{
+    answer::AnswerLine,
     button::{Button, ButtonSize},
     icon::{Icon, IconName, IconSize},
     notice::{Notice, Tone},
@@ -100,6 +101,7 @@ pub struct TextInput {
     error_shown: bool,
     leaves_on_press_outside: bool,
     invalid: bool,
+    line: Option<AnswerLine>,
 }
 
 impl TextInput {
@@ -119,6 +121,7 @@ impl TextInput {
             error_shown: true,
             leaves_on_press_outside: false,
             invalid: false,
+            line: None,
         }
     }
 
@@ -190,6 +193,15 @@ impl TextInput {
         self
     }
 
+    /// The line held under it: what to type, then what came of it, in the same place. Its edge is
+    /// red only where that says what was typed has to change. In place of the field's own error.
+    pub fn line(mut self, line: AnswerLine) -> Self {
+        self.invalid |= line.is_wrong();
+        self.line = Some(line);
+        self.error_shown = false;
+        self
+    }
+
     /// A press anywhere outside it takes the focus away (a setting saved when it's left).
     pub fn leaves_on_press_outside(mut self) -> Self {
         self.leaves_on_press_outside = true;
@@ -251,6 +263,19 @@ impl RenderOnce for TextInput {
             .children(self.unit.map(|unit| div().flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(unit)))
             .children(self.busy.map(|id| div().flex_none().child(spinner(id, IconSize::Nav, c.text_muted))))
             .children(self.trailing);
+        if let Some(line) = self.line {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(space::S1_5)
+                .map(|d| match self.width {
+                    Some(width) => d.w(width),
+                    None => d.w_full(),
+                })
+                .child(framed)
+                .child(line)
+                .into_any_element();
+        }
         match error {
             None => framed.into_any_element(),
             Some(error) => div()

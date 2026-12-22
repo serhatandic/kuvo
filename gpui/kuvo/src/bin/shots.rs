@@ -1707,6 +1707,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "sign-in-elsewhere-code", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_printed_code) },
     Screen { slug: "sign-in-done", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_done) },
     Screen { slug: "sign-in-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_failed) },
+    Screen { slug: "feedback", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(feedback) },
+    Screen { slug: "feedback-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(feedback_unread) },
     Screen { slug: "sign-in-disconnect", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(disconnect) },
     // The session menu (Draft B: row hover buttons, right-click & title-bar menus, popovers,
     // pinned ordering, archived filter, and held sessions).
@@ -6402,6 +6404,7 @@ fn main() -> anyhow::Result<()> {
                 second["id"] = serde_json::json!("per_push");
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
             },
+            "feedback-unread" => stand_in.feedback_unread(true),
             "asking-project" | "asking-project-folder" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::project_ask(screen.slug == "asking-project-folder")]),
             _ if screen.slug.starts_with("proposal-") => {
                 use kuvo::stand_in::proposals::Proposal;
@@ -8412,7 +8415,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
                         launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.".into(), note: None, download: Some(download) }, Moving { steps, ..Moving::default() }, None, cx)
                     }
                     "launch-move-stuck" => launch.show_move(Stage::Stopped { line: "Couldn’t finish moving".into(), message: stuck.into(), note: None, download: None }, Moving { steps, at: Some(11), of: Some(11), stopped_at: Some(11), ..Moving::default() }, None, cx),
-                    "launch-move-waiting-long" => launch.show_move(Stage::Stopped { line: "Still moving your sessions".into(), message: "It’s taking longer than expected on this Mac. It goes on by itself: try again in a while.".into(), note: None, download: None }, Moving { steps, at: Some(6), of: Some(11), ..Moving::default() }, None, cx),
+                    "launch-move-waiting-long" => launch.show_move(Stage::Stopped { line: "Still moving your sessions".into(), message: "It’s taking longer than expected on this Mac. It goes on by itself. Try Again shows where it is.".into(), note: None, download: None }, Moving { steps, at: Some(6), of: Some(11), ..Moving::default() }, None, cx),
                     "launch-moved" | "launch-moved-dropped" | "launch-two" => {
                         let boxes = kuvo::home::stand_in_boxes(StandIn::at(Replies::Never, NOW));
                         let first = boxes.nearest().expect("the stand-in is the nearest box");
@@ -8882,4 +8885,11 @@ fn yours_shortcuts_none(w: &mut Workspace, window: &mut Window, cx: &mut Context
 }
 
 fn help_menu(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { w.toggle_help_menu(window, cx); }
+/// Send Feedback, and with its draft not read (its stand-in is told so before it opens).
+fn feedback(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    w.show_feedback(window, cx);
+}
+fn feedback_unread(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    w.show_feedback(window, cx);
+}
 fn whats_new(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { w.show_whats_new(cx); }

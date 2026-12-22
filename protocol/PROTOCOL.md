@@ -123,7 +123,8 @@ shown (each view keeps its last state), and a read that failed because the link 
   character, `%2F` inside a part, a `.` or `..` part, or `..` in a query value.
 - **Shapes.** Every answer from a box's own routes matches its shape in the Rust protocol schema: only the named
   fields, and a nullable field sent as `null`, never left out. A refusal is JSON (`{message}`, or
-  `{}`), never an empty body. A `kuvo/…` route the box doesn't have answers `404 {}`.
+  `{}`), never an empty body. Where the box knows when it can go on, it says so in `until`
+  (milliseconds since 1970); its `message` says the same for a client that doesn't read it. A `kuvo/…` route the box doesn't have answers `404 {}`.
 - `api/…` goes to OpenCode's API, and `kuvo/agents/…` to the coding agents, on the same paths
   (`503` while `kuvo/info`'s `agents` is false). Sessions on the coding agents carry
   `metadata.kuvoAgent`. A new session on one of their providers is made there, never on OpenCode.

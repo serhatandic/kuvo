@@ -263,10 +263,9 @@ impl AccountView {
 
     fn asking_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let asking = self.asking.as_ref()?;
-        let card = kuvo_ui::Modal::new("account-asking")
+        let card = kuvo_ui::Modal::new("account-asking", asking.title.clone())
             .occlude()
             .width(kuvo_ui::ModalWidth::Small)
-            .title(asking.title.clone())
             .description(asking.words.clone())
             .button(Button::new("account-asking-keep", "Keep It").ghost().on_click(cx.listener(|this, _, _, cx| {
                 this.asking = None;

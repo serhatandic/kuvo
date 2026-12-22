@@ -217,18 +217,25 @@ fn dialogs(cx: &App) -> impl IntoElement {
         .gap(space::S6)
         .child(labelled(
             "Small: a name",
-            Modal::new("ov-rename")
-                .title("Rename Studio")
+            Modal::new("ov-rename", "Rename Studio")
                 .child(field("Studio"))
                 .button(Button::new("ov-rename-cancel-2", "Cancel"))
                 .button(Button::new("ov-rename-save-2", "Save").primary()),
             cx,
         ))
         .child(labelled(
+            "Couldn’t be read: as tall as what it will hold",
+            Modal::new("ov-unread", "Rename Studio")
+                .child(field("Studio"))
+                .unread(kuvo_ui::CouldntLoad::new("ov-unread-failed", "Couldn’t Read Its Name").quiet())
+                .button(Button::new("ov-unread-close", "Close"))
+                .button(Button::new("ov-unread-again", "Try Again").primary()),
+            cx,
+        ))
+        .child(labelled(
             "Large: a list, with something at the foot’s start",
-            Modal::new("ov-folder")
+            Modal::new("ov-folder", "Choose a Folder")
                 .width(ModalWidth::Large)
-                .title("Choose a Folder")
                 .description("Kuvo works in the folder you choose.")
                 .child(
                     div()
@@ -292,10 +299,9 @@ fn heads(cx: &App) -> impl IntoElement {
         .gap(space::S6)
         .child(labelled(
             "A mark and ×: a sign-in",
-            Modal::new("ov-signin")
+            Modal::new("ov-signin", "Sign In to GitHub")
                 .width(ModalWidth::Medium)
                 .title_mark(Icon::new(IconName::Globe).size(IconSize::Nav).color(c.icon))
-                .title("Sign In to GitHub")
                 .close("ov-signin-x", |_, _, _| {})
                 .child(Button::new("ov-signin-browser", "Continue in the Browser").primary().full_width())
                 .child(Button::new("ov-signin-token", "Paste a Token").full_width()),
@@ -303,24 +309,21 @@ fn heads(cx: &App) -> impl IntoElement {
         ))
         .child(labelled(
             "Head, plain: how it ended",
-            Modal::new("ov-done")
+            Modal::new("ov-done", "Kuvo Was Removed from Studio")
                 .width(ModalWidth::Wide)
                 .head(tile(36., IconName::Check, c.success))
-                .title("Kuvo Was Removed from Studio")
                 .description("Its sessions and bots are gone from this computer; your other computers keep theirs.")
                 .button(Button::new("ov-done-go", "Done").primary()),
             cx,
         ))
         .child(labelled(
             "Head with bars: a sheet about one app",
-            Modal::new("ov-app")
+            Modal::new("ov-app", "Linear")
                 .bars()
                 .w(px(520.))
                 .head(tile(44., IconName::Link, c.accent))
-                .title("Linear")
                 .description("Issues, projects and cycles, for your agents to read and update.")
                 .title_detail("mcp.linear.app")
-                .close("ov-app-x", |_, _, _| {})
                 .child(line("Signed in on Studio and the Mini."))
                 .footer_start(Button::new("ov-app-remove", "Remove").ghost())
                 .button(Button::new("ov-app-cancel", "Cancel"))

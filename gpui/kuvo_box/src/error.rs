@@ -41,6 +41,9 @@ pub struct Refusal {
     /// What the box offers to do about it (`{"action"}`), as a button: Try Again for the coding
     /// agents (PROTOCOL.md, "The coding agents' state").
     pub action: Option<Offered>,
+    /// When it can go on (`{"until"}`, milliseconds since 1970), where the box knows: GitHub's
+    /// limit (`githubLimit`). None from a box that doesn't say.
+    pub until: Option<i64>,
 }
 
 /// Something a box offers to do about what it refused: the button's words, and the route it posts.
@@ -80,6 +83,7 @@ impl Refusal {
         let reason = object.and_then(|o| o.get("reason")).and_then(|r| r.as_str()).map(str::to_owned);
         let field = object.and_then(|o| o.get("field")).and_then(|f| f.as_str()).map(str::to_owned);
         let action = object.and_then(|o| o.get("action")).and_then(|a| serde_json::from_value::<Offered>(a.clone()).ok()).filter(|a| !a.label.is_empty() && !a.route.is_empty());
+        let until = object.and_then(|o| o.get("until")).and_then(serde_json::Value::as_i64).filter(|until| *until > 0);
         let older_box = status == 404 && message.is_none();
         let plain = if said.is_none() && (400..500).contains(&status) {
             std::str::from_utf8(body)
@@ -93,7 +97,7 @@ impl Refusal {
         let message = message
             .or(plain)
             .unwrap_or_else(|| UNSAID.to_owned());
-        Refusal { status, message, title, reason, field, older_box, action }
+        Refusal { status, message, title, reason, field, older_box, action, until }
     }
 
     /// The action is carried as a route identifier. Only the app runs the existing Pair Again flow.
@@ -182,6 +186,15 @@ mod tests {
         // Never a page, nor what went wrong on the way.
         assert_eq!(Refusal::from_answer(400, b"<html>oops</html>").message, UNSAID);
         assert_eq!(Refusal::from_answer(502, b"upstream broke").message, UNSAID);
+    }
+
+    #[test]
+    fn a_limit_says_when_it_ends_where_the_box_knows() {
+        let limit = Refusal::from_answer(503, br#"{"message":"GitHub isn't taking more requests from this computer right now.","reason":"githubLimit","until":1790000000000}"#);
+        assert_eq!((limit.reason.as_deref(), limit.until), (Some("githubLimit"), Some(1_790_000_000_000)));
+        // (An older box says no time, and one it can't read is none.)
+        assert_eq!(Refusal::from_answer(503, br#"{"message":"x"}"#).until, None);
+        assert_eq!(Refusal::from_answer(503, br#"{"message":"x","until":"soon"}"#).until, None);
     }
 
     #[test]

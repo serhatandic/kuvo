@@ -174,6 +174,7 @@ struct State {
     news_version: Option<String>,
     feedback_draft: Option<Value>,
     feedback_offline: bool,
+    feedback_unread: bool,
     /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
     agent_sessions: BTreeSet<String>,
     sessions_down: bool,
@@ -2339,6 +2340,11 @@ impl StandIn {
 
     pub fn feedback_offline(&self, offline: bool) {
         self.state().feedback_offline = offline;
+    }
+
+    /// Its feedback draft can't be read.
+    pub fn feedback_unread(&self, unread: bool) {
+        self.state().feedback_unread = unread;
     }
 
     /// Every request it was sent, in order.
@@ -4644,6 +4650,7 @@ impl StandIn {
                 state.told(session, Followed::Wakes);
                 answer(200, json!({}))
             }
+            ("GET", ["kuvo", "feedback"]) if state.feedback_unread => answer(500, json!({"message": "The draft couldn’t be read."})),
             ("GET", ["kuvo", "feedback"]) => answer(200, json!({
                 "version": "0.8.0", "os": "macOS",
                 "draft": state.feedback_draft.clone().unwrap_or_else(|| json!({"message": ""})),

@@ -1461,6 +1461,10 @@ impl MarketplaceService {
 }
 
 fn no(status: u16, msg: &str) -> (u16, Value) { (status, json!({ "message": msg })) }
+fn same_files(a: &[SkillFile], b: &[SkillFile]) -> bool {
+    let by_path = |files: &[SkillFile]| files.iter().map(|f| (f.path.clone(), f.sha256.clone())).collect::<std::collections::BTreeMap<_, _>>();
+    by_path(a) == by_path(b)
+}
 fn opt<'a>(v: &'a Value, k: &str) -> Option<&'a str> { v.get(k).and_then(Value::as_str) }
 fn str_at<'a>(v: &'a Value, k: &str) -> &'a str { opt(v, k).unwrap_or("") }
 fn folder_rev(folder: &Path, text: &str) -> String { sha256_hex(serde_json::to_string(&json!([folder.to_string_lossy(), text])).unwrap_or_default().as_bytes()) }
@@ -2002,7 +2006,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
             let given = from.map_or_else(|| Ok(b.clone()), pasted_source);
             match given { Ok(given) => s.skill_library.github_skill(&given, false).await, Err(e) => Err(e) }.map(|p| InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None })
         };
-        match res { Ok(sk) => s.stage_preview(sk), Err(e) => no(e.status, &e.message) }
+        match res { Ok(sk) => s.stage_preview(sk), Err(e) => (e.status, e.told()) }
     });
     reg!(routes, svc, post_kuvo_marketplace_skills_create::Spec, |s, _q, b| match written_skill(&b, None, "") {
         None => no(400, "Fill in the name, description and instructions."),
@@ -2028,11 +2032,18 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     });
     reg!(routes, svc, post_kuvo_marketplace_skills_id_update_preview::Spec, id(true), |s, id, _q, b| match s.read_state() {
         Err(e) => e,
-        Ok(st) => match st.skills.into_iter().find(|x| x.name == id).and_then(|x| x.source) {
+        Ok(st) => match st.skills.into_iter().find(|x| x.name == id).and_then(|x| Some((x.source.clone()?, x))) {
             None => no(404, MISSING),
-            Some(src) => match s.skill_library.github_skill(&github_source_body(&src, opt(&b, "ref")), false).await {
-                Ok(p) => s.stage_preview(InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None }),
-                Err(e) => no(e.status, &e.message),
+            Some((src, installed)) => match s.skill_library.github_skill(&github_source_body(&src, opt(&b, "ref")), false).await {
+                Ok(p) => {
+                    let newest = InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None };
+                    // (A repository moves on without this skill changing.)
+                    let current = newest.name == installed.name && same_files(&newest.files, &installed.files);
+                    let (status, mut answer) = s.stage_preview(newest);
+                    if current { answer["current"] = json!(true); }
+                    (status, answer)
+                }
+                Err(e) => (e.status, e.told()),
             },
         },
     });

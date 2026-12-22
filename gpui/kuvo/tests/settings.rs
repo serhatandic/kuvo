@@ -1132,7 +1132,7 @@ fn a_device_code_is_shown_and_copied_after_disconnecting(cx: &mut TestAppContext
 /// One sign-in for every agent (#968): where the box says it ends on a code to paste back
 /// (Claude Code's), the field is there at once, focused, with Continue, and nothing to open first;
 /// where it comes back by itself (Codex), there's no field, only a quiet wait; either way one
-/// thing to do if the page didn't open, and the ×.
+/// thing to do if the page didn't open, and Cancel.
 #[gpui::test]
 fn a_code_sign_in_shows_a_focused_field_at_once_and_one_without_shows_none(cx: &mut TestAppContext) {
     use gpui::Focusable as _;
@@ -1145,7 +1145,7 @@ fn a_code_sign_in_shows_a_focused_field_at_once_and_one_without_shows_none(cx: &
     let sheet = view.read_with(cx, |view, _| view.sign_in().cloned().expect("the sign-in"));
     assert!(cx.update(|window, cx| sheet.read(cx).code_field().focus_handle(cx).is_focused(window)), "focused, to paste straight in");
     assert!(!shown(cx, "sign-in-waiting"));
-    assert!(shown(cx, "sign-in-open") && shown(cx, "sign-in-x"));
+    assert!(shown(cx, "sign-in-open") && shown(cx, "sign-in-close"));
     // Typed straight in, as it was focused: it goes to the box.
     cx.simulate_input("stand-in-code");
     cx.simulate_keystrokes("enter");
@@ -3956,7 +3956,7 @@ fn closing_an_import_forgets_what_was_read_and_an_encrypted_export_says_how_to_e
     assert!(shown(cx, "vault-import-help"));
     sheet.update(cx, |sheet, cx| sheet.read_export("/made-up/1Password-export.1pux".into(), cx));
     park(cx);
-    click(cx, "vault-sheet-x");
+    click(cx, "vault-sheet-cancel");
     assert!(view.read_with(cx, |view, _| view.vault_sheet().is_none()));
     assert!(stand_in.with_vault(|vault| vault.calls.iter().any(|(route, body)| route == "POST kuvo/vault/import/forget" && body["token"] == json!("t_import0001"))));
 }

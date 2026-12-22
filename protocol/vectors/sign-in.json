@@ -904,12 +904,17 @@
   {
    "status": "failed",
    "message": "access_denied",
-   "failure": "The sign-in was turned down on its page. Try again to sign in."
+   "failure": "The sign-in was turned down on its page."
   },
   {
    "status": "failed",
    "message": "OAuth error: access_denied (user cancelled)",
-   "failure": "The sign-in was turned down on its page. Try again to sign in."
+   "failure": "The sign-in was turned down on its page."
+  },
+  {
+   "status": "failed",
+   "message": "The sign-in was turned down on its page. Try again to sign in.",
+   "failure": "The sign-in was turned down on its page."
   },
   {
    "status": "failed",
