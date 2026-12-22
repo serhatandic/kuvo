@@ -1363,7 +1363,7 @@ fn a_feedback_draft_that_couldnt_be_read_keeps_its_sheet_and_is_read_again(cx: &
     stand.feedback_unread(false);
     click(cx, "feedback-load-error-retry");
     let form = bounds(cx, "feedback-form").expect("the form");
-    assert_eq!((form.left(), form.size.width), (failed.left(), failed.size.width));
+    assert_eq!(form, failed, "nothing moves");
 }
 
 fn feedback_sends(stand: &StandIn) -> Vec<serde_json::Value> {

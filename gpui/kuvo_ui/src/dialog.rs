@@ -93,6 +93,7 @@ pub struct Modal {
     head: Option<AnyElement>,
     title_detail: Option<SharedString>,
     title_selector: Option<SharedString>,
+    unread: Option<AnyElement>,
 }
 
 /// Where a dialog's title is drawn.
@@ -134,6 +135,7 @@ impl Modal {
             head: None,
             title_detail: None,
             title_selector: None,
+            unread: None,
         }
     }
 
@@ -180,6 +182,14 @@ impl Modal {
     /// Where its scrolling body is, for an asker that brings a part of it into view.
     pub fn track_body_scroll(mut self, handle: &ScrollHandle) -> Self {
         self.body_scroll = Some(handle.clone());
+        self
+    }
+
+    /// What it holds isn't read yet, or couldn't be: `instead` ([`crate::LoadingLabel`],
+    /// [`crate::CouldntLoad`]) in the middle of the room it takes, which is kept unseen, so the
+    /// dialog has its height from the start.
+    pub fn unread(mut self, instead: impl IntoElement) -> Self {
+        self.unread = Some(instead.into_any_element());
         self
     }
 
@@ -281,8 +291,13 @@ impl InteractiveElement for Modal {
 impl StatefulInteractiveElement for Modal {}
 
 impl RenderOnce for Modal {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = cx.theme().colors.clone();
+        if let Some(instead) = self.unread.take() {
+            let room = div().flex().flex_col().gap(if self.bars { space::S4 } else { space::S3 }).invisible().children(std::mem::take(&mut self.children));
+            let instead = div().absolute().inset_0().flex().flex_col().items_center().justify_center().child(instead);
+            self.children.push(div().relative().flex_none().child(room).child(instead).into_any_element());
+        }
         let has_footer = !self.footer.is_empty() || self.footer_start.is_some();
         let close_off = self.close_off;
         // (One way to close it: its buttons', where it has any.)
@@ -675,12 +690,15 @@ mod tests {
     struct Dialog {
         bars: bool,
         buttons: bool,
+        unread: bool,
     }
 
     impl Render for Dialog {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let dialog = Modal::new("dialog", "Send Feedback").close("dialog-x", |_, _, _| {}).title_selector("dialog-title");
             let dialog = if self.bars { dialog.bars() } else { dialog };
+            let dialog = dialog.child(div().h(px(90.))).child(div().h(px(40.)));
+            let dialog = if self.unread { dialog.unread(div().debug_selector(|| "instead".into()).size(px(20.))) } else { dialog };
             div().size_full().child(if self.buttons { dialog.button(Button::new("dialog-cancel", "Cancel")) } else { dialog })
         }
     }
@@ -688,16 +706,36 @@ mod tests {
     #[gpui::test]
     fn a_dialog_has_its_title_and_one_way_to_close_it(cx: &mut TestAppContext) {
         cx.update(|cx| Theme::init(Appearance::Light, cx));
-        let (dialog, cx) = cx.add_window_view(|_, _| Dialog { bars: false, buttons: false });
+        let (dialog, cx) = cx.add_window_view(|_, _| Dialog { bars: false, buttons: false, unread: false });
         cx.simulate_resize(size(px(700.), px(400.)));
         for (bars, buttons) in [(false, false), (false, true), (true, false), (true, true)] {
             dialog.update(cx, |dialog, cx| {
-                *dialog = Dialog { bars, buttons };
+                *dialog = Dialog { bars, buttons, unread: false };
                 cx.notify();
             });
             cx.run_until_parked();
             assert!(cx.debug_bounds("dialog-title").is_some());
             assert_eq!((cx.debug_bounds("dialog-x").is_some(), cx.debug_bounds("dialog-cancel").is_some()), (!buttons, buttons), "bars: {bars}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_dialog_still_read_is_as_tall_as_what_it_will_hold(cx: &mut TestAppContext) {
+        cx.update(|cx| Theme::init(Appearance::Light, cx));
+        let (dialog, cx) = cx.add_window_view(|_, _| Dialog { bars: false, buttons: true, unread: true });
+        cx.simulate_resize(size(px(700.), px(400.)));
+        for bars in [false, true] {
+            let mut turn = |unread| {
+                dialog.update(cx, |dialog, cx| {
+                    *dialog = Dialog { bars, buttons: true, unread };
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                (cx.debug_bounds("dialog").unwrap(), cx.debug_bounds("instead"))
+            };
+            let (unread, instead) = turn(true);
+            assert_eq!(turn(false), (unread, None), "bars: {bars}");
+            assert!(instead.is_some_and(|instead| unread.contains(&instead.center())));
         }
     }
 }

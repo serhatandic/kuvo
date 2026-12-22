@@ -50,7 +50,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `PopoverMenu`, `Menu`, `MenuEntry`: a menu from a button; `ContextMenuArea` from a right-click.
 - `HoverCard`, `HoverPopover`: richer than a tooltip, after the pointer rests.
 - `Tooltip`: a short label after the pointer rests.
-- `Modal`: a dialog's frame (title, body that scrolls, buttons). It takes its title as it's made, so a dialog is named while it's still reading and when it couldn't be read. With buttons, its Cancel (Close, Done) is the one way to close it; only a dialog without any has an ×. Escape and a click outside are the asker's.
+- `Modal`: a dialog's frame (title, body that scrolls, buttons). It takes its title as it's made, so a dialog is named while it's still reading and when it couldn't be read. Give it what it will hold and `.unread(LoadingLabel or CouldntLoad)` meanwhile: it has its height from the start. With buttons, its Cancel (Close, Done) is the one way to close it; only a dialog without any has an ×. Escape and a click outside are the asker's.
 - `ConfirmDialog`: a question before something goes ahead; `InlineConfirm` asks it in place in a narrow panel.
 
 ## Marks and small pieces

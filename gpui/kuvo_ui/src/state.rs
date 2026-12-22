@@ -329,8 +329,7 @@ impl RenderOnce for CouldntLoad {
                 None => row,
             };
             let row = self.actions.into_iter().fold(row, ListRow::end_slot);
-            // (Its button stays near its words on a wide page.)
-            return div().w_full().max_w(px(560.)).child(shape.lay(row, 0, 1)).into_any_element();
+            return div().w_full().child(shape.lay(row, 0, 1)).into_any_element();
         }
         let stacked = matches!(self.form, Form::Whole { .. } | Form::Boxed | Form::Quiet | Form::Tile | Form::Viewer);
         let mut empty = Empty::new(self.id, self.words).selector(selector.clone());

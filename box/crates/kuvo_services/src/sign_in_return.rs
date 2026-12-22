@@ -130,8 +130,8 @@ pub fn failure_words(expired: bool, message: Option<&Value>) -> String {
     let lower = said.to_lowercase();
     let words = if said.is_empty() {
         "Signing in didn’t work."
-    } else if lower.contains("access_denied") {
-        "The sign-in was turned down on its page. Try again to sign in."
+    } else if lower.contains("access_denied") || said.starts_with(TURNED_DOWN) {
+        TURNED_DOWN
     } else if lower.contains("server_error") || lower.contains("temporarily_unavailable") {
         "The service couldn’t sign you in just now. Try again in a moment."
     } else if lower.contains("state mismatch") || lower.contains("state_mismatch") {
@@ -147,9 +147,11 @@ pub fn failure_words(expired: bool, message: Option<&Value>) -> String {
     words.into()
 }
 
+/// (The button beside it says Try Again. An older box says that here too: only this is kept.)
+const TURNED_DOWN: &str = "The sign-in was turned down on its page.";
+
 /// Words already a client's, passed on as they are.
 const KNOWN: &[&str] = &[
-    "The sign-in was turned down on its page. Try again to sign in.",
     "The service couldn’t sign you in just now. Try again in a moment.",
     "That page was from an earlier sign-in. Try again to sign in.",
     "Signing in didn’t work (invalid grant).",
