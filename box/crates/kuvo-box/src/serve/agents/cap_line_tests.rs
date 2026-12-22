@@ -612,7 +612,7 @@ async fn a_stop_or_pause_during_a_late_look_holds_until_resumed() {
         assert!(turn.is_some());
         case.ends_with_a_late_look(ROOM).await;
         if stops {
-            assert!(soon("Stop", case.engine.stop_work(SESSION, true, Vec::new(), turn)).await.is_ok());
+            assert!(soon("Stop", case.engine.stop_work(SESSION, kuvo_engine::StoppedBy::User, Vec::new(), turn)).await.is_ok());
         } else {
             assert!(soon("Pause", case.engine.pause_for_user(SESSION, false)).await.is_ok());
         }

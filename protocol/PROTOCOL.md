@@ -1147,12 +1147,14 @@ and another ask names its own news. Other computers receive the same Activity fa
   (working, waiting at a usage limit, asking, at rest): everything it would do by itself ends. Its
   turn, what it left running, its own wake-ups and watches, and its wait for a limit's reset go; a
   bot's schedule isn't a session's and stays. What waits in its queue is held. With nothing held, a
-  message starts it again; else Resume does. Only the person's stop is `userPaused`: `resume_session`
-  leaves that one to them.
+  message starts it again; else Resume does. Only the person's stop is `userPaused`. The queue
+  keeps who holds it (`heldBy`), and `resume_session` lets go only what the lead's own stop or a
+  failed turn holds: what the person stopped or held, or nothing says who did, is left to them.
 - **Another model for a session.** `switch_model` is the model picker's own change
   (`POST kuvo/agents/api/session/<id>/model`), made by the session's starter, and adds a `system` row
   to the conversation that says who switched it. Nothing starts, except a queue that waits at the old
-  model's usage limit, as with the picker.
+  model's usage limit, as with the picker. A usage limit is the model's its turn ran on: a turn that
+  ends at one after the switch goes on at once on the new model, and its starter isn't told it paused.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.
 - **Background work.** The conversation follows its own turn through the owner's runtime

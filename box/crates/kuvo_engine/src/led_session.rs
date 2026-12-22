@@ -31,13 +31,13 @@ pub enum AfterSwitch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LedQueue {
     Open,
-    /// The person stopped or paused it: theirs to resume.
+    /// The person holds it, or nothing says who does: theirs to resume.
     UsersPause,
     /// It waits at a usage limit: until when, in words.
     Limit(String),
     /// What waited at a limit wasn't sent once it was over, and waits for the person: why, in words.
     ForUser(String),
-    /// Stopped by its agent: this many messages wait.
+    /// Its agent stopped it, or its turn failed: this many messages wait.
     Paused(usize),
 }
 
@@ -129,7 +129,8 @@ impl BotEngine {
         queue::led_queue(&self.engine, session, false).await
     }
 
-    /// What waits in a session's queue set going, in order, where its agent's stop holds it; how it
+    /// What waits in a session's queue set going, in order, where its agent's stop or a failed turn
+    /// holds it; how it
     /// was held. Where the person paused it, or a usage limit holds it, it's left as it is.
     pub async fn resume_led(&self, session: &str) -> Result<LedQueue, Refusal> {
         queue::led_queue(&self.engine, session, true).await

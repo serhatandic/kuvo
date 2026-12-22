@@ -52,7 +52,7 @@ impl Work {
             AfterSwitch::AtRest if working => "It's working: this turn ends on the old model, and the next one is on the new one.".to_owned(),
             AfterSwitch::AtRest => match engine.led_queue(id).await {
                 Ok(LedQueue::Paused(_)) => "It isn't started by this. Its queue is paused: resume_session lets what waits there go.".to_owned(),
-                Ok(LedQueue::UsersPause) => "It isn't started by this. The user paused it, so it goes on once they resume it.".to_owned(),
+                Ok(LedQueue::UsersPause) => "It isn't started by this. It's held for the user, so it goes on once they resume it.".to_owned(),
                 _ => "It isn't started by this: send_message does that.".to_owned(),
             },
         };
@@ -84,7 +84,7 @@ impl Work {
         };
         match was {
             LedQueue::Open => said(format!("\"{title}\" isn't paused, so nothing changed: send_message reaches it as usual.")),
-            LedQueue::UsersPause => refused(format!("The user paused \"{title}\", so only they can resume it. Ask them if it should go on.")),
+            LedQueue::UsersPause => refused(format!("\"{title}\" is held for the user, so only they can resume it. Ask them if it should go on.")),
             LedQueue::Limit(why) => refused(format!("\"{title}\" isn't paused: it waits at a usage limit. {why} switch_model can move it to another model or account.")),
             LedQueue::ForUser(why) => refused(format!("\"{title}\" waits for the user to look at it. {why}")),
             LedQueue::Paused(waited) => {

@@ -7,7 +7,7 @@
 use std::{collections::HashSet, time::Duration};
 
 use http::StatusCode;
-use kuvo_engine::{BotEngine, WorkStopped, WorkStops};
+use kuvo_engine::{BotEngine, StoppedBy, WorkStopped, WorkStops};
 use kuvo_server::Refusal;
 use serde_json::Value;
 
@@ -43,6 +43,13 @@ pub(super) struct Going {
     /// It's in a turn, asks something or waits at a usage limit: its queue is stopped with it. (With
     /// only something it left running or a timer, its next message just goes.)
     pub holds: bool,
+}
+
+impl Going {
+    /// How the person's Stop All stops it.
+    pub(super) fn stopped_by(&self) -> StoppedBy {
+        if self.holds { StoppedBy::User } else { StoppedBy::UserAtRest }
+    }
 }
 
 impl Work {
@@ -107,13 +114,13 @@ impl Work {
         });
     }
 
-    /// Stop for a session someone started: its turn (`holds` as Stop's), what it left running, and
-    /// its wake-ups and watches. Noted first: the end of a command stopped here isn't news.
+    /// Stop for a session someone started, `by` the person or its lead: its turn, what it left
+    /// running, and its wake-ups and watches. Noted first: the end of a command stopped here isn't news.
     pub async fn stop_work(
         &self,
         engine: &BotEngine,
         session: &str,
-        holds: bool,
+        by: StoppedBy,
         items: Vec<String>,
         turn: Option<String>,
     ) -> Result<Value, Refusal> {
@@ -121,7 +128,7 @@ impl Work {
         self.answer_request(engine, session).await;
         self.end_wake_ups(session);
         self.background_commands.stop_session(session);
-        let state = self.list.engine().stop_work(session, holds, items, turn).await?;
+        let state = self.list.engine().stop_work(session, by, items, turn).await?;
         self.end_background(engine, session).await;
         Ok(state)
     }
@@ -205,7 +212,7 @@ impl Work {
             }
         }
         let lead = self.lead_waiting_on(&engine, &data, None).await;
-        let state = self.stop_work(&engine, session, true, items, turn).await;
+        let state = self.stop_work(&engine, session, StoppedBy::User, items, turn).await;
         if state.is_ok() {
             if let Some(lead) = lead {
                 self.tell_starters(&[(lead, self.stopped_line(&data))]).await;
@@ -247,7 +254,7 @@ impl Work {
             };
             let lead = self.lead_waiting_on(&engine, data, Some(&going)).await;
             if self
-                .stop_work(&engine, id, going.holds, Vec::new(), None)
+                .stop_work(&engine, id, going.stopped_by(), Vec::new(), None)
                 .await
                 .is_err()
             {
@@ -263,8 +270,9 @@ impl Work {
         }
         self.forget_wakes(own).await;
         if working.contains(own) {
+            let by = if turns.contains(own) { StoppedBy::User } else { StoppedBy::UserAtRest };
             let _ = self
-                .stop_work(&engine, own, turns.contains(own), Vec::new(), None)
+                .stop_work(&engine, own, by, Vec::new(), None)
                 .await;
         }
         // Stopped leads hear from their own lead; the bot still hears as it goes on.

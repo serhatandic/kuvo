@@ -99,10 +99,14 @@ pub(crate) struct Queue {
     resumed_limit_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     user_paused: Option<bool>,
+    /// Who or what holds it: only an agent's own stop, or a turn that failed, is an agent's to let
+    /// go. None from an older version, which didn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held_by: Option<HeldBy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limit_stop: Option<LimitStop>,
-    /// When it was last stopped, by the person or its lead: a limit its turn had hit by then, heard
-    /// of only afterwards, isn't one it waits at.
+    /// When it was last stopped, by the person or its lead, once its turn had been told to: a limit
+    /// a turn ended at by then, heard of only afterwards, isn't one it waits at.
     #[serde(skip_serializing_if = "Option::is_none")]
     stopped: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -120,6 +124,19 @@ pub(crate) struct Queue {
     handoffs: handoff::Handoffs,
     #[serde(flatten)]
     unknown: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum HeldBy {
+    Person,
+    /// The agent that started the conversation stopped it.
+    Lead,
+    /// Its last turn failed.
+    Failure,
+    /// Named by a newer version.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -765,6 +782,21 @@ impl Queue {
         self.paused && self.user_paused == Some(true)
     }
 
+    /// Whether only the person may let it go: they hold it, or nothing says who does. What a hold
+    /// named and hasn't arrived yet is held too.
+    fn held_for_person(&self) -> bool {
+        let now = disk::now();
+        if !self.paused && !self.arriving.values().any(|until| *until > now) {
+            return false;
+        }
+        self.user_paused == Some(true)
+            || match self.held_by {
+                Some(HeldBy::Person | HeldBy::Unknown) => true,
+                Some(HeldBy::Lead | HeldBy::Failure) => false,
+                None => self.paused && !self.has_limit_stop(),
+            }
+    }
+
     pub(crate) fn is_paused(&self) -> bool {
         self.paused
     }
@@ -795,6 +827,9 @@ impl Queue {
         }
         if self.user_paused == Some(true) {
             return "That conversation is stopped: the user paused it. Your message waits there and goes once they resume it; its answer, if it writes one, comes to you as a message.".into();
+        }
+        if self.held_for_person() {
+            return format!("That conversation is paused, and only the user can let it go on. Your message waits there. {returns}");
         }
         format!(
             "That conversation is paused, so your message waits there with what else does. If you started it, resume_session lets it go, in order; otherwise it goes once the user resumes it. {returns}"
@@ -1040,14 +1075,18 @@ impl Queue {
         }
     }
 
-    /// Stopped, by the person (`by_user`) or its lead: nothing of it goes on by itself from here,
-    /// not at a usage limit's reset either. Only the person's stop stays theirs to end.
-    fn stop(&mut self, by_user: bool) {
+    /// Stopped, by the person or its lead: nothing of it goes on by itself from here, not at a usage
+    /// limit's reset either. What the person held before its lead stopped it stays theirs.
+    fn stop(&mut self, how: Hold) {
+        self.held_by = Some(match how {
+            Hold::LeadStop if !self.held_for_person() => HeldBy::Lead,
+            _ => HeldBy::Person,
+        });
         self.paused = true;
         self.cancel_send_now();
         self.limit_stop = None;
         self.stopped = Some(disk::now());
-        if by_user {
+        if how == Hold::UserStop {
             self.user_paused = Some(true);
         }
     }
@@ -1065,6 +1104,7 @@ impl Queue {
         }
         self.limit_stop = None;
         self.user_paused = None;
+        self.held_by = None;
         self.arriving.clear();
         // (The person asked: what waited for them goes, and a later stop starts its tries over.)
         self.waits_for_you = None;
@@ -1444,7 +1484,7 @@ async fn holding(
                 .queues
                 .put(session, |queue| {
                     let expires = disk::now() + ARRIVING_FOR;
-                    queue.stop(true);
+                    queue.stop(Hold::UserStop);
                     queue
                         .arriving
                         .extend(given.iter().map(|id| (id.clone(), expires)));
@@ -1468,8 +1508,11 @@ async fn holding(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hold {
+    /// The person holds what waits; the turn goes on.
     Queue,
     UserStop,
+    /// The person stopped one that wasn't in a turn: with nothing waiting, its next message goes.
+    UserStopAtRest,
     LeadStop,
 }
 
@@ -1502,8 +1545,10 @@ async fn hold_admitted(
                 queue
                     .arriving
                     .extend(given.iter().map(|id| (id.clone(), expires)));
-                if how != Hold::Queue {
-                    queue.stop(how == Hold::UserStop);
+                if how == Hold::Queue {
+                    queue.held_by = Some(HeldBy::Person);
+                } else {
+                    queue.stop(how);
                 }
             })
             .await
@@ -1539,11 +1584,19 @@ async fn hold_admitted(
     let queue = engine
         .queues
         .put(session, |queue| {
-            // (Nothing waits where its lead stopped it: the next message starts it again.)
-            if how == Hold::LeadStop && queue.user_paused != Some(true) && queue.waits_for_you.is_none() {
+            // (With nothing waiting, the next message starts it again.)
+            let ends = match how {
+                Hold::Queue | Hold::UserStop => false,
+                Hold::UserStopAtRest => queue.user_paused != Some(true),
+                Hold::LeadStop => queue.held_by == Some(HeldBy::Lead),
+            };
+            if ends && queue.waits_for_you.is_none() {
                 queue.paused = false;
             }
             queue.keep_held(held, &remaining);
+            if how == Hold::Queue && queue.paused {
+                queue.held_by = Some(HeldBy::Person);
+            }
         })
         .await
         .map_err(save_failed)?;
@@ -1556,6 +1609,8 @@ async fn hold_admitted(
             None => interrupt(engine, target, session, false).await,
         }
         .map_err(queue_failed)?;
+        // (A turn the interrupt found ended had ended by itself before now, at a limit perhaps.)
+        engine.queues.put(session, |queue| queue.stopped = Some(disk::now())).await.map_err(save_failed)?;
     }
     Ok(queue.shown(&engine.home))
 }
@@ -1710,15 +1765,15 @@ pub(crate) async fn resume_move(
     resume_on(engine, target, session).await.map(|_| ())
 }
 
-/// How `session`'s queue is held, for the agent that started it; with `resume`, let go where only
-/// its agent's stop holds it.
+/// How `session`'s queue is held, for the agent that started it; with `resume`, let go where its
+/// agent's stop or a failed turn holds it.
 pub(crate) async fn led_queue(engine: &Engine, session: &str, resume: bool) -> Result<crate::LedQueue, Refusal> {
     use crate::LedQueue;
     let _turn = engine.turn(session).await;
     let _admitted = crate::session_move::admit(engine, session, None).await?;
     let lease = command_target(engine, session).await?;
     let queue = engine.queues.get(session).await.map_err(save_failed)?;
-    if queue.user_paused == Some(true) {
+    if queue.held_for_person() {
         return Ok(LedQueue::UsersPause);
     }
     if let Some(wait) = &queue.waits_for_you {
@@ -1782,6 +1837,8 @@ struct CarriedQueue {
     limit_stop: Option<LimitStop>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     user_paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_by: Option<HeldBy>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1906,6 +1963,7 @@ pub(crate) async fn pack_move(
             waiting,
             limit_stop: state.limit_stop,
             user_paused: state.user_paused == Some(true),
+            held_by: state.held_by.filter(|_| state.paused),
         };
         packed.insert(
             session.clone(),
@@ -1972,6 +2030,7 @@ pub(crate) async fn place_move(
                 state.order = row.order;
                 state.limit_stop = row.limit_stop.filter(|_| row.paused);
                 state.user_paused = (row.paused && row.user_paused).then_some(true);
+                state.held_by = row.held_by.filter(|_| row.paused);
             })
             .await?;
         if !row.paused {
@@ -2874,12 +2933,12 @@ async fn acknowledge(
 
 impl Engine {
     /// Stop for a session someone started: what waits held, its turn stopped, and no usage limit's
-    /// reset waited for; `holds` (the user's) pauses its queue too, as Stop does, `items` the
+    /// reset waited for; `by` the person, whose Stop pauses its queue too, or its lead. `items` the
     /// messages sent as it came, `turn` the one it's for, where it says. The queue as it's left.
     pub async fn stop_work(
         &self,
         session: &str,
-        holds: bool,
+        by: StoppedBy,
         items: Vec<String>,
         turn: Option<String>,
     ) -> Result<Value, Refusal> {
@@ -2889,14 +2948,15 @@ impl Engine {
                 "Choose a conversation.",
             ));
         }
-        if holds {
+        if by == StoppedBy::User {
             // (Paused first, as Stop is: kept so even where what waits can't be held now.)
             self.pause_for_user(session, false).await?;
             return holding(self, session, items, turn, true, None).await;
         }
         let lease = command_target(self, session).await?;
         let _turn = self.turn(session).await;
-        hold_on(self, lease.target(), session, items, Hold::LeadStop).await
+        let how = if by == StoppedBy::Lead { Hold::LeadStop } else { Hold::UserStopAtRest };
+        hold_on(self, lease.target(), session, items, how).await
     }
 
     /// The queue paused for the user, until they write or Resume; `if_limited`: only one a usage
@@ -2907,7 +2967,7 @@ impl Engine {
         }
         let put = self.queues.put(session, |queue| {
             if !if_limited || queue.limit_stop.is_some() {
-                queue.stop(true);
+                queue.stop(Hold::UserStop);
             }
         });
         put.await.map(drop).map_err(save_failed)
@@ -2917,6 +2977,16 @@ impl Engine {
     pub fn attach_work_stops(&self, stops: Arc<dyn WorkStops>) {
         let _ = self.work_stops.set(stops);
     }
+}
+
+/// Who stops a session someone started.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoppedBy {
+    User,
+    /// The person too, for one that isn't in a turn, asking or waiting at a limit: with nothing
+    /// waiting, its next message just goes.
+    UserAtRest,
+    Lead,
 }
 
 /// A stop's outcome as the box's work gives it: none for a session that isn't someone's work.
@@ -3257,6 +3327,21 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
     if let QueueEvent::Model { provider, model } = &operation {
         return limit::model_changed(engine, lease, session, provider, model).await;
     }
+    // (A failure is as old as its turn's end, not as its news, and the limit is the model's it ran on.)
+    let (mut at, mut page, mut ran_on) = (at, Vec::new(), None);
+    if matches!(operation, QueueEvent::Failed(_)) {
+        page = lease.recent(engine, session, 6).await.unwrap_or_default();
+        // (It ran again since, a message of yours sent at once, say: what stopped it is over,
+        // and holding it now would keep it held after a turn that went through.)
+        if ran_since_failed(&page) {
+            return Ok(());
+        }
+        if let Some(end) = failed_end(&page) {
+            at = end["time"]["created"].as_u64().map_or(at, |ended| ended.min(at));
+            ran_on = limit::Selected::of(&end["error"]["model"]);
+        }
+    }
+    let mut moved = None;
     let saved = engine.queues.get(session).await?;
     // (Resumed since the Stop, which a coding agent's turn can outlast a moment: what's next
     // goes, as its line doesn't carry on after a turn that was stopped.)
@@ -3282,12 +3367,6 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
             return Ok(());
         }
         if matches!(operation, QueueEvent::Failed(_)) {
-            let page = lease.recent(engine, session, 6).await.unwrap_or_default();
-            // (It ran again since, a message of yours sent at once, say: what stopped it is over,
-            // and holding it now would keep it held after a turn that went through.)
-            if ran_since_failed(&page) {
-                return Ok(());
-            }
             if page
                 .iter()
                 .find(|row| row["type"] != "idle")
@@ -3307,18 +3386,23 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
         {
             // A failed inbox read must still leave the reason and reset time saved.
             let mut limit = limit.clone();
-            limit::describe(engine, session, &mut limit, saved.probes).await;
-            limit.settle();
-            engine
-                .queues
-                .put(session, |state| {
-                    state.paused = true;
-                    state.probes = 0;
-                    state.waits_for_you = None;
-                    state.limit_stop = Some(limit);
-                })
-                .await?;
-            *kept = true;
+            let selected = limit::describe(engine, session, &mut limit, saved.probes, ran_on).await;
+            if selected.is_some_and(|selected| selected.leaves(&limit)) {
+                // (Put on another model while that turn ran: this limit isn't one it waits at.)
+                moved = Some(limit);
+            } else {
+                limit.settle();
+                engine
+                    .queues
+                    .put(session, |state| {
+                        state.paused = true;
+                        state.probes = 0;
+                        state.waits_for_you = None;
+                        state.limit_stop = Some(limit);
+                    })
+                    .await?;
+                *kept = true;
+            }
         }
     }
     let entries = inbox(engine, lease, session)
@@ -3351,7 +3435,7 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
             // it arrives between them. A deliberate Stop still holds messages.
             let late_answer = |row: &Inbox| matches!(operation, QueueEvent::Failed(_))
                 && row.send_now && row.id.starts_with("msg_ask_");
-            let mut moved = Vec::new();
+            let mut queued = Vec::new();
             for item in waiting
                 .iter()
                 .filter(|row| row.delivery == Delivery::Steer && !saved.held.contains(&row.id))
@@ -3361,7 +3445,7 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
                     .await
                     .is_ok()
                 {
-                    moved.push(item.id.clone());
+                    queued.push(item.id.clone());
                 }
             }
             let mut remaining = inbox(engine, lease, session).await.unwrap_or(entries);
@@ -3369,10 +3453,20 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
             for summary in remaining.iter().filter(|row| !row.is_message()) {
                 let _ = lease.take_back(engine, session, &summary.id).await;
             }
+            let failed = matches!(operation, QueueEvent::Failed(_));
             engine
                 .queues
-                .put(session, |state| state.keep_held(moved, &remaining))
+                .put(session, |state| {
+                    let was = state.paused;
+                    state.keep_held(queued, &remaining);
+                    if failed && !was && state.paused {
+                        state.held_by = Some(HeldBy::Failure);
+                    }
+                })
                 .await?;
+            if let Some(limit) = moved {
+                limit::go_on_elsewhere(engine, lease, session, limit).await?;
+            }
         }
         QueueEvent::Drain => {
             drain(engine, lease, session, &saved, &entries).await?;
@@ -3393,6 +3487,11 @@ fn ran_since_failed(page: &[Value]) -> bool {
         }
     }
     false
+}
+
+/// The end of a conversation's last turn, where that failed (`recent`, newest first).
+fn failed_end(page: &[Value]) -> Option<&Value> {
+    page.iter().find(|row| row["type"] == "idle").filter(|row| row["outcome"] == "failed")
 }
 
 /// A turn went through at `at`: what it tried at a limit counts no more, and a limit stop kept from
@@ -3457,6 +3556,7 @@ pub(crate) async fn drain(
             .put(session, |state| {
                 if !state.paused && limit::waited_too_long(state, now) {
                     state.paused = true;
+                    state.held_by = Some(HeldBy::Person);
                     if state.waited_at_limit() {
                         state.waits_for_you = Some(WaitsForYou { reason: WaitReason::Old, since: now, account: None });
                     }

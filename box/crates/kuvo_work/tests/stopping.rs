@@ -330,6 +330,8 @@ fn paused(by_user: bool, texts: &[&str]) -> Value {
     let mut queue = json!({ "paused": true, "held": [], "waiting": waiting, "formatVersion": 1 });
     if by_user {
         queue["userPaused"] = json!(true);
+    } else {
+        queue["heldBy"] = json!("lead");
     }
     queue
 }
@@ -406,16 +408,20 @@ async fn a_switch_that_cannot_be_made_says_why_and_changes_nothing() {
 // paused, or a usage limit holds, stays.
 #[tokio::test]
 async fn a_bot_resumes_a_session_it_stopped() {
-    let agent = Agent::new(&[(LEAD, None), ("ses_held", Some(LEAD)), ("ses_user", Some(LEAD)), ("ses_limit", Some(LEAD)), ("ses_open", Some(LEAD)), ("ses_yours", None)]);
+    let agent = Agent::new(&[(LEAD, None), ("ses_held", Some(LEAD)), ("ses_user", Some(LEAD)), ("ses_limit", Some(LEAD)), ("ses_open", Some(LEAD)), ("ses_unsaid", Some(LEAD)), ("ses_yours", None)]);
     let hour = now_ms_u64() + 3_600_000;
     let queues = json!({
         "ses_held": paused(false, &["First", "Second"]), "ses_user": paused(true, &["Mine"]),
         "ses_limit": at_limit(hour, true), "ses_yours": paused(false, &["Yours"]),
     });
+    // (As an older version left it, not saying who paused it.)
+    let mut queues = queues;
+    queues["ses_unsaid"] = paused(false, &["Unsaid"]);
+    queues["ses_unsaid"].as_object_mut().unwrap().remove("heldBy");
     let fixture = fixture(agent, queues).await;
     for (session, refuses, why) in [
         ("ses_user", true, "only they can resume it"), ("ses_limit", true, "usage limit"),
-        ("ses_open", false, "isn't paused"), ("ses_yours", true, "isn't yours to resume"),
+        ("ses_unsaid", true, "only they can resume it"), ("ses_open", false, "isn't paused"), ("ses_yours", true, "isn't yours to resume"),
     ] {
         let (refused, said) = fixture.tool("resume_session", json!({ "session": session })).await;
         assert!(refused == refuses && said.contains(why), "{session}: {said}");

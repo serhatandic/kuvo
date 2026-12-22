@@ -255,6 +255,8 @@ struct Ran {
     waiting: std::sync::Mutex<Vec<Value>>,
     sent: std::sync::Mutex<Vec<String>>,
     rows: std::sync::Mutex<Vec<Value>>,
+    /// Its turn ends at a limit just before a stop reaches it.
+    ends_first: bool,
 }
 
 impl AgentSessionSource for Ran {
@@ -271,7 +273,14 @@ impl AgentSessionSource for Ran {
     }
 
     fn interrupt<'a>(&'a self, _: &'a str, _: bool) -> AgentCall<'a, bool> {
-        Box::pin(async move { Ok(self.busy) })
+        Box::pin(async move {
+            if self.ends_first {
+                tokio::time::sleep(Duration::from_millis(3)).await;
+                *self.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed", "time": { "created": crate::disk::now() } })];
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+            Ok(self.busy)
+        })
     }
 
     fn inventory(&self) -> AgentSessionRead<'_> {
@@ -439,7 +448,8 @@ async fn a_session_stopped_at_a_usage_limit_stays_stopped_past_its_reset() {
             react(&engine, SESSION, QueueEvent::Failed(limit()), at).await.unwrap();
             assert!(engine.queues.get(SESSION).await.unwrap().has_limit_stop(), "{case}");
         }
-        assert!(engine.stop_work(SESSION, by_user, Vec::new(), None).await.is_ok(), "{case}");
+        let by = if by_user { crate::StoppedBy::User } else { crate::StoppedBy::Lead };
+        assert!(engine.stop_work(SESSION, by, Vec::new(), None).await.is_ok(), "{case}");
         if late {
             react(&engine, SESSION, QueueEvent::Failed(limit()), at).await.unwrap();
         }
@@ -468,6 +478,105 @@ async fn a_session_stopped_at_a_usage_limit_stays_stopped_past_its_reset() {
         assert_eq!(*agents.sent.lock().unwrap(), [if waits { "msg_waits" } else { "msg_letter" }], "{case}");
     }
     assert!(went_on.is_empty(), "went on by itself:\n{}", went_on.join("\n"));
+}
+
+// A turn ends at its limit before a stop reaches it, and the queue hears of that only after the
+// stop, however late: the stop holds, and the reset sends nothing. A turn begun since the stop that
+// ends at a limit waits there as ever.
+#[tokio::test]
+async fn a_limit_a_turn_ended_at_before_the_stop_never_brings_its_restart_back() {
+    use super::{QueueEvent, react};
+    let error = |at: u64| json!({ "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider", "resetsAt": at + 3_600_000 } });
+    for ends_first in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Ran { ends_first, ..Default::default() });
+        *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed", "time": { "created": crate::disk::now() - 5 } })];
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        assert!(engine.stop_work(SESSION, crate::StoppedBy::Lead, Vec::new(), None).await.is_ok());
+        let heard = crate::disk::now() + 50;
+        react(&engine, SESSION, QueueEvent::Failed(super::limit::classify(&error(heard), heard)), heard).await.unwrap();
+        let queue = engine.queues.get(SESSION).await.unwrap();
+        assert!(!queue.has_limit_stop() && !queue.is_paused(), "waits at a limit from before its stop (ended as it was stopped: {ends_first})");
+
+        let next = crate::disk::now() + 100;
+        *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed", "time": { "created": next } })];
+        react(&engine, SESSION, QueueEvent::Failed(super::limit::classify(&error(next), next)), next + 50).await.unwrap();
+        assert!(engine.queues.get(SESSION).await.unwrap().has_limit_stop(), "a later turn's limit wasn't kept");
+    }
+}
+
+// A conversation put on another model while its turn ran, which then ends at the old model's limit:
+// it isn't held at that limit under the new model's name, and goes on at once on the new one. One
+// still on the model that hit it waits there, under that model.
+#[tokio::test]
+async fn a_limit_is_the_models_its_turn_ran_on_not_the_one_picked_since() {
+    use super::{QueueEvent, react};
+    for (provider, model, stays) in [("stand-in", "one", true), ("stand-in", "before", false), ("other-account", "one", false)] {
+        for waits in [false, true] {
+            let case = format!("ran on {provider}/{model}, a message waits: {waits}");
+            let home = tempfile::tempdir().unwrap();
+            let agents = Arc::new(Ran::default());
+            let at = crate::disk::now();
+            let error = json!({ "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider", "resetsAt": at + 3_600_000 } });
+            let mut ended = error.clone();
+            ended["model"] = json!({ "providerID": provider, "id": model });
+            *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed", "time": { "created": at }, "error": ended })];
+            let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+            if waits {
+                let prompt = super::Prompt { id: "msg_waits".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
+                assert!(engine.queues.keep_for_turn(SESSION, &prompt, None, None, None, true).await.unwrap());
+            }
+            react(&engine, SESSION, QueueEvent::Failed(super::limit::classify(&error, at)), at).await.unwrap();
+
+            let queue = engine.queues.get(SESSION).await.unwrap();
+            let sent = agents.sent.lock().unwrap().clone();
+            let resume = super::limit::automatic_resume(&engine, SESSION, &error).await;
+            if stays {
+                assert_eq!(queue.limit_stop.as_ref().and_then(|stop| stop.model.as_deref()), Some("one"), "{case}");
+                assert!(sent.is_empty() && matches!(resume, Some(crate::LimitResume::Reset(_))), "{case}");
+            } else {
+                assert!(!queue.has_limit_stop() && !queue.is_paused(), "held at a limit it had left ({case})");
+                assert_eq!(sent.len(), 1, "{case}");
+                assert!(!waits || sent == ["msg_waits"], "{case}");
+                assert!(matches!(resume, Some(crate::LimitResume::WentOn)), "{case}");
+            }
+        }
+    }
+}
+
+// Who holds a queue decides whether the agent that started the conversation may let it go: its own
+// stop and a failed turn, yes; what the person stopped or held in any way, or nothing says who did,
+// no, also once its agent stopped it on top.
+#[tokio::test]
+async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
+    use super::{QueueEvent, react};
+    use crate::{LedQueue, StoppedBy};
+    for (by, theirs) in [("lead", true), ("failure", true), ("hold", false), ("hold, then lead", false), ("stop", false), ("stop at rest", false), ("older version", false)] {
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Ran::default());
+        *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed" })];
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        let prompt = super::Prompt { id: "msg_waits".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
+        assert!(engine.queues.keep_for_turn(SESSION, &prompt, None, None, None, true).await.unwrap());
+        if by.starts_with("hold") {
+            let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/hold"), json!({})).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+        match by {
+            "failure" => react(&engine, SESSION, QueueEvent::Failed(None), crate::disk::now()).await.unwrap(),
+            "older version" => drop(engine.queues.put(SESSION, |queue| queue.paused = true).await.unwrap()),
+            "hold" => {}
+            by => {
+                let by = match by { "stop" => StoppedBy::User, "stop at rest" => StoppedBy::UserAtRest, _ => StoppedBy::Lead };
+                assert!(engine.stop_work(SESSION, by, Vec::new(), None).await.is_ok());
+            }
+        }
+        assert!(engine.queues.get(SESSION).await.unwrap().is_paused(), "{by}");
+        let was = super::led_queue(&engine, SESSION, true).await.unwrap_or_else(|_| panic!("{by}"));
+        assert_eq!(was, if theirs { LedQueue::Paused(1) } else { LedQueue::UsersPause }, "{by}");
+        assert_eq!(agents.sent.lock().unwrap().len(), usize::from(theirs), "{by}");
+        assert_eq!(engine.queues.get(SESSION).await.unwrap().is_paused(), !theirs, "{by}");
+    }
 }
 
 // Two messages over a week old wait in a queue that isn't paused: they wait for the person, none
