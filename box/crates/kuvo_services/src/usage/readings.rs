@@ -101,7 +101,7 @@ impl Window {
     /// The OpenCode Go mapper alone drops the rolling reset when the maker
     /// explicitly reports an untouched five-hour session. This is an actual
     /// idle observation, not a missing field that can inherit an old reset.
-    fn go_session_idle(&self) -> bool {
+    pub(super) fn go_session_idle(&self) -> bool {
         self.id == "rolling"
             && self.minutes == Some(300)
             && self.source == Source::Usage

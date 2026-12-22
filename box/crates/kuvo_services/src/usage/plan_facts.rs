@@ -116,6 +116,10 @@ pub struct Problem {
     pub unknown: bool,
 }
 impl Problem {
+    /// The sign-in was refused: only signing in again helps.
+    pub(super) fn signed_out(&self) -> bool {
+        self.kind == ProblemKind::Expired && !self.unknown
+    }
     pub fn new(kind: ProblemKind, message: impl Into<String>) -> Self {
         Self {
             kind,
@@ -188,7 +192,7 @@ pub struct Facts {
     )]
     pub go_entitlement: Option<GoEntitlement>,
     /// Only key-based Go readings lack a Console member and workspace identity.
-    /// An older reading with no evidence of the sign-in method stays separate.
+    /// Without it, a reading is of a website sign-in or from an older computer.
     #[serde(default, rename = "goApiKey", skip_serializing_if = "false_value")]
     pub go_api_key: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

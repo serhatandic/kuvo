@@ -60,7 +60,8 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `point`: a point an offer makes (a plan, a way to add a computer), a small check before its words.
 - `spinner`, `turning`: work under way.
 - `Meter` shows how full something is, as a bar or in steps.
-- Use `limits::LimitSlider` with `adjustable` for a draggable limit over a measured value. `UsageTrack` is the one line a usage card draws for every limit: its name on one line, then how old an old reading is, the reset time and the reading above the strip; it shows the proposed limit during a drag. Where no limit can be set, pass a plain thin `Meter` as the strip.
+- `UsageTrack` is the one row a usage card draws for every limit: its name, what it says beside it, the share used (a dash when that isn't known) and the bar under them, always the same height. Give it a `limits::LimitSlider` where a pause can be set.
+- `limits::LimitSlider` is a bar with a limit to drag over a measured value: a thin mark where one is set, a round handle under the pointer or the keyboard. Its owner says the limit in words while it's pointed at or dragged.
 - Use `limits::provider_stack` for the overlapping provider marks on a group of subagents.
 - `ring`: a share as a ring.
 - `WorkingLine`: the one line under a conversation while its agent works, in every kind of chat: a mark (the bot's own body, or the `Worker`'s provider logo), what it's doing in words, how long once that's over a minute, and the turn's `StepCount`. Always one row of one height: change what's in it, never add a row beside it. Its words, and when they may change, are the box's. A finished turn leaves only its `StepCount`, which opens the steps.

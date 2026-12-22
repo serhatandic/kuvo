@@ -1338,9 +1338,54 @@ pub struct CardLine {
     pub lead: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub span: Option<String>,
-    /// Drawn under a heading of its lead, shared with the lines beside it, as its span alone.
+    /// Its whole name, as its row says it ("5 hours", "Fable · Week"); none from an older box.
+    #[serde(default, deserialize_with = "lenient")]
+    pub name: Option<String>,
+    /// What its row says beside the name ("resets in 2h 3m", "not read yet").
+    #[serde(default, deserialize_with = "readable")]
+    pub says: Vec<CardWord>,
+    /// How much is used isn't known (never read, or started over since it was).
     #[serde(default)]
-    pub grouped: bool,
+    pub unread: bool,
+    /// The pause set on it holds turns now.
+    #[serde(default)]
+    pub paused: bool,
+    /// The pause that can be set on it; none where it takes none.
+    #[serde(default, deserialize_with = "lenient")]
+    pub pause: Option<LinePause>,
+}
+
+/// The pause a limit takes, as the box says it: the window it's set for, and the share it pauses
+/// at (0: none is set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct LinePause {
+    pub minutes: u32,
+    #[serde(default)]
+    pub percent: u8,
+}
+
+/// How current a card is, in the box's words, for its foot ("Updated 3m ago").
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CardFoot {
+    #[serde(default, deserialize_with = "readable")]
+    pub words: Vec<CardWord>,
+    /// Nothing on the card is current.
+    #[serde(default)]
+    pub old: bool,
+    /// The last try to read failed; `why` says how.
+    #[serde(default)]
+    pub warn: bool,
+    #[serde(default, deserialize_with = "lenient")]
+    pub why: Option<String>,
+}
+
+/// An account's fullest limit, as its row in a list of accounts says it ("53%", "Signed out").
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CardFullest {
+    pub text: String,
+    /// `warning`, `danger` or `muted`; none for a plain figure.
+    #[serde(default, deserialize_with = "lenient")]
+    pub tone: Option<String>,
 }
 
 /// A window that needs you, as the box says it at a card's foot: its account's row where it names
@@ -1361,6 +1406,9 @@ pub struct CardInsight {
 pub struct CardAction {
     pub id: String,
     pub label: String,
+    /// Why it's offered ("Signed out on every computer"); none from an older box.
+    #[serde(default, deserialize_with = "lenient")]
+    pub words: Option<String>,
 }
 
 /// What asking before a reset is used says, in the box's words.
@@ -1441,6 +1489,17 @@ pub struct Card {
     /// where it's pinned, what that is (`ringPin`); none from a box before pins.
     #[serde(default, deserialize_with = "lenient")]
     pub ring_pin: Option<RingPin>,
+    /// How current it is, at its foot; none from an older box.
+    #[serde(default, deserialize_with = "lenient")]
+    pub foot: Option<CardFoot>,
+    /// Why there are no limits to show, or what the figures leave out.
+    #[serde(default, deserialize_with = "lenient")]
+    pub about: Option<String>,
+    /// What tells this account from its agent's others: its email or label, else its computers.
+    #[serde(default, deserialize_with = "lenient")]
+    pub who: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub fullest: Option<CardFullest>,
 }
 
 /// Pinning an account to its agent's ring, as the box offers it (`card.ringPin`).
@@ -1505,6 +1564,9 @@ pub struct RailItem {
     pub selected: String,
     #[serde(default)]
     pub title: String,
+    /// The agent's name alone ("Claude"); none from an older box.
+    #[serde(default, deserialize_with = "lenient")]
+    pub name: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub dot: Option<CardTone>,
     #[serde(default)]

@@ -146,6 +146,8 @@ pub fn status_dot(color: Hsla) -> StatusDot {
 #[derive(IntoElement)]
 pub struct Meter {
     share: f32,
+    unknown: bool,
+    raised: bool,
     color: Option<Hsla>,
     width: Option<Pixels>,
     thin: bool,
@@ -158,7 +160,18 @@ pub struct Meter {
 impl Meter {
     /// A meter `share` full (clamped to 0 to 1).
     pub fn new(share: f32) -> Self {
-        Self { share, color: None, width: None, thin: false, used_up: false, tick: None, selector: None, steps: None }
+        Self { share, unknown: false, raised: false, color: None, width: None, thin: false, used_up: false, tick: None, selector: None, steps: None }
+    }
+
+    /// How full isn't known: a broken track with no fill, never to be read as empty.
+    pub fn unknown() -> Self {
+        Self { unknown: true, ..Self::new(0.) }
+    }
+
+    /// On a popover or another raised surface, where the usual track can't be seen: a stronger one.
+    pub fn raised(mut self) -> Self {
+        self.raised = true;
+        self
     }
 
     /// In whole steps rather than a bar: `filled` of `of` short blocks lit, like a signal (a
@@ -213,7 +226,7 @@ impl RenderOnce for Meter {
         let c = &cx.theme().colors;
         let share = if self.share.is_finite() { self.share.clamp(0., 1.) } else { 0. };
         let fill = self.color.unwrap_or(c.accent);
-        let track = if self.used_up { c.danger.opacity(0.24) } else { c.border };
+        let track = if self.used_up { c.danger.opacity(0.24) } else if self.raised { c.border_strong } else { c.border };
         if let Some((filled, of)) = self.steps {
             return div()
                 .when_some(self.selector, |d, selector| d.debug_selector(move || selector.to_string()))
@@ -227,6 +240,18 @@ impl RenderOnce for Meter {
         let height = px(if self.thin { 3. } else { 4. });
         // (A tick stands 9 px tall across the track, centred on it.)
         let tick_height = px(9.);
+        if self.unknown {
+            return div()
+                .when_some(self.selector, |d, selector| d.debug_selector(move || selector.to_string()))
+                .flex_none()
+                .map(|d| match self.width {
+                    Some(width) => d.w(width),
+                    None => d.w_full(),
+                })
+                .h(height)
+                .child(broken_track(height, track))
+                .into_any_element();
+        }
         div()
             .when_some(self.selector, |d, selector| d.debug_selector(move || selector.to_string()))
             .relative()
@@ -252,6 +277,23 @@ impl RenderOnce for Meter {
             }))
             .into_any_element()
     }
+}
+
+/// A track of short dashes, as long as each gap.
+fn broken_track(height: Pixels, color: Hsla) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let dash = px(4.);
+            let mut x = bounds.left();
+            while x < bounds.right() {
+                let size = gpui::size(dash.min(bounds.right() - x), height);
+                window.paint_quad(gpui::fill(gpui::Bounds::new(gpui::point(x, bounds.top()), size), color));
+                x += dash * 2.;
+            }
+        },
+    )
+    .size_full()
 }
 
 /// The disclosure chevron: › while what it opens is folded, ⌄ while it's open.

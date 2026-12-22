@@ -1362,6 +1362,125 @@ mod notice_and_peer_tests {
         assert!(stale["data"]["rows"][0]["plan"].is_null());
     }
 
+    /// OpenCode Go on this computer ("studio") and what other computers say of theirs. `month` is
+    /// when the subscription's month starts over.
+    struct Go {
+        _home: tempfile::TempDir,
+        /// Its settings are saved only while it runs.
+        _setup: kuvo_setup::SetupRuntime,
+        service: Service,
+        at: u64,
+        month: u64,
+    }
+    impl Go {
+        async fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+                .await.unwrap().start(None).unwrap();
+            let settings = settings::Service::new(home.path().to_owned(), setup.handle());
+            let service = Service::new(home.path().to_owned(), settings, Default::default(), "Studio".into(), "studio".into());
+            let at = now();
+            service.peer_roster(&BTreeMap::from([("mini".into(), "mini".into()), ("pc".into(), "windows-pc".into())]), None, at);
+            Self { _home: home, _setup: setup, service, at, month: at + 12 * 24 * 60 * MIN }
+        }
+        fn windows(&self, at: u64, month: u64, used: [f64; 3]) -> Vec<Window> {
+            [("rolling", 300, None), ("weekly", 10080, Some(self.at + 6 * 24 * 60 * MIN)), ("monthly", 43200, Some(month))]
+                .into_iter().zip(used).map(|((id, minutes, resets_at), used)| Window {
+                    source: Source::Usage, id: id.into(), minutes: Some(minutes), resets_at, ..weekly(at, used)
+                }).collect()
+        }
+        /// This computer reads its own, with a key.
+        fn key_here(&self, used: [f64; 3]) {
+            let go = Account { provider: "opencode-go".into(), service: Provider::Opencode, account: None, ..account() };
+            let facts = crate::usage::plan_facts::Facts { go_api_key: true, checked: Some(self.at), ..Default::default() };
+            self.service.observe_facts(go, self.windows(self.at, self.month, used), Some(facts), self.at).unwrap();
+        }
+        /// Another computer says its own: a key, or a sign-in through OpenCode's website.
+        fn there(&self, computer: &str, identity: &str, key: bool, at: u64, month: u64, used: [f64; 3]) {
+            let account = AccountMail {
+                provider: if key { "opencode-go" } else { "opencode" }.into(), service: Provider::Opencode, account: None, agent: None,
+                identity: Some(identity.into()), label: None,
+                facts: crate::usage::plan_facts::Facts { go_api_key: key, checked: Some(at), ..Default::default() },
+                windows: self.windows(at, month, used), notices: vec![], notice_state: BTreeMap::new(), agents_reset: false,
+            };
+            let mail = Reading { at, accounts: vec![account], ask: false, refresh: vec![], passive_refresh: false, notice_setup: None };
+            self.service.take_peer(computer, computer, Reading::from(&mail.wire(), at, None).unwrap(), at);
+        }
+        /// Each row's computers, as the cards list them, and how many the menu bar and the Windows
+        /// tray list.
+        fn rows(&self, at: u64) -> (Vec<Vec<String>>, usize) {
+            let answer = self.service.answer(at);
+            let mut rows = answer["data"]["rows"].as_array().unwrap().iter().map(|row| {
+                let mut on = row["boxes"].as_array().unwrap().iter().map(|b| b["key"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+                on.sort();
+                on
+            }).collect::<Vec<_>>();
+            rows.sort();
+            (rows, self.service.menu.rings().len())
+        }
+    }
+    const SITE: &str = "aaaaaaaaaaaaaaaa";
+    const OTHER_SITE: &str = "bbbbbbbbbbbbbbbb";
+    const KEY: &str = "cccccccccccccccc";
+
+    /// The cards and the Windows tray both listed one OpenCode Go subscription twice: windows-pc
+    /// signed in through OpenCode's website, the others with a key.
+    #[tokio::test]
+    async fn one_go_subscription_is_one_row_whether_by_key_or_website_and_stays_one() {
+        let go = Go::new().await;
+        let all = || vec![vec!["mini".to_owned(), "pc".into(), "studio".into()]];
+        go.key_here([0., 0.01, 0.53]);
+        go.there("mini", KEY, true, go.at, go.month, [0., 0.01, 0.53]);
+        go.there("pc", SITE, false, go.at, go.month, [0., 0.01, 0.53]);
+        assert_eq!(go.rows(go.at), (all(), 1));
+        // A computer that reads a little later has used more: still the one subscription.
+        let later = go.at + 5 * MIN;
+        go.there("pc", SITE, false, later, go.month, [0.04, 0.02, 0.54]);
+        assert_eq!(go.rows(later), (all(), 1));
+        assert_eq!(go.service.answer(later)["data"]["rail"][0]["rows"].as_array().unwrap().len(), 1);
+        // Its month starts over, and one computer has read since.
+        let next = go.month + 2 * MIN;
+        go.there("pc", SITE, false, next, go.month + 31 * 24 * 60 * MIN, [0., 0., 0.]);
+        assert_eq!(go.rows(next), (all(), 1));
+    }
+
+    #[tokio::test]
+    async fn go_subscriptions_that_differ_or_cant_be_told_stay_apart() {
+        let alone = |on: &[&str]| on.iter().map(|on| vec![(*on).to_owned()]).collect::<Vec<_>>();
+        let used = [0., 0.01, 0.53];
+        // Another month: another subscription, even with the same use.
+        let go = Go::new().await;
+        go.key_here(used);
+        go.there("pc", SITE, false, go.at, go.month + MIN, used);
+        assert_eq!(go.rows(go.at), (alone(&["pc", "studio"]), 2));
+        // Two website sign-ins are two workspaces, whatever they read, and a key like both is
+        // neither's for certain.
+        let go = Go::new().await;
+        go.there("mini", OTHER_SITE, false, go.at, go.month, used);
+        go.there("pc", SITE, false, go.at, go.month, used);
+        assert_eq!(go.rows(go.at), (alone(&["mini", "pc"]), 2));
+        go.key_here(used);
+        assert_eq!(go.rows(go.at), (alone(&["mini", "pc", "studio"]), 3));
+    }
+
+    /// The pause set on the joined row holds on each of its computers, whichever sign-in it has.
+    #[tokio::test]
+    async fn a_pause_on_a_joined_go_row_holds_for_every_sign_in_in_it() {
+        let go = Go::new().await;
+        go.key_here([0.85, 0.01, 0.53]);
+        go.there("pc", SITE, false, go.at, go.month, [0.85, 0.01, 0.53]);
+        let row = go.service.answer(go.at)["data"]["rows"][0].clone();
+        assert_ne!(row["id"], go.service.plan_identity("opencode-go").unwrap(), "the row goes by the website's sign-in here");
+        let set = async |percent: u8| {
+            let accounts = json!({(row["id"].as_str().unwrap()):{"session":percent}});
+            go.service.settings.route(Some(json!({"pauseCaps":{"accounts":accounts}})), false).await.ok().unwrap();
+        };
+        set(80).await;
+        assert_eq!(go.service.plan_cap_at("opencode-go", "glm", &[], go.at).map(|cap| cap.percent), Some(80));
+        set(90).await;
+        assert!(go.service.plan_cap_at("opencode-go", "glm", &[], go.at).is_none());
+    }
+
     #[tokio::test]
     async fn go_keys_with_matching_windows_share_one_pinnable_account() {
         let home = tempfile::tempdir().unwrap();
@@ -1391,9 +1510,7 @@ mod notice_and_peer_tests {
             };
             service.take_peer("peer", "mini", Reading::from(&mail.wire(), at, None).unwrap(), at);
         };
-        // Matching usage alone cannot identify a Console workspace or an older peer's sign-in.
         send(peer.clone(), at);
-        assert_eq!(service.answer(at)["data"]["rows"].as_array().unwrap().len(), 2);
         peer.facts.go_api_key = true;
         peer.facts.checked = Some(at + 1);
         send(peer.clone(), at + 1);
@@ -1415,11 +1532,6 @@ mod notice_and_peer_tests {
         }, tokio_util::sync::CancellationToken::new()).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(service.answer(at)["data"]["rail"][0]["pinned"], rows[0]["id"]);
-        peer.windows[0].used = 0.4;
-        peer.windows[0].read = at + 1;
-        peer.facts.checked = Some(at + 1);
-        send(peer, at + 1);
-        assert_eq!(service.answer(at + 1)["data"]["rows"].as_array().unwrap().len(), 2);
     }
 
     /// Two Claude accounts: this computer's own, and one signed in only on mini-local.

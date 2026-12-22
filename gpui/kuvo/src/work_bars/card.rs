@@ -825,7 +825,7 @@ impl ActivityCard {
         let c = cx.theme().colors.clone();
         let near = bars.drag_summary.is_none() && context.as_ref().is_some_and(context_near);
         let slider = context.and_then(|size| {
-            use kuvo_ui::limits::{Change, LimitSlider, adjustable};
+            use kuvo_ui::limits::{Change, LimitSlider};
             let control = summarize.filter(|control| control.can)?;
             let limit = control.effective?;
             let window = size.window.filter(|w| *w >= 50_000)?;
@@ -833,22 +833,17 @@ impl ActivityCard {
             if max < 50 { return None; }
             let position = bars.drag_summary.unwrap_or(limit) as f32 / window as f32;
             let dragging = bars.drag_summary.is_some();
-            let strip = LimitSlider {
-                reading: size.used as f32 / window as f32, position, dragging,
-                fill: if near { c.warning } else { c.text_muted },
-                ink: if dragging { c.accent } else if near { c.warning } else { c.text },
-                selector: None,
-            }.strip(cx);
-            if bars.saving_summary { return Some(strip.into_any_element()); }
+            let slider = LimitSlider::new("activity-summary-slider", Some(size.used as f32 / window as f32))
+                .color(if near { c.warning } else { c.text_muted })
+                .limit(Some(position))
+                .step(5000. / window as f32)
+                .dragging(dragging);
+            if bars.saving_summary { return Some(slider.into_any_element()); }
             let activity = self.activity.clone();
             let reset = activity.clone();
-            let strip = strip.when(control.can_follow, |d| d.on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
-                reset.update(cx, |bars, cx| bars.save_summary(String::new(), cx)).ok();
-                cx.stop_propagation();
-            }));
             let snap = move |x: f32| (((x * window as f32 / 5000.).round() as u64) * 5).clamp(50, max);
             let hint = if control.can_follow { "Drag to adjust. Right-click to follow Settings." } else { "Drag to adjust the summary limit." };
-            Some(adjustable(strip, "activity-summary-slider".into(), dragging, position, 5000. / window as f32,
+            let slider = slider.on_change(
                 move |event, _, cx| {
                     activity.update(cx, |bars, cx| {
                         bars.drag_summary = match event {
@@ -861,7 +856,15 @@ impl ActivityCard {
                         };
                         cx.notify();
                     }).ok();
-                }).tooltip(move |_, cx| Tooltip::new(hint).build(cx)).into_any_element())
+                });
+            Some(div().id("activity-summary-strip")
+                .when(control.can_follow, |d| d.on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
+                    reset.update(cx, |bars, cx| bars.save_summary(String::new(), cx)).ok();
+                    cx.stop_propagation();
+                }))
+                .tooltip(move |_, cx| Tooltip::new(hint).build(cx))
+                .child(slider)
+                .into_any_element())
         });
         let figures = context.as_ref().map(|context| {
             let words = bars.drag_summary.map_or_else(|| context_words(context), |at| format!("Limit {}", short_tokens(at)));
@@ -884,6 +887,7 @@ impl ActivityCard {
         let row = summarize.filter(|_| slider.is_none()).map(|control| div().pt(space::S0_5).child(self.summarize_row(bars, control, near, cx)));
         Some(div()
             .debug_selector(|| "activity-context".into())
+            .group(kuvo_ui::limits::LIMIT_ROW)
             .px(ROW_SIDE)
             .pb(space::S1)
             .flex()
@@ -1858,7 +1862,7 @@ impl ActivityCard {
                 self.section(bars, Section::WakeUps, meta, None, vec![schedule.into_any_element()], cx)
             });
 
-            // As Codex orders its: how full it is, what's scheduled, what it made, who works for it,
+            // As its order: how full it is, what's scheduled, what it made, who works for it,
             // then the rest; only those chosen.
             let shows = |section| self.shows(section, cx);
             let sections: Vec<AnyElement> = [
@@ -2089,7 +2093,7 @@ fn context_bar(context: &ContextSize, cx: &App) -> Option<AnyElement> {
     Some(
         kuvo_ui::Meter::new(fill)
             .selector("activity-context-bar")
-            .thin()
+            .raised()
             .color(if near { c.warning } else { c.text_muted })
             .tick(tick, if near { c.warning } else { c.border_strong })
             .into_any_element(),

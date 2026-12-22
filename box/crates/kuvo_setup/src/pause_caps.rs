@@ -46,6 +46,16 @@ impl Caps {
             && serde_json::to_string(self).is_ok_and(|wire| wire.encode_utf16().count() <= 60_000)
     }
 
+    /// Gives `account` the caps set on any of `ids`, the sign-ins of its one subscription: for
+    /// each window the first of them that has one.
+    pub fn join(&mut self, account: &str, ids: &[String]) {
+        let set = |field: fn(&Thresholds) -> Option<u8>| ids.iter().find_map(|id| self.accounts.get(id).and_then(field));
+        let joined = Thresholds { session: set(|t| t.session), weekly: set(|t| t.weekly) };
+        if joined != Thresholds::default() {
+            self.accounts.insert(account.to_owned(), joined);
+        }
+    }
+
     /// Account limits apply to every conversation using that account.
     pub fn percent(&self, account: &str, conversations: &[String], minutes: u32) -> Option<u8> {
         self.cap(account, conversations, minutes).map(|(percent, _, _)| percent)

@@ -171,7 +171,7 @@ fn ui1127_bot_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut
     }
 }
 
-/// Codex's card with "Use a reset" asked, in place in its footer.
+/// Codex's card with "Use a Reset" asked, in its own line.
 fn ui1127_use_reset(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().clone().update(cx, |rings, cx| {
         rings.read_at_once(cx);
@@ -1382,6 +1382,22 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "rail-card-plans-week-pinned", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_pin_week) },
     Screen { slug: "rail-rings-one-old", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "rail-card-codex-old-week", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
+    // #6550: every state of a card (`usage_rows::CASES`), each in the same rows.
+    Screen { slug: "rail-card-case-claude-reset", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-codex-pause", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-antigravity-old", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-go-one", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-go-two", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-cursor-credits", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-near", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-used-up", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-paused", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-never-read", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-failed", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-signed-out", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-one-older", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-case-refreshing", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(first_card_refreshing) },
+    Screen { slug: "rail-card-case-eight-accounts", width: 440., height: 620., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     Screen { slug: "rail-card-every-kind-0", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     Screen { slug: "rail-card-every-kind-1", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "rail-card-every-kind-2", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_2) },
@@ -6054,6 +6070,7 @@ fn main() -> anyhow::Result<()> {
                 "rail-card-antigravity-as-of" | "rail-card-antigravity-reading" | "rail-card-codex-old-week" => stand_in.set_usage_sample(UsageSample::CardsAsOf),
                 "rail-card-antigravity-read" => stand_in.set_usage_sample(UsageSample::CardsRead),
                 "rail-rings-one-old" => stand_in.set_usage_sample(UsageSample::CardsOneOld),
+                slug if slug.starts_with("rail-card-case-") => stand_in.set_usage_sample(UsageSample::Case(&slug["rail-card-case-".len()..])),
                 slug if slug.starts_with("rail-card-every-kind-") => stand_in.set_usage_sample(UsageSample::CardsEveryKind),
                 slug if slug.starts_with("rail-card-") => stand_in.set_usage_sample(UsageSample::Cards),
                 _ => {}

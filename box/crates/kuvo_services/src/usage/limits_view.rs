@@ -1,7 +1,7 @@
 //! Client-facing presentation from the accepted account windows, not a second reader.
 use super::{Entry, Provider, ordered_trails};
 use crate::usage::{
-    plan_facts::{Extra, Problem, ProblemKind, ProblemReason},
+    plan_facts::{Extra, Problem, ProblemKind, ProblemReason, Unit},
     readings::{Source, Window},
 };
 use serde::{Deserialize, Serialize};
@@ -102,8 +102,29 @@ struct Line {
     #[serde(skip_serializing_if = "Option::is_none")]
     span: Option<String>,
     /// Drawn under a heading of its lead, shared with the lines beside it, as its span alone.
+    /// For released clients; now every line is a row of its own under its whole `name`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     grouped: bool,
+    /// Its whole name as its row says it: "5 hours", "Week", "Fable · Week".
+    name: String,
+    /// What its row says beside the name: when it resets, whether that's when a pause ends, how
+    /// old it is where that differs from the card, or why there's no figure.
+    says: Vec<Word>,
+    /// How much is used isn't known: never read, or started over since it was.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unread: bool,
+    /// The pause set on it holds turns now.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    paused: bool,
+    /// The pause that can be set on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pause: Option<Pause>,
+}
+/// The pause a limit takes: the window it's set for, and the share it pauses at (0: none is set).
+#[derive(Clone, Copy, Serialize)]
+struct Pause {
+    minutes: u32,
+    percent: u8,
 }
 /// Each line's title in its parts (`Line::lead`, `Line::span`); lines that share a lead together,
 /// where the first of them was, under a heading of it.
@@ -168,6 +189,36 @@ enum Urgency {
 struct Action {
     id: &'static str,
     label: &'static str,
+    /// Why it's offered: "Signed out on every computer".
+    words: String,
+}
+/// How current a card is, as its foot says it.
+#[derive(Serialize)]
+struct Foot {
+    words: Vec<Word>,
+    /// Nothing on the card is current.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    old: bool,
+    /// The last try to read it failed, and why.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    warn: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+}
+/// What a card says beyond its account's own readings.
+#[derive(Default)]
+pub(super) struct Beside<'a> {
+    /// The pause set on the account's 5 hours and on its week, in percent (0: none).
+    pub pauses: [(u32, u8); 2],
+    /// The limits this agent's accounts have (`own_limit`), for one that hasn't been read.
+    pub known: &'a [Window],
+    /// The computers it's signed out on.
+    pub signed_out: Vec<&'a str>,
+}
+/// A plan's own limit, not a model's or a pool of models'.
+pub(super) fn own_limit(w: &Window) -> bool {
+    let none = |s: &Option<String>| s.as_deref().is_none_or(str::is_empty);
+    none(&w.model) && none(&w.name) && w.minutes.is_some()
 }
 #[derive(Serialize)]
 struct Confirm {
@@ -261,6 +312,10 @@ struct Card {
     tip: Option<Vec<Word>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     action: Option<Action>,
+    foot: Foot,
+    /// Why there are no limits to show, or what the figures leave out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    about: Option<String>,
 }
 /// When a window resets, as its line says it, the same short way for every window: how long until
 /// then ("1h 22m", "6d 16h", "15d 5h", `in`), on its own.
@@ -310,6 +365,96 @@ fn usage_title(window: &Window) -> String {
                 format!("{m} · {span}")
             }
         })
+}
+/// A limit's name as its row says it: its span in words ("5 hours", "Week"), after what it counts.
+fn row_name(title: &str) -> String {
+    let span = |span: &str| match span {
+        "5-hour" | "Session" => "5 hours".to_owned(),
+        "Weekly" => "Week".into(),
+        "Monthly" => "Month".into(),
+        _ => match span.split_once('-') {
+            Some((n, unit @ ("hour" | "day"))) if n.parse::<u32>().is_ok() => format!("{n} {unit}s"),
+            _ => span.to_owned(),
+        },
+    };
+    title.rsplit_once(" · ").map_or_else(|| span(title), |(lead, last)| format!("{lead} · {}", span(last)))
+}
+/// A line with no figure, and why.
+fn unread(window: &str, title: String, words: &'static str, says: &'static str) -> Line {
+    Line {
+        window: window.to_owned(),
+        name: row_name(&title),
+        title,
+        left: 1.,
+        tone: Tone::Unknown,
+        stale: true,
+        fresh_until: None,
+        age: None,
+        words: vec![Word::text(words, Some(WordTone::Muted))],
+        resets: None,
+        lead: None,
+        span: None,
+        grouped: false,
+        says: vec![Word::text(says, Some(WordTone::Muted))],
+        unread: true,
+        paused: false,
+        pause: None,
+    }
+}
+/// An amount of a ceiling: "$12.40 of $20", "120 of 500 credits".
+fn of_limit(amount: f64, limit: f64, unit: Unit) -> String {
+    let whole = |n: f64| (n - n.round()).abs() < 0.005;
+    match unit {
+        Unit::Usd => {
+            let usd = |n: f64| if whole(n) { format!("${n:.0}") } else { format!("${n:.2}") };
+            format!("{} of {}", usd(amount), usd(limit))
+        }
+        Unit::Requests => format!("{} of {} requests", amount.round(), limit.round()),
+        Unit::Credits => format!("{} of {} credits", amount.round(), limit.round()),
+    }
+}
+/// What's spent of a balance or an extra with a ceiling, a line each. What has none isn't a
+/// limit: Insights lists it.
+fn credits(entry: &Entry, row: &Value, now: u64) -> Vec<Line> {
+    let balance = entry.facts.balance.as_ref().and_then(|b| {
+        let limit = b.limit.filter(|limit| *limit > 0.)?;
+        Some(("credits", "Credits", (limit - b.left).max(0.), limit, b.unit, None))
+    });
+    let extras = entry.facts.extras.iter().filter_map(|extra| match extra {
+        Extra::Capped { id, name, amount, limit, unit, resets_at } if *limit > 0. => {
+            Some((id.as_str(), name.as_str(), *amount, *limit, *unit, *resets_at))
+        }
+        _ => None,
+    });
+    let meters = row["usage"]["meters"].as_array().map(Vec::as_slice).unwrap_or_default();
+    balance.into_iter().chain(extras).filter(|(.., resets)| resets.is_none_or(|at| at > now)).map(|(id, name, amount, limit, unit, resets)| {
+        let used = (amount / limit).clamp(0., 1.);
+        let meter = meters.iter().find(|meter| meter["window"].is_null() && meter["title"] == name);
+        let fresh_until = meter.filter(|meter| meter["state"] == "fresh").and_then(|meter| meter["freshUntil"].as_u64());
+        let read = meter.and_then(|meter| meter["readAt"].as_u64()).filter(|at| *at > 0 && *at <= now);
+        let said = of_limit(amount, limit, unit);
+        let mut says = vec![Word::text(said.clone(), Some(WordTone::Muted))];
+        says.extend(resets.map(|at| Word::time(", resets in ", at, "in", Some(WordTone::Muted), false)));
+        Line {
+            window: id.to_owned(),
+            title: name.to_owned(),
+            left: 1. - used,
+            tone: if used >= 0.995 { Tone::Danger } else if used >= 0.9 { Tone::Warning } else { Tone::Calm },
+            stale: fresh_until.is_none(),
+            fresh_until,
+            age: read.map(|at| Word::time(" old", at, "age", None, false)),
+            words: vec![Word::text(said, Some(WordTone::Muted))],
+            resets: resets.map(resets_word),
+            lead: None,
+            span: None,
+            grouped: false,
+            name: name.to_owned(),
+            says,
+            unread: false,
+            paused: false,
+            pause: None,
+        }
+    }).collect()
 }
 #[derive(Clone, Serialize)]
 struct Status {
@@ -730,12 +875,11 @@ fn resets(row: &Value) -> Option<Resets> {
         Some(WordTone::Muted),
     )];
     if let Some(next) = next {
-        words.push(Word::sep());
         words.push(Word::time(
             if count == 1 {
-                "expires "
+                ", expires "
             } else {
-                "next expires "
+                ", next expires "
             },
             next,
             "date",
@@ -743,20 +887,11 @@ fn resets(row: &Value) -> Option<Resets> {
             false,
         ));
     }
-    let title = next.map_or_else(
-        || vec![Word::text("Use a reset?", None)],
-        |at| {
-            vec![
-                Word::time("Use the reset that expires ", at, "date", None, false),
-                Word::text("?", None),
-            ]
-        },
-    );
     Some(Resets {
         words,
-        action: "Use a reset",
+        action: "Use a Reset",
         confirm: Confirm {
-            title,
+            title: vec![Word::text("Start all limits over?", None)],
             message: format!("{}’s usage limits start over now.", base_title(row)),
             button: "Use Reset",
             cancel: "Cancel",
@@ -765,27 +900,13 @@ fn resets(row: &Value) -> Option<Resets> {
 }
 /// A window that started over since it was read: its name and no figure.
 fn started_over(w: &Window) -> Line {
-    Line {
-        window: w.id.clone(),
-        title: usage_title(w),
-        left: 1.,
-        tone: Tone::Unknown,
-        stale: true,
-        fresh_until: None,
-        age: None,
-        words: vec![Word::text("Started over, not read since", Some(WordTone::Muted))],
-        resets: None,
-        lead: None,
-        span: None,
-        grouped: false,
-    }
+    unread(&w.id, usage_title(w), "Started over, not read since", "reset since last read")
 }
-pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number: usize) -> Value {
-
+pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number: usize, beside: &Beside) -> Value {
     let (mut trails, aged): (Vec<_>, Vec<_>) = ordered_trails(entry).into_iter().partition(|t| !t.current.aged_out(now));
     let total = trails.len() + aged.len();
     // (Read longer ago than its whole window: it started over since, whatever its reset said.)
-    let unread: Vec<Line> = if row["ended"] == true { vec![] } else { aged.iter().map(|t| started_over(&t.current)).collect() };
+    let mut unread: Vec<Line> = if row["ended"] == true { vec![] } else { aged.iter().map(|t| started_over(&t.current)).collect() };
     let newest = trails
         .iter()
         .filter(|t| !t.current.expired(now))
@@ -804,9 +925,12 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
             t.current.minutes.unwrap_or(u32::MAX),
         )
     });
+    // (The newest reading of any of them, for a card whose limits all started over since.)
+    let last_read = trails.iter().chain(&aged).map(|t| t.current.read).max().filter(|at| *at > 0 && *at <= now);
     let mut lines = vec![];
     let mut insights = vec![];
     let mut danger = false;
+    let pause_at = |w: &Window| beside.pauses.iter().find(|(minutes, _)| Some(*minutes) == w.minutes).map(|(_, percent)| *percent);
     if row["ended"] != true {
         for trail in trails {
             let w = &trail.current;
@@ -889,8 +1013,36 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                     false,
                 ));
             }
+            let paused = !used_up && w.usable_at(now) && entry.holds_at_caps()
+                && pause_at(w).is_some_and(|percent| percent > 0 && w.used * 100. + 1e-9 >= f64::from(percent));
+            let mut says = match w.resets_at {
+                Some(at) => vec![Word::time(
+                    if paused { "paused, resets in " } else { "resets in " },
+                    at,
+                    "in",
+                    Some(WordTone::Muted),
+                    false,
+                )],
+                None if paused => vec![Word::text("paused", Some(WordTone::Muted))],
+                None if w.go_session_idle() => vec![Word::text("not started", Some(WordTone::Muted))],
+                None => vec![],
+            };
+            if stale && w.read <= now && newest.saturating_sub(w.read) >= MINUTE {
+                let text = if says.is_empty() { "read " } else { ", read " };
+                says.push(Word::time(text, w.read, "ago", Some(WordTone::Muted), false));
+            }
             lines.push(Line {
                 window: w.id.clone(),
+                name: row_name(&title),
+                says,
+                unread: false,
+                paused,
+                // (Antigravity has two weekly limits and one setting for the week, so a pause on
+                // one of them would hold the other too.)
+                pause: pause_at(w)
+                    .filter(|_| own_limit(w) && entry.account.service != Provider::Antigravity)
+                    .zip(w.minutes)
+                    .map(|(percent, minutes)| Pause { minutes, percent }),
                 title,
                 left,
                 tone,
@@ -991,16 +1143,16 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         (title, name)
     };
     let problem = entry.facts.problem.as_ref();
+    let credits = if row["ended"] == true { vec![] } else { credits(entry, row, now) };
+    let no_source = problem.is_some_and(|p| p.reason == Some(ProblemReason::NoSource));
     let note = if let Some(problem) = problem.filter(|p| p.unknown) {
         Some(if entry.account.service == Provider::Antigravity {
             "Google isn’t counting this account’s use yet, so what’s left is unknown.".into()
         } else {
             problem.message.clone()
         })
-    } else if problem.is_some_and(|p| p.reason == Some(ProblemReason::NoSource))
-        && lines.iter().any(|line| !line.stale)
-    {
-        // (Nothing to ask just now, beside a reading that's current: nothing to say yet.)
+    } else if no_source && !(lines.is_empty() && unread.is_empty()) {
+        // (Nothing to ask just now: its foot says how old its numbers are, and why.)
         None
     } else if let Some(problem) = problem {
         row["usage"]["status"]["words"]
@@ -1015,20 +1167,54 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                 )
                 .map(|s| s.words)
             })
-    } else if !lines.is_empty() || !unread.is_empty() {
+    } else if !lines.is_empty() || !unread.is_empty() || !credits.is_empty() {
         None
     } else if entry.facts.checked.is_none() {
         Some("Fills in once a session runs on this account".into())
     } else {
         Some("No limits reported.".into())
     };
-    let signed_out = problem.is_some_and(|p| !p.unknown && p.kind == ProblemKind::Expired);
+    let signed_out = problem.is_some_and(Problem::signed_out);
+    let failed = problem.filter(|p| {
+        !p.unknown && !no_source && !all_current
+            && matches!(p.kind, ProblemKind::RateLimited | ProblemKind::Failed | ProblemKind::Unreadable)
+    });
+    let ended = row["ended"] == true || problem.is_some_and(|p| p.kind == ProblemKind::Ended);
+    let read_at = (newest > 0).then_some(newest).or(last_read)
+        .or_else(|| if problem.is_none() { entry.facts.meter_read() } else { entry.facts.values_read });
+    // A limit it's known to have is said to be unread, never left out.
+    if lines.is_empty() && unread.is_empty() && !ended && read_at.is_none() {
+        unread.extend(beside.known.iter().map(|w| self::unread(&w.id, usage_title(w), "Not read yet", "not read yet")));
+    }
+    let old = !lines.iter().chain(&credits).any(|line| !line.stale)
+        && !(lines.is_empty() && credits.is_empty() && unread.is_empty());
+    let foot = {
+        let tone = Some(if old || failed.is_some() { WordTone::Muted } else { WordTone::Faint });
+        let mut words = match (read_at, failed.is_some()) {
+            (Some(at), true) => vec![Word::time("Couldn’t read, last updated ", at, "ago", tone, false)],
+            (Some(at), false) => vec![Word::time("Updated ", at, "ago", tone, false)],
+            (None, true) => vec![Word::text("Couldn’t read", tone)],
+            (None, false) if ended || signed_out => vec![],
+            (None, false) => vec![Word::text("Read when a session first runs", Some(WordTone::Faint))],
+        };
+        if no_source && old && read_at.is_some() {
+            words.push(Word::text(", when it last ran", tone));
+        }
+        Foot { words, old: old && read_at.is_some(), warn: failed.is_some(), why: note.clone().filter(|_| failed.is_some()) }
+    };
+    // (What the foot or the action already says isn't said twice.)
+    let shows = !(lines.is_empty() && credits.is_empty() && unread.is_empty());
+    let about = note.clone().filter(|_| {
+        !signed_out && !(failed.is_some() && shows) && !(entry.facts.checked.is_none() && problem.is_none())
+    });
     let tip = tip(row, shown_title.or_else(|| note.clone()), as_of.as_deref());
     let in_use = entry.trails.values().any(|t| {
         t.current.source == Source::Turn
             && t.current.read > 0
             && now.saturating_sub(t.current.read) <= CURRENT
     });
+    let freshness = freshness(&lines, total, now);
+    lines.extend(credits);
     serde_json::to_value(Card {
         title,
         name,
@@ -1039,7 +1225,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         },
         tone,
         left,
-        freshness: freshness(&lines, total, now),
+        freshness,
         lines,
         unread,
         note,
@@ -1054,23 +1240,93 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         action: signed_out.then_some(Action {
             id: "sign-in",
             label: "Sign In",
+            words: signed_out_words(row, &beside.signed_out),
         }),
+        foot,
+        about,
     })
     .unwrap_or_default()
 }
-/// A row's tooltip: the computers the account is signed in on, then `shown` (the window its row
-/// shows, or why it shows none), then when its numbers are from where they're old.
-fn tip(row: &Value, shown: Option<String>, as_of: Option<&[Word]>) -> Option<Vec<Word>> {
+/// The computers an account is signed in on, each once.
+fn computers(row: &Value) -> Vec<&str> {
     let mut seen = BTreeSet::new();
-    let computers = row["boxes"]
+    row["boxes"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|b| b["name"].as_str())
         .map(str::trim)
         .filter(|name| !name.is_empty() && seen.insert(*name))
-        .collect::<Vec<_>>()
-        .join(", ");
+        .collect()
+}
+/// Where an account was signed out, for the line that offers to sign in.
+fn signed_out_words(row: &Value, on: &[&str]) -> String {
+    let all = computers(row);
+    if all.len() > 1 && all.iter().all(|name| on.contains(name)) {
+        "Signed out on every computer".into()
+    } else if on.is_empty() {
+        "Signed out".into()
+    } else {
+        format!("Signed out on {}", on.join(", "))
+    }
+}
+/// What tells each of an agent's accounts from its others (`card.who`): its email or label, else
+/// the computers it's on; and its fullest limit (`card.fullest`), beside it in the list.
+pub(super) fn tell_apart(rows: &mut [Value]) {
+    let own = |row: &Value| {
+        let slot = row["agent"].is_string();
+        // (An agent's account name is its plan, then its email and label: the plan is no name.)
+        let name = row["shortName"].as_str().unwrap_or_default().split(" · ").find(|part| slot && part.contains('@'));
+        let said = name.or_else(|| row["label"].as_str()).map(str::trim);
+        said.filter(|who| !who.is_empty()).map(str::to_owned)
+    };
+    let mut names = rows.iter().map(|row| {
+        let on = computers(row).join(", ");
+        own(row).unwrap_or_else(|| if on.is_empty() { row["card"]["name"].as_str().unwrap_or_default().to_owned() } else { on })
+    }).collect::<Vec<_>>();
+    // (Two the same: their computers tell them apart, or the plan, or the name of each alone.)
+    let more: [fn(&Value) -> String; 2] = [
+        |row| computers(row).join(", "),
+        |row| row["card"]["name"].as_str().unwrap_or_default().to_owned(),
+    ];
+    for more in more {
+        let mut same = BTreeMap::<(String, String), usize>::new();
+        for (row, name) in rows.iter().zip(&names) {
+            *same.entry((rail_key(row).to_owned(), name.clone())).or_default() += 1;
+        }
+        for (row, name) in rows.iter().zip(&mut names) {
+            let more = more(row);
+            if same.get(&(rail_key(row).to_owned(), name.clone())).is_some_and(|n| *n > 1) && !more.is_empty() && more != *name {
+                *name = format!("{name} · {more}");
+            }
+        }
+    }
+    for (row, name) in rows.iter_mut().zip(names) {
+        let card = &mut row["card"];
+        let fullest = if card["action"]["id"] == "sign-in" {
+            json!({"text":"Signed out","tone":"warning"})
+        } else {
+            card["lines"].as_array().into_iter().flatten()
+                .filter(|line| line["unread"] != true)
+                .min_by(|a, b| a["left"].as_f64().unwrap_or(1.).total_cmp(&b["left"].as_f64().unwrap_or(1.)))
+                .map_or_else(|| json!({"text":"–","tone":"muted"}), |line| {
+                    let mut said = json!({"text":format!("{:.0}%", (1. - line["left"].as_f64().unwrap_or(1.)) * 100.)});
+                    if line["stale"] == true {
+                        said["tone"] = json!("muted");
+                    } else if matches!(line["tone"].as_str(), Some("warning" | "danger")) {
+                        said["tone"] = line["tone"].clone();
+                    }
+                    said
+                })
+        };
+        card["who"] = json!(name);
+        card["fullest"] = fullest;
+    }
+}
+/// A row's tooltip: the computers the account is signed in on, then `shown` (the window its row
+/// shows, or why it shows none), then when its numbers are from where they're old.
+fn tip(row: &Value, shown: Option<String>, as_of: Option<&[Word]>) -> Option<Vec<Word>> {
+    let computers = computers(row).join(", ");
     let mut words: Vec<Word> = vec![];
     for part in [computers, shown.unwrap_or_default()] {
         if part.is_empty() {
@@ -1314,7 +1570,7 @@ pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec
         // One account has its own ring; from two they share one, with every account a row.
         // (One account has nothing to pick or pin, so its card offers no choice.)
         if candidates.len() < GROUP_FROM {
-            let mut item = json!({"key":key,"rows":[row["id"]],"ring":row["id"],"selected":row["id"],"title":row["card"]["title"],"meter":rail_meter(row),"pinned":pinned_id,"pinOptions":[]});
+            let mut item = json!({"key":key,"rows":[row["id"]],"ring":row["id"],"selected":row["id"],"title":row["card"]["title"],"name":base_title(row),"meter":rail_meter(row),"pinned":pinned_id,"pinOptions":[]});
             if let Some(dot) = row["card"].get("dot") {
                 item["dot"] = dot.clone();
             }
@@ -1378,6 +1634,7 @@ pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec
             "pinOptions":pin_options,
             "selected":selected["id"],
             "title":base_title(row),
+            "name":base_title(row),
             "strip":marks,
         });
         if members.len() >= GROUP_FROM {

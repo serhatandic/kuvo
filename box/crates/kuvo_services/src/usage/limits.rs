@@ -1,5 +1,6 @@
 //! Resident-local accepted plan limits and their client projections.
 use super::{
+    caps::Caps,
     limits_peers::{AWAY, AccountMail, Book, Reading},
     readings::{Milestone, Trail, Window, equivalent_trail},
     settings,
@@ -620,6 +621,9 @@ pub struct Service {
     reset_permission: Arc<Mutex<BTreeMap<String, bool>>>,
     peer_file: PathBuf,
     peer_book: Arc<Mutex<Book>>,
+    /// The sign-ins drawn as one row, each with all of them, the row's own first (`publish`).
+    /// None until the rows are first put together.
+    joined: Arc<Mutex<Option<BTreeMap<String, Vec<String>>>>>,
     remote_refresh: tokio::sync::broadcast::Sender<bool>,
     local_refresh: tokio::sync::broadcast::Sender<Vec<String>>,
     turn_refresh: tokio::sync::broadcast::Sender<String>,
@@ -720,6 +724,7 @@ impl Service {
             reset_permission: Arc::default(),
             peer_file,
             peer_book: Arc::new(Mutex::new(peer_book)),
+            joined: Arc::default(),
             remote_refresh: tokio::sync::broadcast::channel(8).0,
             local_refresh: tokio::sync::broadcast::channel(8).0,
             turn_refresh: tokio::sync::broadcast::channel(128).0,
@@ -769,14 +774,47 @@ impl Service {
         Some(self.state.lock().ok()?.entries.get(provider)?.account.row(&self.key))
     }
 
+    /// Every sign-in of the subscription `account` is one of, as the rows join them, its row's own
+    /// first; itself alone where none is joined with it.
+    fn joined_with(&self, account: &str, state: &Saved, now: u64) -> Vec<String> {
+        if self.joined.lock().expect("joined sign-ins").is_none() {
+            self.publish(state, now);
+        }
+        self.joined.lock().expect("joined sign-ins").as_ref()
+            .and_then(|joined| joined.get(account).cloned())
+            .unwrap_or_else(|| vec![account.to_owned()])
+    }
+
+    /// The account a turn on `entry` uses, as pauses meet it: its id, its accepted readings and
+    /// the pauses set. A subscription signed in to in several ways is one account, so a pause set
+    /// on its row, and a reading by any of its sign-ins, hold for each.
+    fn held_account(&self, state: &Saved, entry: &Entry, caps: &mut Caps, now: u64) -> Option<(String, BTreeMap<String, Trail>)> {
+        let account = entry.account.row(&self.key);
+        let ids = self.joined_with(&account, state, now);
+        let book = self.peer_book.lock().ok()?;
+        let own = book.groups.get(&account).unwrap_or(&entry.trails).clone();
+        if ids.len() < 2 {
+            return Some((account, own));
+        }
+        caps.join(&account, &ids);
+        let others = ids.iter().filter(|id| **id != account).filter_map(|id| {
+            book.groups.get(id).or_else(|| state.entries.values().find(|other| other.account.row(&self.key) == *id).map(|other| &other.trails))
+        });
+        let trails = joined_trails(&entry.account.service, std::iter::once(&own).chain(others), now);
+        Some((account, trails))
+    }
+
     pub fn has_plan_caps(&self) -> bool {
         self.settings.pause_caps().is_some_and(|caps| caps.enabled())
     }
 
     pub fn plan_caps_enabled(&self, provider: &str, conversations: &[String]) -> bool {
-        let Some(caps) = self.settings.pause_caps() else { return false; };
+        let Some(mut caps) = self.settings.pause_caps() else { return false; };
         let Ok(state) = self.state.lock() else { return false; };
         let account = state.entries.get(provider).map(|entry| entry.account.row(&self.key)).unwrap_or_default();
+        if caps.enabled() {
+            caps.join(&account, &self.joined_with(&account, &state, now()));
+        }
         [300, 10080].into_iter().any(|minutes| caps.percent(&account, conversations, minutes).is_some())
     }
 
@@ -786,15 +824,13 @@ impl Service {
     }
 
     fn plan_cap_at(&self, provider: &str, model: &str, conversations: &[String], now: u64) -> Option<kuvo_engine::PlanCap> {
-        let caps = self.settings.pause_caps()?;
+        let mut caps = self.settings.pause_caps().filter(Caps::enabled)?;
         let state = self.state.lock().ok()?;
         let entry = state.entries.get(provider)?;
         if !entry.holds_at_caps() {
             return None;
         }
-        let account = entry.account.row(&self.key);
-        let book = self.peer_book.lock().ok()?;
-        let trails = book.groups.get(&account).unwrap_or(&entry.trails);
+        let (account, trails) = self.held_account(&state, entry, &mut caps, now)?;
         let title = entry.cap_title();
         trails.values().filter_map(|trail| {
             let w = &trail.current;
@@ -818,12 +854,10 @@ impl Service {
 
     fn plan_meters_at(&self, provider: &str, model: &str, conversations: &[String], now: u64) -> Option<Vec<kuvo_engine::PlanMeter>> {
         use kuvo_engine::{CapInForce, PlanMeter, PlanReading};
-        let caps = self.settings.pause_caps()?;
+        let mut caps = self.settings.pause_caps()?;
         let state = self.state.lock().ok()?;
         let entry = state.entries.get(provider)?;
-        let account = entry.account.row(&self.key);
-        let book = self.peer_book.lock().ok()?;
-        let trails = book.groups.get(&account).unwrap_or(&entry.trails);
+        let (account, trails) = self.held_account(&state, entry, &mut caps, now)?;
         Some([300, 10080].into_iter().map(|minutes| {
             let windows: Vec<&Window> = trails.values().map(|trail| &trail.current)
                 .filter(|w| entry.holds_at_caps() && w.minutes == Some(minutes) && entry.counts(w, model))
@@ -851,15 +885,13 @@ impl Service {
     }
 
     fn plan_cap_cleared_at(&self, provider: &str, conversations: &[String], held: &kuvo_engine::PlanCap, now: u64) -> bool {
-        let Ok(caps) = self.settings.read_pause_caps() else { return false; };
+        let Ok(mut caps) = self.settings.read_pause_caps() else { return false; };
         if !caps.enabled() { return true; }
         let Ok(state) = self.state.lock() else { return false; };
         let Some(entry) = state.entries.get(provider) else { return false; };
-        let account = entry.account.row(&self.key);
-        if !held.account_key.is_empty() && held.account_key != account { return true; }
+        if !held.account_key.is_empty() && held.account_key != entry.account.row(&self.key) { return true; }
+        let Some((account, trails)) = self.held_account(&state, entry, &mut caps, now) else { return false; };
         let Some(percent) = caps.percent(&account, conversations, held.minutes) else { return true; };
-        let Ok(book) = self.peer_book.lock() else { return false; };
-        let trails = book.groups.get(&account).unwrap_or(&entry.trails);
         trails.values().map(|t| &t.current).any(|w| {
             w.limit_key() == held.window_key && w.usable_at(now)
                 && (w.read > held.read_at || percent > held.percent)

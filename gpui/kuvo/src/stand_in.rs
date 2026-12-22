@@ -40,6 +40,7 @@ pub mod panel;
 pub mod queue;
 pub mod settings;
 pub mod terminals;
+pub mod usage_rows;
 pub mod work_bars;
 mod worded;
 
@@ -1679,6 +1680,11 @@ impl StandIn {
     /// A box before the rings' `meter` and pins: the app draws each ring from `rows[].rings`.
     pub fn set_before_meters(&self) {
         self.state().areas.before_meters = true;
+    }
+
+    /// A box before a card's rows and foot came whole: the app words them as it did.
+    pub fn set_before_rows(&self) {
+        self.state().areas.before_rows = true;
     }
 
     /// The accounts pinned to their agents' rings, by agent.

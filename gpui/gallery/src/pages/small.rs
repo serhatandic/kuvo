@@ -302,29 +302,29 @@ fn meters(cx: &App) -> impl IntoElement {
             .child(meter("Used up", Meter::new(1.).used_up(true)))
             .child(meter("Thin, with a tick", Meter::new(0.55).thin().color(c.text_muted).tick(Some(0.8), c.border_strong)))
             .child(meter("Full", Meter::new(1.)))
+            .child(meter("Not known, on a popover", Meter::unknown().raised()))
             .into_any_element(),
         line()
             .child(label("Limits", cx))
             .child({
-                // (The one row a usage card draws for every limit: current with its pause handle,
-                // a monthly one with no pause, an old reading, and one that started over since.)
-                let track = |name: &str, note: &str, reset: &str, usage: &str, reading: f32, fill, quiet| kuvo_ui::limits::UsageTrack {
-                    name: name.to_owned().into(),
-                    note: note.to_owned().into(),
-                    reset: reset.to_owned().into(),
-                    usage: usage.to_owned().into(),
-                    preview: "Pause at 80% used".into(),
-                    quiet,
-                    slider: kuvo_ui::limits::LimitSlider {
-                        reading, position: 0.8, fill, ink: c.text, dragging: false, selector: None,
-                    },
-                    name_selector: None, note_selector: None, percent_selector: None, reset_selector: None, reset_words_selector: None,
-                };
-                div().w(px(340.)).flex().flex_col()
-                    .child(track("5 hours", "", "2h 10m", "42%", 0.42, c.success, false).row(cx, |strip| strip.into_any_element()))
-                    .child(track("Monthly", "", "15d 5h", "53%", 0.53, c.success, false).row(cx, |_| Meter::new(0.53).thin().color(c.success).into_any_element()))
-                    .child(track("Fable · Week", "40m old", "4d 2h", "12%", 0.12, c.text_faint, true).row(cx, |_| Meter::new(0.12).thin().color(c.text_faint).into_any_element()))
-                    .child(track("Week", "Started over, not read since", "", "", 0., c.text_faint, true).row(cx, |_| div().into_any_element()))
+                // (The one row a usage card draws for every limit, as each kind of reading leaves it;
+                // then its pause: set, under the pointer, open where none is set, and dragged.)
+                use kuvo_ui::limits::{Pause, Reading, UsageTrack};
+                let pause = |at: Option<f32>, dragging| Some(Pause::new(at, dragging, |_, _, _| {}));
+                let column = || div().w(px(340.)).p(space::S1).rounded(radius::POPOVER).border_1().border_color(c.border).bg(c.elevated).flex().flex_col();
+                div().flex().gap(space::S4)
+                    .child(column()
+                        .child(UsageTrack::new("lim-calm", "5 hours", Some(0.51), Reading::Calm).words("resets in 2h 3m"))
+                        .child(UsageTrack::new("lim-near", "Week", Some(0.93), Reading::Near).words("resets in 48m"))
+                        .child(UsageTrack::new("lim-up", "Month", Some(1.), Reading::UsedUp).words("resets in 12d 18h"))
+                        .child(UsageTrack::new("lim-old", "Fable · Week", Some(0.08), Reading::Old).words("resets in 4d 5h, read 40m ago"))
+                        .child(UsageTrack::new("lim-none", "Gemini · Week", None, Reading::Old).words("reset since last read")))
+                    .child(column()
+                        .child(UsageTrack::new("lim-paused", "5 hours", Some(0.8), Reading::Paused).words("paused, resets in 2h 3m").pause(pause(Some(0.8), false)))
+                        .child(UsageTrack::new("lim-set", "Week", Some(0.41), Reading::Calm).words("resets in 4d 5h").pause(pause(Some(0.9), false)))
+                        .child(UsageTrack::new("lim-on", "Week", Some(0.41), Reading::Calm).pause(pause(Some(0.9), false)).pointed(true))
+                        .child(UsageTrack::new("lim-off", "Week", Some(0.41), Reading::Calm).pause(pause(None, false)).pointed(true))
+                        .child(UsageTrack::new("lim-drag", "Week", Some(0.41), Reading::Calm).pause(pause(Some(0.75), true))))
             })
             .child(kuvo_ui::limits::provider_stack(["claude", "codex", "grok"].map(|s| (s.into(), kuvo_ui::icon::Mark::of_service(s))), cx))
             .into_any_element(),
