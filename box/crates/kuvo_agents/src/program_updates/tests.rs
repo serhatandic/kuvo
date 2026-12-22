@@ -22,6 +22,11 @@ fn versions_are_read_and_compared_part_by_part() {
     assert!(compare_versions("1.2", "1.2.0").is_eq());
     assert!(compare_versions("1.0.0-beta", "1.0.0").is_lt());
     assert!(compare_versions("1.0.0-beta", "1.0.0-alpha").is_gt());
+    assert!(compare_versions("0.160.0-alpha.19", "0.160.0-alpha.9").is_gt());
+    assert!(compare_versions("0.160.0-alpha.2", "0.160.0-alpha.2.1").is_lt());
+    assert!(compare_versions("0.160.0-alpha.19", "0.160.0").is_lt());
+    assert!(compare_versions("1.0.0-rc-1.2", "1.0.0-rc-1.10").is_lt());
+    assert!(compare_versions("1.0.0+5", "1.0.0+6").is_eq());
     let outdated = |installed: &str, latest: &str| Maintenance {
         installed: Some(installed.into()),
         latest: Some(latest.into()),
