@@ -2,7 +2,7 @@
 use super::*;
 use kuvo_box::asks::{Decision, Input, Integration, IntegrationRequest, Kind, sign_in_address};
 use kuvo_ui::{
-    Dropdown, ListRow, RowSpacing, TextInput,
+    AskFact, AskFrame, Dropdown, ListRow, RowSpacing, TextInput,
     menu::{Menu, MenuEntry, PopoverMenu},
     small::Checkbox,
 };
@@ -31,13 +31,20 @@ impl Control {
                     }
                     editor
                 });
-                let changes = cx.subscribe(&editor, |_, _, event: &TextFieldEvent, cx| {
-                    if matches!(event, TextFieldEvent::Changed) {
-                        cx.notify();
-                    }
+                let changes = cx.subscribe(&editor, |card, _, event: &TextFieldEvent, cx| match event {
+                    TextFieldEvent::Changed => cx.notify(),
+                    TextFieldEvent::Cancel => card.fold(cx),
+                    TextFieldEvent::Submit(_) => {}
                 });
                 Self::Editor { editor, _changes: changes }
             }
+        }
+    }
+
+    pub(super) fn editor(&self) -> Option<&Entity<TextField>> {
+        match self {
+            Self::Editor { editor, .. } => Some(editor),
+            _ => None,
         }
     }
 
@@ -140,7 +147,7 @@ impl AskCard {
         fields.iter().map(|field| Control::new(field, cx)).collect()
     }
 
-    fn accept(&mut self, id: &str, displayed_url: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    fn accept(&mut self, id: &str, displayed_url: Option<&str>, cx: &mut Context<Self>) {
         if self.answering.is_some() || self.place.shown() != Some(id) {
             return;
         }
@@ -168,9 +175,6 @@ impl AskCard {
             }
             _ => return,
         };
-        // Focus survives the editors being dropped, so the conversation
-        // can hand the keyboard back to the composer after the reply.
-        window.focus(&self.focus, cx);
         self.answer(
             Answer::Integration {
                 answer: Decision::Accept,
@@ -180,79 +184,49 @@ impl AskCard {
         );
     }
 
-    pub(super) fn integration(&self, ask: &Integration, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
-        let mut parts = vec![
-            self.header(IconName::Question, ask.title.clone().into(), ask.dismiss, cx),
-            TextRow::wrapping("integration-message", ask.message.clone())
-                .text_size(TypeSize::Small)
-                .text_color(c.text_muted)
-                .into_any_element(),
-        ];
+    pub(super) fn integration(&self, ask: &Integration, window: &Window, cx: &mut Context<Self>) -> AskFrame {
+        let mut frame = self.frame(SharedString::from(ask.title.clone()), Some(ask.message.clone()), window, cx);
         let busy = self.answering.is_some();
-        let mut disabled = busy;
-        let mut actions = div().flex().items_center().justify_end().gap(space::S2);
+        let mut ready = true;
         let (id, label, displayed_url) = match &ask.request {
             IntegrationRequest::Form { fields } => {
+                // (Rows have their own room between them.)
+                let mut rows = div().my(-space::S2);
+                for (index, (field, control)) in fields.iter().zip(&self.controls).enumerate() {
+                    let error = control.value(field, cx).err();
+                    ready &= error.is_none();
+                    rows = rows.child(control.row(&ask.id, field, index, error, cx));
+                }
                 if !fields.is_empty() {
-                    let mut rows = div().id("integration-fields").max_h(window.viewport_size().height * 0.6).overflow_y_scroll();
-                    for (index, (field, control)) in fields.iter().zip(&self.controls).enumerate() {
-                        let error = control.value(field, cx).err();
-                        disabled |= error.is_some();
-                        rows = rows.child(control.row(&ask.id, field, index, error, cx));
-                    }
-                    parts.push(rows.into_any_element());
+                    frame = frame.part(rows);
                 }
                 ("integration-send", "Send Answer", None)
             }
             IntegrationRequest::Url { url } => {
-                let Some(url) = sign_in_address(url) else { return parts };
-                actions = actions.child(
-                    div().min_w_0().flex_1().child(
-                        TextRow::wrapping("integration-url", url.clone())
-                            .debug_selector("integration-url")
-                            .text_color(c.accent_text),
-                    ),
-                );
+                let Some(url) = sign_in_address(url) else {
+                    let frame = self.with_failure(frame).said(None, "This link isn’t one Kuvo opens.");
+                    return if ask.dismiss { frame.action(self.dont_answer(cx)) } else { frame };
+                };
+                let words = TextRow::wrapping("integration-url", url.clone()).debug_selector("integration-url").text_size(TypeSize::Small);
+                frame = frame.part(AskFact::new(IconName::Globe, words));
                 ("integration-open", "Open Link", Some(url))
             }
         };
+        let declining = busy && self.pressed.as_deref() == Some("integration-decline");
         let presentation = self.presentation;
         let ask_id = ask.id.clone();
-        parts.push(
-            actions
-                .child(
-                    Button::new("integration-decline", "Decline")
-                        .outlined()
-                        .size(ButtonSize::Small)
-                        .disabled(busy)
-                        .on_click(cx.listener(move |card, _, window, cx| {
-                            if card.presentation != presentation {
-                                return;
-                            }
-                            window.focus(&card.focus, cx);
-                            card.answer(
-                                Answer::Integration {
-                                    answer: Decision::Decline,
-                                    answers: None,
-                                },
-                                cx,
-                            )
-                        })),
-                )
-                .child(
-                    Button::new(id, label)
-                        .primary()
-                        .size(ButtonSize::Small)
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |card, _, window, cx| {
-                            if card.presentation == presentation {
-                                card.accept(&ask_id, displayed_url.as_deref(), window, cx);
-                            }
-                        })),
-                )
-                .into_any_element(),
-        );
-        parts
+        self.with_failure(frame)
+            .action(self.button("integration-decline", "Decline").ghost().loading(declining).in_place().disabled(busy && !declining).on_click(cx.listener(move |card, _, _, cx| {
+                if card.presentation != presentation {
+                    return;
+                }
+                card.pressed = Some("integration-decline".into());
+                card.answer(Answer::Integration { answer: Decision::Decline, answers: None }, cx)
+            })))
+            .action(self.button(id, label).primary().loading(busy && !declining).in_place().disabled(declining || !ready).on_click(cx.listener(move |card, _, _, cx| {
+                if card.presentation == presentation {
+                    card.accept(&ask_id, displayed_url.as_deref(), cx);
+                }
+            })))
     }
 }

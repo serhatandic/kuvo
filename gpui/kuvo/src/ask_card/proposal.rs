@@ -5,9 +5,6 @@ use super::*;
 use crate::proposal;
 use kuvo_box::asks::{Proposal, Proposed, ProposedStyle};
 
-/// The room a card's texts have, of its window's height, and the least and most of it.
-const SHARE: f32 = 0.46;
-
 pub(super) struct Proposing {
     fields: Vec<Text>,
     /// Whether all of the texts show, where only what differs did first.
@@ -36,6 +33,10 @@ impl Proposing {
             let now = text.field.read(cx).text();
             (now != text.told).then(|| (text.key.clone(), now.into()))
         }).collect()
+    }
+
+    pub(super) fn focused(&self, window: &Window, cx: &App) -> bool {
+        self.fields.iter().any(|text| text.field.focus_handle(cx).is_focused(window))
     }
 
     fn field(&self, key: &str) -> Option<&Entity<TextField>> {
@@ -213,8 +214,7 @@ impl AskCard {
             Ask::Other { title, .. } => title.clone(),
             _ => return None,
         };
-        let pager = self.pager(cx);
-        let failed = self.failed.clone().filter(|_| self.failed_for.as_deref() == self.place.shown());
+        let failed = self.failure();
         let busy = self.answering.is_some();
         let presentation = self.presentation;
         let proposing = self.proposing.as_mut()?;
@@ -225,7 +225,7 @@ impl AskCard {
         let proposing = self.proposing.as_ref()?;
         let edited = !proposing.edited(cx).is_empty();
         let whole = proposing.whole || proposal.edit.is_none();
-        let room = window.viewport_size().height * SHARE;
+        let room = window.viewport_size().height * draw::SHARE;
         for text in &proposing.fields {
             text.field.update(cx, |field, _| field.set_editor_height((room - px(130.)).max(px(100.)), false));
         }
@@ -237,13 +237,7 @@ impl AskCard {
             Some(div().w_full().debug_selector(move || selector).child(field).into_any_element())
         };
         let head = proposal.changes.iter().find(|change| change.style == ProposedStyle::Title).and_then(field_of).unwrap_or_else(|| div().child(title).into_any_element());
-        let mut card = kuvo_ui::ProposalCard::new(self.named("proposal"), proposal::icon(&proposal.kind), head)
-            .line(proposal.line.clone())
-            .most_height(room)
-            .lifted();
-        if let Some(pager) = pager {
-            card = card.end(pager);
-        }
+        let mut card = self.framed("proposal", head, proposal.line.clone(), window, cx);
         let shown: Vec<&Proposed> = proposal.changes.iter().filter(|change| whole || !change.same).collect();
         let bands = shown.iter().filter(|change| change.style == ProposedStyle::Diff).count();
         for change in shown {
@@ -289,18 +283,18 @@ impl AskCard {
                 card = card.said(None, by_hand);
             }
         }
-        let button = |id: &str, label: String| Button::new(SharedString::from(self.named(id)), label).size(ButtonSize::Small);
+        let button = |id: &str, label: String| self.button(id, label);
         let placed = |id: &str, button: Button| {
             let selector = self.named(id);
             div().debug_selector(move || selector).child(button)
         };
-        if let Some(edit) = proposal.edit.clone().filter(|_| !whole) {
-            card = card.action(placed("proposal-edit", button("proposal-edit", edit).ghost().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.edit_proposal(cx)))));
-        }
         if let Some(reject) = proposal.reject.clone() {
             card = card.action(placed("proposal-reject", button("proposal-reject", reject).ghost().loading(busy && !proposing.yes).in_place().disabled(busy && proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
                 if this.presentation == presentation { this.turn_down_proposal(cx); }
             }))));
+        }
+        if let Some(edit) = proposal.edit.clone().filter(|_| !whole) {
+            card = card.action(placed("proposal-edit", button("proposal-edit", edit).outlined().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.edit_proposal(cx)))));
         }
         if let Some(accept) = proposal.accept.clone().filter(|_| proposal.by_hand.is_none() || edited || busy) {
             let label = if went_wrong && proposing.refused.is_none() { "Try Again".to_owned() } else { accept };

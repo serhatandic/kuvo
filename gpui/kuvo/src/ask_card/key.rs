@@ -1,6 +1,6 @@
 //! Only the live Vault request owns these fields. None is a question draft.
 use super::*;
-use kuvo_ui::TextInput;
+use kuvo_ui::{AskFrame, TextInput};
 use kuvo_box::asks::{AddApiKey, AddItem, ItemKind, NewItem};
 
 pub(super) struct KeyFields {
@@ -30,12 +30,19 @@ impl KeyFields {
             field.set_text(offer.name.clone(), cx);
             field
         });
-        let changes = [&value, &name].into_iter().chain(&site).chain(&username).map(|field| cx.subscribe(field, |_, _, event: &TextFieldEvent, cx| {
-            if matches!(event, TextFieldEvent::Changed) {
-                cx.notify();
+        let changes = [&value, &name].into_iter().chain(&site).chain(&username).map(|field| cx.subscribe(field, |card, _, event: &TextFieldEvent, cx| {
+            match event {
+                TextFieldEvent::Changed => cx.notify(),
+                TextFieldEvent::Cancel => card.fold(cx),
+                TextFieldEvent::Submit(_) => {}
             }
         })).collect();
         Self { value, name, site, username, editing: offer.name.is_empty(), _changes: changes }
+    }
+
+    /// The first field there is something to write in.
+    pub(super) fn first(&self, cx: &App) -> FocusHandle {
+        self.site.as_ref().or(self.username.as_ref()).unwrap_or(&self.value).focus_handle(cx)
     }
 
     pub(super) fn focused(&self, window: &Window, cx: &App) -> bool {
@@ -52,7 +59,8 @@ impl KeyFields {
             && self.site.as_ref().is_none_or(|site| !site.read(cx).text().trim().is_empty())
     }
 
-    pub(super) fn draw(&self, offer: &AddApiKey, reject: &str, busy: bool, cx: &mut Context<AskCard>) -> AnyElement {
+    /// What's asked for, in its own fields, and under them what it's saved as.
+    pub(super) fn draw(&self, offer: &AddApiKey, busy: bool, cx: &mut Context<AskCard>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let name = self.name.read(cx).text().trim().to_owned();
         let mut label = div().flex().min_w_0().items_center().gap(space::S1)
@@ -84,19 +92,25 @@ impl KeyFields {
             .when_some(self.site.as_ref(), |row, field| row.child(TextInput::new(field).selector("ask-item-site")))
             .when_some(self.username.as_ref(), |row, field| row.child(TextInput::new(field).selector("ask-item-username")))
             .child(TextInput::new(&self.value).icon(IconName::Lock, cx).selector("ask-key-value"))
-            .child(div().flex().flex_wrap().items_end().justify_between().gap(space::S2)
-                .child(div().min_w_0().flex_auto().flex().flex_col().child(label)
-                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(offer.storage.clone())))
-                .child(div().flex().flex_wrap().justify_end().gap(space::S2)
-                    .child(Button::new("ask-choice-reject", reject.to_owned()).outlined().disabled(busy)
-                        .on_click(cx.listener(|card, _, _, cx| card.answer(Answer::permission("reject", None), cx))))
-                    .child(Button::new("ask-key-save", offer.save.clone()).primary().disabled(busy || !self.ready(cx))
-                        .on_click(cx.listener(|card, _, _, cx| card.save_key(cx))))))
+            .child(label)
             .into_any_element()
     }
 }
 
 impl AskCard {
+    pub(super) fn save_buttons(&self, frame: AskFrame, fields: &KeyFields, offer: &AddApiKey, reject: &str, cx: &mut Context<Self>) -> AskFrame {
+        let busy = self.answering.is_some();
+        let rejecting = busy && self.pressed.as_deref() == Some("ask-choice-reject");
+        frame
+            .action(self.button("ask-choice-reject", reject.to_owned()).ghost().loading(rejecting).in_place().disabled(busy && !rejecting)
+                .on_click(cx.listener(|card, _, _, cx| {
+                    card.pressed = Some("ask-choice-reject".into());
+                    card.answer(Answer::permission("reject", None), cx);
+                })))
+            .action(self.button("ask-key-save", offer.save.clone()).primary().loading(busy && !rejecting).in_place().disabled(rejecting || !busy && !fields.ready(cx))
+                .on_click(cx.listener(|card, _, _, cx| card.save_key(cx))))
+    }
+
     fn save_key(&mut self, cx: &mut Context<Self>) {
         let (Some(fields), Some(Ask::Vault(vault))) = (&self.key, self.shown()) else { return };
         if self.answering.is_some() || !fields.ready(cx) {
@@ -112,6 +126,7 @@ impl AskCard {
         let value = fields.value.update(cx, |field, cx| field.take_text(cx));
         self.failed = None;
         self.answering = Some(id.clone());
+        self.refocus = true;
         cx.notify();
         let ask = id.clone();
         let job = cx.background_executor().spawn(async move {

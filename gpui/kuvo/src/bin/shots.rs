@@ -892,6 +892,15 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "runs-on-open", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(runs_on_open) },
     Screen { slug: "computer-settings", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_settings) },
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-folded", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-instead", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-failed", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-change", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-narrow", width: 860.0, height: 700.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-form", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-link", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-page", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-other", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What an agent proposes, a skill, in each state of its card.
     Screen { slug: "proposal-new", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-new-edited", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -920,11 +929,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking-vault-run-long", width: 1280., height: 900., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-mode", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "questions-folded", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "questions-unpicked", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "questions-first", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "questions-middle", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "questions-narrow", width: 860.0, height: 700.0, session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "questions", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "questions-back", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "question", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "steps", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[("msg_s2", 2), ("msg_s5", 2), ("msg_s5", 4)], search: None, walks: 0, attach: &[], panel: None },
@@ -2131,7 +2137,7 @@ fn group_chat_card_clicked(workspace: &mut Workspace, window: &mut Window, cx: &
     let chat = groups_view(workspace, cx).read(cx).chat("grp_launch").cloned().expect("the chat");
     let card = chat.read(cx).asking_cards(cx).into_iter().find(|(bot, _)| bot == "bot_release").map(|(_, card)| card);
     if let Some(card) = card {
-        window.focus(&card.read(cx).focus_handle_any(cx), cx);
+        window.focus(&card.read(cx).focus_handle(cx), cx);
     }
 }
 /// "@" in a chat's composer: its bots.
@@ -6540,7 +6546,7 @@ fn main() -> anyhow::Result<()> {
                     _ => {}
                 }
             },
-            "questions-folded" | "questions-unpicked" | "questions-first" | "questions-middle" | "questions" | "questions-back" => {
+            "questions-folded" | "questions-narrow" | "questions" => {
                 use serde_json::json;
                 let mut form = kuvo::stand_in::cms_question();
                 form["questions"].as_array_mut().unwrap().extend([
@@ -6586,6 +6592,38 @@ fn main() -> anyhow::Result<()> {
                     _ => Proposal::New,
                 }, NOW);
             },
+            "asking-folded" => {
+                let mut behind = [kuvo::stand_in::redis_permission(), kuvo::stand_in::redis_permission()];
+                behind[0]["id"] = serde_json::json!("per_push");
+                behind[1]["id"] = serde_json::json!("per_test");
+                stand_in.set_asks("ses_limits", std::iter::once(kuvo::stand_in::redis_permission()).chain(behind).collect());
+            },
+            "asking-instead" | "asking-failed" | "asking-narrow" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission()]),
+            "asking-change" => {
+                let mut ask = kuvo::stand_in::redis_permission();
+                ask["title"] = serde_json::json!("Change this file?");
+                ask["command"] = serde_json::json!(null);
+                ask["files"] = serde_json::json!([{ "file": "src/limits.ts", "patch": "@@ -1,3 +1,3 @@\n export const limits = {\n-  perMinute: 60,\n+  perMinute: 100,\n }\n", "additions": 1, "deletions": 1, "status": "modified" }]);
+                stand_in.set_asks("ses_limits", vec![ask]);
+            },
+            "asking-form" => stand_in.set_asks("ses_limits", vec![serde_json::json!({
+                "session": "ses_limits", "id": "ticket", "kind": "elicitation", "mode": "form", "server": "tickets", "title": "Tickets",
+                "message": "Which project should the ticket go in?", "dismiss": true,
+                "fields": [
+                    { "key": "project", "title": "Project", "type": "enum", "required": true, "default": "web", "options": [{ "value": "web", "label": "Website" }, { "value": "api", "label": "API" }] },
+                    { "key": "title", "title": "Title", "type": "string", "default": "Add rate limits per API key", "required": true },
+                    { "key": "urgent", "title": "It’s urgent", "type": "boolean", "default": false, "required": false }
+                ]
+            })]),
+            "asking-link" => stand_in.set_asks("ses_limits", vec![serde_json::json!({
+                "session": "ses_limits", "id": "ticket", "kind": "elicitation", "mode": "url", "server": "tickets", "title": "Tickets",
+                "message": "Sign in to go on.", "url": "https://tickets.example/login", "dismiss": true
+            })]),
+            "asking-page" => stand_in.set_asks("ses_limits", vec![serde_json::json!({
+                "kind": "browser", "id": "browser_x", "session": "ses_limits", "title": "Sign in to tickets.example",
+                "questions": [{ "key": "code", "question": "Code from your phone", "masked": false, "multiple": false, "required": true, "custom": true }]
+            })]),
+            "asking-other" => stand_in.set_asks("ses_limits", vec![serde_json::json!({ "id": "frm_gh", "kind": "other", "session": "ses_limits", "title": "GitHub", "message": "Which repository?", "dismiss": true })]),
             "asking-vault" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]),
             _ => if let Some(has_key) = match screen.slug { "asking-vault-key" => Some(true), "asking-vault-no-key" => Some(false), _ => None } {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(has_key)]);
@@ -7572,26 +7610,24 @@ fn main() -> anyhow::Result<()> {
                         workspace.open_read_at_once(session, window, cx);
                     }
                     if let Some(view) = workspace.conversation() {
-                        if screen.slug == "questions-folded" {
-                            view.read(cx).asks().clone().update(cx, |card, cx| card.fold_questions(cx));
+                        let card = view.read(cx).asks().clone();
+                        if screen.slug == "asking-failed" {
+                            agents.set_down(true);
                         }
-                        if matches!(screen.slug, "questions-middle" | "questions-unpicked" | "questions" | "questions-back") {
-                            let card = view.read(cx).asks().clone();
-                            card.update(cx, |card, cx| {
-                                card.pick(0, cx);
-                                card.pick(1, cx);
-                                if screen.slug != "questions-middle" {
-                                    card.next_question(cx);
-                                    if screen.slug != "questions-unpicked" {
-                                        card.pick(1, cx);
-                                    }
-                                }
-                                if screen.slug == "questions-back" {
-                                    card.show_question(1, cx);
-                                    card.show_question(0, cx);
-                                }
-                            });
+                        // (The same asks may have been folded in a screen before.)
+                        if (screen.slug.starts_with("asking") || screen.slug.starts_with("question")) && !screen.slug.ends_with("-folded") {
+                            card.update(cx, |card, cx| card.open(window, cx));
                         }
+                        card.update(cx, |card, cx| match screen.slug {
+                            "questions-folded" | "asking-folded" => card.fold(cx),
+                            "questions" | "questions-narrow" => {
+                                card.pick(0, 0, cx);
+                                card.pick(1, 1, cx);
+                            }
+                            "asking-instead" => card.choose(3, window, cx),
+                            "asking-failed" => card.choose(0, window, cx),
+                            _ => {}
+                        });
                         for (step, n) in screen.opens {
                             view.update(cx, |view, cx| view.open_step(step, *n, cx));
                         }

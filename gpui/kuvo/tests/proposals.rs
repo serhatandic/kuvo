@@ -93,8 +93,7 @@ impl Desk<'_> {
 #[gpui::test]
 fn a_proposed_skill_is_added_as_the_person_left_it(cx: &mut TestAppContext) {
     let mut desk = proposed(cx, Proposal::New);
-    let card = desk.card();
-    assert!(card.read_with(desk.cx, |card, _| card.leaves_composer()));
+    assert!(desk.shows("composer-card") && !desk.shows("proposal-waits"));
     assert!(desk.shows("proposal-accept") && desk.shows("proposal-reject") && !desk.shows("proposal-edit"));
 
     // Return and digits in a text are its words.
@@ -125,7 +124,7 @@ fn a_taken_name_is_said_at_the_name_and_loses_nothing(cx: &mut TestAppContext) {
     let card = desk.card();
     let failed = |desk: &mut Desk| card.read_with(desk.cx, |card, _| card.failed().map(str::to_owned));
     assert_eq!(failed(&mut desk).as_deref(), Some("You already have a skill called Release checklist. Give this one another name."));
-    assert!(desk.shows("proposal-said"));
+    assert!(desk.shows("proposal-failed"));
 
     // (The name is selected: typing replaces it.)
     desk.cx.simulate_input("Release steps");
@@ -140,7 +139,7 @@ fn a_taken_name_is_said_at_the_name_and_loses_nothing(cx: &mut TestAppContext) {
     let mut desk = proposed(desk.cx, Proposal::New);
     desk.stand_in.refuse_proposal(503, "The main computer couldn’t be reached.", None);
     desk.click("proposal-accept");
-    assert!(desk.shows("proposal-said"));
+    assert!(desk.shows("proposal-failed"));
     desk.click("proposal-accept");
     assert_eq!(desk.sent().len(), 2);
     assert!(!desk.shows("proposal-accept"));

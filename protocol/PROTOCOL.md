@@ -738,11 +738,13 @@ A card says the answers its keys give (#5617): `keys: {return?, escape?}`, each 
 (none where a key gives none, as Return on the box's own asks). Where more than one ask waits, each
 says where it is (`of`, "2 of 3"), and so does each of a question's several questions. A box before
 #5617 says none of these: Return answers a permission with its first choice, and Escape picks
-`instead`, else `reject`.
+`instead`, else `reject`. In the app Escape only puts the card away, folded to a line on the
+message box: it gives no answer.
 `unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
 rest, but isn't all there is, so an empty one never means nothing waits.
 A Vault item request or a permission with `posted: true` (a project, a limit reset) leaves the agent
-working like a posted question: keep the message box usable beside it.
+working like a posted question. The message box stays usable beside every ask; only what isn't
+`posted` is drawn as waiting for the person.
 A permission with `folder: {label, path}` takes a folder with its answer: show a field filled in with
 `path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
 An `other` card with `proposal` (`sessions.asks.proposals`) is something an agent proposes (a skill, a
