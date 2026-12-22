@@ -1060,7 +1060,10 @@ impl Settings {
         }
         if device {
             attempt["userCode"] = json!("WDJB-MJHT");
-            status["userCode"] = json!("WDJB-MJHT");
+            // (OpenCode says a sign-in's page and code only as it starts, so its status has none.)
+            if agents {
+                status["userCode"] = json!("WDJB-MJHT");
+            }
         }
         self.attempts.insert(id, Attempt { agents, account: account.to_owned(), status, asked: 0 });
         attempt

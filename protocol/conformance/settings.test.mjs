@@ -3058,6 +3058,124 @@ test("an unreadable approval file refuses a change without replacing it", async 
   assert.equal(saved.json.default, "askFirst");
 });
 
+// OpenCode's sign-ins, answered by a stand-in exactly as OpenCode 2.6.7 does (its Integration.Attempt
+// and Integration.AttemptStatus): the page, its words and mode only as one starts, then only how it
+// goes, with `time` whatever the state. Just launched, it lists no providers, then GitHub Copilot
+// without its sign-in, and fails to start one it hasn't loaded. The box is real.
+const COPILOT = ["https://github.com/login/device", "Enter code: WDJB-MJHT", "WDJB-MJHT"];
+const shownCode = said => [said.url, said.instructions, said.userCode];
+const fromApp = { "x-kuvo-from": "app", "x-kuvo-sign-in-client": "a".repeat(32) };
+const fromElsewhere = { "x-kuvo-sign-in-client": "b".repeat(32) };
+async function signInBench(t, name, gitlabPage = "https://gitlab.com/oauth/authorize") {
+  const { computer } = await bench(t);
+  const box = await computer(name);
+  const endings = path.join(path.dirname(box.env.HOME), "sign-in-endings.json");
+  write(endings, "{}");
+  standInOpenCode(box, `
+  const kept = globalThis.kept ??= { attempts: new Map(), reads: 0 };
+  const time = { created: 1766430000000, expires: 1766430900000 };
+  const say = (status, value) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+  const located = data => say(200, { location: { directory: "/" }, data });
+  const [integration, , oauth, attempt] = at.startsWith("/api/integration/") ? at.split("/").slice(3) : [];
+  const device = { id: "device", type: "oauth", label: "Login with GitHub Copilot" };
+  if (at === "/api/integration") {
+    kept.reads += 1;
+    return located(kept.reads === 1 ? [] : [
+      { id: "github-copilot", name: "GitHub Copilot", connections: [], methods: kept.reads === 2 ? [{ type: "key" }] : [{ type: "key" }, device] },
+      { id: "gitlab", name: "GitLab", connections: [], methods: kept.reads === 2 ? [] : [device] },
+    ]);
+  }
+  if (oauth !== "oauth") return located([]);
+  if (req.method === "POST") {
+    if (kept.reads < 3) return say(500, { message: "OAuth method not found: " + integration + "/device" });
+    const attemptID = "con_" + process.pid + "_" + (kept.attempts.size + 1);
+    kept.attempts.set(attemptID, true);
+    return located({ attemptID, mode: "auto", time, ...(integration === "gitlab"
+      ? { url: ${JSON.stringify(gitlabPage)}, instructions: "Complete authorization in your browser. This window will close automatically.", paste: true, notice: "OpenCode's own words" }
+      : { url: "https://github.com/login/device", instructions: "Enter code: WDJB-MJHT" }) });
+  }
+  if (req.method === "DELETE") { kept.attempts.set(attempt, false); return res.writeHead(204).end(); }
+  if (!kept.attempts.get(attempt)) return say(404, { _tag: "IntegrationAttemptNotFoundError", integrationID: integration, attemptID: attempt, message: "OAuth attempt not found: " + attempt });
+  const ended = JSON.parse(require("node:fs").readFileSync(${JSON.stringify(endings)}, "utf8"))[attempt];
+  located({ ...(ended ?? { status: "pending" }), time });`);
+  const ask = box.connect(await box.start().ready());
+  t.after(async () => {
+    const pid = opencodePid(box.home);
+    if (pid) await stopPids([pid]);
+  });
+  return {
+    box, ask,
+    start: async (from, integration = "github-copilot") => {
+      const started = await ask("POST", `kuvo/sign-in/start?integration=${integration}`, { methodID: "device", browserReturn: from === fromElsewhere }, from);
+      assert.equal(started.status, 200, started.text);
+      return started.json;
+    },
+    status: (from, attempt, integration = "github-copilot", wait = 0) =>
+      ask("GET", `kuvo/sign-in/status?integration=${integration}&attempt=${attempt}&wait=${wait}`, undefined, from),
+    end: (attempt, ending) => write(endings, JSON.stringify({ [attempt]: ending })),
+  };
+}
+
+// Asked as this computer's app, and as a client elsewhere, which hears its page and code each time.
+test("an OpenCode sign-in stays pending with its page until it's done, fails, expires or is cancelled", { skip: process.platform === "win32" }, async t => {
+  let returned;
+  const program = http.createServer((req, res) => { returned = req.url; res.end("Signed in"); });
+  await new Promise(done => program.listen(0, "127.0.0.1", done));
+  t.after(() => program.close());
+  const callback = `http://127.0.0.1:${program.address().port}/callback`;
+  const page = `https://gitlab.com/oauth/authorize?client_id=k&redirect_uri=${encodeURIComponent(callback)}&response_type=code&state=s7`;
+  const { ask, start, status, end } = await signInBench(t, "OpenCodeSignIn", page);
+  for (const from of [fromApp, fromElsewhere]) {
+    const first = await start(from);
+    assert.deepEqual(shownCode(first), COPILOT);
+    for (const wait of [0, 0, 1]) {
+      const going = await status(from, first.attemptID, undefined, wait);
+      assert.deepEqual([going.status, going.json?.status], [200, "pending"], going.text);
+      if (from === fromElsewhere) assert.deepEqual(shownCode(going.json), COPILOT);
+    }
+    // Cancelled: over, and trying again is a new one.
+    const cancelled = await ask("POST", "kuvo/sign-in/action?integration=github-copilot", { action: "cancel", attempt: first.attemptID }, from);
+    assert.equal(cancelled.status, 200, cancelled.text);
+    assert.equal((await status(from, first.attemptID)).status, 404);
+    for (const [ending, failure] of [
+      [{ status: "failed", message: "Device authorization failed: access_denied" }, true],
+      [{ status: "expired" }, true],
+      [{ status: "complete" }, false],
+    ]) {
+      const again = await start(from);
+      assert.notEqual(again.attemptID, first.attemptID);
+      assert.deepEqual(shownCode(again), COPILOT);
+      assert.equal((await status(from, again.attemptID)).json?.status, "pending");
+      end(again.attemptID, ending);
+      const ended = await status(from, again.attemptID);
+      assert.deepEqual([ended.status, ended.json?.status, Boolean(ended.json?.failure)], [200, ending.status, failure], ended.text);
+    }
+  }
+  // A page that returns to the box's computer: a client elsewhere hears its way back each time,
+  // and the address it brings back is loaded there.
+  const { attemptID, returnToBox } = await start(fromElsewhere, "gitlab");
+  assert.equal(returnToBox, callback);
+  const going = await status(fromElsewhere, attemptID, "gitlab");
+  assert.deepEqual([going.json?.status, going.json?.url, going.json?.returnToBox, going.json?.pasteAddress], ["pending", page, callback, true], going.text);
+  const back = await ask("POST", "kuvo/sign-in/return", { url: `${callback}?code=c7&state=s7`, integration: "gitlab", attempt: attemptID, agents: false }, fromElsewhere);
+  assert.equal(back.status, 200, back.text);
+  assert.equal(returned, "/callback?code=c7&state=s7");
+});
+
+// (The box stops OpenCode five seconds after its last use, and the sign-in lives only in it.)
+test("OpenCode stays up for a pending sign-in no app follows, and stops once it ends", { skip: process.platform === "win32" }, async t => {
+  const { box, start, status, end } = await signInBench(t, "UnfollowedSignIn");
+  const { attemptID } = await start(fromElsewhere);
+  const pid = opencodePid(box.home);
+  assert.ok(pid);
+  await new Promise(done => setTimeout(done, 9000));
+  assert.equal(opencodePid(box.home), pid, "the same OpenCode still runs");
+  const going = await status(fromElsewhere, attemptID);
+  assert.deepEqual([going.status, going.json?.status], [200, "pending"], going.text);
+  end(attemptID, { status: "complete" });
+  await until(() => !opencodePid(box.home), "OpenCode stayed up after its sign-in ended.", 20000);
+});
+
 // OpenCode itself is the external boundary here. Its stand-in sends malformed
 // OAuth answers over HTTP; the resident, routing and sign-in projection are real.
 test("a provider's missing sign-in page is refused without losing the box", { skip: process.platform === "win32" }, async t => {
@@ -3067,19 +3185,14 @@ test("a provider's missing sign-in page is refused without losing the box", { sk
   res.setHeader("content-type", "application/json");
   const url = req.url;
   if (url.includes("/connect/oauth/att_malformed")) res.end(JSON.stringify(["not an OAuth response"]));
-  else if (url.includes("/connect/oauth/att_waiting")) res.end(JSON.stringify({data:{status:"pending",url:""}}));
   else if (url.includes("/connect/oauth")) res.end(JSON.stringify({data:{status:"pending",attemptID:"att_missing"}}));
   else res.end(JSON.stringify({data:[]}));`);
   const ask = box.connect(await box.start().ready());
   try {
-    const status = await ask("GET", "kuvo/sign-in/status?integration=github-copilot&attempt=att_missing");
-    assert.deepEqual([status.status, status.json?.message], [502, "The sign-in's status couldn't be read."]);
     const start = await ask("POST", "kuvo/sign-in/start?integration=github-copilot", { methodID: "device" });
     assert.deepEqual([start.status, start.json?.message], [502, "The sign-in couldn't be started."]);
     const malformed = await ask("GET", "kuvo/sign-in/status?integration=github-copilot&attempt=att_malformed");
     assert.deepEqual([malformed.status, malformed.json?.message], [502, "The sign-in's status couldn't be read."]);
-    const waiting = await ask("GET", "kuvo/sign-in/status?integration=github-copilot&attempt=att_waiting");
-    assert.deepEqual([waiting.status, waiting.json.status, waiting.json.url], [200, "pending", ""]);
     assert.equal((await ask("GET", "kuvo/info")).status, 200);
   } finally {
     const pid = opencodePid(box.home);
