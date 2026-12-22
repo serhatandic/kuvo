@@ -4160,7 +4160,7 @@ fn seed_read_session(
 }
 
 #[tokio::test]
-async fn delegated_replies_are_unread_only_when_followed_or_asking_on_both_computers() {
+async fn another_agents_sessions_are_unread_only_when_they_ask_or_answer_you_on_both_computers() {
     time::timeout(Duration::from_secs(75), async {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("a");
@@ -4170,7 +4170,7 @@ async fn delegated_replies_are_unread_only_when_followed_or_asking_on_both_compu
         let _relay = run_relay(listener);
         fixture(&a, &url, 1, Some(2));
         fixture(&b, &url, 2, Some(1));
-        let ids = ["ses_mine", "ses_by_bot", "ses_by_session", "ses_asking", "ses_opened", "ses_written", "ses_helper"];
+        let ids = ["ses_mine", "ses_by_bot", "ses_by_session", "ses_asking", "ses_opened", "ses_marked", "ses_written", "ses_helper"];
         for id in ids {
             if id == "ses_helper" {
                 seed_read_session(&b, id, Some("ses_by_bot"), "/scratch/project", None);
@@ -4185,26 +4185,35 @@ async fn delegated_replies_are_unread_only_when_followed_or_asking_on_both_compu
             } else {
                 json!({"startedBy":"ses_lead","by":{"bot":"bot_lead","name":"Lead"},"wake":["finished"]})
             };
-            if matches!(id, "ses_opened" | "ses_asking") {
+            // Marked as followed by a release before.
+            if id == "ses_marked" {
+                header["userFollows"] = json!(true);
+            }
+            if matches!(id, "ses_opened" | "ses_asking" | "ses_written") {
                 header["time"].as_object_mut().unwrap().remove("idle");
             }
             write(&b, &path, header);
         }
         let store = kuvo_agents::session_store::SessionStore::new(b.join("agents/sessions"));
-        for (id, text) in [("ses_by_bot", "[Message from Lead · ses_lead] Check"), ("ses_written", "Check")] {
+        let turn = async |id: &str, at: u64, text: &str| {
             assert!(store.write_messages(id, vec![
-                json!({"type":"user","id":"msg_task","time":{"created":12},"text":text}),
-                json!({"type":"idle","id":"msg_done","time":{"created":20},"outcome":"succeeded"}),
+                json!({"type":"user","id":format!("msg_{at}"),"time":{"created":at - 1},"text":text}),
+                json!({"type":"idle","id":format!("msg_{at}_end"),"time":{"created":at},"outcome":"succeeded"}),
             ]).await.unwrap());
-        }
-        // Open before the first turn ends. The next reply must still count after a restart.
+            let path = format!("agents/sessions/{id}/session.json");
+            let mut header = read(&b, &path);
+            header["time"]["idle"] = json!(at);
+            write(&b, &path, header);
+        };
+        turn("ses_by_bot", 20, "[Message from Lead · ses_lead] Check").await;
+        // You write in it, it answers, then its starter has another turn of it.
+        turn("ses_written", 20, "Check").await;
+        turn("ses_written", 30, "[Message from Lead · ses_lead] Carry on").await;
+        // Opened before its first turn ends, then across a restart.
         let (mut process, owner) = start(&b).await;
         assert_eq!(request(&owner, "POST", "kuvo/sessions/ses_opened/read", Some(json!({})), true).await.0, 200);
         process.kill().await.unwrap();
-        let path = "agents/sessions/ses_opened/session.json";
-        let mut opened = read(&b, path);
-        opened["time"]["idle"] = json!(20);
-        write(&b, path, opened);
+        turn("ses_opened", 20, "[Message from Lead · ses_lead] Check").await;
         write(&b, "run/vault-asks.json", json!({"version":1,"entries":[{"question":{
             "id":"q_abcdefghij","at":25,"kind":"item","session":"ses_asking","bot":"bot_lead","always":false
         }}]}));
@@ -4221,17 +4230,17 @@ async fn delegated_replies_are_unread_only_when_followed_or_asking_on_both_compu
                     rows.extend(changes.iter().map(|(id, row)| (id.clone(), row.clone())));
                 }
                 if !ids.iter().all(|id| rows.contains_key(*id)) || rows["ses_asking"]["asked"] != 25 { continue; }
-                for id in ["ses_by_bot", "ses_by_session", "ses_helper"] {
+                for id in ["ses_by_bot", "ses_by_session", "ses_helper", "ses_opened", "ses_marked"] {
                     assert!(rows[id]["unread"].is_null(), "{route} {id}");
                 }
                 assert_eq!(rows["ses_asking"]["unread"], 25, "{route}");
-                for id in ["ses_mine", "ses_opened", "ses_written"] {
+                for id in ["ses_mine", "ses_written"] {
                     assert_eq!(rows[id]["unread"], 20, "{route} {id}");
                 }
                 let mut targets = state["unreadSessions"].as_array().unwrap().iter()
                     .map(|row| row["session"].as_str().unwrap()).collect::<Vec<_>>();
                 targets.sort_unstable();
-                assert_eq!(targets, ["ses_asking", "ses_mine", "ses_opened", "ses_written"], "{route}");
+                assert_eq!(targets, ["ses_asking", "ses_mine", "ses_written"], "{route}");
                 break;
             }
         }

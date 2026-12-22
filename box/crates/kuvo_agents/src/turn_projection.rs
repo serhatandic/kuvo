@@ -2321,6 +2321,39 @@ mod tests {
         assert!(agent.pointer(&format!("/threads/{}/seen", crate::accounts::Provider::slot(&claude))).is_none(), "{agent}");
     }
 
+    /// Another agent's conversation notes where the last turn that answered you ended, as the turn
+    /// ends: your dot and your notification go by it.
+    #[tokio::test]
+    async fn a_turn_of_another_agents_conversation_notes_that_it_answered_you() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let session = "ses_started";
+        store.create(json!({
+            "id": session, "location": {"directory": home.path()}, "time": {"created": 1, "updated": 1},
+            "metadata": {"kuvo": {"startedBy": "ses_lead"}}
+        }).as_object().unwrap().clone()).await.unwrap();
+        let mut noted = None;
+        for (id, text, yours) in [
+            ("msg_task", "[Message from Lead · ses_lead] Build it", false),
+            ("msg_typed", "What did you change?", true),
+            ("msg_more", "[Message from Lead · ses_lead] Now the docs", false),
+        ] {
+            store.write_messages(session, vec![json!({"type":"user","id":id,"text":text,"time":{"created":1}})]).await.unwrap();
+            let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &input(id), None, None).await.unwrap();
+            projection.apply(&EventEnvelope {
+                position: None, delivery: crate::session::Delivery::Live,
+                event: TurnEvent::Finished(TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] }),
+            }).await.unwrap();
+            let rows = store.message_page(session, None, 1, crate::session_store::MessageOrder::NewestFirst).await.unwrap().unwrap().messages;
+            if yours {
+                noted = rows[0]["time"]["created"].as_u64();
+                assert!(noted.is_some(), "{rows:?}");
+            }
+            let header = Value::Object(store.read(session).await.unwrap().unwrap().into_fields());
+            assert_eq!(header["time"]["replied"].as_u64(), noted, "after {id}");
+        }
+    }
+
     #[tokio::test]
     async fn a_limit_before_the_first_step_keeps_its_original_model() {
         let home = tempfile::tempdir().unwrap();

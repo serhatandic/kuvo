@@ -253,7 +253,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When paid rentals are off, Plans still shows the sizes you can rent with a grant and offers to notify you about the others. Computers you already rent keep working.
 - Send Feedback in Help now opens a private form and keeps your draft until you send it. Report an Issue on GitHub opens a public issue separately.
-- Sessions a bot or another session starts stay quiet unless they need your answer. Once you open one or write in it, new replies get the usual unread dot.
+- Sessions a bot or another session starts stay quiet, even after you open them: no unread dot and no notification. They get your attention only when they need your answer, or when they reply to a message you wrote in them.
 - On Windows and Linux, open the menu above the sidebar with Alt or F10. It leaves the conversation visible and includes Settings, Check for Updates, Help and Quit. Linux window buttons follow your desktop’s layout.
 - On Windows and Linux, open a waiting session from Kuvo’s tray icon even with the window closed. Settings › General shows or hides the icon on this computer, including in the Mac menu bar.
 
