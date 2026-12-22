@@ -171,6 +171,13 @@ impl RenderOnce for SummaryLine {
                 })
                 .into_any_element(),
         };
+        // (Each part has its room before the next gets any, and is cut with "…" where there's too
+        // little: what needs you is said first.)
+        let said = self.words.into_iter().enumerate().rev().fold(None, |rest: Option<gpui::Div>, (n, (words, voice))| {
+            let at = format!("{id}-said-{n}");
+            let part = div().debug_selector(move || at).flex_none().max_w_full().truncate().text_color(voice.color(cx)).child(words);
+            Some(div().flex_1().min_w_0().flex().child(part).children(rest))
+        });
         let words = div()
             .relative()
             .debug_selector(move || words_at)
@@ -178,12 +185,8 @@ impl RenderOnce for SummaryLine {
             .min_w_0()
             .child(measure)
             .child(
-                div().debug_selector(move || said_at).flex().overflow_hidden().whitespace_nowrap().text_ui(TypeSize::Caption)
-                    // (What needs you keeps its room; the rest gives way.)
-                    .children(self.words.into_iter().map(|(words, voice)| {
-                        let part = div().text_color(voice.color(cx)).child(words);
-                        if voice == Voice::Quiet { part.min_w_0().truncate() } else { part.flex_none() }
-                    })),
+                div().debug_selector(move || said_at).w_full().flex().overflow_hidden().whitespace_nowrap().text_ui(TypeSize::Caption)
+                    .children(said),
             );
         div()
             .id(id)
