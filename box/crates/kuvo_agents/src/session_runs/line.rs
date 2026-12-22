@@ -478,7 +478,11 @@ impl Service {
                 reply,
             } => {
                 // (A turn being stopped, or that has ended and isn't settled yet, doesn't go on.)
-                let goes_on = matches!(&state.conversation(&session).doing, Doing::Running(live) if !live.turn.is_finishing());
+                let goes_on = match &state.conversation(&session).doing {
+                    Doing::Running(live) => !live.turn.is_finishing(),
+                    Doing::Starting { stop, .. } => !stop.is_cancelled(),
+                    _ => false,
+                };
                 let answer = self
                     .set_delivery(state, &session, &id, delivery, into, now, retry)
                     .await;

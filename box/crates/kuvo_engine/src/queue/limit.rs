@@ -501,16 +501,14 @@ async fn checked(engine: &Engine, session: &str) -> io::Result<()> {
     drain(engine, target, session, &saved, &entries).await.map(drop)
 }
 
+/// Whether the cap lets the conversation go on. Not whether its queue is held: the line that asks
+/// has picked a message that isn't (one steered out of a held queue too), and `drain` looks itself.
 async fn may_go(engine: &Engine, target: super::Target<'_>, session: &str) -> io::Result<bool> {
     let saved = engine.queues.get(session).await?;
-    if saved.is_paused() || saved.limit_stop.is_some() || !saved.inbox_moved.is_empty() {
+    if saved.limit_stop.is_some() || !saved.inbox_moved.is_empty() {
         return Ok(false);
     }
-    if hold_at_cap(engine, target, session).await? {
-        return Ok(false);
-    }
-    // (Pause and Stop don't wait for the turn held here.)
-    Ok(!engine.queues.get(session).await?.is_paused())
+    Ok(!hold_at_cap(engine, target, session).await?)
 }
 
 impl Engine {
@@ -635,10 +633,15 @@ pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, sess
 
 /// Called before ordinary message admission. When caps are enabled, do not leave
 /// a message for the native agent to auto-start after the current turn; the box
-/// checks the next turn against the account's latest reading first.
-pub(crate) async fn admit(engine: &Engine, target: super::Target<'_>, session: &str) -> io::Result<bool> {
+/// checks the next turn against the account's latest reading first. Not a steer in a held queue,
+/// which wouldn't go at that turn's end: it goes to the agent's line, as without a cap, and that
+/// asks before it starts it.
+pub(crate) async fn admit(engine: &Engine, target: super::Target<'_>, session: &str, delivery: super::Delivery) -> io::Result<bool> {
     if hold_at_cap(engine, target, session).await? {
         return Ok(true);
+    }
+    if delivery == super::Delivery::Steer && engine.queues.get(session).await?.is_paused() {
+        return Ok(false);
     }
     let Some(models) = engine.agent_models.as_ref().filter(|models| models.has_plan_caps()) else {
         return Ok(false);
@@ -662,10 +665,11 @@ impl Engine {
         let _admitted = crate::session_move::admit(self, session, None).await?;
         let Some(source) = self.agent_source() else { return Ok(false); };
         let target = super::Target(source.as_ref());
-        let force = admit(self, target, session).await.map_err(super::target::refusal)?;
+        let delivery = if prompt.queue { super::Delivery::Queue } else { super::Delivery::Steer };
+        let force = admit(self, target, session, delivery).await.map_err(super::target::refusal)?;
         let waiting = super::Prompt {
             id: prompt.id, text: prompt.text, files: prompt.files, send_now: false,
-            delivery: if prompt.queue { super::Delivery::Queue } else { super::Delivery::Steer },
+            delivery,
             metadata: prompt.metadata.map(Value::Object),
         };
         if !force && !self.queues.get(session).await.map_err(super::target::refusal)?.has_limit_stop() {
