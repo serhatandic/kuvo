@@ -788,7 +788,7 @@ impl Owner {
             if self.stays_because(&tree.root).is_some() {
                 continue;
             }
-            let rule = room::Rule { keep, unused: None, now: std::time::SystemTime::now(), low: true };
+            let rule = room::Rule { keep, unused: None, or_merged: false, now: std::time::SystemTime::now(), low: true };
             let _ = self.put_away_noted(&tree.root, &rows, rule).await;
         }
         // The complete inventory also identifies saved checkouts whose last session is gone.

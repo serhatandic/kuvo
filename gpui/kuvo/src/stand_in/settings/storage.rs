@@ -138,5 +138,14 @@ pub fn page(state: Storage, computer: &str, here: bool) -> Value {
             read.yours.clear();
         }
     }
-    storage::page(&read)
+    let mut page = storage::page(&read);
+    // (The box keeps this for the form's revision, and doesn't send it.)
+    for group in page.get_mut("groups").and_then(Value::as_array_mut).into_iter().flatten() {
+        for row in group.get_mut("rows").and_then(Value::as_array_mut).into_iter().flatten() {
+            for action in row.get_mut("actions").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+                action.shift_remove("itemChanged");
+            }
+        }
+    }
+    page
 }

@@ -825,12 +825,12 @@ impl Queue {
 
     /// Why what's kept for this conversation holds its worktree in use.
     pub(crate) fn holds_worktree(&self) -> Option<crate::WorktreeUse> {
-        if self.limit_stop.is_some() || self.waits_for_you.is_some() {
+        if self.has_limit_stop() {
             Some(crate::WorktreeUse::AtLimit)
         } else if self.pending_archive() {
             Some(crate::WorktreeUse::MessageWaits)
         } else {
-            self.paused.then_some(crate::WorktreeUse::Paused)
+            self.is_paused().then_some(crate::WorktreeUse::Paused)
         }
     }
 

@@ -3163,7 +3163,7 @@ impl Service {
     async fn begin(
         &self,
         session: &str,
-        input: TurnInput,
+        mut input: TurnInput,
         mut policy: Policy,
         remembered: watch::Sender<Vec<Allowance>>,
         note: Option<crate::inbox::RowDetails>,
@@ -3213,6 +3213,10 @@ impl Service {
             },
             None => (None, None),
         };
+        if fresh && inside.is_some() {
+            // (Its worktree can have come back just now, with something to say about it.)
+            input.instructions = line::with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
+        }
         let folder_here = tokio::fs::metadata(&directory)
             .await
             .is_ok_and(|found| found.is_dir());

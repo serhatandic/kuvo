@@ -52,6 +52,8 @@ pub(crate) struct Rule {
     pub(crate) keep: bool,
     /// Only where nobody used it for this long.
     pub(crate) unused: Option<Duration>,
+    /// Or where its work is merged and nothing changed since, however lately someone was in it.
+    pub(crate) or_merged: bool,
     pub(crate) now: SystemTime,
     /// Nobody waits for it.
     pub(crate) low: bool,
@@ -173,7 +175,8 @@ impl Owner {
         let git = Git { low: rule.low };
         let state = put_away::state(git, &tree.project, &tree.root).await?;
         let survey = put_away::survey(git, &tree.root, rule.now).await?;
-        if rule.unused.is_some_and(|unused| rule.now.duration_since(survey.newest).unwrap_or_default() < unused) {
+        let lately = rule.unused.is_some_and(|unused| rule.now.duration_since(survey.newest).unwrap_or_default() < unused);
+        if lately && !(rule.or_merged && super::auto::is_merged(&tree).await) {
             return Err(Stays::for_now("Its files changed not long ago."));
         }
 

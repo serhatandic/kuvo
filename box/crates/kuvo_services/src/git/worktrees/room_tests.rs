@@ -141,7 +141,7 @@ impl Here {
     }
 
     pub(super) async fn away(&self) -> Result<u64, String> {
-        self.away_as(Rule { keep: true, unused: None, now: SystemTime::now(), low: false }).await
+        self.away_as(Rule { keep: true, unused: None, or_merged: false, now: SystemTime::now(), low: false }).await
     }
 
     async fn away_as(&self, rule: Rule) -> Result<u64, String> {
@@ -397,7 +397,7 @@ async fn a_worktree_not_made_by_kuvo_and_the_projects_own_folder_are_never_put_a
     let here = Here::new().await;
     let theirs = here.root.with_file_name("theirs");
     git_in(&here.project, &["worktree", "add", "-q", theirs.to_str().unwrap()]);
-    let rule = Rule { keep: true, unused: None, now: SystemTime::now(), low: false };
+    let rule = Rule { keep: true, unused: None, or_merged: false, now: SystemTime::now(), low: false };
     let rows = here.owner.engine.worktree_sessions().await.unwrap();
     for root in [&theirs, &here.project] {
         assert!(here.owner.put_away(root, &rows, rule).await.is_err());
@@ -414,7 +414,7 @@ async fn a_worktree_not_made_by_kuvo_and_the_projects_own_folder_are_never_put_a
 #[tokio::test]
 async fn unused_counts_from_the_last_session_in_any_of_its_folders_and_the_last_change_to_a_file() {
     let here = Here::new().await;
-    let unused = |now| Rule { keep: true, unused: Some(14 * DAY), now, low: false };
+    let unused = |now| Rule { keep: true, unused: Some(14 * DAY), or_merged: false, now, low: false };
     let later = SystemTime::now() + 15 * DAY;
     // Used today by its session: not in fourteen days from now, but fifteen.
     assert!(here.away_as(unused(SystemTime::now() + 13 * DAY)).await.unwrap_err().contains("session was used"));
@@ -438,6 +438,26 @@ async fn unused_counts_from_the_last_session_in_any_of_its_folders_and_the_last_
     assert!(here.away_as(unused(later)).await.is_err());
     here.agents.rows.lock().unwrap().pop();
     here.away_as(unused(later)).await.unwrap();
+    assert!(!here.root.exists());
+}
+
+/// "Merged, or not used for a day": asked for, a merged one goes though its files changed today. By
+/// itself Kuvo waits its fourteen days all the same.
+#[tokio::test]
+async fn a_merged_one_goes_when_asked_however_lately_its_files_changed() {
+    let here = Here::new().await;
+    here.agents.rows.lock().unwrap().clear();
+    here.session("ses_one", &here.root, 90);
+    let rule = |or_merged| Rule { keep: true, unused: Some(DAY), or_merged, now: SystemTime::now(), low: false };
+    write(&here.root.join("code.txt"), "two\n");
+    git_in(&here.root, &["commit", "-qam", "Second"]);
+    assert!(here.away_as(rule(true)).await.unwrap_err().contains("files changed"), "not merged");
+    git_in(&here.project, &["merge", "-q", "--ff-only", "kuvo/one"]);
+    write(&here.root.join("draft.txt"), "more\n");
+    assert!(here.away_as(rule(true)).await.unwrap_err().contains("files changed"), "changed since it was merged");
+    std::fs::remove_file(here.root.join("draft.txt")).unwrap();
+    assert!(here.away_as(rule(false)).await.unwrap_err().contains("files changed"), "by itself");
+    here.away_as(rule(true)).await.unwrap();
     assert!(!here.root.exists());
 }
 
@@ -700,7 +720,7 @@ async fn an_empty_leftover_goes_and_with_a_session_comes_back_as_its_last_commit
     assert!(here.refs().contains("refs/heads/kuvo/one"));
     // Its disk not connected is no leftover.
     here.record(Path::new("/nowhere/at/all"), "kuvo/one").await;
-    let rule = Rule { keep: true, unused: None, now: SystemTime::now(), low: false };
+    let rule = Rule { keep: true, unused: None, or_merged: false, now: SystemTime::now(), low: false };
     let said = here.owner.put_away(Path::new("/nowhere/at/all"), &[], rule).await.unwrap_err();
     assert_eq!(said.why, "Its folder isn’t there now.");
     assert_eq!(here.records().worktrees.len(), 1);

@@ -123,7 +123,7 @@ impl Owner {
                 return;
             }
             let unused = Some(if full { AT_LEAST } else { UNUSED });
-            let rule = Rule { keep: true, unused, now: around.now, low: true };
+            let rule = Rule { keep: true, unused, or_merged: false, now: around.now, low: true };
             if self.put_away_noted(&tree.root, &rows, rule).await.is_err() {
                 refused.insert(tree.root, Instant::now());
             }
@@ -168,7 +168,7 @@ impl Owner {
         let owner = self.clone();
         tokio::spawn(async move {
             while let Some((root, unused)) = owner.next_wanted() {
-                let rule = Rule { keep: true, unused, now: SystemTime::now(), low: false };
+                let rule = Rule { keep: true, unused, or_merged: true, now: SystemTime::now(), low: false };
                 let gone = match owner.engine.worktree_sessions().await {
                     Ok(rows) => owner.put_away_noted(&root, &rows, rule).await,
                     Err(_) => Err(Stays::for_now("Its sessions can’t be read right now.")),
@@ -250,11 +250,11 @@ impl Owner {
                 Some(other) => Stands::Stays(room::in_use(other).why),
                 None if last.is_none() => Stands::Stays(room::NO_SESSION.to_owned()),
                 None if let Some(why) = why => Stands::Stays(why),
-                None if unused_sessions(&here, AT_LEAST, now).is_ok() => Stands::Done,
                 None if here.iter().any(|row| merged.contains(&row.session)) => {
                     unused = None;
                     Stands::Done
                 }
+                None if unused_sessions(&here, AT_LEAST, now).is_ok() => Stands::Done,
                 None => {
                     look.push((seen.len(), tree.clone()));
                     Stands::Lately
@@ -330,7 +330,7 @@ impl Merges {
     }
 }
 
-async fn is_merged(tree: &Tree) -> bool {
+pub(super) async fn is_merged(tree: &Tree) -> bool {
     // (One with no commit of its own is new, not merged.)
     let own = super::git(&tree.root, &["log", "-g", "-n", "50", "--format=%gs", "HEAD"]).await;
     own.is_some_and(|log| log.lines().any(|line| line.starts_with("commit")))
