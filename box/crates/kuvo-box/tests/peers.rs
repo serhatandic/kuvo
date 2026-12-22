@@ -6405,6 +6405,156 @@ async fn a_reconnect_on_the_worker_resumes_at_the_mains_saved_cursor() {
     .expect("the main resumed the worker's history");
 }
 
+/// Usage records as this computer's own agents leave them, `from..to`, in the index a resident
+/// made. Their keys and calls are random to the eye, as real ones are, so they pack no better.
+fn record_usage(home: &Path, computer: u8, from: usize, to: usize) {
+    let hex = |of: Value| Sha256::digest(of.to_string()).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let mut db = rusqlite::Connection::open(home.join("agents/usage/insights-2.sqlite")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let tx = db.transaction().unwrap();
+    let now = system_clock() - 3_600_000;
+    let computer = encode(&public(computer));
+    for i in from..to {
+        let session = format!("ses_fixture{:04}", i / 200);
+        let thread = &hex(json!(["thread", i / 200]))[..32];
+        let call = format!("msg_{}", &hex(json!(["call", i]))[..24]);
+        let turn = hex(json!(["kuvo", session, format!("turn_{}", i / 8)]));
+        let noise = hex(json!(["tokens", i]));
+        let spent = |at: usize| i64::from_str_radix(&noise[at..at + 4], 16).unwrap();
+        let body = json!({"key":hex(json!(["claude", thread, call])),"at":now + i as i64 * 700,"session":session,
+            "call":call,"computer":computer,"provider":"claude","account":format!("{computer}/claude-code"),
+            "title":"A conversation about a project","bot":"bot_fixture","botName":"Fixture","botOwn":true,
+            "model":"claude-fixture","agent":"build","skills":[],"supersedes":turn,"nativeSession":thread,
+            "tokens":{"input":2,"output":spent(0),"cacheRead":spent(4),"cacheWrite5m":0,"cacheWrite1h":spent(8),"fast":false}});
+        tx.execute(
+            "INSERT INTO event (key,seq,received,at,session,computer,provider,account,model,human,partial,output,skills,body,supersedes) VALUES (?,?,?,?,?,?,'claude',?,'claude-fixture',0,0,?,'[]',?,?)",
+            rusqlite::params![body["key"].as_str(), i as i64 + 1, now, body["at"].as_i64(), session, computer,
+                body["account"].as_str(), spent(0), body.to_string(), turn],
+        ).unwrap();
+    }
+    tx.execute("INSERT INTO state VALUES('sequence',?1) ON CONFLICT(key) DO UPDATE SET body=excluded.body", [to.to_string()]).unwrap();
+    tx.commit().unwrap();
+}
+
+/// A box in `home` that logs each frame it sends to the relay in `log`. It runs the program `older`
+/// names, where that's set: an earlier release, to try the two together.
+async fn start_counted(home: &Path, log: &Path, older: &str) -> (Child, Value) {
+    let mut command = support::box_command(home);
+    if let Some(program) = std::env::var_os(older) {
+        let mut other = std::process::Command::new(program);
+        other.env_clear().envs(command.get_envs().filter_map(|(name, value)| Some((name, value?))));
+        command = other;
+    }
+    command.env("KUVO_TEST_RELAY_TRAFFIC", "1");
+    let log = fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
+    let mut child = Command::from(command)
+        .arg("serve").kill_on_drop(true).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::from(log))
+        .spawn().unwrap();
+    let mut ready = String::new();
+    let stdout = child.stdout.take().unwrap();
+    assert_ne!(BufReader::new(stdout).read_line(&mut ready).await.unwrap(), 0, "resident exited during startup");
+    (child, read(home, "run/serve.json"))
+}
+
+/// A computer that joins gets every usage record the others have. On the Mini that was half a
+/// million of them, each spelled out: 2.5 MB a minute for hours, with nobody watching. The pace
+/// is the same now, and so is what arrives; after it, only what's new goes out. Stopped halfway,
+/// it goes on from where it was.
+#[tokio::test]
+async fn a_new_computer_gets_a_long_usage_history_without_filling_the_relay() {
+    const HELD: usize = 1000;
+    time::timeout(Duration::from_secs(120), async {
+        let (url, _relay) = stand_in().await;
+        let temp = tempfile::tempdir().unwrap();
+        let [worker, joined] = ["worker", "joined"].map(|name| temp.path().join(name));
+        for (home, key, other) in [(&worker, 1, 2), (&joined, 2, 1)] {
+            fs::create_dir_all(home).unwrap();
+            fixture(home, &url, key, Some(other));
+        }
+        // The worker makes its index, then has a history before the other computer comes.
+        let index = |home: &Path| home.join("agents/usage/insights-2.sqlite");
+        let (mut first, record) = start(&worker).await;
+        while request(&record, "GET", "kuvo/agents/api/kuvo/insights?period=7", None, true).await.1["data"]["state"] == "loading" {
+            time::sleep(Duration::from_millis(50)).await;
+        }
+        first.kill().await.unwrap();
+        record_usage(&worker, 1, 0, HELD);
+
+        let log = temp.path().join("worker.log");
+        let (sender, _) = start_counted(&worker, &log, "KUVO_TEST_OLDER_SENDER").await;
+        let reading = async || start_counted(&joined, &temp.path().join("joined.log"), "KUVO_TEST_OLDER_READER").await;
+        let (mut reader, _) = reading().await;
+
+        let rows = |home: &Path| -> Vec<String> {
+            let Ok(db) = rusqlite::Connection::open_with_flags(index(home), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return vec![] };
+            db.busy_timeout(Duration::from_secs(10)).unwrap();
+            let Ok(mut query) = db.prepare("SELECT key||' '||session||' '||computer||' '||COALESCE(supersedes,'')||' '||COALESCE(output,'') FROM event ORDER BY key") else { return vec![] };
+            query.query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        // What the usage records cost the relay so far, whole or in parts.
+        let sent = || -> u64 {
+            fs::read_to_string(&log).unwrap().lines()
+                .filter_map(|line| line.strip_prefix("relay-frame seat")?.split(' ').nth(1)?.parse::<u64>().ok())
+                .sum()
+        };
+        let arrived = async |count: usize| while rows(&joined).len() < count {
+            time::sleep(Duration::from_millis(100)).await;
+        };
+        let state = |home: &Path, key: String| -> Value {
+            let db = rusqlite::Connection::open_with_flags(index(home), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            db.busy_timeout(Duration::from_secs(10)).unwrap();
+            let body: Option<String> = db.query_row("SELECT body FROM state WHERE key=?", [key], |row| row.get(0)).ok();
+            body.map_or(Value::Null, |body| serde_json::from_str(&body).unwrap())
+        };
+        arrived(300).await;
+        let mut spent = cpu_seconds(reader.id().unwrap());
+        reader.kill().await.unwrap();
+        let place = state(&joined, format!("cursor/{}", encode(&public(1)))).as_u64().unwrap();
+        assert!((300..HELD as u64).contains(&place), "stopped halfway, at {place}");
+        let (again, record) = reading().await;
+        reader = again;
+        while rows(&joined).len() < HELD {
+            // (Where the reader last asked from, as the sender keeps it.)
+            let asked = state(&worker, format!("served/{}", encode(&public(2))))["after"].as_u64().unwrap();
+            assert!(asked + 100 >= place, "went back to {asked} from {place}");
+            time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(rows(&joined), rows(&worker));
+        spent += cpu_seconds(reader.id().unwrap());
+        eprintln!("processor time, start included: sender {:.2} s, reader {spent:.2} s (two starts)", cpu_seconds(sender.id().unwrap()));
+        let copy = sent();
+        // 100 records go every two seconds, so this many bytes a record is that many a minute.
+        let minute = copy / HELD as u64 * 3000;
+        eprintln!("first copy: {copy} bytes for {HELD} records, {minute} bytes a minute");
+        let older = ["KUVO_TEST_OLDER_SENDER", "KUVO_TEST_OLDER_READER"].iter().any(|name| std::env::var_os(name).is_some());
+        assert!(older || minute < 300_000, "a first copy sends {minute} bytes a minute");
+
+        // Caught up, another call reaches it, alone.
+        record_usage(&worker, 1, HELD, HELD + 1);
+        write(&worker, "agents/sessions/ses_new/session.json", json!({"id":"ses_new","title":"New",
+            "model":{"providerID":"codex-cli","id":"fixture"},"time":{"created":system_clock(),"updated":system_clock()},
+            "location":{"directory":"/scratch/elsewhere"}}));
+        let at = system_clock() - 1000;
+        write(&worker, "agents/sessions/ses_new/messages.json", json!([
+            {"type":"assistant","id":"step_new","time":{"created":at,"completed":at},
+             "model":{"providerID":"codex-cli","id":"fixture"},"tokens":{"input":10,"output":5},"content":[]}]));
+        arrived(HELD + 2).await;
+        let news = sent() - copy;
+        eprintln!("one more change: {news} bytes");
+        assert!(news < 8_000, "one change sent {news} bytes");
+        // And each call counts once in what the new computer shows.
+        let calls = (HELD + 2) as u64;
+        loop {
+            let (_, view) = request(&record, "GET", "kuvo/agents/api/kuvo/insights?period=7", None, true).await;
+            if view["data"]["totals"]["calls"] == calls { break; }
+            assert!(view["data"]["totals"]["calls"].as_u64().unwrap_or(0) < calls, "{view}");
+            time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the new computer had the whole history");
+}
+
 /// A number is reserved outside the writer lock. A competing add or
 /// expiration in that gap must not resurrect a stale owner document.
 #[tokio::test]

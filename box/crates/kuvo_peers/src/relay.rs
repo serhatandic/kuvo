@@ -803,7 +803,7 @@ impl Owner {
                         self.receive_mail(from, body, payload.len())?;
                     }
                 } else {
-                    self.traffic.record("in", "session", payload.len());
+                    self.traffic.record("in", traffic::Kind::SESSION, payload.len());
                     let output = self.sessions.receive(
                         self.config.key,
                         from,
@@ -1060,7 +1060,7 @@ impl Owner {
     ) -> Result<(), Error> {
         if let Some(frame) = output.frame {
             write(socket, relay_send(&to, &frame)).await?;
-            self.traffic.record("out", "session", frame.len());
+            self.traffic.record("out", traffic::Kind::SESSION, frame.len());
         }
         for event in output.events {
             self.emit(Event::Session(event))?;

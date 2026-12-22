@@ -1,12 +1,45 @@
 //! One local diagnostic for a busy minute. Count encrypted data frames, including
 //! the relay address header. Never keep a peer, an arbitrary field name or a body.
 use super::{Duration, Envelope, Instant};
-use std::collections::BTreeMap;
+use crate::parts::{PART_KIND, PEER_MAIL, PEER_MAIL_PART};
+use std::{collections::BTreeMap, fmt};
 
 const LIMIT: u64 = 5_000_000;
 const MINUTE: Duration = Duration::from_secs(60);
 
-pub(super) fn kind(mail: &Envelope) -> &'static str {
+/// What peer mail can be about: only these names are logged, never one another computer made up.
+const ABOUT: [&str; 15] = [
+    "insights", "usage", "reset", "turn", "state", "result", "stop", "settled", "work", "held",
+    "report", "memory", "posted", "note", "drop",
+];
+
+/// A frame's name in the line: its field, and for peer mail what it's about, whole or in parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Kind(&'static str, Option<&'static str>);
+
+impl Kind {
+    pub(super) const SESSION: Self = Self("session", None);
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)?;
+        self.1.map_or(Ok(()), |about| write!(f, ".{about}"))
+    }
+}
+
+pub(super) fn kind(mail: &Envelope) -> Kind {
+    let field = field(mail);
+    let about = match field {
+        PEER_MAIL => mail.0[field].get("kind"),
+        PEER_MAIL_PART => mail.0[field].get(PART_KIND),
+        _ => None,
+    };
+    let about = about.and_then(|about| about.as_str());
+    Kind(field, ABOUT.into_iter().find(|known| Some(*known) == about))
+}
+
+fn field(mail: &Envelope) -> &'static str {
     [
         "setupLists",
         "setupListsDelta",
@@ -23,11 +56,14 @@ pub(super) fn kind(mail: &Envelope) -> &'static str {
         "workQueue",
         "docs",
         "limits",
-        "seatPart",
-        "seat",
+        PEER_MAIL_PART,
+        PEER_MAIL,
+        "groupChats",
+        "groupChatsPart",
         "sessionFollow",
         "move",
         "letter",
+        "letterPart",
         "vaultCopies",
         "authority",
         "rows",
@@ -41,7 +77,7 @@ pub(super) fn kind(mail: &Envelope) -> &'static str {
 pub(super) struct Traffic {
     start: Instant,
     bytes: u64,
-    kinds: BTreeMap<(&'static str, &'static str), (u64, u64)>,
+    kinds: BTreeMap<(&'static str, Kind), (u64, u64)>,
 }
 
 impl Traffic {
@@ -53,7 +89,7 @@ impl Traffic {
         }
     }
 
-    pub(super) fn record(&mut self, direction: &'static str, kind: &'static str, payload: usize) {
+    pub(super) fn record(&mut self, direction: &'static str, kind: Kind, payload: usize) {
         self.flush();
         let bytes = payload as u64 + 17;
         #[cfg(debug_assertions)]
@@ -118,5 +154,24 @@ mod tests {
         assert!(line.contains("in.other=1/100"));
         assert!(!line.contains("private"));
         assert!(traffic.report().is_none());
+    }
+
+    #[test]
+    fn a_message_in_parts_is_named_by_what_it_is_about() {
+        let names = |body: serde_json::Value| {
+            crate::peer_mails(body, 42, None)
+                .unwrap()
+                .iter()
+                .map(|frame| kind(frame).to_string())
+                .collect::<Vec<_>>()
+        };
+        let long = "word ".repeat(20_000);
+        assert_eq!(names(json!({"kind":"insights"})), ["seat.insights"]);
+        let parts = names(json!({"kind":"insights", "records":long}));
+        assert!(parts.len() > 1);
+        assert!(parts.iter().all(|name| name == "seatPart.insights"), "{parts:?}");
+        // Another computer's own word is never logged, and an earlier release names no kind.
+        assert!(names(json!({"kind":"private", "text":long})).iter().all(|name| name == "seatPart"));
+        assert!(names(json!({"text":long})).iter().all(|name| name == "seatPart"));
     }
 }
