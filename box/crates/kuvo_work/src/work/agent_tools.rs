@@ -614,8 +614,8 @@ impl Work {
             }
         }
         if name == "set_job" && let Some(caller) = &caller
-            && !matches!(self.list.engine().delegation(&caller.session, "", None).await, kuvo_engine::group_turn::Delegation::Ordinary) {
-            return Ok(refused("A discussion or report cannot change your job."));
+            && !self.list.engine().can_change_job(&caller.session).await {
+            return Ok(refused("Only the user can change your job: ask them, and change it when they answer."));
         }
         let here = self.own_name_here();
         Ok(match name {

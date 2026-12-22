@@ -655,10 +655,6 @@ describe("a bot and the sessions it starts", () => {
     const sent = await tool("send_message", { to: bot.session, text: "A note from the user's session." }, own);
     assert.equal(sent.isError, false, sent.text);
     await until(() => said().some(text => text.includes("A note from the user's session.")), "It never reached the bot.", 20000, 100);
-    // (A note from a session not on its list is information only: the bot's turn on it hands out
-    // no work. It ends before the next case has the bot start one.)
-    await until(async () => (await ask("GET", `kuvo/sessions/${bot.session}/open`)).json?.running === false,
-      "The bot's turn on the note never ended.", 20000, 100);
   });
 
   test("a stop at a usage limit is said as that, not as the user's pause", async () => {
@@ -715,6 +711,43 @@ describe("a bot and the sessions it starts", () => {
     assert.ok(!feed.finished.some(row => [working, bot.session].includes(row.session)), JSON.stringify(feed.finished));
     claude.go("watch-ends");
     await claude.idles(working, 1);
+  });
+});
+
+describe("a message that arrives in the middle of the user's turn", () => {
+  const h = botHarness();
+  const { ask, tool, said, start } = h;
+  let claude, bot;
+  before(() => { ({ claude, bot } = h); });
+
+  // A note that only informs arrives while the bot is on what the user asked: the turn is still the
+  // user's, so the bot passes their go on in its own words, and starts a session for it.
+  test("an information-only message in the middle of the user's turn doesn't stop the bot from passing their go on", async () => {
+    const session = await start("Prepare the change", [say("Ready when you are."), result(["$UUID"])], { wake: "none" });
+    await claude.idles(session, 1);
+    claude.script("Go for it", [say("Passing it on."), { until: "go-passed-on" }, { wait: "user" }, say("Passed on."), result(["$UUID", "$UUID2"])]);
+    const asked = await ask("POST", `kuvo/agents/api/session/${bot.session}/prompt`, { id: "msg_usersgo01", text: "Go for it" });
+    assert.equal(asked.status, 200, asked.text);
+    const turn = async () => {
+      const rows = await claude.rows(bot.session);
+      const at = rows.findIndex(row => row.id === "msg_usersgo01");
+      return at < 0 ? [] : rows.slice(at);
+    };
+    await until(async () => (await turn()).some(row => row.type === "assistant"), "The bot never began the user's turn.", 20000, 100);
+    const own = "ses_userstarted01";
+    claude.seed(own, { directory: path.join(claude.home, "..") });
+    const note = await tool("send_message", { to: bot.session, text: "For your information: the nightly build passed." }, own);
+    assert.equal(note.isError, false, note.text);
+    assert.equal(note.delivery, "steered");
+    await until(async () => (await turn()).some(row => row.metadata?.kuvo?.informationOnly === true), "The note never reached the bot's turn.", 20000, 100);
+    const go = "The user says go: make the change you prepared.";
+    const sent = await tool("send_message", { to: session, text: go });
+    assert.equal(sent.isError, false, sent.text);
+    await start("Watch how the change lands", [say("Watching."), result(["$UUID"])], { wake: "none" });
+    assert.ok(!(await turn()).some(row => row.type === "idle"), "the user's turn ended before the bot passed it on");
+    await until(() => said().some(text => text.includes(go)), "The go never reached the session.", 20000, 100);
+    claude.go("go-passed-on");
+    await until(async () => (await turn()).some(row => row.type === "idle"), "The user's turn never ended.", 20000, 100);
   });
 });
 
