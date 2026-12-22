@@ -149,6 +149,17 @@ fn accounts(cx: &App) -> impl IntoElement {
                 .description("Copilot Pro or Business")
                 .end_slot(connect("a-c3"))
                 .into_any_element(),
+            // Something taller it leads: its icon and its end stay beside its title.
+            ListRow::new("a-leads", "GitHub Copilot")
+                .start_slot(kuvo_ui::Icon::new(IconName::Branch))
+                .end_slot(Button::new("a-leads-cancel", "Cancel").size(ButtonSize::Small).ghost())
+                .leads(
+                    kuvo_ui::option_list(cx)
+                        .child(kuvo_ui::OptionCard::row("a-leads-public", "GitHub.com", false).first(true).compact().description("Public").selected(true).on_click(|_, _, _| {}))
+                        .child(kuvo_ui::OptionCard::row("a-leads-own", "GitHub Enterprise", true).compact().description("Data residency or self-hosted").on_click(|_, _, _| {})),
+                    kuvo_ui::IconSize::Medium.pixels(),
+                )
+                .into_any_element(),
             ListRow::new("a-sleep", "Keep working when this Mac sleeps")
                 .start_slot(kuvo_ui::Icon::new(IconName::Computer))
                 .description("A session can move to another of your computers")

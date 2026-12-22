@@ -144,3 +144,101 @@ async fn resident_checks_and_retires_update_notices_without_accounts_page() {
         tokio::time::pause();
     }
 }
+
+/// An agent whose account reads "not installed" until its program is there, kept as the real ones
+/// keep it.
+#[derive(Clone)]
+struct Kept(Definition);
+
+impl Factory for Kept {
+    fn create(&self, _: &Account, _: Option<PathBuf>) -> std::io::Result<Arc<dyn Agent>> {
+        Ok(Arc::new(self.clone()))
+    }
+}
+impl Adoption for Kept {
+    fn accepts(&self, _: &Record, _: &BTreeMap<String, TurnNote>) -> bool {
+        false
+    }
+    fn attach<'a>(
+        &'a self,
+        _: &'a Account,
+        _: Record,
+        _: BTreeMap<String, TurnNote>,
+        _: Controller,
+    ) -> AdapterCall<'a, ()> {
+        Box::pin(async { unreachable!() })
+    }
+}
+impl Agent for Kept {
+    fn probe_account(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+        let installed = self.0.executable.exists();
+        Box::pin(async move {
+            Ok(AccountStatus {
+                installed,
+                signed_in: false,
+                label: None,
+                identity: None,
+                label_describes_method: false,
+                message: None,
+                ended: false,
+                unchecked: false,
+            })
+        })
+    }
+    fn keep_account(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+    fn models(&self, _: bool) -> AdapterCall<'_, Models> {
+        Box::pin(async { Ok(Models::default()) })
+    }
+    fn shutdown(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    fn program(&self) -> Option<Definition> {
+        self.0.executable.exists().then(|| self.0.clone())
+    }
+}
+
+/// The accounts are listed as "not installed", then the program is there: the next listing says
+/// so at once, whichever agent it is, rather than repeat what it read before the install.
+#[tokio::test]
+async fn an_installed_agent_is_listed_as_installed_at_once() {
+    for kind in [AgentKind::Codex, AgentKind::Claude, AgentKind::Grok] {
+        let temp = tempfile::tempdir().unwrap();
+        let prefix = temp.path().canonicalize().unwrap();
+        let home = kuvo_store::home::Home::new(prefix.join("box")).unwrap();
+        let exe = prefix.join("bin/agent");
+        let kept = Kept(Definition {
+            name: kind.display_name().into(),
+            executable: exe.clone(),
+            npm_package: None,
+            native: None,
+        });
+        let (agents, _) = ResidentAgents::start(
+            Runtime::for_home(&home),
+            HashMap::from([(kind, Arc::new(kept) as Arc<dyn Factory>)]),
+        )
+        .await
+        .unwrap();
+        let rows = AccountRows::new(home.root().to_owned(), agents.clone());
+        let provider = agents
+            .roster()
+            .all()
+            .iter()
+            .find(|entry| entry.account.kind == kind)
+            .unwrap()
+            .account
+            .provider();
+        let installed = async || {
+            let roster = agents.roster();
+            roster.find(&provider).unwrap().status(false).await.unwrap().installed
+        };
+        assert!(!installed().await);
+        // (There already as the install begins, so no maker's installer runs here.)
+        script(&exe, "echo 1.0.0");
+        assert!(rows.install(&provider).await.map_err(|refused| refused.message).unwrap().installed);
+        assert!(installed().await, "{kind:?} still reads as not installed");
+    }
+}

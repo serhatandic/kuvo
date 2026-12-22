@@ -325,9 +325,9 @@ impl Launch {
         match progress {
             Progress::Asking => {}
             Progress::Running { verb, verdict, moved } => {
-                // A Mac whose Kuvo is here and only needs starting again stays quiet: nothing is
+                // A computer whose Kuvo is here and only needs starting again stays quiet: nothing is
                 // being set up for whoever sees it.
-                self.card = verdict.as_deref() != Some("ours");
+                self.card = !matches!(verdict.as_deref(), Some("ours" | "machine"));
                 self.stage = Stage::SettingUp { verb, title: None, at: None };
                 self.moving = (self.card && verb == Verb::Move).then(|| Moving::listing(&moved));
             }

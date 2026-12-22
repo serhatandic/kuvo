@@ -1,12 +1,33 @@
 //! StatusNotifierItem and its D-Bus menu. The watcher may appear after login.
 use super::{Menu, Row, Target, icon, mpsc, watch};
-use ksni::{MenuItem, Tray, TrayMethods, menu::StandardItem};
+use ksni::{MenuItem, Tray, TrayMethods, menu::{StandardItem, SubMenu}};
 use std::{collections::BTreeMap, time::Duration};
 
 struct Item {
     menu: Menu,
     actions: mpsc::Sender<Target>,
     available: watch::Sender<Option<bool>>,
+}
+
+fn said(line: &str) -> MenuItem<Item> {
+    StandardItem {
+        label: line.replace('_', "__"),
+        enabled: false,
+        ..Default::default()
+    }
+    .into()
+}
+
+fn entry(line: &str, target: &Target) -> MenuItem<Item> {
+    let target = target.clone();
+    StandardItem {
+        label: line.replace('_', "__"),
+        activate: Box::new(move |item: &mut Item| {
+            let _ = item.actions.try_send(target.clone());
+        }),
+        ..Default::default()
+    }
+    .into()
 }
 
 impl Tray for Item {
@@ -54,23 +75,19 @@ impl Tray for Item {
             .iter()
             .map(|row| match row {
                 Row::Separator => MenuItem::Separator,
-                Row::Header(line) => StandardItem {
+                Row::Header(line) => said(line),
+                Row::Entry(line, target) => entry(line, target),
+                Row::Ask(line, question, target) => SubMenu {
                     label: line.replace('_', "__"),
-                    enabled: false,
+                    submenu: question
+                        .lines
+                        .iter()
+                        .map(|line| said(line))
+                        .chain([MenuItem::Separator, entry(&question.button, target)])
+                        .collect(),
                     ..Default::default()
                 }
                 .into(),
-                Row::Entry(line, target) => {
-                    let target = target.clone();
-                    StandardItem {
-                        label: line.replace('_', "__"),
-                        activate: Box::new(move |item: &mut Self| {
-                            let _ = item.actions.try_send(target.clone());
-                        }),
-                        ..Default::default()
-                    }
-                    .into()
-                }
             })
             .collect()
     }

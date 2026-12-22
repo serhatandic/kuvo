@@ -340,6 +340,8 @@ pub struct TextField {
     /// Drawn as dots and never copied (a key).
     masked: bool,
     without_history: bool,
+    /// A code's group size (`grouped`).
+    grouped: Option<usize>,
     /// Pasted files and pictures go to its owner (`Pasted`).
     takes_files: bool,
     layout: Option<Layout>,
@@ -402,6 +404,24 @@ impl Drop for TextField {
     }
 }
 
+/// `text`'s letters and numbers in capitals, in groups of `size` with a dash between, and where a
+/// caret at `caret` in it stands there: right after the letter it was after.
+fn in_groups(text: &str, caret: usize, size: usize) -> (String, usize) {
+    let mut grouped = String::with_capacity(text.len() + text.len() / size + 1);
+    let (mut count, mut at) = (0, 0);
+    for (ix, letter) in text.char_indices().filter(|(_, letter)| letter.is_ascii_alphanumeric()) {
+        if count > 0 && count % size == 0 {
+            grouped.push('-');
+        }
+        grouped.push(letter.to_ascii_uppercase());
+        count += 1;
+        if ix < caret {
+            at = grouped.len();
+        }
+    }
+    (grouped, at)
+}
+
 impl TextField {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
@@ -439,6 +459,7 @@ impl TextField {
             error: None,
             masked: false,
             without_history: false,
+            grouped: None,
             takes_files: false,
             layout: None,
             goal_x: None,
@@ -643,6 +664,13 @@ impl TextField {
         self
     }
 
+    /// Holds a code in capitals and groups of `size` with a dash between (XXXX-XXXX-XXXX), as it's
+    /// typed, pasted or set: only its letters and numbers count, and the caret stays among them.
+    pub fn grouped(mut self, size: usize) -> Self {
+        self.grouped = Some(size);
+        self
+    }
+
     /// For short-lived secret input. Never retain edits or pasted values for undo.
     pub fn without_history(mut self) -> Self {
         self.without_history = true;
@@ -741,6 +769,7 @@ impl TextField {
             self.markdown = Some(markdown::Editor::default());
         }
         self.selection = self.content.len()..self.content.len();
+        self.regroup();
         // (A new text's caret keeps no column from the one before.)
         self.goal_x = None;
         self.marked = None;
@@ -1115,6 +1144,14 @@ impl TextField {
             return;
         }
         let mut range = range;
+        // (Only a code's dash deleted: the letter past it, or it would come straight back.)
+        if self.grouped.is_some() && text.is_empty() && self.content.get(range.clone()) == Some("-") {
+            if self.cursor() == range.end {
+                range.start = self.previous_grapheme(range.start);
+            } else {
+                range.end = self.next_grapheme(range.end);
+            }
+        }
         for block in self.blocks() {
             if range.start < block.range.end && range.end > block.range.start {
                 range.start = range.start.min(block.range.start);
@@ -1147,6 +1184,7 @@ impl TextField {
             text.zeroize();
         }
         self.selection = caret..caret;
+        self.regroup();
         self.reversed = false;
         self.marked = None;
         self.goal_x = None;
@@ -1174,6 +1212,20 @@ impl TextField {
         } else {
             self.content.replace_range(range, text);
         }
+    }
+
+    /// Puts a code back in its groups after a change, the caret after the same letter as before
+    /// (none is changed while an input method composes: it's grouped as that's committed).
+    fn regroup(&mut self) {
+        let Some(size) = self.grouped else { return };
+        let (mut next, caret) = in_groups(&self.content, self.selection.end, size);
+        if next != self.content {
+            std::mem::swap(&mut self.content, &mut next);
+        }
+        if self.without_history {
+            next.zeroize();
+        }
+        self.selection = caret..caret;
     }
 
     /// Text as this field holds it, however it arrives (typed, pasted, set, or from an input

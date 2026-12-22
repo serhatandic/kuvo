@@ -1,7 +1,7 @@
 //! On a signed-in Windows desktop or an isolated Linux session bus, follow
 //! the same menu and visibility changes as a running resident.
 #![cfg(any(windows, target_os = "linux"))]
-use kuvo_tray::{Mark, Menu, Row, Target};
+use kuvo_tray::{Mark, Menu, Question, Row, Target};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -20,6 +20,15 @@ fn sample() -> Menu {
             ),
             Row::Separator,
             Row::Entry("Open Kuvo".into(), Target::App),
+            Row::Ask(
+                "Quit Kuvo".into(),
+                Question {
+                    title: "Quit Kuvo?".into(),
+                    lines: vec!["A session is at work on this computer.".into()],
+                    button: "Quit Anyway".into(),
+                },
+                Target::Quit,
+            ),
         ],
     }
 }
@@ -100,6 +109,16 @@ async fn a_missing_host_can_arrive_later_and_open_the_waiting_session() {
                     session: "ses_test".into()
                 })
             );
+            // Quit opens on what it asks (5: the row, 6: what stops, 7: a line, 8: the button).
+            let label: OwnedValue = menu.call("GetProperty", &(6i32, "label")).await.unwrap();
+            assert_eq!(String::try_from(label).unwrap(), "A session is at work on this computer.");
+            let enabled: OwnedValue = menu.call("GetProperty", &(6i32, "enabled")).await.unwrap();
+            assert!(!bool::try_from(enabled).unwrap());
+            let _: () = menu
+                .call("Event", &(8i32, "clicked", Value::new(0i32), 0u32))
+                .await
+                .unwrap();
+            assert_eq!(selected.recv().await, Some(Target::Quit));
             let _: () = item.call("Activate", &(0i32, 0i32)).await.unwrap();
             assert_eq!(selected.recv().await, Some(Target::App));
             menus.send(None).unwrap();
@@ -181,9 +200,9 @@ async fn explorer_shows_the_icon_opens_the_question_and_hides_and_shows_again() 
                             if menu.is_null() {
                                 break false;
                             }
-                            assert_eq!(GetMenuItemCount(menu), 4);
+                            assert_eq!(GetMenuItemCount(menu), 5);
                             assert_ne!(GetMenuState(menu, 0, MF_BYPOSITION) & MF_GRAYED, 0);
-                            println!("Menu open with four rows, heading disabled");
+                            println!("Menu open with five rows, heading disabled");
                             // The first arrow may highlight the disabled heading. Use
                             // the unique initial of the question instead.
                             assert_ne!(PostMessageW(popup, WM_CHAR, 'a' as usize, 1), 0);

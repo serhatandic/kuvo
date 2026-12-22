@@ -11,6 +11,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The update menu shows a spinner only while a computer is downloading or installing an update. If a computer stays on an older version, you’ll see when it last checked and what it found. Choose **Check Now** to make it look again.
 - When a computer whose Chief you’ve used joins your setup, that Chief is now named after its computer, like “Chief (Office PC)”, so there’s only one plain Chief. One kept earlier is renamed too. A name you gave it stays.
 - On Windows, clock times are your PC’s own, summer time included. They used to be in UTC.
+- On Windows, Alt+Tab, Alt+Esc and clicks with Alt held no longer open the app menu. Alt pressed alone and F10 still do.
+- In Welcome, you can install and sign in to several accounts at once, each with its own **Cancel**. If one doesn’t work out, its row says why. On Windows, Kuvo finds a Codex that came with its desktop app instead of installing it again.
+- Signing in to GitHub Copilot offers GitHub.com or GitHub Enterprise as a choice and asks for an address only for Enterprise. Other providers’ sign-ins do the same with theirs.
+- **Join your setup** in Settings looks like the rest of Settings. The code is written in capitals and groups as you type or paste it.
+- A signed-in account with a plan has its usage circle in place from the start. It’s empty until its first reading, and the others no longer move when one arrives.
+- On Windows and Linux, Kuvo’s tray menu has **Quit Kuvo**. It closes the app and stops Kuvo on this computer until you open it again, and asks first if something would stop.
 
 - When a session finishes, the bot that started it now reads the report right away. Before, the report sat in the chat for up to 45 seconds first. Scheduled wake-ups and watches still share a turn.
 - When a bot wants to make a project or use a limit reset, its question now shows in the conversation and in your notifications. The bot keeps working and answering while you decide, also after a restart. If you haven’t picked a folder for new projects yet, you can choose it right there.

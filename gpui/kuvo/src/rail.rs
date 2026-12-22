@@ -1137,7 +1137,7 @@ impl Render for Rings {
                     .into_any_element(),
             );
         }
-        // None signed in: an empty ring that says where to sign in. (Signed in with nothing read yet: no ring.)
+        // None signed in: an empty ring that says where to sign in. (Signed in with nothing read yet: the box places its ring, empty.)
         if accounts.is_empty() && !self.client.gate().is_held() {
             let hover = c.hover;
             rings.push(
@@ -1300,7 +1300,8 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
                 .into_any_element(),
         ]
     } else if rings.is_empty() {
-        vec![arcs(RING, STROKE, 0., c.text_muted, c.border).into_any_element()]
+        let selector = format!("ring-{}-arc-0-muted", account_key(account));
+        vec![div().debug_selector(move || selector).absolute().top_0().left_0().size(RING).child(arcs(RING, STROKE, 0., c.text_muted, c.border)).into_any_element()]
     } else {
         rings
             .iter()

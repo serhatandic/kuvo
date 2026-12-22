@@ -178,11 +178,11 @@ fn a_sign_in_that_fails_says_why_in_place_and_cancel_gives_one_up(cx: &mut TestA
     click(cx, "sign-in-again");
     assert!(shown(cx, "sign-in-user-code"));
     assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 2);
-    // One under way is given up on its engine as another opens, and by Cancel.
+    // Another opens beside it, and Cancel gives up that one alone, on its engine too.
     click(cx, "first-run-agent-antigravity-act");
     assert!(shown(cx, "sign-in-open") && shown(cx, "first-run-next"));
     click(cx, "first-run-agent-antigravity-cancel");
-    assert!(!shown(cx, "sign-in"));
+    assert!(!shown(cx, "first-run-agent-antigravity-cancel") && shown(cx, "first-run-account-poe-cancel"));
     let cancelled = || stand_in.seen_at("POST", "kuvo/sign-in/action").into_iter().filter(|seen| seen.path == "kuvo/sign-in/action?integration=antigravity&agents=1" && seen.body.as_ref().is_some_and(|body| body["action"] == "cancel")).count();
     assert_eq!(cancelled(), 1);
     assert!(shown(cx, "first-run-agent-antigravity-act"), "still to sign in again");
@@ -358,6 +358,7 @@ fn chatgpt_starts_codex_and_copilot_uses_its_provider(cx: &mut TestAppContext) {
     assert!(shown(cx, "sign-in-open") && shown(cx, "first-run-next"));
     click(cx, "first-run-account-github-copilot-act");
     assert_eq!(stand_in.seen_at("POST", "kuvo/agents/api/integration/opencode-agent/install").len(), 1);
+    click(cx, "sign-in-continue");
     assert!(shown(cx, "sign-in-user-code") && shown(cx, "sign-in-open") && shown(cx, "first-run-next"));
     let starts = stand_in.seen_at("POST", "kuvo/sign-in/start");
     assert_eq!(starts.iter().map(|request| request.path.as_str()).collect::<Vec<_>>(), [
@@ -414,7 +415,7 @@ fn skipping_a_live_install_drops_the_sign_in_even_if_the_card_survives(cx: &mut 
         run.go_on(cx);
     });
     cx.run_until_parked();
-    assert!(first.read_with(cx, |run, _| run.sign_in().is_none()));
+    assert!(first.read_with(cx, |run, _| run.sign_in("agent-claude-code").is_none()));
     assert!(stand_in.seen_at("POST", "kuvo/sign-in/start").is_empty());
 }
 
@@ -597,4 +598,107 @@ fn welcome_join_keeps_signed_in_actions_available_and_finishes_after_join(cx: &m
     click(cx, "join-show");
     assert!(stand_in.welcomed());
     assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
+}
+
+/// 12-21: starting one dropped the sign-in under way beside it.
+#[gpui::test]
+fn sign_ins_go_side_by_side_each_with_its_own_cancel(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    let cancelled = |account: &str| {
+        let path = format!("kuvo/sign-in/action?integration={account}");
+        stand_in.seen_at("POST", "kuvo/sign-in/action").into_iter().filter(|seen| seen.path.starts_with(&path) && seen.body.as_ref().is_some_and(|body| body["action"] == "cancel")).count()
+    };
+    for account in ["agent-codex-cli", "agent-claude-code", "agent-cursor"] {
+        click(cx, &format!("first-run-{account}-act"));
+    }
+    for account in ["agent-codex-cli", "agent-claude-code", "agent-cursor"] {
+        assert!(shown(cx, &format!("first-run-{account}-cancel")), "{account} is still under way");
+    }
+    click(cx, "first-run-agent-claude-code-cancel");
+    assert_eq!((cancelled("codex-cli"), cancelled("claude-code"), cancelled("cursor")), (0, 1, 0));
+    assert!(shown(cx, "first-run-agent-claude-code-act"));
+    stand_in.end_sign_ins(Ending::Complete, None);
+    tick(cx);
+    for account in ["agent-codex-cli", "agent-cursor"] {
+        assert!(shown(cx, &format!("first-run-{account}-signed-in")), "{account}");
+    }
+    assert!(shown(cx, "first-run-continue"));
+}
+
+/// 12-21: ChatGPT's button spun, then came back with nothing said.
+#[gpui::test]
+fn an_attempt_that_comes_to_nothing_says_why_in_its_row(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    // Installed, as its installer says, but still listed as not installed.
+    stand_in.set_account_said("codex-cli", json!({ "state": "notInstalled", "line": "Not installed", "actions": [{ "id": "install", "label": "Install" }] }));
+    click(cx, "first-run-agent-codex-cli-act");
+    assert!(shown(cx, "first-run-agent-codex-cli-problem") && shown(cx, "first-run-agent-codex-cli-act"));
+    // Signed in, as its page says, but still listed as signed out.
+    stand_in.set_account_said("claude-code", json!({ "state": "signedOut", "line": "Not signed in", "actions": [{ "id": "signIn", "label": "Sign In" }] }));
+    click(cx, "first-run-agent-claude-code-act");
+    stand_in.end_sign_ins(Ending::Complete, None);
+    tick(cx);
+    assert!(shown(cx, "first-run-agent-claude-code-problem") && shown(cx, "first-run-agent-claude-code-act"));
+    // Cut off, as this computer's Kuvo went away.
+    click(cx, "first-run-agent-cursor-act");
+    let first = run(&workspace, cx);
+    first.update(cx, |run, cx| {
+        run.set_box(BoxState::Unreachable("It stopped.".into()), "This Mac".into(), None, cx);
+        run.set_box(BoxState::Connected, "This Mac".into(), None, cx);
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "first-run-agent-cursor-problem") && shown(cx, "first-run-agent-cursor-act"));
+}
+
+#[gpui::test]
+fn a_sign_in_that_ends_leaves_the_field_another_has_in_use(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "first-run-agent-codex-cli-act");
+    click(cx, "first-run-agent-claude-code-act");
+    cx.simulate_input("half a ");
+    // (Closed by itself, not by a click: that takes the keyboard anywhere.)
+    let first = run(&workspace, cx);
+    let (codex, claude) = first.read_with(cx, |run, _| (run.sign_in("agent-codex-cli").cloned().unwrap(), run.sign_in("agent-claude-code").cloned().unwrap()));
+    codex.update(cx, |sheet, cx| sheet.close(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "first-run-agent-codex-cli-act"));
+    let typed = |cx: &mut VisualTestContext| claude.read_with(cx, |sheet, cx| sheet.code_field().read(cx).text().to_string());
+    assert_eq!(typed(cx), "half a ");
+    cx.simulate_input("code");
+    assert_eq!(typed(cx), "half a code");
+}
+
+/// 12-21: GitHub Copilot's form drew a choice and a field only Enterprise needs as two text boxes.
+#[gpui::test]
+fn a_providers_form_offers_its_choices_and_asks_only_what_applies(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    let answers = || stand_in.seen_at("POST", "kuvo/sign-in/start").into_iter().filter_map(|seen| seen.body).map(|body| body["answer"].clone()).collect::<Vec<_>>();
+    click(cx, "first-run-account-github-copilot-act");
+    assert!(shown(cx, "sign-in-field-deploymentType-0") && shown(cx, "sign-in-field-deploymentType-1"));
+    assert!(!shown(cx, "sign-in-field-enterpriseUrl"));
+    // The row keeps its Cancel beside its name, over the form.
+    let form = bounds(cx, "sign-in-field-deploymentType").unwrap();
+    assert!(bounds(cx, "first-run-account-github-copilot-cancel").unwrap().bottom() <= form.top());
+    // The usual one is picked already.
+    click(cx, "sign-in-continue");
+    assert_eq!(answers(), [json!({ "deploymentType": "github.com" })]);
+    click(cx, "first-run-account-github-copilot-cancel");
+    // Enterprise needs its address before it goes on.
+    click(cx, "first-run-account-github-copilot-act");
+    click(cx, "sign-in-field-deploymentType-1");
+    assert!(shown(cx, "sign-in-field-enterpriseUrl"));
+    click(cx, "sign-in-continue");
+    assert_eq!(answers().len(), 1);
+    click(cx, "sign-in-field-enterpriseUrl");
+    cx.simulate_input("company.ghe.com");
+    // Back to the usual one, what was typed isn't sent.
+    click(cx, "sign-in-field-deploymentType-0");
+    assert!(!shown(cx, "sign-in-field-enterpriseUrl"));
+    click(cx, "sign-in-field-deploymentType-1");
+    click(cx, "sign-in-continue");
+    assert_eq!(answers()[1..], [json!({ "deploymentType": "enterprise", "enterpriseUrl": "company.ghe.com" })]);
 }

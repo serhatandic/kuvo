@@ -1271,7 +1271,7 @@ pub async fn run(
     crate::updates::register_helper_stop(
         &mut routes,
         kuvo_store::home::Home::new(home.to_owned())?,
-        crate::box_at_work::applies(home, kind == ComputerKind::Mac),
+        kind == ComputerKind::Mac,
     );
     let update_home = kuvo_store::home::Home::new(home.to_owned())?;
     let backup_sweep = crate::updates::sweep_backups(

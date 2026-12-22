@@ -876,7 +876,8 @@ impl AccountRows {
                 .iter()
                 .filter(|each| each.account.kind == kind)
             {
-                if kind == AgentKind::OpenCode { each.credentials_changed().await; }
+                // (What was read of it before the install, that it isn't here, is over at once.)
+                each.credentials_changed().await;
                 Program::updated(each).await;
             }
             self.feed().emit(

@@ -41,6 +41,8 @@ const PLATFORM: Platform = Platform::Windows;
 
 const JOURNAL: &str = "fresh-machine.json";
 const STAGED: &str = "fresh-machine-media";
+/// How long a Kuvo that was just quit has to finish stopping.
+const STOPS_WITHIN: Duration = Duration::from_secs(45);
 
 #[derive(Deserialize, Serialize)]
 struct Attempt {
@@ -151,6 +153,8 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         && judgement.verdict == Verdict::Machine
         && kuvo_setup::leaving::resumes(home.root())
         && check_stopped(&home).is_ok();
+    // (Quit from its tray: opening the app starts it.)
+    let quit = !pending && !resumes && judgement.verdict == Verdict::Machine && home.run().join("paused").exists() && !home.run().join("off").exists();
     let verdict = if pending || resumes {
         Verdict::Fresh
     } else {
@@ -167,7 +171,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
             println!("{refusal}");
             return Ok(1);
         }
-        let suggested = if pending || resumes {
+        let suggested = if pending || resumes || quit {
             Some(install::Verb::New)
         } else {
             judgement.verb
@@ -199,6 +203,9 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
             Verdict::Fresh => Ok(answer("refused", verdict, "Kuvo isn't set up on this computer yet.", 1)),
             _ => Ok(refuse_new(verdict)),
         };
+    }
+    if quit && verb == InstallVerb::New {
+        return start_again(&home, &profile, scratch);
     }
     if verdict != Verdict::Fresh {
         return Ok(refuse_new(verdict));
@@ -394,6 +401,31 @@ fn take_up_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<d
             Ok(answer("failed", Verdict::Fresh, &format!("Kuvo's data is here, but Kuvo couldn't be started: {error}. Try again."), 1))
         }
     }
+}
+
+/// Starts the Kuvo that was quit here. What of it is still stopping goes first: its keeper would take the
+/// mark's going for a change of mind.
+fn start_again(home: &Home, profile: &Path, scratch: bool) -> Result<u8, Box<dyn std::error::Error>> {
+    let until = std::time::Instant::now() + STOPS_WITHIN;
+    while let Err(error) = check_stopped(home) {
+        if error.kind() != io::ErrorKind::WouldBlock {
+            return Err(error.into());
+        }
+        if std::time::Instant::now() >= until {
+            return Ok(answer("failed", Verdict::Machine, "Kuvo is still stopping on this computer. Try again in a moment.", 1));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for mark in ["paused", "stopped"] {
+        files::remove_file_synced(&home.run().join(mark))?;
+    }
+    let start = starts(home, scratch)?;
+    // (Not marked quit again: it was opened, and what keeps Kuvo running tries again by itself.)
+    if start && let Err(error) = start_keeper(home, profile, scratch) {
+        return Ok(answer("failed", Verdict::Machine, &format!("Kuvo couldn't be started: {error}. Try again."), 1));
+    }
+    println!("{}", json!({"result":"done","verdict":Verdict::Machine,"started":start}));
+    Ok(0)
 }
 
 /// The installer run again where Kuvo is set up: its files put right and Kuvo started, where it isn't

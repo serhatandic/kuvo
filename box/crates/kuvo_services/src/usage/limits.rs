@@ -404,6 +404,10 @@ struct Saved {
     /// than one account has used it: native log events have no account proof.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     codex_log_accounts: BTreeMap<String, Option<String>>,
+    /// How much each account was used when last counted, which orders the rail. Kept, so its
+    /// circles start in their places instead of changing them once Insights has been read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rail_use: BTreeMap<String, TurnUse>,
 }
 impl Saved {
     fn ordered(&self) -> Vec<&Entry> {
@@ -579,7 +583,7 @@ fn engine_subscription_ended(
         .is_some_and(|entitlement| entitlement.ended)
 }
 /// Ordered by turns in the last fortnight, then by most recent use.
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(super) struct TurnUse {
     pub turns: u64,
     pub last: i64,
@@ -613,7 +617,6 @@ pub struct Service {
     refresh_failed: Arc<std::sync::atomic::AtomicBool>,
     refresh_completed: Arc<std::sync::atomic::AtomicU64>,
     changes: tokio::sync::watch::Sender<u64>,
-    rail_use: Arc<Mutex<BTreeMap<String, TurnUse>>>,
     reset_permission: Arc<Mutex<BTreeMap<String, bool>>>,
     peer_file: PathBuf,
     peer_book: Arc<Mutex<Book>>,
@@ -713,7 +716,6 @@ impl Service {
             last_turn_save: Arc::default(),
             refresh_failed: Arc::default(),
             refresh_completed: Arc::default(),
-            rail_use: Arc::default(),
             changes: tokio::sync::watch::channel(0).0,
             reset_permission: Arc::default(),
             peer_file,
@@ -900,10 +902,17 @@ impl Service {
     }
 
     pub(super) fn order_rail(&self, usage: BTreeMap<String, TurnUse>) {
-        let mut kept = self.rail_use.lock().expect("rail usage");
-        if *kept != usage {
-            *kept = usage;
-            drop(kept);
+        let mut state = self.state.lock().expect("limits lock");
+        if state.rail_use != usage {
+            state.rail_use = usage;
+            if self.file.exists()
+                && self.cache_error.is_none()
+                && let Ok(bytes) = serde_json::to_vec(&*state)
+                && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
+            {
+                eprintln!("Couldn't keep the usage rail's order: {error}");
+            }
+            drop(state);
             self.changes.send_modify(|n| *n = n.wrapping_add(1));
         }
     }

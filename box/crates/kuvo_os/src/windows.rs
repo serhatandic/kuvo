@@ -52,6 +52,24 @@ pub fn user_sid() -> io::Result<String> {
     unsafe { process_user_sid(GetCurrentProcess()) }
 }
 
+/// When this account signed in to Windows, in Windows' own count: it stays the same while the screen is
+/// locked, and is another at the next sign-in.
+pub fn signed_in_at() -> io::Result<i64> {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSFreeMemory, WTSINFOW, WTSQuerySessionInformationW, WTSSessionInfo,
+    };
+    let (mut info, mut bytes) = (null_mut(), 0);
+    // SAFETY: both results are writable. Windows allocates the record, which is freed below.
+    if unsafe { WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfo, &mut info, &mut bytes) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a whole WTSINFOW is there where it says so many bytes, read whatever its alignment.
+    let at = (bytes as usize >= size_of::<WTSINFOW>()).then(|| unsafe { info.cast::<WTSINFOW>().read_unaligned() }.LogonTime);
+    // SAFETY: what Windows allocated above, not used after this.
+    unsafe { WTSFreeMemory(info.cast()) };
+    at.filter(|at| *at != 0).ok_or_else(|| io::Error::other("Windows doesn’t say when this sign-in began"))
+}
+
 /// The account a process of this computer runs as; an error for one this account may not ask
 /// about (another account's, a protected one) or that has gone.
 pub(crate) fn user_sid_of(pid: u32) -> io::Result<String> {

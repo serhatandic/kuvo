@@ -10,6 +10,7 @@ pub mod crontab;
 pub mod fleet;
 mod lease;
 pub mod own;
+pub mod pause;
 #[cfg(target_os = "macos")]
 pub mod mac_helper;
 pub mod manifest;
@@ -716,7 +717,7 @@ impl Installation {
                 "Only a Mac's own box is stopped until it next starts.",
             ));
         }
-        files::write_secret(&self.run.join("paused"), b"")?;
+        pause::mark(&self.run)?;
         self.stop_when_unowned().await
     }
 

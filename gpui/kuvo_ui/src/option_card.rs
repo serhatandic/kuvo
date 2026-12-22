@@ -33,6 +33,7 @@ use gpui::{
 
 use crate::{
     icon::{Icon, IconName, IconSize},
+    row::CardCorners as _,
     theme::{ActiveTheme, StyledType, TypeSize, radius, space},
 };
 
@@ -65,6 +66,7 @@ pub struct OptionCard {
     compact: bool,
     raised: bool,
     row: Option<bool>,
+    first: bool,
     selector: Option<SharedString>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     on_hover: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
@@ -88,6 +90,7 @@ impl OptionCard {
             compact: false,
             raised: false,
             row: None,
+            first: false,
             selector: None,
             on_click: None,
             on_hover: None,
@@ -99,6 +102,12 @@ impl OptionCard {
         let mut card = Self::new(id, title);
         card.row = Some(last);
         card
+    }
+
+    /// The first row of its list: its fill takes the list's top corners.
+    pub fn first(mut self, first: bool) -> Self {
+        self.first = first;
+        self
     }
 
     /// The words under its title, quieter.
@@ -303,6 +312,7 @@ impl RenderOnce for OptionCard {
                 .when(clickable, |d| d.focus_visible(|s| s.border_color(c.accent))),
             // A row of a list of them.
             Some(last) => base
+                .card_corners(self.first, last)
                 .px(space::S4)
                 .py(space::S3)
                 .when(selected, |d| d.bg(tint.opacity(0.08)))

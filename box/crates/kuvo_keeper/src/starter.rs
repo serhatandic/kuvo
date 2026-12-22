@@ -35,6 +35,9 @@ pub fn run(home: &Path, why: Why) -> io::Result<i32> {
     }
     #[cfg(windows)]
     kuvo_os::windows::private_home(home, false)?;
+    if why == Why::SignIn {
+        crate::pause::signs_in(&run)?;
+    }
     // A recurring task repairs a crashed updater. A deliberate stop stays stopped.
     if run.join("off").try_exists()? || run.join("paused").try_exists()? {
         return Ok(0);

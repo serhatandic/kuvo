@@ -619,6 +619,7 @@ pub struct ListRow {
     title_extra: Vec<AnyElement>,
     description: Option<AnyElement>,
     below: Vec<AnyElement>,
+    leads: Option<(AnyElement, Pixels)>,
     body: Option<AnyElement>,
     start_slot: Option<AnyElement>,
     end_slot: Vec<AnyElement>,
@@ -647,6 +648,7 @@ impl ListRow {
             title_extra: Vec::new(),
             description: None,
             below: Vec::new(),
+            leads: None,
             body: None,
             start_slot: None,
             end_slot: Vec::new(),
@@ -718,6 +720,14 @@ impl ListRow {
     /// Under its description: a reason, a notice, a flow it leads.
     pub fn below(mut self, element: impl IntoElement) -> Self {
         self.below.push(element.into_any_element());
+        self
+    }
+
+    /// Something taller it leads, under all of it (a sign-in's form): its start and end stay beside
+    /// its title, however tall that grows. `start`: how wide its start slot is, to line up with
+    /// its words.
+    pub fn leads(mut self, element: impl IntoElement, start: Pixels) -> Self {
+        self.leads = Some((element.into_any_element(), start));
         self
     }
 
@@ -867,16 +877,20 @@ impl RenderOnce for ListRow {
             let selector = format!("{selector}-fold");
             div().debug_selector(move || selector).flex().flex_none().items_center().child(crate::Disclosure::new(open).vertical().nav().strong())
         });
+        let room = match self.spacing {
+            RowSpacing::Sparse => space::S4,
+            RowSpacing::Dense => space::S3,
+        };
+        let ruled = self.card.is_some() && !last;
+        let indent = |start: Pixels| if start > px(0.) { start + space::S3 } else { px(0.) };
+        let leads = self.leads.map(|(element, start)| div().pl(indent(start)).pb(room).child(element));
         let inner = div()
             .relative()
             .flex()
             .items_center()
             .gap(space::S3)
-            .py(match self.spacing {
-                RowSpacing::Sparse => space::S4,
-                RowSpacing::Dense => space::S3,
-            })
-            .when(self.card.is_some() && !last, |d| d.border_b_1().border_color(c.border))
+            .py(room)
+            .when(ruled && leads.is_none(), |d| d.border_b_1().border_color(c.border))
             .children(self.start_slot.map(|start| div().flex().flex_none().items_center().child(start)))
             .child(words)
             .children(end)
@@ -894,7 +908,10 @@ impl RenderOnce for ListRow {
             .when(selected, |d| d.bg(c.selected))
             .when(hovered && pressable, |d| d.bg(hover))
             .when(self.shown == Some(RowState::Pressed), |d| d.bg(pressed))
-            .child(inner);
+            .child(match leads {
+                Some(leads) => div().when(ruled, |d| d.border_b_1().border_color(c.border)).child(inner).child(leads),
+                None => inner,
+            });
         if let Some(handler) = self.on_click {
             row = row.cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)).on_click(move |e, w, cx| handler(e, w, cx));
         }

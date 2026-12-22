@@ -563,6 +563,30 @@ fn release_of(real: &Path) -> Option<(PathBuf, PathBuf)> {
         })
 }
 
+/// The programs a Windows program runs from its own folder, named after it with no manifest to
+/// say so (`codex-windows-sandbox-setup.exe` beside `codex.exe`, in a desktop app's copy).
+fn helpers_beside(program: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let (Some(folder), Some(stem)) = (program.parent(), program.file_stem().and_then(OsStr::to_str)) else {
+        return Vec::new();
+    };
+    if !program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        return Vec::new();
+    }
+    let named = format!("{}-", stem.to_ascii_lowercase());
+    let mut helpers: Vec<_> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|each| {
+            let name = each.file_name().to_string_lossy().to_ascii_lowercase();
+            name.starts_with(&named) && name.ends_with(".exe") && each.path().is_file()
+        })
+        .map(|each| (each.path(), PathBuf::from(each.file_name())))
+        .collect();
+    helpers.sort();
+    helpers
+}
+
 impl StagePlan {
     fn for_source(source: &Path, npm_package: Option<&str>) -> io::Result<Option<Self>> {
         let real = fs::canonicalize(source).unwrap_or_else(|_| source.to_owned());
@@ -635,9 +659,11 @@ impl StagePlan {
                 package,
             }));
         }
+        let mut files = helpers_beside(&real);
+        files.insert(0, (real, PathBuf::from(&file_name)));
         Ok(Some(Self {
             relative_entry: PathBuf::from(&file_name),
-            files: vec![(real, PathBuf::from(&file_name))],
+            files,
             package: None,
         }))
     }

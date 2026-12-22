@@ -47,6 +47,7 @@ impl JoinSetup {
                 .in_frame()
                 .mono()
                 .without_history()
+                .grouped(4)
                 .within("Setup code")
                 .placeholder("XXXX-XXXX-XXXX")
         });
@@ -77,6 +78,17 @@ impl JoinSetup {
         };
         form.ask("status", None, cx);
         form
+    }
+    /// This computer is the one to add: on to its code.
+    fn enter(&mut self, cx: &mut Context<Self>) {
+        self.entry = false;
+        self.focus = true;
+        cx.notify();
+    }
+    /// The code's step with this much typed, for shots.
+    pub fn show_code(&mut self, typed: &str, cx: &mut Context<Self>) {
+        self.enter(cx);
+        self.field.update(cx, |field, cx| field.set_text(typed, cx));
     }
     fn back(&mut self, cx: &mut Context<Self>) {
         self.clear(cx);
@@ -169,7 +181,7 @@ impl JoinSetup {
         let row = || div().flex().items_center().gap(space::S2);
         let flex = || div().flex_1();
         let label = |s: &'static str| div().text_ui(TypeSize::Body).medium().child(s);
-        let title = |s: String| div().text_ui(TypeSize::Title).medium().child(s);
+        let title = |s: String| div().debug_selector(|| "join-title".into()).text_ui(TypeSize::Title).medium().child(s);
         let note = |s: String| {
             div()
                 .text_ui(TypeSize::Body)
@@ -180,6 +192,7 @@ impl JoinSetup {
             Button::new("join-back", "Back")
                 .ghost()
                 .icon(IconName::ChevronLeft)
+                .hanging()
                 .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
         };
         let busy = |s: &'static str| {
@@ -204,11 +217,7 @@ impl JoinSetup {
             let enter = Button::new("join-this", "Enter a code")
                 .primary()
                 .disabled(!ready)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.entry = false;
-                    this.focus = true;
-                    cx.notify();
-                }));
+                .on_click(cx.listener(|this, _, _, cx| this.enter(cx)));
             return body
                 .child(title("Add a Computer".into()))
                 .child(note("Which computer do you want to add?".into()))
@@ -312,11 +321,13 @@ impl Render for JoinSetup {
         }
         let c = cx.theme().colors.clone();
         let panel = self.panel(cx);
+        // In Settings every step is a plain page, as its first is; Welcome has it on a card.
+        let card = !self.choices;
         div()
             .relative()
             .size_full()
             .text_color(c.text)
-            .when(!self.entry, |d| d.child(backdrop()))
+            .when(card, |d| d.child(backdrop()))
             .child(
                 div()
                     .id("join-scroll")
@@ -331,13 +342,13 @@ impl Render for JoinSetup {
                             .flex_col()
                             .items_center()
                             .p(space::S5)
-                            .when(!self.entry, |d| d.justify_center())
+                            .when(card, |d| d.justify_center())
                             .child(
                                 panel
                                     .w_full()
                                     .flex_none()
-                                    .when(self.entry, |d| d.max_w(px(564.)).pt(space::S5))
-                                    .when(!self.entry, |d| {
+                                    .when(!card, |d| d.max_w(px(564.)).pt(space::S5))
+                                    .when(card, |d| {
                                         d.max_w(px(510.))
                                             .p(space::S8)
                                             .rounded(radius::CARD + space::S1)

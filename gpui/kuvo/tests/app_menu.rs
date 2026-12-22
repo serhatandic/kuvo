@@ -296,6 +296,63 @@ fn title_menu_opens_over_the_sidebar_and_returns_focus(cx: &mut TestAppContext) 
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
 }
 
+/// Windows and Linux: what the system's window switcher and the mouse make of a held Alt. The system
+/// keeps the Tab (or Esc) to itself, so the window sees only Alt, itself left, and itself back.
+#[gpui::test]
+fn an_alt_that_switched_windows_or_clicked_leaves_the_app_menu_closed(cx: &mut TestAppContext) {
+    const ALT: gpui::Modifiers = gpui::Modifiers { control: false, alt: true, shift: false, platform: false, function: false };
+    const NONE: gpui::Modifiers = gpui::Modifiers { control: false, alt: false, shift: false, platform: false, function: false };
+    cx.update(|cx| cx.set_global(kuvo::chrome::Frame::Windows { maximized: false }));
+    let (_, cx) = open(cx);
+    let menu = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("menu").is_some()
+    };
+    let lone_alt_opens = |cx: &mut VisualTestContext| {
+        cx.simulate_modifiers_change(ALT);
+        cx.simulate_modifiers_change(NONE);
+        assert!(menu(cx), "a lone Alt opens the app menu");
+        cx.simulate_keystrokes("escape");
+        assert!(!menu(cx));
+    };
+    lone_alt_opens(cx);
+
+    // Alt+Tab away; the Alt let go is told as the window comes back, before it's active.
+    cx.simulate_modifiers_change(ALT);
+    cx.deactivate_window();
+    cx.simulate_modifiers_change(NONE);
+    cx.update(|window, _| window.activate_window());
+    assert!(!menu(cx), "Alt+Tab away and back");
+    lone_alt_opens(cx);
+
+    // Left by a click elsewhere, back by Alt+Tab: the Alt is first seen here as it's let go.
+    cx.deactivate_window();
+    cx.simulate_modifiers_change(ALT);
+    cx.simulate_modifiers_change(NONE);
+    cx.update(|window, _| window.activate_window());
+    assert!(!menu(cx), "Alt+Tab back");
+    lone_alt_opens(cx);
+
+    // Alt held for a click, on nothing that takes it.
+    let content = cx.debug_bounds("workspace-content").unwrap().center();
+    cx.simulate_modifiers_change(ALT);
+    cx.simulate_click(content, ALT);
+    cx.simulate_modifiers_change(NONE);
+    assert!(!menu(cx), "a click while Alt is held");
+    lone_alt_opens(cx);
+
+    // The Windows key, whatever it opened.
+    cx.simulate_modifiers_change(gpui::Modifiers { platform: true, ..NONE });
+    cx.deactivate_window();
+    cx.simulate_modifiers_change(NONE);
+    cx.update(|window, _| window.activate_window());
+    assert!(!menu(cx), "a Windows key shortcut");
+    lone_alt_opens(cx);
+
+    cx.simulate_keystrokes("f10");
+    assert!(menu(cx), "F10 opens it");
+}
+
 #[gpui::test]
 fn title_menu_view_commands_use_the_active_workspace(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(kuvo::chrome::Frame::Windows { maximized: false }));

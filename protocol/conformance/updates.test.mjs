@@ -1957,7 +1957,7 @@ test("the computers list keeps the update visible from trial to settlement", { t
   assert.equal(fs.existsSync(path.join(newComputer.home, "run/fleet-finished.json")), false);
 });
 
-test("a machine refuses the Mac Helper's Stop request", async t => {
+test("a machine without the app refuses a stop only the app would end", async t => {
   const { computer } = await bench(t);
   const here = await computer("stop-machine", undefined, folder => {
     privateWindowsHome(path.join(folder, "box"));
@@ -1966,7 +1966,7 @@ test("a machine refuses the Mac Helper's Stop request", async t => {
   const ready = await here.start().ready();
   const answer = await request(ready, "POST", "kuvo/box/stop", {});
   assert.equal(answer.status, 409, answer.text);
-  assert.deepEqual(answer.json, { message: "Only Kuvo on a Mac, run by Kuvo Helper, is stopped this way." });
+  assert.deepEqual(answer.json, { message: "Kuvo is stopped this way only where its app can start it again." });
   assert.equal(fs.existsSync(path.join(here.home, "run/paused")), false);
 });
 

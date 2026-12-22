@@ -415,8 +415,9 @@ fn cancel_closes_the_confirm_and_uses_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn no_reset_offered_means_no_footer(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsFew);
-    // Antigravity's four, then Codex with no reset (Claude, with nothing read yet, has no ring).
-    assert!(shown(cx, "ring-1") && !shown(cx, "ring-2"));
+    // Antigravity's four, Codex with no reset, then Claude's, empty: nothing is read of it yet.
+    assert!(shown(cx, "ring-1") && shown(cx, "ring-2") && !shown(cx, "ring-3"));
+    assert!(shown(cx, "ring-claude-arc-0-muted"));
     rest_on(cx, "ring-1");
     assert!(shown(cx, "card-codex-line-primary"));
     assert!(!shown(cx, "ring-card-resets") && !shown(cx, "ring-card-use-reset"));

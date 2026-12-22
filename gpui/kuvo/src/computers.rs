@@ -409,6 +409,11 @@ pub struct ComputersView {
 impl EventEmitter<ComputersEvent> for ComputersView {}
 
 impl ComputersView {
+    /// Add a Computer's form for joining this one, once it's open.
+    pub fn join_form(&self) -> Option<&Entity<JoinSetup>> {
+        self.add_entry.as_ref()
+    }
+
     pub fn new(client: BoxClient, live: bool, this_mac: bool, cx: &mut Context<Self>) -> ComputersView {
         let host = cx.new(|cx| TextField::new(cx).placeholder("my-server or user@host"));
         let typed = cx.subscribe(&host, |this: &mut ComputersView, _, event: &TextFieldEvent, cx| match event {

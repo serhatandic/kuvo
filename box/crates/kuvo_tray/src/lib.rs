@@ -11,13 +11,27 @@ pub enum Mark {
 pub enum Target {
     App,
     Session { computer: String, session: String },
+    /// Close the app, and stop Kuvo on this computer until it's opened again.
+    Quit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
     Header(String),
     Entry(String, Target),
+    /// One that asks before it's done: a dialog on Windows. Linux has none to give a tray, so there it
+    /// opens on what it asks, with the button under it.
+    Ask(String, Question, Target),
     Separator,
+}
+
+/// What a row asks first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub title: String,
+    /// What comes of it, a line each.
+    pub lines: Vec<String>,
+    pub button: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

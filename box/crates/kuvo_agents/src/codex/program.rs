@@ -69,6 +69,28 @@ pub(super) struct Credentials {
     pub account: Option<String>,
 }
 
+/// Where Codex is on Windows when PATH doesn't say: where its installer links it, the release
+/// that link leads to, then the copies its desktop app keeps for itself, the newest first. The app
+/// puts each version in a folder of its own and never adds one to PATH.
+fn windows_folders(app_data: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut folders = vec![app_data.join("Programs/OpenAI/Codex/bin")];
+    folders.extend(home.map(|home| home.join(".codex/packages/standalone/current/bin")));
+    let mut copies: Vec<_> = fs::read_dir(app_data.join("OpenAI/Codex/bin"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        // (One still being unpacked is a dot folder.)
+        .filter(|copy| !copy.file_name().as_encoded_bytes().starts_with(b"."))
+        .filter_map(|copy| {
+            let program = fs::metadata(copy.path().join("codex.exe")).ok()?;
+            Some((program.modified().ok()?, copy.path()))
+        })
+        .collect();
+    copies.sort_by(|one, other| other.cmp(one));
+    folders.extend(copies.into_iter().map(|(_, folder)| folder));
+    folders
+}
+
 impl Program {
     pub fn new(
         home: Home,
@@ -125,14 +147,15 @@ impl Program {
         if env_value(platform, env, "KUVO_TEST_PATH_ONLY") != Some(OsStr::new("1")) {
             folders.extend(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
         }
-        if let Some(home) = Self::user_home(env) {
+        let user_home = Self::user_home(env);
+        if let Some(home) = &user_home {
             folders.push(home.join(".local/bin"));
             folders.push(home.join(".codex/bin"));
         }
         if platform == Platform::Windows
             && let Some(app_data) = env_value(platform, env, "LOCALAPPDATA")
         {
-            folders.push(PathBuf::from(app_data).join("Programs/OpenAI/Codex/bin"));
+            folders.extend(windows_folders(Path::new(app_data), user_home.as_deref()));
         }
         which(OsStr::new("codex"), env, &folders)
     }
@@ -624,6 +647,30 @@ fn shadow_home(home: &Path, own: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 12-21: a PC with Codex's desktop app was offered Codex to install.
+    #[test]
+    fn on_windows_codex_is_found_where_its_desktop_app_keeps_it() {
+        let pc = tempfile::tempdir().unwrap();
+        let copies = pc.path().join("OpenAI/Codex/bin");
+        for (folder, days) in [("newer", 1), ("older", 9), (".staging-next", 0)] {
+            fs::create_dir_all(copies.join(folder)).unwrap();
+            let program = fs::File::create(copies.join(folder).join("codex.exe")).unwrap();
+            let written = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+            program.set_modified(written).unwrap();
+        }
+        fs::create_dir_all(copies.join("unfinished")).unwrap();
+        let home = pc.path().join("home");
+        assert_eq!(
+            windows_folders(pc.path(), Some(&home)),
+            [
+                pc.path().join("Programs/OpenAI/Codex/bin"),
+                home.join(".codex/packages/standalone/current/bin"),
+                copies.join("newer"),
+                copies.join("older"),
+            ]
+        );
+    }
 
     fn token(claims: Value) -> String {
         let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());

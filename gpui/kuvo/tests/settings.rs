@@ -1122,6 +1122,7 @@ fn a_device_code_is_shown_and_copied_after_disconnecting(cx: &mut TestAppContext
     assert!(!shown(cx, "row-account-engine-github-copilot"));
     let view = settings(&workspace, cx);
     choose_opencode_provider(cx, "copilot");
+    click(cx, "sign-in-continue");
     assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 1);
     assert!(matches!(step(&view, cx), Some(Step::Waiting { attempt, .. }) if attempt.user_code.as_deref() == Some("WDJB-MJHT")));
     assert!(shown(cx, "sign-in-user-code"));
@@ -1400,6 +1401,7 @@ fn an_account_is_drawn_from_the_boxs_state_line_and_actions(cx: &mut TestAppCont
     assert!(!shown(cx, "menu-item-Disconnect…"));
     click(cx, "menu-item-Add Another Account…");
     assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Add a Copilot Account".into()));
+    click(cx, "sign-in-continue");
     let started = stand_in.seen_at("POST", "kuvo/sign-in/start");
     assert_eq!(started.last().map(|seen| seen.path.as_str()), Some("kuvo/sign-in/start?integration=github-copilot"));
     cx.simulate_keystrokes("escape");

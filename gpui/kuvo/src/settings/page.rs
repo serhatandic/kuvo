@@ -293,6 +293,7 @@ impl SettingsView {
         let one_line = matches!(leading, Leading::Icon(_));
         let line_id = SharedString::from(format!("{key}-line"));
         let (mark, letter) = (format!("{key}-mark"), format!("{key}-initial"));
+        let indent = if matches!(leading, Leading::None) { px(0.) } else { tile };
         let leading: Option<AnyElement> = match leading {
             Leading::None => None,
             Leading::OpenCodeProvider(id) => Some(opencode_provider_mark(&id, mark)),
@@ -427,7 +428,7 @@ impl SettingsView {
             drawn = drawn.below(notice);
         }
         if let Some(flow) = flow {
-            drawn = drawn.below(flow);
+            drawn = drawn.leads(flow, indent);
         }
         if let Some(tags) = tags {
             drawn = drawn.end_slot(tags);

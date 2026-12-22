@@ -1,6 +1,6 @@
 //! Explorer sends notifications to a hidden top-level window on a dedicated
 //! message thread. TaskbarCreated is broadcast only to top-level windows.
-use super::{Menu, Row, Target, icon, mpsc, watch};
+use super::{Menu, Question, Row, Target, icon, mpsc, watch};
 use std::{
     cell::{Cell, OnceCell},
     ptr::{null, null_mut},
@@ -83,6 +83,16 @@ fn picture(menu: &Menu) -> HICON {
     }
 }
 
+/// Asks in a dialog of Windows' own, over what's open. Cancel is what Return presses.
+fn agreed(hwnd: HWND, question: &Question) -> bool {
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let (title, text) = (wide(&question.title), wide(&question.lines.join("\n\n")));
+    // SAFETY: the window is this thread's, and both texts end in a nul and outlive the call.
+    unsafe {
+        MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDOK
+    }
+}
+
 fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -153,9 +163,10 @@ impl Item {
             if !popup.is_null() {
                 for (i, row) in menu.rows.iter().enumerate() {
                     let (flags, label) = match row {
-                        Row::Separator => (MF_SEPARATOR, ""),
-                        Row::Header(label) => (MF_STRING | MF_GRAYED, label.as_str()),
-                        Row::Entry(label, _) => (MF_STRING, label.as_str()),
+                        Row::Separator => (MF_SEPARATOR, String::new()),
+                        Row::Header(label) => (MF_STRING | MF_GRAYED, label.clone()),
+                        Row::Entry(label, _) => (MF_STRING, label.clone()),
+                        Row::Ask(label, ..) => (MF_STRING, format!("{label}…")),
                     };
                     let wide: Vec<_> = label.replace('&', "&&").encode_utf16().chain([0]).collect();
                     AppendMenuW(popup, flags, i + 1, wide.as_ptr());
@@ -179,9 +190,12 @@ impl Item {
                 );
                 DestroyMenu(popup);
                 PostMessageW(hwnd, WM_NULL, 0, 0);
-                if selected > 0
-                    && let Some(Row::Entry(_, target)) = menu.rows.get(selected as usize - 1)
-                {
+                let chosen = match menu.rows.get((selected as usize).wrapping_sub(1)) {
+                    Some(Row::Entry(_, target)) => Some(target),
+                    Some(Row::Ask(_, question, target)) => agreed(hwnd, question).then_some(target),
+                    _ => None,
+                };
+                if let Some(target) = chosen {
                     let _ = self.actions.try_send(target.clone());
                 }
             }
