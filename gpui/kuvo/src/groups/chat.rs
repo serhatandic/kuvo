@@ -124,6 +124,7 @@ pub struct GroupChatView {
     act_failed: Option<String>,
     follow: Option<Rc<Follow<Followed<Chat>>>>,
     follow_task: Option<Task<()>>,
+    beside: crate::ask_card::Beside,
     tasks: Vec<Task<()>>,
     _composer: Subscription,
 }
@@ -182,6 +183,7 @@ impl GroupChatView {
             act_failed: None,
             follow: None,
             follow_task: None,
+            beside: Default::default(),
             tasks: Vec::new(),
             _composer: subscription,
         };
@@ -273,35 +275,19 @@ impl GroupChatView {
         self.asking.iter().filter(|asking| asking.card.read(cx).is_asking()).map(|asking| (asking.bot.clone(), asking.card.clone())).collect()
     }
 
-    /// Each bot asking you, over the composer: its face and name, then its card.
-    fn asks_over(&self, cx: &App) -> Vec<AnyElement> {
-        let c = &cx.theme().colors;
+    /// Each bot asking you, over the composer: its card, with its face and name.
+    fn asks_over(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.asking_cards(cx)
             .into_iter()
-            .map(|(bot, card)| {
+            .filter_map(|(bot, card)| {
                 let (name, look) = match self.author(&bot) {
                     Author::Member { name, look, .. } => (name, look),
                     Author::Left { name, look } => (name, Some(look)),
                     Author::Gone => ("A bot".into(), None),
                 };
                 let selector = format!("group-ask-{bot}");
-                div()
-                    .debug_selector(move || selector)
-                    .pb(space::S2)
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .child(face(&bot, look.as_ref(), px(20.)))
-                            .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(format!("{name} asks"))),
-                    )
-                    .child(card)
-                    .into_any_element()
+                card.update(cx, |card, _| card.asked_by(crate::ask_card::Asker { name: name.into(), face: std::rc::Rc::new(move |size| face(&bot, look.as_ref(), size).into_any_element()) }));
+                Some(div().debug_selector(move || selector).min_h_0().flex().flex_col().child(crate::ask_card::over(&card, cx)?).into_any_element())
             })
             .collect()
     }
@@ -953,6 +939,8 @@ pub fn faces(group: &Group, size: gpui::Pixels, cx: &App) -> AnyElement {
 impl Render for GroupChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_references.refresh(self.rows.iter().rev().flat_map(Row::reference_text).map(std::borrow::Cow::Borrowed), &self.id, &self.client, self.live, self.list.clone(), cx);
+        let cards: Vec<_> = self.asking.iter().map(|asking| asking.card.clone()).collect();
+        self.beside.keep(&cards, &self.composer, window, cx);
         let view = cx.entity();
         let body: AnyElement = if !self.read {
             match &self.problem {
@@ -981,6 +969,10 @@ impl Render for GroupChatView {
                 crate::composer::dock::tab(&this.composer, event, window, cx);
             }))
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let cards: Vec<_> = this.asking.iter().map(|asking| asking.card.clone()).collect();
+                crate::ask_card::Beside::enter(event, &cards, &this.composer, window, cx);
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -989,8 +981,8 @@ impl Render for GroupChatView {
             .child(div().relative().flex_1().min_h_0().child(div().size_full().when(!listed, |d| d.pb(inset)).child(body)).child({
                 // The chat's notices with its composer's, in the one slot; its pause over the box.
                 let notices: Vec<kuvo_ui::Said> = banner.map(|why| kuvo_ui::Said::new("group-problem", kuvo_ui::Tone::Warning, why)).into_iter().chain(self.composer.read(cx).notices()).collect();
-                let mut over: Vec<AnyElement> = self.asks_over(cx);
-                over.extend(self.paused_bar(cx).into_iter().map(IntoElement::into_any_element));
+                let mut over: Vec<AnyElement> = self.paused_bar(cx).into_iter().map(IntoElement::into_any_element).collect();
+                over.extend(self.asks_over(cx));
                 let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));
                 crate::composer::dock::dock("group-composer-stack", &self.list, over, crate::composer::dock::with_row(self.composer.clone(), row), cx)
             }))

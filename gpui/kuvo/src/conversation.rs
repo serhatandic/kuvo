@@ -215,7 +215,7 @@ pub struct ConversationView {
     /// Why what it asks couldn't be read (what was shown stays meanwhile).
     asks_failed: Option<String>,
     /// Whether the card had the composer's place (and the keyboard with it) last it was drawn.
-    card_took_keys: bool,
+    beside: crate::ask_card::Beside,
     /// The whole conversation's, so the card can tell the keyboard is somewhere in it.
     focus: FocusHandle,
     /// What's selected in its messages, and the keyboard for it (⌘C, ⌘A) once you select there.
@@ -313,8 +313,7 @@ pub fn bind_keys(cx: &mut App) {
 
 impl Focusable for ConversationView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        let asks = self.asks.read(cx);
-        if asks.is_asking() && !asks.leaves_composer() { asks.focus_handle(cx) } else { self.composer.focus_handle(cx) }
+        self.composer.focus_handle(cx)
     }
 }
 
@@ -405,7 +404,7 @@ impl ConversationView {
             reopening: None,
             reopen_failed: Rc::default(),
             asks_failed: None,
-            card_took_keys: false,
+            beside: Default::default(),
             focus: cx.focus_handle(),
             selection: SelectionState::new(),
             search: None,
@@ -1624,37 +1623,11 @@ impl ConversationView {
         }));
     }
 
-    /// The keyboard follows the card: an ask that takes the composer's place takes the keyboard from
-    /// it as it comes (from the composer, or anywhere in the conversation), and gives it back to the
-    /// composer as it goes; the card's keys still wait a moment before they answer.
-    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let card = self.asks.read(cx);
-        let taking = card.is_asking() && !card.leaves_composer();
-        if taking == self.card_took_keys {
-            return;
-        }
-        self.card_took_keys = taking;
-        // Coming, it takes the keyboard from anywhere in the conversation (or from nowhere); going,
-        // it gives it back to the composer if it had it.
-        let (has, to) = if taking {
-            // (The composer asked for by name too: before the conversation's first drawing, its focus
-            // doesn't know what's inside it yet.)
-            let composer = self.composer.focus_handle(cx).is_focused(window);
-            (composer || self.focus.contains_focused(window, cx) || window.focused(cx).is_none(), self.asks.focus_handle(cx))
-        } else {
-            (self.asks.read(cx).focus_handle_any(cx).contains_focused(window, cx), self.composer.focus_handle(cx))
-        };
-        if has {
-            window.focus(&to, cx);
-        }
-    }
-
     pub fn asks(&self) -> &Entity<AskCard> {
         &self.asks
     }
 
-    /// What the box says it waits on you for: a card in the composer's place while anything does,
-    /// with the keyboard on it as it comes.
+    /// What the box says it waits on you for: a card over the composer while anything does.
     pub fn take_asks(&mut self, asks: Asks, cx: &mut Context<Self>) {
         // (Some couldn't be read: said over the composer, with those that could still there.)
         self.asks_failed = asks.unreadable.clone();
@@ -2921,7 +2894,7 @@ impl ConversationView {
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_references.refresh(self.entries.iter().rev().flat_map(Entry::reference_text), &self.session, &self.client, self.live, self.list.clone(), cx);
-        self.keep_focus(window, cx);
+        self.beside.keep(std::slice::from_ref(&self.asks), &self.composer, window, cx);
         self.give_back_keys(window, cx);
         let find = self.find_bar(cx);
         let view = cx.entity();
@@ -2936,8 +2909,7 @@ impl Render for ConversationView {
             // (Its computer away, and no copy of it kept here yet.)
             kuvo_ui::CouldntLoad::new("conversation-away", format!("Waiting for {}", away.computer.name)).then("Its messages show here once it answers.").quiet().into_any_element()
         } else if self.entries.is_empty() {
-            let asking = self.asks.read(cx).is_asking() && !self.asks.read(cx).leaves_composer();
-            kuvo_ui::Empty::new("conversation-empty", "Nothing Here Yet").then(if asking { "" } else { "Write below to start." }).quiet().into_any_element()
+            kuvo_ui::Empty::new("conversation-empty", "Nothing Here Yet").then("Write below to start.").quiet().into_any_element()
         } else {
             let list_view = view.clone();
             let opener = view.clone();
@@ -3179,6 +3151,9 @@ impl Render for ConversationView {
             .on_key_down(cx.listener(Self::transcript_keys))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if crate::ask_card::Beside::enter(event, std::slice::from_ref(&this.asks), &this.composer, window, cx) {
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.queue_dragging.is_some() && cx.has_active_drag() {
                     cx.stop_active_drag(window);
                     this.cancel_queue_drag(cx);
@@ -3267,9 +3242,9 @@ impl ConversationView {
 
     /// The composer over the transcript's foot, and what's over it (`dock`): the conversation's
     /// notices with its composer's in the one slot (what's wrong with it, asks that couldn't be
-    /// read, the queue's, what couldn't go), then what it waits on you for, then the queue. What
-    /// it waits on you for (an ask this app answers), or a subagent that takes no messages, takes
-    /// the box's place; the row stays under it.
+    /// read, the queue's, what couldn't go), then the queue, then what it waits on you for, right
+    /// over the message box. A subagent that takes no messages has why in its place; the row stays
+    /// under it.
     fn dock(&mut self, banner: Option<(String, Tone)>, gone: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut notices: Vec<kuvo_ui::Said> = Vec::new();
         // What's wrong with it, said once; it goes as soon as it's read again.
@@ -3305,27 +3280,18 @@ impl ConversationView {
             // (No composer: the notices alone, on the row's line.)
             crate::composer::row_saying(Vec::new(), notices, Vec::new(), None).into_any_element()
         } else {
-            let card = self.asks.read(cx);
-            let (asking, beside) = (card.is_asking(), card.leaves_composer());
-            // Questions and Vault item requests sit above the usable composer.
-            if asking && beside {
-                over.push(div().min_h_0().flex().flex_col().pb(space::S2).child(self.asks.clone()).into_any_element());
-            }
             over.extend(self.queue_view(cx));
             over.extend(self.import_reminder_view(cx));
             // Chief, before any coding agent is signed in: what to sign in to, in the composer's
             // place; once one is, a few starters over it until you've written.
             let chief_sign_in = self.chief.as_ref().and_then(|chief| Some(crate::chief::sign_in(chief.guide.sign_in.as_ref()?, &chief.on_act, cx)));
             // (Before any agent is signed in there's no model to say: the row says its notices alone.)
-            let bare_row = chief_sign_in.is_some() && !(asking && !beside) && self.refuses.is_none();
+            let bare_row = chief_sign_in.is_some() && self.refuses.is_none();
             if chief_sign_in.is_none() && let Some(chief) = &self.chief && !chief.guide.starters.is_empty() && !self.has_written(cx) {
                 over.push(crate::chief::starters(&chief.guide.starters, &chief.on_act));
             }
-            let in_place = if asking && !beside {
-                Some(self.asks.clone().into_any_element())
-            } else {
-                self.refuses.clone().map(|refuses| self.refused_bar(&refuses)).or(chief_sign_in)
-            };
+            let in_place = self.refuses.clone().map(|refuses| self.refused_bar(&refuses)).or(chief_sign_in);
+            over.extend(crate::ask_card::over(&self.asks, cx));
             match in_place {
                 Some(in_place) => {
                     // (Full Access picked in the model card is asked over what's in its place.)

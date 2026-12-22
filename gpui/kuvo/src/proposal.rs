@@ -6,7 +6,7 @@ use std::{collections::HashMap, collections::HashSet, rc::Rc};
 use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div};
 use kuvo_box::asks::{ProposalRecord, Proposed, ProposedStyle};
 use kuvo_ui::{
-    ActiveTheme as _, Button, ButtonSize, IconName, ProposalCard, Tone,
+    ActiveTheme as _, AskFrame, Button, ButtonSize, IconName, Tone,
     output::{DiffView, FOLDED, parse_patch},
     theme::space,
 };
@@ -32,7 +32,7 @@ pub(crate) struct Lines {
 }
 
 /// `card` with what `change` sets, to read.
-pub(crate) fn part(card: ProposalCard, change: &Proposed, lines: Lines, cx: &App) -> ProposalCard {
+pub(crate) fn part(card: AskFrame, change: &Proposed, lines: Lines, cx: &App) -> AskFrame {
     if let Some(patch) = change.patch.as_ref().filter(|_| change.style == ProposedStyle::Diff) {
         let toggle = lines.toggle;
         let mut diff = DiffView::new(lines.id, Rc::new(parse_patch(patch))).flush().prose().whole(lines.whole).on_toggle(move |window, cx| toggle(window, cx));
@@ -92,7 +92,7 @@ pub fn opens(what: &str) -> Option<&str> {
 /// A proposal as it was answered: turned down, one line; else the card, with what came of it.
 pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: bool, toggle: Press, cx: &App) -> AnyElement {
     let id = SharedString::from(format!("proposed-{}", record.id));
-    let card = ProposalCard::new(id.clone(), icon(&record.kind), record.title.clone());
+    let card = AskFrame::new(id.clone(), icon(&record.kind), record.title.clone());
     let placed = |part: &str, button: Button| {
         let selector = format!("{id}-{part}");
         div().debug_selector(move || selector).child(button)

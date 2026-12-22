@@ -261,34 +261,27 @@ fn a_group_member_with_only_a_computer_name_is_answered_there(cx: &mut TestAppCo
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").is_empty());
 }
 
-/// In a chat the keyboard is the message box's: a card beside it shows no numbers, and a digit
-/// typed goes into the message. Clicked, the card has the keyboard: its numbers show, and answer.
+/// In a chat the keyboard is the message box's: what's typed goes into the message and folds the
+/// cards. Opened again, a card has the keyboard, and Return gives the answer its box marks.
 #[gpui::test]
-fn a_cards_numbers_show_and_answer_only_once_its_clicked(cx: &mut TestAppContext) {
+fn a_chats_cards_leave_the_message_box_the_keyboard_until_one_is_opened(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     launch_crew_still_asking(&stand_in);
     let (workspace, cx) = open(cx, stand_in.clone());
     let chat = chat(&workspace, cx, "grp_launch");
-    cx.executor().advance_clock(kuvo::ask_card::QUIET);
-    cx.run_until_parked();
+    let typed = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, cx| chat.composer().read(cx).field().read(cx).text().to_owned());
+    let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").into_iter().map(|seen| seen.body.unwrap_or(Value::Null)).collect::<Vec<_>>();
     assert!(shown(cx, "group-ask-bot_release-ask-choice-once"));
-    assert!(!shown(cx, "group-ask-bot_release-ask-choice-once-key"), "no number while the keyboard is the message box's");
     cx.simulate_input("1");
-    let typed = chat.read_with(cx, |chat, cx| chat.composer().read(cx).field().read(cx).text().to_owned());
-    assert_eq!(typed, "1", "the digit is the message's");
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").is_empty(), "nothing answered");
-    // Clicked (on its title, not an answer): its numbers show, and "1" answers Allow Once.
-    let card = bounds(cx, "group-ask-bot_release-ask-card").expect("the card");
-    cx.simulate_click(gpui::point(card.right() - px(40.), card.top() + px(4.)), Modifiers::default());
     cx.run_until_parked();
-    assert!(shown(cx, "group-ask-bot_release-ask-choice-once-key"), "its numbers once it has the keyboard");
-    assert!(!shown(cx, "group-ask-bot_mira-ask-choice-once-itm_redis-key"));
+    assert_eq!(typed(cx), "1", "the digit is the message's");
+    assert!(shown(cx, "group-ask-bot_release-ask-stack") && shown(cx, "group-ask-bot_mira-ask-stack"));
+    assert!(!shown(cx, "group-ask-bot_release-ask-card"));
+    click(cx, "group-ask-bot_release-ask-stack");
+    assert!(!shown(cx, "group-ask-bot_mira-ask-card"));
     cx.executor().advance_clock(kuvo::ask_card::QUIET);
-    cx.simulate_keystrokes("1");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let answers: Vec<Value> = stand_in.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").into_iter().map(|seen| seen.body.unwrap_or(Value::Null)).collect();
-    assert_eq!(answers.len(), 1);
-    assert_eq!(answers[0]["answer"], json!("once"));
-    let typed = chat.read_with(cx, |chat, cx| chat.composer().read(cx).field().read(cx).text().to_owned());
-    assert_eq!(typed, "1", "the message is as it was");
+    assert_eq!(answers(), vec![json!({ "answer": "once" })]);
+    assert_eq!(typed(cx), "1", "the message is as it was");
 }
