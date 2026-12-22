@@ -107,30 +107,48 @@ impl Way {
     }
 }
 
+/// What OpenCode's answers say that a client is told: its start (`Integration.Attempt`) and its
+/// status (`Integration.AttemptStatus`, the same whatever the state). Its others aren't passed on:
+/// our answers take no field they don't name.
+const STARTED: [&str; 5] = ["attemptID", "url", "instructions", "mode", "time"];
+const PROGRESS: [&str; 2] = ["status", "message"];
+
+/// `said`, an answer's `data`: OpenCode's with only the fields `known` names, a coding agent's (ours
+/// already) as it is.
+fn told(side: &Side<'_>, mut said: Map<String, Value>, known: &[&str]) -> Map<String, Value> {
+    if !side.agents() {
+        said.retain(|name, _| known.contains(&name.as_str()));
+    }
+    said
+}
+
+/// The account `integration` as its side lists it, once `ready`. OpenCode answers before it has
+/// loaded its provider plugins, and lists an account before all its ways in: it's read again
+/// briefly. None where it isn't ready by then.
+async fn listed(side: &Side<'_>, integration: &str, ready: impl Fn(&Value) -> bool) -> Result<Option<Value>, Refusal> {
+    let mut until = None;
+    loop {
+        let listed = side.call(Method::GET, "api/integration", None, READ).await.map_err(|refusal| match refusal.status() {
+            StatusCode::GATEWAY_TIMEOUT => refusal,
+            StatusCode::SERVICE_UNAVAILABLE if !side.agents() => refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE),
+            status => refused(status, "The accounts couldn’t be read. Try again."),
+        })?;
+        let accounts = listed["data"].as_array().ok_or_else(|| refused(StatusCode::BAD_GATEWAY, "The accounts couldn’t be read. Try again."))?;
+        if let Some(account) = accounts.iter().find(|account| account["id"] == integration && ready(account)) {
+            return Ok(Some(account.clone()));
+        }
+        let until = *until.get_or_insert_with(|| Instant::now() + Duration::from_secs(3));
+        if side.agents() || Instant::now() >= until {
+            return Ok(None);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// `GET kuvo/sign-in/methods?integration=<id>[&agents=1]`.
 pub(super) async fn methods(side: &Side<'_>, integration: &str) -> Result<Value, Refusal> {
-    let read = async {
-        // OpenCode may accept requests before it has loaded all its provider plugins.
-        // Read again briefly if the account selected from Accounts isn't present yet.
-        let mut until = None;
-        loop {
-            let listed = side.call(Method::GET, "api/integration", None, READ).await.map_err(|refusal| match refusal.status() {
-                StatusCode::GATEWAY_TIMEOUT => refusal,
-                StatusCode::SERVICE_UNAVAILABLE if !side.agents() => refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE),
-                status => refused(status, "The accounts couldn’t be read. Try again."),
-            })?;
-            let accounts = listed["data"].as_array().ok_or_else(|| refused(StatusCode::BAD_GATEWAY, "The accounts couldn’t be read. Try again."))?;
-            if let Some(account) = accounts.iter().find(|account| account["id"] == integration) {
-                return Ok(offered(account));
-            }
-            let until = *until.get_or_insert_with(|| Instant::now() + Duration::from_secs(3));
-            if side.agents() || Instant::now() >= until {
-                return Err(Refusal::new(StatusCode::NOT_FOUND, format!("There's no {integration} to sign in to here.")));
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    };
-    tokio::time::timeout(READ, read).await.map_err(|_| refused(StatusCode::GATEWAY_TIMEOUT, LATE))?
+    let account = tokio::time::timeout(READ, listed(side, integration, |_| true)).await.map_err(|_| refused(StatusCode::GATEWAY_TIMEOUT, LATE))??;
+    account.as_ref().map(offered).ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, format!("There's no {integration} to sign in to here.")))
 }
 
 /// `POST kuvo/sign-in/start?integration=<id>[&agents=1]` `{methodID, answer?, browserReturn?}`:
@@ -152,6 +170,11 @@ pub(super) async fn start(side: &Side<'_>, integration: &str, body: &Value, aske
             asked["browserReturn"] = true.into();
         }
     }
+    // (One OpenCode hasn't loaded yet can't be started: just launched, it's waited for. One it
+    // never lists is still asked for, and refused by it.)
+    if !side.agents() {
+        listed(side, integration, |account| account["methods"].as_array().is_some_and(|ways| ways.iter().any(|way| way["id"] == method))).await?;
+    }
     let base = format!("api/integration/{}/connect/oauth", segment(integration));
     // (A coding agent's refusal is ours, in plain words, and says what to do, such as installing
     // its program first: it's kept. OpenCode's own words aren't for you.)
@@ -162,9 +185,10 @@ pub(super) async fn start(side: &Side<'_>, integration: &str, body: &Value, aske
         status if side.agents() => refused(status, "The coding agent couldn’t open its sign-in page. Check the agent in Settings › Accounts and try again."),
         status => refused(status, "OpenCode couldn’t open the provider’s sign-in page. Check OpenCode in Settings › Accounts and try again."),
     })?;
-    let Some(mut started) = started.get("data").and_then(Value::as_object).cloned() else {
+    let Some(started) = started.get("data").and_then(Value::as_object).cloned() else {
         return Err(Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in couldn't be started."));
     };
+    let mut started = told(side, started, &STARTED);
     let url = started.get("url").and_then(Value::as_str).map(str::to_owned)
         .ok_or_else(|| Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in couldn't be started."))?;
     // A page on this computer itself can't open in a browser elsewhere: the page on the web it leads
@@ -194,7 +218,7 @@ pub(super) async fn start(side: &Side<'_>, integration: &str, body: &Value, aske
         on_the_web = Some(page);
     }
     if let (false, Some(owner), Some(attempt)) = (asker.local, &asker.owner, started.get("attemptID").and_then(Value::as_str)) {
-        returns.started(owner, integration, attempt, side.agents(), browser_return);
+        returns.started(owner, integration, attempt, side.agents(), browser_return, &started);
         if let Some(page) = &on_the_web {
             returns.on_the_web(owner, integration, attempt, side.agents(), &url, page);
         }
@@ -216,7 +240,7 @@ pub(super) async fn status(
     returns: &Returns,
     cancel: &CancellationToken,
 ) -> Result<Value, Refusal> {
-    let route = format!("api/integration/{}/connect/oauth/{}", segment(integration), segment(attempt));
+    let route = attempt_route(integration, attempt);
     let read = || async {
         side.call(Method::GET, &route, None, READ).await.map_err(|refusal| {
             let status = refusal.status();
@@ -238,9 +262,15 @@ pub(super) async fn status(
         }
         said = read().await?.get_mut("data").map(Value::take).unwrap_or_default();
     }
-    let Some(mut said) = said.as_object().cloned() else {
+    let Some(said) = said.as_object().cloned() else {
         return Err(Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in's status couldn't be read."));
     };
+    let mut said = told(side, said, &PROGRESS);
+    // (OpenCode names its page only as the sign-in starts: said again for a client elsewhere, whose
+    // way back is read from it.)
+    if !side.agents() && said.get("status").is_some_and(|status| status == "pending") && let Some(owner) = &asker.owner {
+        returns.with_page(&mut said, owner, integration, attempt);
+    }
     // (A page on this computer itself, as it was opened elsewhere: the one on the web it led to.)
     if !asker.local
         && let Some(page) = said.get("url").filter(|url| page_is_here(url)).and_then(Value::as_str).and_then(|url| returns.page_on_the_web(integration, attempt, side.agents(), url))
@@ -252,7 +282,8 @@ pub(super) async fn status(
         returns.ended(owner, integration, attempt, side.agents());
     }
     match state.as_deref() {
-        Some("pending") if !said.get("url").is_some_and(Value::is_string) =>
+        // (A coding agent's says its page each time, empty until it has one.)
+        Some("pending") if side.agents() && !said.get("url").is_some_and(Value::is_string) =>
             Err(Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in's status couldn't be read.")),
         Some("pending") if !asker.local && said.get("url").is_some_and(page_is_here) => {
             let _ = side.call(Method::DELETE, &route, None, Duration::from_secs(3)).await;
@@ -427,6 +458,11 @@ pub(super) fn page_is_here(url: &Value) -> bool {
 /// A refusal in a client's words, keeping its status where it's one.
 fn refused(status: StatusCode, words: &str) -> Refusal {
     Refusal::new(if status.is_client_error() || status.is_server_error() { status } else { StatusCode::BAD_GATEWAY }, words)
+}
+
+/// A sign-in under way, on its side's routes.
+pub(super) fn attempt_route(integration: &str, attempt: &str) -> String {
+    format!("api/integration/{}/connect/oauth/{}", segment(integration), segment(attempt))
 }
 
 /// `text` as one path segment, as `encodeURIComponent` writes it: its unreserved characters as

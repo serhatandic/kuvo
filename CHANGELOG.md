@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Signing in to GitHub Copilot, and to OpenCode’s other providers that use a browser page, works again. It used to stop with “The sign-in’s status couldn’t be read.”, taking the code away, or not start at all when OpenCode had just been opened. The code now stays until you’re signed in, and the sign-in finishes even if you quit the app meanwhile.
 - Open or close the steps under a reply and the line you pressed stays under the pointer. It used to jump out of view when you had scrolled up.
 - Any agent can write a skill for you, or change one, from any chat: just ask. You get a card with its name, when it’s used and its text, or only what changes. Edit it right there, then choose **Add Skill** or **Save**. Nothing is saved before that. **Not Now** leaves a line in the chat with **Show Again**.
 - Cursor answers again on plans that run its models only with fixed settings, like Plus. Kuvo now sends every setting Cursor asks for, with the effort you picked, and offers only the efforts your plan runs. If your plan stops running an effort you picked, the conversation goes on at the model’s default and says so.
