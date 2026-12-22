@@ -114,6 +114,9 @@ pub(crate) async fn open(
                         if let Some(turn) = ran["turn"].as_str() {
                             answer["turn"] = turn.into();
                         }
+                        if ran["activity"].is_object() {
+                            answer["activity"] = ran["activity"].clone();
+                        }
                     }
                     Err(refused) => return refused,
                 }
@@ -149,6 +152,9 @@ pub(crate) async fn open(
             if let Some(turn) = active.as_ref().and_then(|active| active_turn(active, session)) {
                 answer["turn"] = turn.into();
             }
+            if let Some(activity) = active.as_ref().and_then(|active| active_line(active, session)) {
+                answer["activity"] = activity.clone();
+            }
             answer
         }
     };
@@ -156,7 +162,8 @@ pub(crate) async fn open(
         answer["data"] = json!([]);
     }
     answer["parts"] = parts(&dispatcher, &answer["data"]).await;
-    // What its row says while a turn runs, in the box's words (#5615).
+    // What its row says while a turn runs, in the box's words (#5615), where its computer doesn't
+    // say what it's doing (`activity`: an older one).
     answer["workingTitle"] = WORKING.into();
     Reply::json(StatusCode::OK, answer)
 }
@@ -174,6 +181,11 @@ pub(crate) fn active_session(active: &Value, session: &str) -> Option<bool> {
 /// The turn it's in, where its runtime says which: what a Stop names.
 pub(crate) fn active_turn<'a>(active: &'a Value, session: &str) -> Option<&'a str> {
     active["data"][session]["turn"].as_str()
+}
+
+/// What the turn it's in is doing, where its runtime says it (an older box doesn't).
+pub(crate) fn active_line<'a>(active: &'a Value, session: &str) -> Option<&'a Value> {
+    Some(&active["data"][session]["activity"]).filter(|line| line.is_object())
 }
 
 const UNREADABLE: &str = "The conversation’s page couldn’t be read.";

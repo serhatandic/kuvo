@@ -825,6 +825,9 @@ impl crate::Engine {
                 }));
             }
             crate::queue::follow_agents(self.clone(), events, lines, asks);
+            if let Some(events) = source.events() {
+                self.activities.follow(&source, events);
+            }
         }
         self
     }

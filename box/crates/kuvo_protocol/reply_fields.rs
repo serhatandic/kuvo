@@ -57,6 +57,10 @@ pub(super) fn add(
     Ok(())
 }
 
+/// What a running turn is doing: its mark, its words, how long it has been at it (ms) and the
+/// steps it has taken (`session.activity.updated` says the same); the higher `order` is the newer.
+const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","order":"number"}}"#;
+
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
 const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
 
@@ -217,8 +221,13 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &[], "workingTitle", r#""string""#)?;
                 // The turn under way, for Stop to name.
                 add(answer, &[], "turn", r#""string""#)?;
+                // What it's doing, for the line under it.
+                add(answer, &[], "activity", ACTIVITY)?;
             }
-            "GET kuvo/peer-session/:computer/:session/location" => add(answer, &[], "turn", r#""string""#)?,
+            "GET kuvo/peer-session/:computer/:session/location" => {
+                add(answer, &[], "turn", r#""string""#)?;
+                add(answer, &[], "activity", ACTIVITY)?;
+            }
             "GET kuvo/sessions/:id/queue" | "GET kuvo/peer-session/:computer/:session/queue" => {
                 add(answer, &[], "deliveryLine", r#""string""#)?
             }

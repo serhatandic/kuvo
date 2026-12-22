@@ -1477,8 +1477,10 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
 
 pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessions, engine: kuvo_engine::Engine, routes: &mut Registry) {
     let running = inventory.clone();
+    let lines = engine.clone();
     routes.register::<active::Spec, _, _>(Access::Any, move |call| {
         let inventory = running.clone();
+        let engine = lines.clone();
         async move {
             let busy: serde_json::Map<String, Value> = inventory
                 .running
@@ -1486,9 +1488,16 @@ pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessi
                 .map(|runs| {
                     let running = runs.running();
                     let turns = runs.turns();
-                    let busy = |id: &String| match turns.get(id) {
-                        Some(turn) => serde_json::json!({ "type": "busy", "turn": turn }),
-                        None => serde_json::json!({ "type": "busy" }),
+                    let busy = |id: &String| {
+                        let mut busy = serde_json::json!({ "type": "busy" });
+                        if let Some(turn) = turns.get(id) {
+                            busy["turn"] = serde_json::json!(turn);
+                        }
+                        // What its line says it's doing.
+                        if let Some(activity) = engine.activity(id) {
+                            busy["activity"] = activity;
+                        }
+                        busy
                     };
                     running.iter().map(|id| (id.clone(), busy(id))).collect()
                 })

@@ -232,6 +232,9 @@ pub(crate) async fn own_conversation(
             if let Some(turn) = active.as_ref().and_then(|active| crate::open::active_turn(active, session)) {
                 place["turn"] = turn.into();
             }
+            if let Some(activity) = active.as_ref().and_then(|active| crate::open::active_line(active, session)) {
+                place["activity"] = activity.clone();
+            }
             Reply::json(StatusCode::OK, place)
         },
         Resource::Queue => read(format!("kuvo/sessions/{session}/queue?items=1")).await,

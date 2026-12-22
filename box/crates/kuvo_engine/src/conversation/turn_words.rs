@@ -230,14 +230,18 @@ pub(crate) fn limit_marks(
 }
 
 fn agent_name(provider: &str) -> Option<String> {
-    let base = provider.split('@').next()?;
-    match base {
-        "claude-code" => Some("Claude Code".into()),
-        "codex-cli" => Some("Codex".into()),
-        "opencode-agent" => Some("OpenCode".into()),
-        "grok-cli" => Some("Grok".into()),
-        "cursor" => Some("Cursor".into()),
-        "antigravity" => Some("Antigravity".into()),
+    agent_title(provider).map(str::to_owned)
+}
+
+/// The coding agent a model's `provider` is, by its name.
+pub(super) fn agent_title(provider: &str) -> Option<&'static str> {
+    match provider.split('@').next()? {
+        "claude-code" => Some("Claude Code"),
+        "codex-cli" => Some("Codex"),
+        "opencode-agent" => Some("OpenCode"),
+        "grok-cli" => Some("Grok"),
+        "cursor" => Some("Cursor"),
+        "antigravity" => Some("Antigravity"),
         _ => None,
     }
 }

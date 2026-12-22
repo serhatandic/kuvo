@@ -143,7 +143,12 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 // The heading over its sessions (its subagents are counted in their own).
                 add(answer, &["activity"], "words", COUNTS)?;
             }
+            "POST kuvo/bots" | "PATCH kuvo/bots/:id" | "POST kuvo/bots/:id/arrived"
+            | "POST kuvo/marketplace/agents/:id/add" => {
+                add(answer, &["bot", "now"], "longWork", r#""bool""#)?;
+            }
             "GET kuvo/bots/:id/page" => {
+                add(answer, &["bot", "now"], "longWork", r#""bool""#)?;
                 time(answer, &["bot"], "wakesWords", "wakesShort")?;
                 add(answer, &["bot"], "wakeScheduled", r#""string""#)?;
                 add(answer, &["bot"], "wakeChip", r#""string""#)?;
@@ -157,6 +162,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                     add(answer, &[rows, "*"], "wakeScheduled", r#""string""#)?;
                     add(answer, &[rows, "*"], "wakeChip", r#""string""#)?;
                     add(answer, &[rows, "*"], "lastReply", r#""string""#)?;
+                    // Done, after work that took a while.
+                    add(answer, &[rows, "*", "now"], "longWork", r#""bool""#)?;
                     add(answer, &[rows, "*"], "line", BOT_LINE)?;
                     add(answer, &[rows, "*"], "mark", BOT_MARK)?;
                 }

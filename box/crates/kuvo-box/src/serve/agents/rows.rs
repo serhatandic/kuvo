@@ -206,6 +206,7 @@ pub(crate) fn register(
     routes.register::<events::Spec, _, _>(Access::Any, move |call| {
         let mut feed = rows.feed().subscribe();
         let mut turns = runs.as_ref().map(SessionRuns::events);
+        let mut lines = engine.activity_changes();
         let store = store.clone();
         let engine = engine.clone();
         async move {
@@ -214,13 +215,15 @@ pub(crate) fn register(
                 async_stream::stream! {
                     yield Ok(said("server.connected", json!({}), None));
                     // (Each conversation's folder, read once: streamed pieces come many to a turn.)
-                    let mut folders: std::collections::HashMap<String, Option<String>> = Default::default();
+                    let mut folders = Folders::default();
                     let mut beat = timer_fires::interval_at(Timer::WireSse,
                         tokio::time::Instant::now() + HEARTBEAT,
                         HEARTBEAT,
                     );
                     loop {
                         let next = tokio::select! {
+                            // (In this order: a turn's start and end are told before what its line says.)
+                            biased;
                             () = call.cancel.cancelled() => break,
                             _ = beat.tick() => Some(said("server.heartbeat", json!({}), None)),
                             // One that fell behind ends: its client follows it again and reads what
@@ -238,18 +241,16 @@ pub(crate) fn register(
                                     Some(event) => {
                                         let (session, kind, mut data) = event.engine_words();
                                         mark_step_groups(&engine, kind, &mut data).await;
-                                        let folder = match folders.get(session) {
-                                            Some(folder) => folder.clone(),
-                                            None => {
-                                                let folder = directory(&store, session).await;
-                                                folders.insert(session.to_owned(), folder.clone());
-                                                folder
-                                            }
-                                        };
+                                        let folder = folder_of(&store, &mut folders, session).await;
                                         Some(said(kind, data, folder))
                                     }
                                     None => break,
                                 }
+                            }
+                            // What a running turn's line says, as it changes.
+                            Some((session, data)) = lines.recv() => {
+                                let folder = folder_of(&store, &mut folders, &session).await;
+                                Some(said(kuvo_engine::ACTIVITY_CHANGED, data, folder))
                             }
                         };
                         if let Some(next) = next {
@@ -260,6 +261,17 @@ pub(crate) fn register(
             ))
         }
     });
+}
+
+type Folders = std::collections::HashMap<String, Option<String>>;
+
+async fn folder_of(store: &SessionStore, folders: &mut Folders, session: &str) -> Option<String> {
+    if let Some(folder) = folders.get(session) {
+        return folder.clone();
+    }
+    let folder = directory(store, session).await;
+    folders.insert(session.to_owned(), folder.clone());
+    folder
 }
 
 /// The groups a step's row is in as it starts, is called or ends (`stepGroups`, as its page says

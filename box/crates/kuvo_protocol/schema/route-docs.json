@@ -1083,7 +1083,7 @@
     },
     "GET kuvo/agents/api/event": {
       "area": "misc",
-      "description": "The coding agents' events (`text/event-stream`): their accounts, programs and updates, and their conversations' turns. A tool step or thinking says the groups its row's steps are in as `data.stepGroups`, as the row's page does (PROTOCOL.md, “Words are the box's”); none from an older box, or where they couldn't be read in a moment."
+      "description": "The coding agents' events (`text/event-stream`): their accounts, programs and updates, and their conversations' turns. A tool step or thinking says the groups its row's steps are in as `data.stepGroups`, as the row's page does (PROTOCOL.md, “Words are the box's”); none from an older box, or where they couldn't be read in a moment. `session.activity.updated` says what a running turn is doing (`activity`), as it changes (PROTOCOL.md, “What a turn is doing”)."
     },
     "POST kuvo/agents/api/kuvo/updates": {
       "area": "misc",
@@ -1276,7 +1276,7 @@
     },
     "GET kuvo/agents/api/session/active": {
       "area": "sessions",
-      "description": "The coding-agent conversations with a run under way now, each with its `turn` (`release-switch`: and the turns that follow an engine model through this bridge)."
+      "description": "The coding-agent conversations with a run under way now, each with its `turn` and what it's doing (`activity`) (`release-switch`: and the turns that follow an engine model through this bridge)."
     },
     "PATCH kuvo/agents/api/session/:id/summarize": {
       "description": "Save a conversation's own automatic summary limit on its owning computer. value is text in thousands of tokens (250, 250k or 250000); empty follows its Settings row. Returns the refreshed conversation header, including summarize (text control with value, placeholder, suffix, source, line, can, canFollow, followTitle and effective tokens or null). Changes apply on the next turn."
@@ -1400,11 +1400,11 @@
     },
     "GET kuvo/sessions/:session/open": {
       "area": "sessions",
-      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs and in which turn (`turn`, what Stop names), its newest page (`limit`, newest first), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
+      "description": "A session opened in one answer: where it is (`place`, or `on` another computer), whether it runs and in which turn (`turn`, what Stop names), its newest page (`limit`, newest first), and the parts of your messages on it (`parts`, by message id and text). If the lists have no location yet, optional `computer` names the setup member to ask by key. Another computer's is read there in one trip; while it's away, its last copy with `away`, as its messages are. `workingTitle` is what a running turn's row says (“Working…”) where nothing more particular runs; none from a box before #5615. `activity` is what the turn is doing now, for the line under it (PROTOCOL.md, “What a turn is doing”); none from an older box. Its page carries the box's words for the conversation (PROTOCOL.md, “Words are the box's”)."
     },
     "GET kuvo/peer-session/:computer/:session/location": {
       "area": "sessions",
-      "description": "Where the owning computer runs its session (`place`, `running`, and the `turn` under way), read through this box."
+      "description": "Where the owning computer runs its session (`place`, `running`, the `turn` under way and what it's doing, `activity`), read through this box."
     },
     "GET kuvo/peer-session/:computer/:session/session": {
       "area": "sessions",

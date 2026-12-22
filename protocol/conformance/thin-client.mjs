@@ -73,8 +73,8 @@ export const draw = {
   })),
   /** A tool step heard as it goes (an event of the agents' feed): its row, and the groups the box puts it in. */
   liveStep: event => ({ row: event.data.assistantMessageID, groups: stepGroups(event.data.stepGroups) }),
-  /** What a running turn's row says, while the box says it runs. */
-  working: open => open.running ? open.workingTitle : undefined,
+  /** What a running turn's line says, while the box says it runs: what it's doing, else (an older box) that it works. */
+  working: open => open.running ? open.activity?.title ?? open.workingTitle : undefined,
   /**
    * What waits over the composer, while the conversation runs or not (`running`, as the box says
    * it): the queue's line and what's offered over it, and each message with its own line, where

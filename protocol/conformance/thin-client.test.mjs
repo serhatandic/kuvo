@@ -285,6 +285,41 @@ describe("a client with no rules of its own", () => {
     assert.equal(draw.working(ended), undefined);
   });
 
+  test("says what a running turn is doing, read or heard, in the box's words, and nothing once it ends", { timeout: 90000 }, async () => {
+    const session = await start();
+    codex.script("Check it", [
+      item("item/started", { type: "commandExecution", id: "l1", command: "ls" }), { until: "thin-line-command" },
+      item("item/completed", { type: "commandExecution", id: "l1", command: "ls", status: "completed", exitCode: 0, aggregatedOutput: "ok" }),
+      { until: "thin-line-end" }, words("l2", "Checked."),
+    ]);
+    const heard = [];
+    const stop = line.listen("agents", event => {
+      if (event?.type === "session.activity.updated" && event.data.sessionID === session) heard.push(event.data.activity);
+    });
+    try {
+      await send(session, "msg_thinLine", "Check it");
+      const running = await opened(session, open => open.activity?.phase === "running", "the command its turn runs");
+      assert.equal(draw.working(running), "Running a command");
+      assert.equal(running.activity.mark, "make");
+      assert.equal(running.activity.steps, 0);
+      assert.ok(running.activity.elapsed >= 0);
+      const told = await until(() => heard.find(each => each?.phase === "running"), "The command was never heard.");
+      assert.deepEqual([told.title, told.mark], ["Running a command", "make"]);
+      // Done: the line goes on to what's next, with the step counted.
+      codex.go("thin-line-command");
+      const next = await until(() => heard.find(each => each?.steps === 1 && each.phase !== "running"), () => `Nothing followed it: ${JSON.stringify(heard)}`);
+      assert.ok(next.order > told.order);
+      assert.ok(heard.every((each, at) => at === 0 || !each || !heard[at - 1] || each.order > heard[at - 1].order), JSON.stringify(heard));
+    } finally {
+      stop();
+      codex.go("thin-line-command");
+      codex.go("thin-line-end");
+    }
+    const ended = await turnEnded(session);
+    assert.equal(ended.activity, undefined);
+    assert.equal(draw.working(ended), undefined);
+  });
+
   test("draws a group of tool steps cut by a page, and steps heard as they go, as the box groups and counts them", { timeout: 90000 }, async () => {
     const session = await start();
     // Each command is thought about first, so each is on a row of its own.

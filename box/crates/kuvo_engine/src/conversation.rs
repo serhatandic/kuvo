@@ -1,5 +1,6 @@
 //! Shared treatment of stored and streaming conversation summaries.
 
+pub(crate) mod activity;
 mod moments;
 mod reasoning;
 pub(crate) mod step_groups;

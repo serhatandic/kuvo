@@ -35,6 +35,8 @@ pub struct Engine {
     pub(crate) attachment_expiry: crate::attachments::Expiry,
     pub(crate) tool_words: std::sync::Arc<crate::conversation::tool_words::ToolWords>,
     pub(crate) step_groups: crate::conversation::step_groups::StepGroups,
+    /// What each running turn is doing, as its line says.
+    pub(crate) activities: crate::conversation::activity::Activities,
     pub(crate) attachment_source: Option<std::sync::Arc<dyn crate::AttachmentSource>>,
     pub(crate) legacy_attachments: Option<PathBuf>,
     pub(crate) agent_models: Option<std::sync::Arc<dyn crate::AgentModelSource>>,
@@ -141,6 +143,7 @@ impl Engine {
             attachment_expiry: Default::default(),
             tool_words,
             step_groups: Default::default(),
+            activities: Default::default(),
             attachment_source: None,
             legacy_attachments: None,
             agent_models: None,
