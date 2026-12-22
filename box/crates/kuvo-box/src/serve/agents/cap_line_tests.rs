@@ -308,10 +308,13 @@ impl AgentSessionSource for Slow {
     fn line<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
         self.inner.line(id)
     }
+    fn put_in_line<'a>(&'a self, id: &'a str, prompt: kuvo_engine::AgentLinePrompt) -> AgentCall<'a, ()> {
+        self.inner.put_in_line(id, prompt)
+    }
     fn set_delivery<'a>(&'a self, id: &'a str, item: &'a str, queue: bool) -> AgentCall<'a, ()> {
         self.inner.set_delivery(id, item, queue)
     }
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, ()> {
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, bool> {
         self.inner.advance_line(id, item, now, retry)
     }
     fn hold_line<'a>(&'a self, id: &'a str, held: Vec<String>, in_turn: bool) -> AgentCall<'a, bool> {
@@ -463,15 +466,19 @@ impl Case {
     }
 
     async fn press(&self, button: &str) {
-        let path = format!("kuvo/sessions/{SESSION}/queue/{button}");
+        self.post(&format!("queue/{button}"), json!({})).await;
+    }
+
+    async fn post(&self, what: &str, body: Value) {
+        let path = format!("kuvo/sessions/{SESSION}/{what}");
         let request = DispatchRequest {
             method: Method::POST,
             path: path.clone(),
             headers: HeaderMap::new(),
-            body: "{}".into(),
+            body: body.to_string().into(),
             caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
         };
-        let answer = soon(button, self.routes.dispatch(request, CancellationToken::new())).await;
+        let answer = soon(what, self.routes.dispatch(request, CancellationToken::new())).await;
         let status = answer.status;
         let bytes = answer.checked_body("POST", &path).await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
@@ -612,7 +619,7 @@ async fn a_stop_or_pause_during_a_late_look_holds_until_resumed() {
         assert!(turn.is_some());
         case.ends_with_a_late_look(ROOM).await;
         if stops {
-            assert!(soon("Stop", case.engine.stop_work(SESSION, true, Vec::new(), turn)).await.is_ok());
+            assert!(soon("Stop", case.engine.stop_work(SESSION, kuvo_engine::StoppedBy::User, Vec::new(), turn)).await.is_ok());
         } else {
             assert!(soon("Pause", case.engine.pause_for_user(SESSION, false)).await.is_ok());
         }
@@ -640,4 +647,38 @@ async fn send_now_goes_during_a_late_look_at_the_cap() {
     second.send(()).unwrap();
     case.starts("third").await.send(()).unwrap();
     case.is_done().await;
+}
+
+// A cap that isn't reached changes nothing about a held queue. A message sent while a stopped turn
+// is still ending starts the conversation again, and what waited follows it.
+#[tokio::test]
+async fn a_message_sent_while_a_stop_ends_opens_the_queue_with_a_cap_set_too() {
+    for cap in [OFF, ROOM] {
+        let mut case = Case::new().await;
+        case.plan.set(cap);
+        let turn = case.runs.current_turn(SESSION.into()).await.unwrap();
+        assert!(soon("Stop", case.engine.stop_work(SESSION, kuvo_engine::StoppedBy::User, Vec::new(), turn)).await.is_ok());
+        case.post("send", json!({"id": "msg_test00000004", "words": "again", "delivery": "steer"})).await;
+        case.first.take().unwrap().send(()).unwrap();
+        for text in ["again", "second", "third"] {
+            case.starts(text).await.send(()).unwrap();
+        }
+    }
+}
+
+// Steer on one message of a queue the person holds, with an agent that takes none into its turn: that
+// one goes as the turn ends, and the rest stays held until they resume it.
+#[tokio::test]
+async fn a_message_steered_out_of_a_held_queue_goes_with_a_cap_set_too() {
+    for cap in [OFF, ROOM] {
+        let mut case = Case::new().await;
+        case.plan.set(cap);
+        assert!(soon("Pause", case.engine.pause_for_user(SESSION, false)).await.is_ok());
+        case.press(&format!("{THIRD}/steer")).await;
+        case.first.take().unwrap().send(()).unwrap();
+        case.starts("third").await.send(()).unwrap();
+        case.nothing_starts("the rest is held").await;
+        case.press("resume").await;
+        case.starts("second").await.send(()).unwrap();
+    }
 }

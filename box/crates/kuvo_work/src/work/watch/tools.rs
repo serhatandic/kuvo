@@ -31,7 +31,7 @@ pub struct Said {
     pub send_result: Option<kuvo_engine::SendResult>,
 }
 
-fn said(text: impl Into<String>) -> Said {
+pub(super) fn said(text: impl Into<String>) -> Said {
     Said {
         text: text.into(),
         refused: false,
@@ -43,7 +43,7 @@ fn said(text: impl Into<String>) -> Said {
     }
 }
 
-fn refused(text: impl Into<String>) -> Said {
+pub(super) fn refused(text: impl Into<String>) -> Said {
     Said {
         text: text.into(),
         refused: true,
@@ -55,7 +55,7 @@ fn refused(text: impl Into<String>) -> Said {
     }
 }
 
-fn title_of(data: &Value) -> &str {
+pub(super) fn title_of(data: &Value) -> &str {
     data["title"]
         .as_str()
         .filter(|title| !title.is_empty())
@@ -134,7 +134,7 @@ async fn last_messages(engine: &BotEngine, session: &str, limit: u32) -> Vec<Val
 
 /// How full a session's context is now, as the app's gauge reads it: what its last step sent and
 /// got back; `summarized` where it was summarized since. None where it hasn't said.
-async fn context_of(engine: &BotEngine, session: &str) -> Option<Value> {
+pub(super) async fn context_of(engine: &BotEngine, session: &str) -> Option<Value> {
     for message in last_messages(engine, session, 20).await {
         if message["type"] == "compaction" && message["status"] == "completed" {
             return Some(json!({ "summarized": true }));
@@ -179,7 +179,7 @@ impl Work {
 
     /// A change to the work of the bot a session works for, for clients to read it again; and,
     /// done by that bot itself, what it did, for clients to show it looking after its sessions.
-    fn work_changed(&self, data: &Value, did: Option<(&str, &str)>) {
+    pub(super) fn work_changed(&self, data: &Value, did: Option<(&str, &str)>) {
         let Some(bot) = works_for(data) else {
             return;
         };
@@ -381,7 +381,7 @@ impl Work {
     }
 
     /// One of `lead`'s sessions by its address, or what to say when it isn't one.
-    async fn one_of_mine(
+    pub(super) async fn one_of_mine(
         &self,
         engine: &BotEngine,
         lead: &str,
@@ -436,7 +436,7 @@ impl Work {
             Err(said) => return said,
         };
         let (id, title) = (data["id"].as_str().unwrap_or_default(), title_of(&data));
-        if let Err(refusal) = self.stop_work(engine, id, false, Vec::new(), None).await {
+        if let Err(refusal) = self.stop_work(engine, id, kuvo_engine::StoppedBy::Lead, Vec::new(), None).await {
             let why = refusal_words(refusal).await;
             return refused(format!("Couldn't stop \"{title}\": {why}"));
         }
@@ -998,7 +998,7 @@ impl Work {
                 continue;
             };
             if self
-                .stop_work(engine, id, going.holds, Vec::new(), None)
+                .stop_work(engine, id, going.stopped_by(), Vec::new(), None)
                 .await
                 .is_ok()
             {

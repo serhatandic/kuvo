@@ -40,6 +40,10 @@ mod usage_card;
 #[path = "shots/plan_caps.rs"]
 mod plan_caps;
 
+/// A turn's steps opened above its line, in every state (`steps-*`).
+#[path = "shots/turn_steps.rs"]
+mod turn_steps;
+
 /// The Vault over two real boxes, asked for by name (`joined-vault-token`).
 #[path = "shots/joined.rs"]
 mod joined;
@@ -807,6 +811,30 @@ const SCREENS: &[Screen] = &[
     // A command's output as it prints (#5566), opened by hand: early, busy, just finished; and
     // busy in a folded group of steps, where nothing opens for it (#5812): the line says it runs.
     // The line at a conversation's end while its agent works, and the count a finished turn leaves.
+    Screen { slug: "steps-closed", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-closed-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-open", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-open-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-step", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-step-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-working", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-working-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-many", width: 1080., height: 940., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-many-narrow", width: 520., height: 940., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-one", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-one-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-thought", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-thought-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-loading", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-loading-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-failed", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-failed-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-away", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-away-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-keyboard", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-keyboard-row", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-keyboard-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-keyboard-row-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "line-session", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "line-session-long", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "line-bot", width: 1080., height: 720., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
@@ -7741,6 +7769,45 @@ fn main() -> anyhow::Result<()> {
                     queue_page(workspace.read(cx), cx).update(cx, |page, cx| page.act(QueueAct::PickStatus("canceled".into()), cx));
                 })?;
                 cx.run_until_parked();
+            }
+            if screen.slug.starts_with("steps-") {
+                // (Over what the chat's own read brought; each press once what's before it is drawn.)
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| turn_steps::stage(screen.slug, NOW, workspace, cx));
+                })?;
+                let mut pressed = 0;
+                loop {
+                    cx.run_until_parked();
+                    cx.update_window(any, |_, window, _| window.refresh())?;
+                    cx.run_until_parked();
+                    let more = cx.update_window(any, |root, _, cx| {
+                        let workspace = root.downcast::<Workspace>().expect("the workspace");
+                        workspace.update(cx, |workspace, cx| turn_steps::press(screen.slug, pressed, workspace, cx))
+                    })?;
+                    if !more {
+                        break;
+                    }
+                    pressed += 1;
+                }
+                if screen.slug.starts_with("steps-keyboard") {
+                    // (By its key, from the message box: only the keyboard draws its ring.)
+                    cx.update_window(any, |root, window, cx| {
+                        let workspace = root.downcast::<Workspace>().expect("the workspace");
+                        workspace.update(cx, |workspace, cx| turn_steps::write(workspace, window, cx));
+                    })?;
+                    cx.run_until_parked();
+                    // (Back past the changed files to the steps; then open, and back to the last of them.)
+                    let keys: &[&str] = if screen.slug.starts_with("steps-keyboard-row") { &["shift-tab", "shift-tab", "enter", "shift-tab"] } else { &["shift-tab", "shift-tab"] };
+                    for key in keys {
+                        let keystroke = gpui::Keystroke::parse(key).unwrap();
+                        cx.update_window(any, |_, window, cx| {
+                            window.dispatch_keystroke(keystroke.clone(), cx);
+                            mouse(window, cx, gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
+                        })?;
+                        cx.run_until_parked();
+                    }
+                }
             }
             if screen.slug.starts_with("line-") {
                 // (Over what the chat's own read brought.)

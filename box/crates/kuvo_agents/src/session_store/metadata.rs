@@ -296,11 +296,13 @@ impl SessionStore {
     /// Puts the conversation on `model` from its next turn, as the bridge does: a model of
     /// another maker's measures its context anew, and the conversation says it switched. A
     /// subagent's model is its agent's to pick, and one whose agent isn't `connected` isn't
-    /// picked. `None` when it isn't here; otherwise the model it was on, when it changed.
+    /// picked. `said`: a line the conversation shows of who switched it, where it wasn't its person.
+    /// `None` when it isn't here; otherwise the model it was on, when it changed.
     pub async fn select_model(
         &self,
         id: &str,
         model: Value,
+        said: Option<String>,
         connected: bool,
     ) -> io::Result<Option<Option<Value>>> {
         let invalid = |words: &str| io::Error::new(ErrorKind::InvalidInput, words.to_owned());
@@ -389,7 +391,14 @@ impl SessionStore {
         if let Some(previous) = &previous {
             row["previous"] = previous.clone();
         }
-        self.write_messages(id, vec![row]).await?;
+        let mut rows = vec![row];
+        if let Some(said) = said {
+            rows.push(serde_json::json!({
+                "type": "system", "id": Self::make_id("msg")?,
+                "time": {"created": crate::turn_projection::now()}, "text": said,
+            }));
+        }
+        self.write_messages(id, rows).await?;
         Ok(Some(Some(previous.unwrap_or(Value::Null))))
     }
 

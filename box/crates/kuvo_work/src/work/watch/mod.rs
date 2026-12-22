@@ -8,6 +8,7 @@
 pub mod background;
 mod catchup;
 mod held;
+mod led;
 pub mod lines;
 pub mod question;
 pub mod services;
@@ -1169,6 +1170,10 @@ impl Watcher {
         // The same failure again, in a turn no one asked for (a timer's), or at the same limit
         // whoever asked (tried again at it, #5748): told once. What it was asked is answered by it.
         let resume = engine.limit_resume(id, error).await;
+        // (Nothing to say yet: what it was asked is still being worked on.)
+        if matches!(resume, Some(kuvo_engine::LimitResume::WentOn)) {
+            return self.note_told(id, noted(reply, turn)).await;
+        }
         let error = error_of(error, last.and_then(|last| last.turn_at));
         // (A limit's words change with its reset: any limit is the same failure as another.)
         let limit = error.as_ref().is_some_and(|error| error.limit.is_some() || error.kind == "limit");

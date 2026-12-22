@@ -255,6 +255,7 @@ pub(super) fn advertised(
         "work.subagents",
         "work.elsewhere",
         "work.elsewhere.start",
+        "work.elsewhere.switch",
         "work.finished.pages",
         "work.projects",
         "work.start.skills",

@@ -337,6 +337,7 @@ fn meters(cx: &App) -> impl IntoElement {
             .child(Disclosure::new(false).vertical())
             .child(Disclosure::new(true).vertical())
             .child(Disclosure::new(false).opens_up())
+            .child(Disclosure::new(true).above())
             .child(Disclosure::new(true).color(c.warning_text))
             .into_any_element(),
         line()

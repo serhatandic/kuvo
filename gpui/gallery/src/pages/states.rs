@@ -47,6 +47,7 @@ fn loading(cx: &App) -> impl IntoElement {
         cx,
         [
             ("A region being read (appears after 200 ms, pulsing)", LoadingLabel::new("g-loading", "Loading sessions…").into_any_element()),
+            ("One line of a list of its own (a turn's earlier steps)", LoadingLabel::new("g-loading-flush", "Loading earlier steps…").flush().into_any_element()),
             ("One row of a list", div().flex().flex_col().child(row("g-loading-row-1", "Fix sign-up form", true)).child(ListRow::new("g-loading-row-2", "").body(LoadingLabel::new("g-loading-compact", "Loading more…").compact()).in_card(false, true)).into_any_element()),
         ],
     )
