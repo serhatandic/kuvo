@@ -1345,6 +1345,11 @@ impl StandIn {
         self.state().areas.setup_update = Some(update);
     }
 
+    /// What the box says of a computer's row, by key: `fields` over the sample's.
+    pub fn row_says(&self, key: &str, fields: Value) {
+        self.state().areas.row_says.push((key.to_owned(), fields));
+    }
+
     /// `more` machines listed after the sample's (a long list).
     pub fn more_computers(&self, more: usize) {
         self.state().areas.more_computers = more;

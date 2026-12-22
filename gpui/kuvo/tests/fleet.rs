@@ -183,6 +183,23 @@ fn the_checklist_lists_each_computer_with_its_state_at_the_right(cx: &mut TestAp
     assert_eq!(area, Area::Settings, "Open in Settings opens them");
 }
 
+/// A name too long for its row is cut: each row stays on one line, and its state keeps its width.
+#[gpui::test]
+fn a_long_name_is_cut_beside_its_state(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.fleet_phase(4);
+    let (home, cx) = open(cx, stand_in.clone());
+    click(cx, "fleet-chip");
+    let state = bounds(cx, "fleet-line-card-key_old").unwrap().size;
+    stand_in.row_says("key_old", json!({ "name": "the old mini in the workshop by the window" }));
+    read_again(&home, cx);
+    let row = bounds(cx, "fleet-row-key_old").unwrap();
+    assert_eq!(row.size.height, px(32.), "one line");
+    let (name, after) = (bounds(cx, "fleet-name-card-key_old").unwrap(), bounds(cx, "fleet-line-card-key_old").unwrap());
+    assert_eq!(after.size, state, "its state is whole");
+    assert!(name.right() <= after.left() && after.right() <= row.right(), "the name ends before it");
+}
+
 /// M1, one can't update: the reason only under its row, in the box's words, with Try Again beside
 /// it; its state at the right is the box's few words ("Can't update").
 #[gpui::test]
