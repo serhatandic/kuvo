@@ -10,7 +10,7 @@ use crate::{Engine, NoteEdits, lifetime::Demand, wake_port::Unreachable};
 
 /// The coding agents' conversations here, for bots and the work they do.
 pub struct BotEngine {
-    engine: Engine,
+    pub(crate) engine: Engine,
 }
 
 impl Engine {
@@ -342,7 +342,7 @@ impl BotEngine {
     }
 
     /// The coding agents, where `session` is one of their conversations.
-    async fn theirs(&self, session: &str) -> Option<std::sync::Arc<dyn crate::AgentSessionSource>> {
+    pub(crate) async fn theirs(&self, session: &str) -> Option<std::sync::Arc<dyn crate::AgentSessionSource>> {
         Some(self.engine.agent_session(session).await.ok()??.0)
     }
 
@@ -415,7 +415,7 @@ impl BotEngine {
         let Some(source) = self.theirs(session).await else {
             return false;
         };
-        let chosen = source.select_model(session, model.clone());
+        let chosen = source.select_model(session, model.clone(), None);
         chosen.await.unwrap_or(false)
     }
 

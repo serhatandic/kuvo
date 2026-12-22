@@ -11,7 +11,7 @@ pub use kuvo_protocol::usage_limit::limit_reached;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::{LimitStop, drain, inbox};
+use super::{HeldBy, LimitStop, drain, inbox};
 use crate::{Engine, disk};
 
 pub(super) fn classify(value: &Value, at: u64) -> Option<LimitStop> {
@@ -57,6 +57,8 @@ pub(crate) fn is_limit(error: &Value) -> bool {
 pub enum LimitResume {
     Reset(u64),
     Check,
+    /// It went on already, on another model say.
+    WentOn,
 }
 
 /// The queue and the starter's watcher hear the same failure independently. Subscribe
@@ -68,21 +70,36 @@ pub(crate) async fn automatic_resume(engine: &Engine, session: &str, error: &Val
     let mut changed = engine.queues.limit_changes();
     let mut skipped = engine.queues.limits_unkept();
     let decision = async {
+        let recent = match engine.agent_source() {
+            Some(source) => source.recent(session, 6).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let ended = super::failed_end(&recent).and_then(|end| end["time"]["created"].as_u64());
+        let mut unkept = false;
         loop {
             let queue = engine.queues.get(session).await.ok()?;
-            if let Some(stop) = queue.limit_stop.filter(|stop| stop.cap.is_none()) {
-                return match Status::of(&stop) {
+            if let Some(stop) = queue.limit_stop.as_ref().filter(|stop| stop.cap.is_none()) {
+                if stop.releasing {
+                    return Some(LimitResume::WentOn);
+                }
+                return match Status::of(stop) {
                     Status::At { at, tries: false } => Some(LimitResume::Reset(at)),
                     Status::At { tries: true, .. } => Some(LimitResume::Check),
                     Status::You(_) => None,
                 };
             }
-            if queue.paused {
+            if queue.is_paused() {
+                return None;
+            }
+            if ended.is_some_and(|ended| queue.resumed.is_some_and(|resumed| resumed >= ended)) {
+                return Some(LimitResume::WentOn);
+            }
+            if unkept {
                 return None;
             }
             tokio::select! {
                 result = changed.changed() => result.ok()?,
-                id = skipped.recv() => if id.ok()? == session { return None; },
+                id = skipped.recv() => unkept = id.ok()? == session,
             }
         }
     };
@@ -259,15 +276,38 @@ pub(super) fn waits_line(reason: super::WaitReason) -> &'static str {
     }
 }
 
-/// The stop as it's kept: the conversation's account and model, what Usage calls the account
-/// and whether trying may cost money, and the tries made before it (`probes`).
-pub(super) async fn describe(engine: &Engine, session: &str, stop: &mut LimitStop, probes: u32) {
+/// A model as it's picked for a conversation: its account and id.
+#[derive(Clone)]
+pub(super) struct Selected {
+    provider: String,
+    model: String,
+}
+
+impl Selected {
+    pub(super) fn of(model: &Value) -> Option<Self> {
+        Some(Self { provider: model["providerID"].as_str()?.to_owned(), model: model["id"].as_str()?.to_owned() })
+    }
+
+    /// Whether a conversation on it isn't held at `stop`: another account's, or another model's,
+    /// which can have an allowance of its own on the same account.
+    pub(super) fn leaves(&self, stop: &LimitStop) -> bool {
+        stop.provider.as_deref().is_some_and(|was| was != self.provider)
+            || stop.model.as_deref().is_some_and(|was| was != self.model)
+    }
+}
+
+/// The stop as it's kept: the account and model its turn ran on (`ran_on`; the conversation's
+/// where its turn doesn't say), what Usage calls the account and whether trying may cost money,
+/// and the tries made before it (`probes`). What the conversation is on now, where that's known.
+pub(super) async fn describe(engine: &Engine, session: &str, stop: &mut LimitStop, probes: u32, ran_on: Option<Selected>) -> Option<Selected> {
     stop.tries = probes;
     stop.pays = true;
-    let Some(source) = engine.agent_source() else { return };
-    let Ok(Ok(Some(context))) = tokio::time::timeout(Duration::from_secs(1), source.plan_limit_context(session)).await else {
-        return;
+    let source = engine.agent_source()?;
+    let now = match tokio::time::timeout(Duration::from_secs(1), source.plan_limit_context(session)).await {
+        Ok(Ok(Some(context))) => Some(Selected { provider: context.provider, model: context.model }),
+        _ => None,
     };
+    let context = ran_on.or_else(|| now.clone())?;
     if let Some(models) = engine.agent_models.as_ref() {
         if let Some(account) = models.plan_account(&context.provider) {
             stop.account = Some(account.title);
@@ -276,10 +316,10 @@ pub(super) async fn describe(engine: &Engine, session: &str, stop: &mut LimitSto
         if stop.resets_at.is_none() {
             // Save an already known reset with the stop. The starter may read
             // it before the watcher has a chance to check the account again.
-            let now = disk::now();
+            let read = disk::now();
             stop.resets_at = models.plan_limit_reset(
-                &context.provider, &context.model, stop.stopped_at.unwrap_or(now), stop.model_scoped,
-            ).filter(|reset| *reset > now);
+                &context.provider, &context.model, stop.stopped_at.unwrap_or(read), stop.model_scoped,
+            ).filter(|reset| *reset > read);
             if stop.resets_at.is_none() {
                 models.plan_limit_read(&context.provider);
             }
@@ -287,6 +327,7 @@ pub(super) async fn describe(engine: &Engine, session: &str, stop: &mut LimitSto
     }
     stop.provider = Some(context.provider);
     stop.model = Some(context.model);
+    now
 }
 
 /// What a conversation's cap is read for: its account and model, and itself with its same-plan
@@ -460,16 +501,14 @@ async fn checked(engine: &Engine, session: &str) -> io::Result<()> {
     drain(engine, target, session, &saved, &entries).await.map(drop)
 }
 
+/// Whether the cap lets the conversation go on. Not whether its queue is held: the line that asks
+/// has picked a message that isn't (one steered out of a held queue too), and `drain` looks itself.
 async fn may_go(engine: &Engine, target: super::Target<'_>, session: &str) -> io::Result<bool> {
     let saved = engine.queues.get(session).await?;
-    if saved.paused || saved.limit_stop.is_some() || !saved.inbox_moved.is_empty() {
+    if saved.limit_stop.is_some() || !saved.inbox_moved.is_empty() {
         return Ok(false);
     }
-    if hold_at_cap(engine, target, session).await? {
-        return Ok(false);
-    }
-    // (Pause and Stop don't wait for the turn held here.)
-    Ok(!engine.queues.get(session).await?.paused)
+    Ok(!hold_at_cap(engine, target, session).await?)
 }
 
 impl Engine {
@@ -548,7 +587,7 @@ pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, sess
         return Ok(true);
     }
     let saved = engine.queues.get(session).await?;
-    if saved.paused && saved.limit_stop.as_ref().is_some_and(|s| s.cap.is_some() && !s.releasing) {
+    if saved.is_paused() && saved.limit_stop.as_ref().is_some_and(|s| s.cap.is_some() && !s.releasing) {
         return Ok(true);
     }
     let Some(models) = engine.agent_models.as_ref().filter(|models| models.has_plan_caps()) else { return Ok(false) };
@@ -559,14 +598,14 @@ pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, sess
         && let Ok(Ok(Some(header))) = tokio::time::timeout(Duration::from_secs(1), target.0.session(session)).await
         && !header.get("model").is_some_and(|model| model["providerID"].is_string())
         && let Some(model) = crate::start_session::starting_model(engine).await
-        && target.0.select_model(session, model).await?
+        && target.0.select_model(session, model, None).await?
     {
         reading = cap_reading(engine, session, CAP_READ).await;
     }
     let mut cap = reading.context.as_ref().and_then(|context| context.cap(models.as_ref()));
     if cap.is_none() && reading.late {
         let Some(context) = engine.queues.cap_checks.read(session) else {
-            if !saved.paused { check_later(engine, session); }
+            if !saved.is_paused() { check_later(engine, session); }
             return Ok(true);
         };
         cap = context.as_ref().and_then(|context| context.cap(models.as_ref()));
@@ -575,14 +614,14 @@ pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, sess
     let (Some(CapContext { provider, model, .. }), Some(cap)) = (reading.context, cap) else { return Ok(false) };
     // A user Stop or real provider refusal continues to take precedence in the UI.
     // Nevertheless a normal steer cannot slip past the configured cap.
-    if saved.paused { return Ok(true); }
+    if saved.is_paused() { return Ok(true); }
     let entries = inbox(engine, target, session).await.map_err(io::Error::other)?;
     let ids = entries.iter().filter(|item| item.is_message() && !item.send_now).map(|item| item.id.clone()).collect();
     let stop = cap_stop(provider, model, named(engine, cap).await, disk::now());
     engine.queues.put(session, |state| {
-        state.paused = true;
+        state.held_by = Some(HeldBy::Limit);
         let send_now = state.waiting.iter().filter(|row| row.send_now).map(|row| row.id.clone()).collect::<Vec<_>>();
-        state.keep_held(ids, &entries);
+        state.keep_held(ids, &entries, HeldBy::Limit);
         for row in &mut state.waiting {
             if send_now.contains(&row.id) { row.send_now = true; }
         }
@@ -594,10 +633,15 @@ pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, sess
 
 /// Called before ordinary message admission. When caps are enabled, do not leave
 /// a message for the native agent to auto-start after the current turn; the box
-/// checks the next turn against the account's latest reading first.
-pub(crate) async fn admit(engine: &Engine, target: super::Target<'_>, session: &str) -> io::Result<bool> {
+/// checks the next turn against the account's latest reading first. Not a steer in a held queue,
+/// which wouldn't go at that turn's end: it goes to the agent's line, as without a cap, and that
+/// asks before it starts it.
+pub(crate) async fn admit(engine: &Engine, target: super::Target<'_>, session: &str, delivery: super::Delivery) -> io::Result<bool> {
     if hold_at_cap(engine, target, session).await? {
         return Ok(true);
+    }
+    if delivery == super::Delivery::Steer && engine.queues.get(session).await?.is_paused() {
+        return Ok(false);
     }
     let Some(models) = engine.agent_models.as_ref().filter(|models| models.has_plan_caps()) else {
         return Ok(false);
@@ -621,10 +665,11 @@ impl Engine {
         let _admitted = crate::session_move::admit(self, session, None).await?;
         let Some(source) = self.agent_source() else { return Ok(false); };
         let target = super::Target(source.as_ref());
-        let force = admit(self, target, session).await.map_err(super::target::refusal)?;
+        let delivery = if prompt.queue { super::Delivery::Queue } else { super::Delivery::Steer };
+        let force = admit(self, target, session, delivery).await.map_err(super::target::refusal)?;
         let waiting = super::Prompt {
             id: prompt.id, text: prompt.text, files: prompt.files, send_now: false,
-            delivery: if prompt.queue { super::Delivery::Queue } else { super::Delivery::Steer },
+            delivery,
             metadata: prompt.metadata.map(Value::Object),
         };
         if !force && !self.queues.get(session).await.map_err(super::target::refusal)?.has_limit_stop() {
@@ -939,7 +984,7 @@ async fn release_now(
             .queues
             .put(session, |state| {
                 if let Some(stop) = state.limit_stop.take_if(|stop| !stop.releasing) {
-                    state.paused = true;
+                    state.held_by = Some(HeldBy::Limit);
                     state.waits_for_you = Some(super::WaitsForYou { reason, since: now, account: stop.account });
                 }
             })
@@ -951,10 +996,9 @@ async fn release_now(
     let saved = engine
         .queues
         .put(session, |state| {
-            if state.user_paused != Some(true)
-                && let Some(stop) = state.limit_stop.as_mut()
-            {
-                state.paused = false;
+            // (What the person or its lead stopped, or the person held, has no limit stop.)
+            if let Some(stop) = state.limit_stop.as_mut() {
+                state.held_by = None;
                 if !stop.releasing {
                     state.resumed = Some(now);
                     state.resumed_limit_at = Some(now);
@@ -1013,12 +1057,30 @@ pub(super) async fn model_changed(
         release_ready(engine, target, session, &saved).await?;
         return Ok(());
     }
-    let other_account = stop.provider.as_deref().is_some_and(|was| was != provider);
-    let other_model = stop.model.as_deref().is_some_and(|was| was != model);
-    if other_account || other_model {
+    let selected = Selected { provider: provider.to_owned(), model: model.to_owned() };
+    if selected.leaves(stop) {
         release_now(engine, target, session, &saved, Resume::ModelChanged).await?;
     }
     Ok(())
+}
+
+/// Its turn ended at `stop` on a model it had left by then: it goes on at once on the one it's on,
+/// as one switched while it waits there does. Never kept as waiting at that limit.
+pub(super) async fn go_on_elsewhere(engine: &Engine, target: super::Target<'_>, session: &str, mut stop: LimitStop) -> io::Result<()> {
+    let now = disk::now();
+    stop.releasing = true;
+    let saved = engine
+        .queues
+        .put(session, |state| {
+            state.held_by = None;
+            state.probes = 0;
+            state.waits_for_you = None;
+            state.resumed = Some(now);
+            state.resumed_limit_at = Some(now);
+            state.limit_stop = Some(stop);
+        })
+        .await?;
+    release_now(engine, target, session, &saved, Resume::ModelChanged).await.map(drop)
 }
 
 async fn plan_reset(engine: &Engine, session: &str, stop: &LimitStop) -> Option<u64> {

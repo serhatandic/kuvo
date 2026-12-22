@@ -81,6 +81,8 @@ impl RemoteWork for Elsewhere {
                 Tool::ListSessions
                     | Tool::StopSession
                     | Tool::CompactSession
+                    | Tool::SwitchModel
+                    | Tool::ResumeSession
                     | Tool::AnswerAsk
                     | Tool::ListProjects
                     | Tool::ListModels
@@ -186,6 +188,8 @@ impl RemoteWork for Elsewhere {
                     });
                 }
                 Tool::CompactSession => work.compact_session_tool(&engine, lead, args).await,
+                Tool::SwitchModel => work.switch_model_tool(&engine, lead, &call.request.lead.name, &work.own_name(), args).await,
+                Tool::ResumeSession => work.resume_session_tool(&engine, lead, args).await,
                 Tool::AnswerAsk => {
                     let as_lead = &call.request.lead;
                     let by = match &as_lead.bot {

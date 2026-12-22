@@ -1176,14 +1176,15 @@ impl SessionRuns {
             reply,
         })
         .await
+        .map(drop)
     }
 
     /// Shared queue delivery: native steering, or selection after the current turn.
-    pub async fn advance_line(&self, session: String, id: String, now: bool) -> io::Result<()> {
+    pub async fn advance_line(&self, session: String, id: String, now: bool) -> io::Result<bool> {
         self.advance_line_retry(session, id, now, now).await
     }
 
-    pub async fn advance_line_retry(&self, session: String, id: String, now: bool, retry: bool) -> io::Result<()> {
+    pub async fn advance_line_retry(&self, session: String, id: String, now: bool, retry: bool) -> io::Result<bool> {
         self.line(|reply| line::Request::SetDelivery {
             session,
             id,
@@ -1294,13 +1295,14 @@ impl SessionRuns {
         &self,
         session: &str,
         model: Value,
+        said: Option<String>,
         agents: &ResidentAgents,
     ) -> io::Result<Option<Option<Value>>> {
         let connected = model["providerID"]
             .as_str()
             .and_then(Provider::of_model)
             .is_some_and(|provider| agents.roster().find(&provider).is_some());
-        self.store.select_model(session, model, connected).await
+        self.store.select_model(session, model, said, connected).await
     }
 
     pub async fn select_agent(

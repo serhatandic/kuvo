@@ -1227,7 +1227,7 @@ pub(crate) async fn starting_model(engine: &Engine) -> Option<Value> {
 }
 
 /// OpenCode started to read its models only where none are kept (it never ran here).
-async fn start_unknown(engine: &Engine, model: Option<&Value>) -> Option<crate::lifetime::Lease> {
+pub(crate) async fn start_unknown(engine: &Engine, model: Option<&Value>) -> Option<crate::lifetime::Lease> {
     // A named coding agent, or a bare model name, doesn't ask for OpenCode's catalogue.
     let model = model?;
     let provider = model.as_str()
@@ -1403,7 +1403,7 @@ fn permissions(
 /// The model `given` names (`"provider/model"`, or `{providerID, id}`) among `models` (the rows
 /// every client's picker offers), with the effort it runs at: the model as a session takes it, the
 /// effort, and its name; or why there's none to take. `place`: this computer.
-fn pick_model(
+pub(crate) fn pick_model(
     given: Option<&Value>,
     effort: Option<&Value>,
     models: &[Value],

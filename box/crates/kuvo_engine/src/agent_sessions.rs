@@ -596,9 +596,9 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// The conversation put on `model` from its next turn, as a client's picker does. False
-    /// when it isn't here.
-    fn select_model<'a>(&'a self, _id: &'a str, _model: Value) -> AgentCall<'a, bool> {
+    /// The conversation put on `model` from its next turn, as a client's picker does; `said`, a line
+    /// it shows of who did. False when it isn't here.
+    fn select_model<'a>(&'a self, _id: &'a str, _model: Value, _said: Option<String>) -> AgentCall<'a, bool> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
@@ -629,9 +629,10 @@ pub trait AgentSessionSource: Send + Sync {
     }
 
     /// Deliver a waiting message at the next step where the agent supports
-    /// steering, otherwise after its turn. Never interrupt a running tool.
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, _now: bool, _retry: bool) -> AgentCall<'a, ()> {
-        self.set_delivery(id, item, false)
+    /// steering, otherwise after its turn. Never interrupt a running tool. Whether it begins a
+    /// turn: false where one is under way that goes on, true too while a stopped one still ends.
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, _retry: bool) -> AgentCall<'a, bool> {
+        Box::pin(async move { self.set_delivery(id, item, false).await.map(|()| now) })
     }
 
     /// What the box holds in the conversation's line (a Stop held them): none of them starts

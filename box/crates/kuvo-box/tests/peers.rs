@@ -3065,6 +3065,8 @@ mod work {
                     Tool::ListSessions => LIST,
                     Tool::StopSession => STOPPED,
                     Tool::CompactSession => "Summarizing Billing",
+                    Tool::SwitchModel => "Switched Billing",
+                    Tool::ResumeSession => "Resumed Billing",
                     Tool::AnswerAsk if call.request.args["decision"] == "allow" => "Allowed",
                     Tool::AnswerAsk => "Denied",
                     _ => unreachable!(),
@@ -3616,6 +3618,10 @@ mod work {
                 .text,
                 "Summarizing Billing"
             );
+            let switch = request(Tool::SwitchModel, json!({"session":BILLING, "model":"claude-code/opus"}));
+            assert_eq!(answer(&a_work, switch).await.text, "Switched Billing");
+            let resume = request(Tool::ResumeSession, json!({"session":BILLING}));
+            assert_eq!(answer(&a_work, resume).await.text, "Resumed Billing");
             let foreign = answer(
                 &a_work,
                 request(Tool::StopSession, json!({"session":OTHER})),
@@ -3690,7 +3696,7 @@ mod work {
             );
             engine_b.ask_first.store(false, Ordering::Relaxed);
             assert_eq!(answer(&a_work, allow()).await.text, "Allowed");
-            assert_eq!(fs::read_dir(&engine_b.effects).unwrap().count(), 5);
+            assert_eq!(fs::read_dir(&engine_b.effects).unwrap().count(), 7);
         })
         .await
         .unwrap();

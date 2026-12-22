@@ -1761,7 +1761,10 @@ fn idle(id: String, at: u64, result: &TurnResult, ran_on: &ModelRef) -> Value {
         row["error"] = reason(error);
         // The failure may precede the first step. Keep the account it ran on
         // here, even after the conversation's model has changed.
-        if error.limit.is_some() || matches!(error.kind.as_str(), kuvo_store::plan_refusal::KIND | "limit" | "agent") {
+        if error.limit.is_some()
+            || kuvo_protocol::usage_limit::scope(&row["error"]).is_some()
+            || matches!(error.kind.as_str(), kuvo_store::plan_refusal::KIND | "limit" | "agent")
+        {
             row["error"]["model"] = model(ran_on);
         }
     }
@@ -2387,6 +2390,13 @@ mod tests {
             assert_eq!(end["error"]["type"], "provider.billing");
             assert_eq!(end["error"]["model"]["providerID"], input.model.provider);
             assert_eq!(end["error"]["model"]["id"], model);
+            // (A limit told only by its kind too: the queue waits at that model's.)
+            let rows = projection.rows(&TurnEvent::Finished(TurnResult {
+                outcome: Outcome::Failed(TurnError { kind: "provider.rate-limit".into(), message: String::new(), status: None, limit: None }),
+                took_prompt: true,
+                missed: vec![],
+            }));
+            assert_eq!(rows.last().unwrap()["error"]["model"]["id"], model);
         }
     }
 
