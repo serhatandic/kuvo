@@ -26,7 +26,16 @@ pub struct Projection {
     told: u64,
     last_usage: Option<Value>,
     reported_model: Option<String>,
+    /// The open step's latest output is answer text, with no tool after it.
+    step_answered: bool,
+    /// Steps completed since the agent finished its answer, that answer included.
+    answer_passes: u32,
 }
+
+/// When Cursor's stream drops before the turn's end, its SDK takes the finished turn up again from
+/// the saved state, and every state saved on the way renews its retries. One more pass may still
+/// bring the end; another one is a loop.
+const ANSWER_PASSES: u32 = 2;
 
 impl Projection {
     pub fn started(&self) -> Vec<TurnEvent> {
@@ -34,6 +43,32 @@ impl Projection {
     }
     pub fn has_progress(&self) -> bool {
         self.saw_text || !self.output.is_empty() || !self.started_tools.is_empty()
+    }
+
+    /// Whether this update starts one pass too many over an answer already finished.
+    pub fn repeats_answer(&mut self, update: &Value) -> bool {
+        match update["type"].as_str() {
+            Some("step-started") => {
+                self.step_answered = false;
+                return self.answer_passes >= ANSWER_PASSES;
+            }
+            Some("text-delta") => self.step_answered = true,
+            Some("step-completed") if self.step_answered || self.answer_passes > 0 => {
+                self.answer_passes += 1;
+            }
+            Some(
+                "turn-ended" | "user-message-appended" | "partial-tool-call" | "tool-call-started"
+                | "tool-call-delta" | "tool-call-completed" | "summary-started" | "summary-completed",
+            ) => self.steered(),
+            _ => {}
+        }
+        false
+    }
+
+    /// There's new work, so steps after the answer are more than a repeat.
+    pub fn steered(&mut self) {
+        self.step_answered = false;
+        self.answer_passes = 0;
     }
 
     pub fn update(&mut self, update: &Value) -> Vec<TurnEvent> {
@@ -314,10 +349,7 @@ pub fn classify_error(message: String, err: &Value, model_id: &str, now_ms: u64)
             limit: Some(limit),
         };
     }
-    let message = if message
-        .to_ascii_lowercase()
-        .contains("cannot use this model")
-    {
+    let message = if refuses_model(&message) {
         format!(
             "Cursor can't run {} with your account. Pick another of its models.",
             if model_id.is_empty() {
@@ -342,7 +374,19 @@ pub fn classify_error(message: String, err: &Value, model_id: &str, now_ms: u64)
     }
 }
 
+/// Cursor's SDK files a model the plan doesn't run under the same code as a used-up allowance
+/// (`RATE_LIMITED_CHANGEABLE`: another model gets past either), and passes on only that and its
+/// words. So it's a refusal only when they say the plan doesn't have the model and name no limit.
+fn refuses_model(message: &str) -> bool {
+    let words = message.to_ascii_lowercase();
+    ["cannot use this model", "model unavailable on"].iter().any(|refusal| words.contains(refusal))
+        && !["limit", "usage", "quota"].iter().any(|limit| words.contains(limit))
+}
+
 pub fn limit_of(message: &str, err: &Value, now_ms: u64) -> Option<Limit> {
+    if refuses_model(message) {
+        return None;
+    }
     let code = err["code"]
         .as_str()
         .or_else(|| err["name"].as_str())
@@ -354,6 +398,7 @@ pub fn limit_of(message: &str, err: &Value, now_ms: u64) -> Option<Limit> {
     let hit = err["status"].as_u64() == Some(429)
         || code.contains("rate_limit")
         || code.contains("ratelimit")
+        || code.contains("usage_limit")
         || [
             "usage limit reached",
             "usage limit exceeded",
@@ -741,6 +786,43 @@ mod tests {
         let TurnEvent::Finished(result) = &events[0] else { panic!("missing failure") };
         let Outcome::Failed(stop) = &result.outcome else { panic!("missing failure") };
         assert_eq!(stop.reason(), json!({"type":"agent","message":"The model is at capacity."}));
+    }
+
+    #[test]
+    fn a_model_the_plan_refuses_is_not_a_limit_but_a_used_up_plan_is() {
+        let refused = "Model unavailable on Plus Plus includes Composer 2.5, Grok 4.7, Grok 4.6, and Grok 4.5 with fixed settings. Switch to an included model to continue.";
+        let stop = |code: &str, message: &str| classify_error(message.into(), &json!({"code":code,"message":message}), "grok-4.5", 1).reason();
+        assert_eq!(
+            stop("RATE_LIMITED_CHANGEABLE", refused),
+            json!({"type":"agent","message":"Cursor can't run grok-4.5 with your account. Pick another of its models."})
+        );
+        for (code, message) in [
+            ("RATE_LIMITED_CHANGEABLE", "You've hit your usage limit for Grok 4.5. Switch to an included model to continue."),
+            ("RATE_LIMITED_CHANGEABLE", "Model unavailable on Plus. You've used up its included usage until Friday."),
+            ("RATE_LIMITED_CHANGEABLE", "Switch to another model to continue."),
+            ("RATE_LIMITED", "Slow down."),
+            ("PRO_USER_USAGE_LIMIT", "You're out of requests."),
+        ] {
+            assert_eq!(stop(code, message)["type"], "limit", "{code}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_finished_answer_is_repeated_once_at_most_unless_there_is_new_work() {
+        let mut projection = Projection::default();
+        let pass = |projection: &mut Projection| {
+            ["step-started", "text-delta", "step-completed"]
+                .map(|kind| projection.repeats_answer(&json!({ "type": kind, "text": "Done." })))
+                .contains(&true)
+        };
+        for new_work in ["turn-ended", "tool-call-started", "summary-completed"] {
+            assert!(!pass(&mut projection) && !pass(&mut projection), "before {new_work}");
+            assert!(!projection.repeats_answer(&json!({ "type": new_work })));
+        }
+        assert!(!pass(&mut projection) && !pass(&mut projection));
+        projection.steered();
+        assert!(!pass(&mut projection) && !pass(&mut projection));
+        assert!(pass(&mut projection));
     }
 
     #[test]
