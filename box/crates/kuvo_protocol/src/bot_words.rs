@@ -114,8 +114,9 @@ pub struct Row<'a> {
 }
 
 impl Doing<'_> {
-    /// In words: "1 at work, 1 waiting on you", "Waiting on you", "2 at work"; stopped, why; with
-    /// none of them, how long ago it last did anything. With when the words next change (ms).
+    /// In words, what waits on you first: "1 waiting on you · 1 at work", "Waiting on you", "2 at
+    /// work"; stopped, why; with none of them, how long ago it last did anything. With when the
+    /// words next change (ms).
     fn line(&self, at: f64) -> Option<(Line, Option<i64>)> {
         let quiet = |words: String| Line { words, ..Line::default() };
         if self.state == "blocked" {
@@ -131,7 +132,7 @@ impl Doing<'_> {
             (0, _) => Line { waiting: Some(WAITING_ON_YOU.into()), ..quiet(WAITING_ON_YOU.into()) },
             (working, asking) => {
                 let waiting = format!("{asking} waiting on you");
-                Line { words: format!("{working} at work, {waiting}"), waiting: Some(waiting), ..Line::default() }
+                Line { words: format!("{waiting} · {working} at work"), waiting: Some(waiting), ..Line::default() }
             }
         };
         Some((line, None))
@@ -395,7 +396,7 @@ mod tests {
     #[test]
     fn a_bot_here_says_what_its_doing_and_is_marked_for_it() {
         let cases = [
-            (json!({"working": 1, "asking": 1, "state": "needsYou"}), json!({"words": "1 at work, 1 waiting on you", "waiting": "1 waiting on you"}), json!({"kind": "needsYou", "words": "Waiting on you"})),
+            (json!({"working": 1, "asking": 1, "state": "needsYou"}), json!({"words": "1 waiting on you · 1 at work", "waiting": "1 waiting on you"}), json!({"kind": "needsYou", "words": "Waiting on you"})),
             (json!({"working": 0, "asking": 2, "state": "needsYou"}), json!({"words": "Waiting on you", "waiting": "Waiting on you"}), json!({"kind": "needsYou", "words": "Waiting on you"})),
             (json!({"working": 2, "asking": 0, "state": "thinking"}), json!({"words": "2 at work"}), json!({"kind": "atWork", "words": "At work"})),
             (json!({"working": 0, "asking": 0, "state": "blocked", "blockedBy": "limit"}), json!({"words": "Hit a usage limit"}), json!({"kind": "blocked", "words": "Blocked"})),
@@ -437,7 +438,7 @@ mod tests {
             (line["words"].as_str().unwrap().to_owned(), mark["kind"].as_str().unwrap_or_default().to_owned(), mark["words"].as_str().unwrap_or_default().to_owned())
         };
         let is = |line: &str, kind: &str, words: &str| (line.to_owned(), kind.to_owned(), words.to_owned());
-        assert_eq!(there(json!({})), is("1 at work, 1 waiting on you · lab", "needsYou", "Waiting on you"));
+        assert_eq!(there(json!({})), is("1 waiting on you · 1 at work · lab", "needsYou", "Waiting on you"));
         assert_eq!(there(json!({"away": true})), is("On lab", "offline", "Offline"), "what it last said isn't now");
         assert_eq!(there(json!({"refused": true})), is("lab didn’t take a change", "changeRefused", "Change declined on lab"));
         assert_eq!(there(json!({"waiting": true})), is("Waiting for lab", "needsYou", "Waiting on you"));

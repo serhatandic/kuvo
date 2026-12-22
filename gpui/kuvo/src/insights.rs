@@ -459,7 +459,7 @@ impl InsightsView {
 
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let title = |muted: bool| div().text_size(scaled(px(20.))).line_height(scaled(px(26.)))
+        let title = |muted: bool| div().text_ui(TypeSize::Title)
             .when(muted, |d| d.regular().text_color(c.text_muted)).when(!muted, |d| d.medium().text_color(c.text));
         let place = match self.narrowing.split_last() {
             None => title(false).child("Insights").into_any_element(),
@@ -650,7 +650,8 @@ impl InsightsView {
         div().flex().flex_col().debug_selector(|| "insights-ranked".into())
             .child(div().flex().flex_wrap().items_center().justify_between().gap(space::S3).pb(space::S3).child(tabs).child(headings))
             .child(div().flex().flex_col().child(kuvo_ui::Divider::horizontal()).children(rows))
-            .when(list.rows.len() > ROWS, |d| d.child(div().pt(space::S2).flex().child(
+            // (Set back by the button's own side, so its words start where the rows' do.)
+            .when(list.rows.len() > ROWS, |d| d.child(div().pt(space::S2).ml(-space::S2).flex().child(
                 Button::new("insights-show-all", if self.show_all { "Show less" } else { "Show all" }).ghost().quiet().size(ButtonSize::Small)
                     .on_click(cx.listener(|this, _, _, cx| { this.show_all = !this.show_all; cx.notify(); })))))
             .into_any_element()
@@ -777,7 +778,7 @@ impl Render for InsightsView {
                 parts
             }
         };
-        div().id("insights").debug_selector(|| "insights".into()).size_full().bg(c.surface)
+        div().id("insights").debug_selector(|| "insights".into()).size_full().bg(c.sidebar)
             .text_ui(TypeSize::Small).text_color(c.text).overflow_y_scroll().track_scroll(&self.scroll)
             .child(div().w_full().max_w(px(860.)).mx_auto().px(px(40.)).py(px(32.)).flex().flex_col().gap(px(28.))
                 .child(self.header(cx))

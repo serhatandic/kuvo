@@ -797,6 +797,7 @@ impl MovesView {
                     let this = this.clone();
                     kuvo_ui::Notice::listed("move-tracking", kuvo_ui::Tone::Warning, "Move status unavailable")
                         .detail(*message)
+                        .wraps()
                         .trailing(Button::new("move-dismiss", "Dismiss").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
                             this.update(cx, |view, cx| view.dismiss_notice(cx));
                         }))
@@ -806,6 +807,7 @@ impl MovesView {
                     let (choice, this) = (choice.clone(), this.clone());
                     kuvo_ui::Notice::listed("move-failed", kuvo_ui::Tone::Error, "Couldn’t move")
                         .detail(message.clone())
+                        .wraps()
                         .trailing(Button::new("move-again", "Try Again").ghost().size(ButtonSize::Small).loading(retrying).on_click(move |_, window, cx| {
                             this.update(cx, |view, cx| view.retry(choice.clone(), window, cx));
                         }))

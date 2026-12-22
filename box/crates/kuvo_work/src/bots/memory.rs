@@ -92,6 +92,10 @@ pub(super) fn section(here: &BotHere, selected: Option<&str>) -> Value {
     for file in &files {
         let id = if file == INDEX { "memory" } else { file.as_str() };
         let mut row = json!({"id":id,"kind":"file","title":file,"detail":"","meta":"","action":"select"});
+        // (Its name in words, over the file's: `title` stays the file, which saves name it by.)
+        if file == INDEX {
+            row["label"] = json!("Main notes");
+        }
         if chosen == Some(file.as_str()) {
             match location(&dir, file).and_then(|(sub, name)| read(sub.as_ref().unwrap_or(&dir), name)) {
                 Ok(MemoryFile { text, .. }) => {

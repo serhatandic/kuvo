@@ -1850,9 +1850,7 @@ impl ModelPicker {
                             .items_center()
                             .gap(space::S2)
                             .px(popover::content_side())
-                            .child(div().flex_none().text_ui(TypeSize::Body).text_color(c.text_muted).child("Reasoning"))
-                            .child(div().flex_1())
-                            .children(entry.map(|entry| div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_faint).child(entry.name))),
+                            .child(div().flex_none().text_ui(TypeSize::Body).text_color(c.text_muted).child("Reasoning")),
                         false,
                     ),
                 )

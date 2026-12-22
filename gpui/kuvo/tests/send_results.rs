@@ -1,7 +1,7 @@
 //! A message an agent sent, as its box says it went (`sendResult`, #5050), in a conversation
 //! against the stand-in box: one refused before anything was sent (the agent got the call wrong)
 //! is no warning, folded among its steps it isn't shown, and shown whole it's one quiet step line
-//! with nothing to open to (never the tool's raw reply); red "Not delivered" is only for one sent
+//! with nothing to open to (never the tool's raw reply); red "It wasn't delivered." is only for one sent
 //! that didn't arrive. Clicks go through the window.
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
@@ -95,8 +95,8 @@ fn a_refused_send_is_quiet_and_only_one_not_delivered_is_red(cx: &mut TestAppCon
     click(cx, "tool-a_try:2");
     assert!(bounds(cx, "step-error").is_none(), "no error under it: never the tool's raw reply");
     assert_eq!(bounds(cx, "entry-a_try").unwrap().size.height, whole, "nothing opens under it");
-    // Sent and not delivered: red "Not delivered", the only one.
-    assert!(bounds(cx, "letter-a_fail-0-error-icon").is_some(), "Not delivered");
+    // Sent and not delivered: its box's words under its line, with the one red icon.
+    assert!(bounds(cx, "letter-a_fail-0-error-icon").is_some(), "It wasn't delivered.");
     // Two refused in a row, nothing else: each its quiet line among the turn's steps.
     assert!(bounds(cx, "tool-a_twice:0").is_some() && bounds(cx, "tool-a_twice:1").is_some());
     assert!(bounds(cx, "letter-a_twice-0").is_none() && bounds(cx, "letter-a_twice#1-0").is_none());
@@ -104,7 +104,7 @@ fn a_refused_send_is_quiet_and_only_one_not_delivered_is_red(cx: &mut TestAppCon
 
 /// A send its box couldn't confirm (#5347, `sendResult.unconfirmed`, even on a step that
 /// completed): folded, it's its line as any message sent; shown whole, its box's words sit under
-/// its text, one quiet line, never "Not delivered" (the words themselves: `entries`' own test).
+/// its text, one quiet line, never "It wasn't delivered." (the words themselves: `entries`' own test).
 /// One its box confirmed has nothing under it.
 #[gpui::test]
 fn an_unconfirmed_send_says_so_quietly_once_shown_whole(cx: &mut TestAppContext) {
@@ -123,7 +123,7 @@ fn an_unconfirmed_send_says_so_quietly_once_shown_whole(cx: &mut TestAppContext)
     let note = bounds(cx, &format!("{letter}-note")).expect("its box's words under it");
     assert!(note.top() >= said.bottom(), "under its text: {note:?} {said:?}");
     assert!(note.size.height < px(24.), "one quiet line: {note:?}");
-    assert!(bounds(cx, &format!("{letter}-error-icon")).is_none(), "never Not delivered");
+    assert!(bounds(cx, &format!("{letter}-error-icon")).is_none(), "never as not delivered");
     // One its box confirmed ("Sent."): nothing under it, shown whole too.
     click(cx, "letter-a_try#3-0-line");
     assert!(bounds(cx, "letter-a_try#3-0-said").is_some());

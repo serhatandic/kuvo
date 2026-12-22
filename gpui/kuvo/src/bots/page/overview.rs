@@ -183,7 +183,7 @@ impl BotsView {
                 "wake" => IconName::Alarm,
                 "watch" => IconName::Eye,
                 "item" => IconName::List,
-                _ => IconName::Clock,
+                _ => IconName::Message,
             })
             .color(c.icon)
             .into_any_element(),

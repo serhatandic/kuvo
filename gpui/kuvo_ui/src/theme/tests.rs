@@ -13,7 +13,7 @@ fn light_text_levels_are_the_briefs() {
     let colors = Colors::light();
     assert_eq!(colors.text, palette::hex(0x1D1D21));
     assert_eq!(colors.text_muted, palette::hex(0x5A5A62));
-    assert_eq!(colors.text_faint, palette::hex(0x7E7E87));
+    assert_eq!(colors.text_faint, palette::hex(0x6E6E77));
 }
 
 /// APCA lightness contrast magnitude (`|Lc|`) of `fg` laid over opaque `bg`.

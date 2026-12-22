@@ -135,7 +135,7 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
     // A bot with nothing under way and no sessions says so, and claims nothing of now.
     click(cx, "bot-bot_release");
     click(cx, "bot-chat-settings");
-    assert!(shown(cx, "work-none") && !shown(cx, "bot-now"));
+    assert!(shown(cx, "work-none") && !shown(cx, "bot-now") && !shown(cx, "open-first-chat"), "Open Chat is only in the header");
 
     // A session opens where sessions are, and Back comes back to the bot's page.
     click(cx, "bot-bot_mira");
@@ -164,6 +164,9 @@ fn a_local_bots_page_shows_who_it_takes_work_from_and_its_memory(cx: &mut TestAp
     let index = bounds(cx, "bot-file-MEMORY.md").unwrap();
     let editor = bounds(cx, "bot-memory-field").unwrap();
     let topic = bounds(cx, "bot-file-memory/releases.md").unwrap();
+    // The main file goes by the name its computer gives it, its file's name beside it; another by
+    // its file's.
+    assert!(shown(cx, "bot-file-name-MEMORY.md") && !shown(cx, "bot-file-name-memory/releases.md"));
     assert!(index.bottom() <= editor.top() && editor.bottom() <= topic.top());
     click(cx, "bot-file-MEMORY.md");
     assert!(!shown(cx, "bot-memory-field"));
@@ -2588,7 +2591,7 @@ fn bot_rows_show_the_last_reply_below_the_name_unless_attention_is_needed(cx: &m
     let (_, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
     for line in ["bot_release-I checked the release.", "bot_wren-The backup finished.",
-        "bot_mira-1 at work, 1 waiting on you", "bot_scout-Waiting for studio-mini", "bot_docs-Hit a usage limit"] {
+        "bot_mira-1 waiting on you · 1 at work", "bot_scout-Waiting for studio-mini", "bot_docs-Hit a usage limit"] {
         assert!(shown(cx, &format!("bot-line-{line}")), "{line}");
     }
     let computer = bounds(cx, "bot-computer-bot_wren-lab").unwrap();
@@ -2612,7 +2615,7 @@ fn a_bots_row_says_what_its_box_says_and_reads_the_same_from_an_older_one(cx: &m
         let (_, cx) = open(cx, stand_in);
         click(cx, "rail-bots");
         for line in [
-            "bot_mira-1 at work, 1 waiting on you", "bot_inbox-Waiting on you", "bot_docs-Last active 3h ago",
+            "bot_mira-1 waiting on you · 1 at work", "bot_inbox-Waiting on you", "bot_docs-Last active 3h ago",
             // With nothing to say of it: its job.
             "bot_release-Ships a beta every Friday",
             "bot_scout-Waiting for studio-mini", "bot_wren-Last active 40m ago · lab",

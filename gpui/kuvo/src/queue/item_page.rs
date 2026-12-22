@@ -59,6 +59,8 @@ pub(super) struct Page {
     pub file_refresh: FileRefresh,
     pub comment: Option<Entity<Composer>>,
     pub replies: HashMap<String, Entity<Composer>>,
+    /// The comments whose reply box is open (Reply was clicked), by their key.
+    pub replying: Vec<String>,
     /// Comments being sent, by their box ("comment", or a reply's key).
     pub sending: Vec<String>,
     /// Reads again of an item whose computer answers but whose read didn't bring the rest.
@@ -78,6 +80,20 @@ pub(super) enum FileRefresh {
     Current,
     Reading,
     Failed(String),
+}
+
+/// Whether a comment's box has words or files in it.
+fn holds(composer: &Entity<Composer>, cx: &gpui::App) -> bool {
+    let composer = composer.read(cx);
+    !composer.field().read(cx).text().trim().is_empty() || composer.item_attachments().next().is_some()
+}
+
+/// Runs `act` on Escape in a comment's box. (Its field takes the key, and says so.)
+fn on_escape(composer: &Entity<Composer>, cx: &mut Context<QueueView>, act: impl Fn(&mut QueueView, &mut Context<QueueView>) + 'static) {
+    let field = composer.read(cx).field().clone();
+    cx.subscribe(&field, move |this, _, event: &TextFieldEvent, cx| {
+        if matches!(event, TextFieldEvent::Cancel) { act(this, cx); }
+    }).detach();
 }
 
 /// A field written in place.
@@ -778,6 +794,7 @@ impl QueueView {
                 this.page.sending.retain(|each| each != &key);
                 match answer {
                     Ok(item) => {
+                        this.page.replying.retain(|each| each != &key);
                         composer.update(cx, |composer, cx| {
                             composer.clear_attachments(cx);
                             composer.field().update(cx, |field, cx| field.set_text("", cx));
@@ -789,6 +806,26 @@ impl QueueView {
             },
             cx,
         );
+    }
+
+    /// Opens the box a comment (`key`) is answered in, with the keyboard in it.
+    pub(super) fn open_reply(&mut self, key: String, cx: &mut Context<Self>) {
+        self.fill_page(cx);
+        let Some(attach) = self.whole().map(|whole| whole.item.can.attach) else { return };
+        let composer = self.comment_box(Some(key.clone()), attach, cx);
+        self.wants_focus = Some(composer.read(cx).field().focus_handle(cx));
+        if !self.page.replying.contains(&key) {
+            self.page.replying.push(key);
+        }
+        cx.notify();
+    }
+
+    /// Closes a reply's box again; one that holds something stays.
+    fn close_reply(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.page.replies.get(key).is_some_and(|composer| holds(composer, cx)) { return; }
+        self.page.replying.retain(|each| each != key);
+        self.wants_focus = Some(self.focus.clone());
+        cx.notify();
     }
 
     /// Whether the item's notes may be edited and deleted from here: its box can, and says so
@@ -806,6 +843,7 @@ impl QueueView {
         let client = self.client.clone();
         let composer = cx.new(|cx| Composer::item_comment(client, 2, "Write the comment…", cx));
         composer.update(cx, |composer, cx| composer.field().update(cx, |field, cx| field.set_text(text, cx)));
+        on_escape(&composer, cx, |this, cx| this.cancel_note(cx));
         self.wants_focus = Some(composer.read(cx).field().focus_handle(cx));
         self.page.note_editing = Some((note.to_owned(), composer));
         cx.notify();
@@ -891,6 +929,8 @@ impl QueueView {
             Some(key) => {
                 if let Some(composer) = self.page.replies.get(&key) { return composer.clone(); }
                 let composer = made(1, "Leave a reply…", cx);
+                let of = key.clone();
+                on_escape(&composer, cx, move |this, cx| this.close_reply(&of, cx));
                 self.page.replies.insert(key, composer.clone());
                 composer
             }
@@ -993,11 +1033,8 @@ impl QueueView {
             .text_color(c.text_muted)
             .on_click(cx.listener(|this, _, _, cx| this.act(Act::Back, cx)))
             .child(if self.return_to_draft.is_some() { "Back to draft".into() } else { self.scope_name(&self.scope) });
-        let here = item.map(|item| {
-            div().debug_selector(|| "item-crumb".into()).min_w_0().flex().items_center().gap(space::S2)
-                .children(item.label().map(|label| div().flex_none().text_color(c.text_muted).child(label)))
-                .child(div().min_w_0().truncate().text_color(c.text).child(item.title.clone()))
-        });
+        // (Its number: its title is right under it. One still waiting for its number is named.)
+        let here = item.map(|item| div().debug_selector(|| "item-crumb".into()).min_w_0().truncate().text_color(c.text).child(item.label().unwrap_or_else(|| item.title.clone())));
         let more = item.and_then(|item| self.item_more(item, cx));
         let place = self.place();
         let nav = place.map(|(at, count)| {
@@ -1417,8 +1454,16 @@ impl QueueView {
         let key = note.at.to_string();
         // (A reply whose comment was deleted stands alone: it can't be answered.)
         let reply_box = (can_reply && note.reply_to.is_none()).then(|| {
-            let composer = self.comment_box(Some(key.clone()), attach, cx);
-            self.composer_card(&format!("reply-{ix}"), composer, Some(key), cx)
+            if self.page.replying.contains(&key) {
+                let composer = self.comment_box(Some(key.clone()), attach, cx);
+                return self.composer_card(&format!("reply-{ix}"), composer, Some(key), cx);
+            }
+            // (Set back by the button's own side, so its word starts where the comment's do.)
+            let (selector, act) = (format!("reply-{ix}-open"), Act::Reply(key));
+            div().flex().px(space::S4 - space::S2).pb(space::S2)
+                .child(div().debug_selector({ let selector = selector.clone(); move || selector }).child(
+                    Button::new(SharedString::from(selector), "Reply").ghost().quiet().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)))))
+                .into_any_element()
         });
         Card::new().flush_with_inset(space::S4).selector(format!("item-comment-{ix}")).children(parts).children(reply_box).into_any_element()
     }
@@ -1435,9 +1480,6 @@ impl QueueView {
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx) {
                     this.save_note(cx);
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "escape" {
-                    this.cancel_note(cx);
                     cx.stop_propagation();
                 }
             }))

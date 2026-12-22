@@ -36,6 +36,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The usage cards beside the sidebar are quieter and all alike: each limit is one row with its name, when it resets and how much is used, and one line at the foot says when that was read. Point at a limit’s bar to see or drag its pause; nothing moves while you do.
 - Usage says when a limit is paused, when its account couldn’t be read, and which limits an account has before its first session.
 - An OpenCode Go subscription you use with both a key and a website sign-in is listed once, in the usage cards and in the menu, and a pause on it holds for both.
+- In Notifications, the reason an update failed is shown in full. An update that worked shows a check, and no longer says “Updated” twice.
+- In the Work Queue, titles use the space their labels leave, and an item without a priority shows no mark. On an item’s page, choose **Reply** under a comment to open its reply box.
+- A message an agent couldn’t deliver says so once, with one red icon.
+- A bot’s main memory file is called **Main notes**, with its file name beside it. A bot’s row says what waits on you first, as its page does.
+- Faint text is darker in Kuvo Light, so it’s easier to read. Marketplace and Insights have the same page colour as Settings.
+- On a session’s card, every label fits on one line, and checks that are still running are grey instead of amber.
 
 - In group chats, messages and the written result show bold text, lists, code, tables and links as other chats do. Copy across messages to keep the Markdown, or select text and choose **Quote** to reply to it.
 - If a Mac update can’t read the keys Kuvo keeps in your Keychain, Kuvo goes back to the version you had by itself and says why in Settings. Your keys and conversations stay as they were.

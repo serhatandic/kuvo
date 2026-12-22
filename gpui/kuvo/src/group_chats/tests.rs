@@ -683,3 +683,32 @@ fn the_results_parts_are_formatted_and_copied_apart(cx: &mut TestAppContext) {
     let result = "Start with **titles**:\n\n```\nindex\n```\n\nIndex `titles`.\n\n```sh\nleft open\n```\n\n- Both are **offline**.\n\nNeon *2 · Build *search*.\n\nProposed";
     assert_eq!(text, format!("Mira passed.\n\nNeon passed.\n\n{result}"));
 }
+
+/// A result that gives nobody work says nothing of who does what.
+#[gpui::test]
+fn a_result_without_work_has_no_who_does_what(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let mut state = host.state.lock().unwrap();
+        let mut d = fixture();
+        d["summary"]["leader"] = "bot_mira".into();
+        d["members"][0]["person"] = state.detail["members"][0]["person"].clone();
+        d["result"]["tasks"] = json!([]);
+        d["page"]["after"] = 0.into();
+        d["page"]["messages"].as_array_mut().unwrap().splice(0..0, [
+            json!({"sequence":1,"at":1,"timeWords":"Now","kind":"pass","text":"Mira passed."}),
+            json!({"sequence":2,"at":2,"timeWords":"Now","kind":"pass","text":"Neon passed."}),
+        ]);
+        state.detail = d;
+    }
+    let (workspace, cx) = open(cx, host, Appearance::Dark);
+    click(cx, "group-group_chat_search");
+    let chat = workspace.read_with(cx, |w, cx| {
+        let area = w.area_view(Area::Bots).unwrap().read(cx);
+        area.group_chats().unwrap().read(cx).active.clone().unwrap()
+    });
+    assert!(cx.debug_bounds("group-chat-result").is_some());
+    select_everything(&chat, cx);
+    let text = copied(cx);
+    assert!(!text.is_empty() && !text.contains("No work"), "{text}");
+}

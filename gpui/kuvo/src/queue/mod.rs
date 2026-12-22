@@ -179,6 +179,8 @@ pub enum Act {
     EditNote(String),
     /// Ask before deleting one of the item's notes, by its id.
     DeleteNote(String),
+    /// Write a reply to one of the item's comments, by when it was written (as a reply names it).
+    Reply(String),
 }
 
 /// A sheet over the page.
@@ -1377,6 +1379,7 @@ impl QueueView {
             }
             Act::LabelColor(color) => self.label_color = color,
             Act::EditNote(note) => self.edit_note(&note, cx),
+            Act::Reply(comment) => self.open_reply(comment, cx),
             Act::DeleteNote(note) => {
                 if let Some(whole) = self.whole().filter(|whole| whole.notes.iter().any(|each| each.id == note)) {
                     let item = whole.item.id.clone();

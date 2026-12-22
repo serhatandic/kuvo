@@ -1,7 +1,7 @@
 //! Path lines: a folder or a file's place on one line, cut in its middle where it's long, and the
 //! one rule every cut name and path in the app follows.
 
-use gpui::{App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
+use gpui::{App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, TextRun, Window, WindowTextSystem, div, prelude::FluentBuilder as _, px};
 
 use crate::theme::{ActiveTheme, StyledType, TypeSize, UI_FONT};
 
@@ -19,7 +19,14 @@ pub fn middle_cut(text: &str, most: usize) -> String {
 /// `text` cut in its middle as [`middle_cut`] cuts it, to as many characters as fit `width` in the
 /// UI font at `size` (measured): one cut, so nothing cuts it again at its end. Whole where it fits.
 pub fn middle_cut_to_fit(text: &str, width: Pixels, size: Pixels, cx: &App) -> String {
-    let fits = |shown: &str| text_width(shown, size, cx) <= width - px(1.);
+    let system = cx.text_system();
+    let font = system.resolve_font(&gpui::font(UI_FONT));
+    let fallback = system.em_advance(font, size).unwrap_or(size);
+    // (The letters' own widths added up: quick, and near enough to pass over most cuts, but short of
+    // what the line takes once it's laid out. Only a cut that passes it is laid out.)
+    let near = |shown: &str| shown.chars().map(|ch| system.advance(font, size, ch).map_or(fallback, |advance| advance.width)).fold(px(0.), |sum, width| sum + width);
+    let room = width - px(1.);
+    let fits = |shown: &str| near(shown) <= room + px(2.) && text_width(shown, size, cx) <= room;
     if fits(text) {
         return text.to_owned();
     }
@@ -27,12 +34,12 @@ pub fn middle_cut_to_fit(text: &str, width: Pixels, size: Pixels, cx: &App) -> S
     (10..count).rev().map(|most| middle_cut(text, most)).find(|shown| fits(shown)).unwrap_or_else(|| middle_cut(text, 10))
 }
 
-/// How wide `text` is laid out on one line in the UI font at `size`.
+/// How wide `text` is laid out on one line in the UI font at `size`: laid out as it's drawn, its
+/// letters' spacing with it (their own widths added up come short, and a column that narrow breaks
+/// its word in two).
 pub fn text_width(text: &str, size: Pixels, cx: &App) -> Pixels {
-    let system = cx.text_system();
-    let font = system.resolve_font(&gpui::font(UI_FONT));
-    let fallback = system.em_advance(font, size).unwrap_or(size);
-    text.chars().map(|ch| system.advance(font, size, ch).map_or(fallback, |advance| advance.width)).fold(px(0.), |sum, width| sum + width)
+    let run = TextRun { len: text.len(), font: gpui::font(UI_FONT), color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
+    WindowTextSystem::new(cx.text_system().clone()).layout_line(text, size, &[run], None).width
 }
 
 fn cut_name(name: &str, most: usize) -> String {

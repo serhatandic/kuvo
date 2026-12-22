@@ -2200,12 +2200,12 @@ impl MarketplaceView {
         frame.child(Icon::new(icon).size(IconSize::Nav).color(c.icon_on)).into_any_element()
     }
 
-    /// Words with the box's tone: good (green), quiet or busy (grey), failed (red), else a warning.
+    /// Words with the box's tone: good, quiet or busy (grey: nothing to do), failed (red), else a
+    /// warning.
     fn status(&self, status: &kuvo_box::marketplace::Status, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let (dot, words) = match status.tone.as_str() {
-            "good" => (c.success, c.text_muted),
-            "quiet" | "busy" => (c.text_faint, c.text_muted),
+            "good" | "quiet" | "busy" => (c.text_faint, c.text_muted),
             "failed" => (c.danger, c.danger),
             _ => (c.warning, c.warning),
         };
@@ -3480,7 +3480,7 @@ impl Render for MarketplaceView {
             .relative()
             .size_full()
             .min_w_0()
-            .bg(c.surface)
+            .bg(c.sidebar)
             .child(
                 div()
                     .id("market-scroll")

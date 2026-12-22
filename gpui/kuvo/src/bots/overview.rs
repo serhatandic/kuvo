@@ -332,7 +332,7 @@ impl BotsView {
                             for (i, row) in section.rows.iter().enumerate() {
                                 let last = i + 1 == section.rows.len();
                                 let open = !self.overview.memory.folded && matches!(row.action.as_deref(), Some("edit" | "open"));
-                                items.push(Item::MemoryFile { file: row.title.clone(), first: i == 0, last: last && !open, open });
+                                items.push(Item::MemoryFile { file: row.title.clone(), name: row.label.clone(), first: i == 0, last: last && !open, open });
                                 if open {
                                     items.push(Item::MemoryEditor { last });
                                 }

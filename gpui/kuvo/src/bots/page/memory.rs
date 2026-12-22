@@ -4,6 +4,7 @@ impl BotsView {
     pub(super) fn memory_file(
         &self,
         file: String,
+        name: Option<String>,
         first: bool,
         last: bool,
         open: bool,
@@ -11,9 +12,14 @@ impl BotsView {
     ) -> AnyElement {
         let saving = self.is_busy("memory");
         let id = format!("bot-file-{file}");
-        let mut row = ListRow::new(SharedString::from(id.clone()), file.clone())
+        // (A name its box gives it, its file's beside it; else its file's.)
+        let mut row = ListRow::new(SharedString::from(id.clone()), name.clone().unwrap_or_else(|| file.clone()))
             .selector(id)
             .in_card(first, last);
+        if name.is_some() {
+            let selector = format!("bot-file-name-{file}");
+            row = row.title_extra(div().debug_selector(move || selector).text_ui(TypeSize::Small).text_color(cx.theme().colors.text_faint).child(file.clone()));
+        }
         if !open && self.has_memory_draft(&file, cx) {
             let selector = format!("bot-draft-{file}");
             row = row.end_slot(
