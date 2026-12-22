@@ -4119,8 +4119,9 @@ fn turn_launch(
     let mut env = program.environment(true);
     // (No sandbox to wait for: it comes after 0.8. What's in `run/fence` is the TypeScript
     // beta's, left from its last run.)
+    // (`prepare` gives the early version instead, where one's in use.)
     let executable = program
-        .executable(&env)
+        .own_executable(&env)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Claude Code isn't installed."))?;
     let staged = crate::program_updates::store::prepare(
         program.home.root(),

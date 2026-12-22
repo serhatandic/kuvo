@@ -1722,6 +1722,28 @@ mod live {
         assert!(shown(cx, "row-program-claude-code-busy-label") && shown(cx, "row-program-codex-cli-busy-label"));
     }
 
+    /// Early versions are turned on in the agent's menu, for the computer whose page it is; on one,
+    /// its card says so and the same menu goes back.
+    #[gpui::test]
+    fn early_versions_are_turned_on_and_left_in_an_agents_menu(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.set_agent_metadata("codex-cli", json!({ "earlyVersions": false }));
+        let (_host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
+        assert!(!shown(cx, "row-program-codex-cli-chip"));
+        click(cx, "row-program-codex-cli-menu");
+        click(cx, "menu-item-Early Versions");
+        assert_eq!(acted(&stand_in, "program-codex-cli", "earlyOn").len(), 1);
+
+        stand_in.set_agent_metadata("codex-cli", json!({ "early": true, "goBack": "1.2.2" }));
+        advance(cx, 2);
+        assert!(shown(cx, "row-program-codex-cli-chip"));
+        click(cx, "row-program-codex-cli-menu");
+        assert!(shown(cx, "menu-item-Early Versions-check"));
+        click(cx, "menu-item-Go Back to 1.2.2");
+        assert_eq!(acted(&stand_in, "program-codex-cli", "goBack").len(), 1);
+        assert!(shown(cx, "row-program-codex-cli-busy-label"));
+    }
+
     /// An update started elsewhere shows on Accounts as the box reads it again, by itself; Accounts
     /// left, it's asked for no more.
     #[gpui::test]

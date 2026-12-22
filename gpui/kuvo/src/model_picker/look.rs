@@ -161,8 +161,8 @@ impl ModelPicker {
         } else {
             (line("".into()), None)
         };
-        let drawn = match action.filter(|action| matches!(action.id.as_str(), "update" | "updateAll") && !looking.sending) {
-            Some(action) => drawn.action(action.label, cx.listener(move |this, _, _, cx| this.update_agents(action.providers.clone(), cx))),
+        let drawn = match action.filter(|action| matches!(action.id.as_str(), "update" | "updateAll" | "getEarly") && !looking.sending) {
+            Some(action) => drawn.action(action.label, cx.listener(move |this, _, _, cx| this.update_agents(action.id == "getEarly", action.providers.clone(), cx))),
             None => drawn,
         };
         let asks = (shown.is_some() || looking.away.is_some()) && !looking.sending;
@@ -175,10 +175,10 @@ impl ModelPicker {
         self.press(cx, "Couldn’t check", move |client| client.look_for_models(provider.as_deref()).map(Some));
     }
 
-    fn update_agents(&mut self, providers: Vec<String>, cx: &mut Context<Self>) {
+    fn update_agents(&mut self, early: bool, providers: Vec<String>, cx: &mut Context<Self>) {
         self.press(cx, "Update didn’t start", move |client| {
             for provider in &providers {
-                client.update_agent(provider)?;
+                if early { client.early_versions(provider, "get")? } else { client.update_agent(provider)? }
             }
             Ok(None)
         });

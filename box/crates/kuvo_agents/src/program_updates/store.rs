@@ -5,6 +5,10 @@
 //! Holders take a shared OS lock on `v_<key>.lease` for the life of the process (including across
 //! resident restarts); once a newer version is active and the last lease drops, the old folder is
 //! renamed aside and removed.
+//!
+//! An early version a person took is a copy here too, downloaded rather than staged from the
+//! computer's program, which stays as it is. While it's recorded, it's the one in use: staging the
+//! computer's program doesn't replace it, and no sweep takes it.
 
 use std::{
     ffi::OsStr,
@@ -25,7 +29,13 @@ const RETIRED_PREFIX: &str = ".retired-";
 const LEASE_SUFFIX: &str = ".lease";
 const LEASES_LOCK: &str = "leases.lock";
 const INSTALL_LOCK: &str = "install.lock";
+/// Names the version staged from the computer's own program.
 const CURRENT_FILE: &str = "current";
+/// Names the early version a person took: what Kuvo runs instead, until it's let go.
+const EARLY_FILE: &str = "early";
+/// An early version's folder. (An older Kuvo knows nothing of these and sweeps only `v_…`, so one
+/// that ran for a while leaves it here.)
+const EARLY_PREFIX: &str = "early_";
 const READY_MARKER: &str = ".ready";
 const FULL_HASH_LIMIT: u64 = 256 * 1024;
 const EDGE_HASH_BYTES: usize = 4096;
@@ -90,15 +100,22 @@ pub fn prepare(
     source: &Path,
     npm_package: Option<&str>,
 ) -> io::Result<Staged> {
-    prepare_inner(home_root, program, source, npm_package, None)
+    let program_dir = program_root(home_root, program);
+    if let Some(staged) = early_staged(&program_dir) {
+        return Ok(staged);
+    }
+    prepare_own(home_root, program, source, npm_package, None, true)
 }
 
-fn prepare_inner(
+/// `source` itself, staged and leased, whatever is in use. Where it can't be copied, the version
+/// already serving goes on serving (`or_serving`), or that's an error.
+fn prepare_own(
     home_root: &Path,
     program: &str,
     source: &Path,
     npm_package: Option<&str>,
     expected: Option<&FileStamp>,
+    or_serving: bool,
 ) -> io::Result<Staged> {
     let validated = || expected.is_none_or(|stamp| file_stamp(source).as_ref() == Some(stamp));
     let changed = || io::Error::other("The program changed during its compatibility check.");
@@ -122,9 +139,8 @@ fn prepare_inner(
     if let Err(error) = stage(&program_dir, &version_dir, &plan.relative_entry, |dir| {
         plan.copy_into(dir)
     }) {
-        // The version already serving goes on serving.
         drop(lease);
-        return if expected.is_some() { Err(error) } else { serving(&program_dir).ok_or(error) };
+        return if or_serving { serving(&program_dir).ok_or(error) } else { Err(error) };
     }
     let published = {
         let _leases = lock_exclusive(&program_dir.join(LEASES_LOCK))?;
@@ -134,7 +150,7 @@ fn prepare_inner(
             .and_then(|now| now.version_key().ok())
             .is_some_and(|now| now == key);
         if expected.is_some() && (!still_same || !validated()) { return Err(changed()); }
-        if still_same && read_current(&program_dir).as_deref() != Some(key.as_str()) {
+        if still_same && read_key(&program_dir, CURRENT_FILE).as_deref() != Some(key.as_str()) {
             let written = files::write_atomic(&program_dir.join(CURRENT_FILE), key.as_bytes());
             if expected.is_some() { written?; }
             true
@@ -192,7 +208,8 @@ fn stage(
         let _ = fs::rename(version_dir, aside.join("incomplete"));
         remove_tree(&aside);
     }
-    fs::rename(staging.keep(), version_dir)?;
+    let staging = staging.keep();
+    retry_windows(|| fs::rename(&staging, version_dir))?;
     Ok(())
 }
 
@@ -200,11 +217,7 @@ fn stage(
 fn serving(program_dir: &Path) -> Option<Staged> {
     let key = read_current(program_dir)?;
     let version_dir = program_dir.join(&key);
-    let entry = fs::read_to_string(version_dir.join(READY_MARKER)).ok()?;
-    let executable = version_dir.join(entry.trim());
-    if entry.trim().is_empty() || !executable.is_file() {
-        return None;
-    }
+    let executable = ready_program(program_dir, &key)?;
     let lease = Lease::acquire(program_dir, &key).ok()?;
     eprintln!(
         "Kuvo couldn't copy the newer program, and runs {} on.",
@@ -235,7 +248,7 @@ pub fn stage_current(
 pub(crate) fn prepare_checked(
     home_root: &Path, program: &str, source: &Path, npm_package: Option<&str>, stamp: &FileStamp,
 ) -> io::Result<Staged> {
-    prepare_inner(home_root, program, source, npm_package, Some(stamp))
+    prepare_own(home_root, program, source, npm_package, Some(stamp), false)
 }
 
 /// Publish only the exact executable just checked for compatibility. Unlike ordinary
@@ -247,7 +260,7 @@ pub(crate) fn stage_checked(
     npm_package: Option<&str>,
     stamp: &FileStamp,
 ) -> io::Result<PathBuf> {
-    let staged = prepare_inner(home_root, program, source, npm_package, Some(stamp))?;
+    let staged = prepare_own(home_root, program, source, npm_package, Some(stamp), false)?;
     let dir = staged.version_dir.clone().ok_or_else(|| io::Error::other("No staged program."))?;
     drop(staged);
     sweep_program(&program_root(home_root, program));
@@ -277,7 +290,7 @@ pub fn install_version(
     stage(&program_dir, &version_dir, relative_entry, populate)?;
     let published = {
         let _leases = lock_exclusive(&program_dir.join(LEASES_LOCK))?;
-        if read_current(&program_dir).as_deref() != Some(key.as_str()) {
+        if read_key(&program_dir, CURRENT_FILE).as_deref() != Some(key.as_str()) {
             let _ = files::write_atomic(&program_dir.join(CURRENT_FILE), key.as_bytes());
             true
         } else {
@@ -342,6 +355,7 @@ pub fn sweep_all(home_root: &Path) {
 /// computer's program the next time it runs.
 pub fn forget_program(home_root: &Path, program: &str) {
     let program_dir = program_root(home_root, program);
+    let _ = fs::remove_file(program_dir.join(EARLY_FILE));
     let _ = fs::remove_file(program_dir.join(CURRENT_FILE));
     sweep_program(&program_dir);
 }
@@ -362,10 +376,10 @@ pub fn sweep_program(program_dir: &Path) {
         } else if text.starts_with(STAGING_PREFIX) {
             stagings.push(path);
         } else if let Some(version) = text.strip_suffix(LEASE_SUFFIX) {
-            if version.starts_with(VERSION_PREFIX) && !program_dir.join(version).exists() {
+            if names_version(version) && !program_dir.join(version).exists() {
                 leases.push(version.to_owned());
             }
-        } else if text.starts_with(VERSION_PREFIX)
+        } else if names_version(text)
             && entry.file_type().is_ok_and(|kind| kind.is_dir())
             && current.as_deref() != Some(text)
         {
@@ -468,16 +482,130 @@ fn lease_file(program_dir: &Path, version_name: &str) -> PathBuf {
     program_dir.join(format!("{version_name}{LEASE_SUFFIX}"))
 }
 
+/// The version in use: the early one a person took, else the one staged from the computer's program.
 fn read_current(program_dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(program_dir.join(CURRENT_FILE)).ok()?;
+    early_key(program_dir).or_else(|| read_key(program_dir, CURRENT_FILE))
+}
+
+fn read_key(program_dir: &Path, file: &str) -> Option<String> {
+    let text = fs::read_to_string(program_dir.join(file)).ok()?;
     let name = text.trim();
-    name.starts_with(VERSION_PREFIX).then(|| name.to_owned())
+    let named = names_version(name) && Path::new(name).components().count() == 1;
+    named.then(|| name.to_owned())
+}
+
+/// Whether `name` is a version's folder.
+fn names_version(name: &str) -> bool {
+    name.starts_with(VERSION_PREFIX) || name.starts_with(EARLY_PREFIX)
+}
+
+/// The program of a version that's here whole: its marker names it.
+fn ready_program(program_dir: &Path, key: &str) -> Option<PathBuf> {
+    let version_dir = program_dir.join(key);
+    let entry = fs::read_to_string(version_dir.join(READY_MARKER)).ok()?;
+    let executable = version_dir.join(entry.trim());
+    (!entry.trim().is_empty() && executable.is_file()).then_some(executable)
+}
+
+/// The early version recorded, where its copy is here whole.
+fn early_key(program_dir: &Path) -> Option<String> {
+    read_key(program_dir, EARLY_FILE).filter(|key| ready_program(program_dir, key).is_some())
+}
+
+/// The early version in use, leased.
+fn early_staged(program_dir: &Path) -> Option<Staged> {
+    loop {
+        let key = early_key(program_dir)?;
+        let lease = Lease::acquire(program_dir, &key).ok()?;
+        if let Some(executable) = ready_program(program_dir, &key) {
+            return Some(Staged {
+                executable,
+                version_dir: Some(program_dir.join(&key)),
+                _lease: Some(lease),
+            });
+        }
+        // (Another was taken, or it was let go, before the lease was ours: the record says which.)
+    }
+}
+
+/// The early version of `program` Kuvo uses here, and its executable.
+pub fn early(home_root: &Path, program: &str) -> Option<(String, PathBuf)> {
+    let program_dir = program_root(home_root, program);
+    let key = early_key(&program_dir)?;
+    let executable = ready_program(&program_dir, &key)?;
+    Some((key.strip_prefix(EARLY_PREFIX)?.to_owned(), executable))
+}
+
+/// The early version whose program `executable` is, while it's the one in use.
+pub(super) fn early_version_at(executable: &Path) -> Option<String> {
+    let (program_dir, key) = staged_location(executable)?;
+    (early_key(&program_dir)? == key).then(|| key.strip_prefix(EARLY_PREFIX).map(str::to_owned))?
+}
+
+/// Puts an early version here by `populate` and records it as the one in use. It replaces the one
+/// before it, which goes once nothing runs it.
+pub(super) fn take_early(
+    home_root: &Path,
+    program: &str,
+    version: &str,
+    entry: &Path,
+    populate: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let key = format!("{EARLY_PREFIX}{version}");
+    let program_dir = program_root(home_root, program);
+    files::create_private_dirs(&program_dir)?;
+    // (Held until it's recorded, so no sweep takes it first.)
+    let lease = Lease::acquire(&program_dir, &key)?;
+    let version_dir = program_dir.join(&key);
+    stage(&program_dir, &version_dir, entry, populate)?;
+    // (Unlike a staged copy, nothing on the computer could make it whole again.)
+    files::sync_tree(&version_dir, &program_dir)?;
+    {
+        let _leases = lock_exclusive(&program_dir.join(LEASES_LOCK))?;
+        files::write_atomic(&program_dir.join(EARLY_FILE), key.as_bytes())?;
+    }
+    drop(lease);
+    sweep_program(&program_dir);
+    Ok(())
+}
+
+/// Moves everything in `from` into `to`, both here in Kuvo's folder.
+pub(super) fn move_into(from: &Path, to: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        retry_windows(|| fs::rename(entry.path(), to.join(entry.file_name())))?;
+    }
+    Ok(())
+}
+
+/// Lets the early `version` go, if it's still the one in use: the computer's own program (`source`)
+/// is again. That one is staged first, so there's always one to run: where it can't be, nothing
+/// changes. The early copy goes once nothing runs it.
+pub(super) fn leave_early(
+    home_root: &Path,
+    program: &str,
+    version: &str,
+    source: &Path,
+    npm_package: Option<&str>,
+) -> io::Result<()> {
+    // (Leased until the record is gone.)
+    let _own = prepare_own(home_root, program, source, npm_package, None, false)?;
+    let program_dir = program_root(home_root, program);
+    {
+        let _leases = lock_exclusive(&program_dir.join(LEASES_LOCK))?;
+        if read_key(&program_dir, EARLY_FILE).as_deref().and_then(|key| key.strip_prefix(EARLY_PREFIX)) != Some(version) {
+            return Ok(());
+        }
+        fs::remove_file(program_dir.join(EARLY_FILE))?;
+    }
+    sweep_program(&program_dir);
+    Ok(())
 }
 
 fn staged_location(executable: &Path) -> Option<(PathBuf, String)> {
     for ancestor in executable.ancestors().skip(1) {
         let name = ancestor.file_name()?.to_str()?;
-        if name.starts_with(VERSION_PREFIX)
+        if names_version(name)
             && let Some(program_dir) = ancestor.parent()
             && program_dir.parent().and_then(Path::file_name) == Some(OsStr::new("programs"))
         {

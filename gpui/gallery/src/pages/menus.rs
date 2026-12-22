@@ -156,6 +156,7 @@ fn picker_lines(cx: &App) -> impl IntoElement {
         busy("line-updating", "Updating Claude Code…").detail(Some("You can keep working")),
         plain("line-updated", "Claude Code is now 2.1.354").detail(Some("No new models in it")),
         act(plain("line-all", "2 agents have updates").detail(Some("Claude Code, Codex")), "Update All"),
+        act(plain("line-early", "Codex 0.180.0-alpha.19").detail(Some("Early version. Can have bugs.")), "Get It"),
         warning("line-unasked", "Couldn’t ask Claude Code").detail(Some("List from 2 hours ago")),
         act(warning("line-failed", "Update didn’t finish").detail(Some("The installer couldn’t reach its server, so Claude Code stays as it was")), "Try Again"),
         warning("line-offline", "Mac mini is offline").detail(Some("List from yesterday")),

@@ -32,7 +32,7 @@ use crate::{
     accounts::Account,
     catalog::Models,
     hold::{Controller, HoldKind, Record, TurnNote},
-    program_updates::{Definition, Native},
+    program_updates::{Definition, Early, Native},
     roster::{Agent, Factory},
     runtime::{AdapterCall, Adoption},
     session::{SessionContext, Thread},
@@ -565,13 +565,14 @@ impl Agent for Codex {
         let env = self.shared.program.environment();
         Some(Definition {
             name: "Codex".into(),
-            executable: self.shared.program.executable(&env)?.path().to_owned(),
+            executable: self.shared.program.own_executable(&env)?.path().to_owned(),
             npm_package: Some("@openai/codex".into()),
             native: Some(Native {
                 args: vec!["update".into()],
                 markers: vec!["/.codex/".into()],
                 dist_tag: None,
             }),
+            early: Early::here(self.shared.program.home.root(), crate::accounts::AgentKind::Codex, &["alpha"], program::build()),
         })
     }
 

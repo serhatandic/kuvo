@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import zlib from "node:zlib";
 import { openLine, request, until, write } from "./adapter.mjs";
 import { providers as acpProviders, scriptedAcp } from "./acp.mjs";
 import { headers, provider as claude, scriptedClaude } from "./claude.mjs";
@@ -63,7 +64,7 @@ function client(listener, log) {
             const card = rows.find(row => row.id === `program-${provider}`);
             if (!card) continue;
             seen = { busy: !!card.busy, current: card.standing?.icon === "check", failed: card.notice?.tone === "warning", updates: card.actions.some(action => action.id === "update") };
-            if (is(seen)) return seen;
+            if (is(seen, card)) return seen;
           }
         },
       };
@@ -328,5 +329,165 @@ test("a version changed outside Kuvo is news at once, with nobody asking", { tim
   } finally {
     await agent.close();
     await npm.close();
+  }
+});
+
+/** The stand-in `program` as a release of its own: it says it's `version`, and each run of it is a line in `ran`
+ * (`fixed`: started so that it can't update itself, by each agent's own switch). */
+function release(program, version, ran) {
+  const [shebang, ...rest] = program.split("\n");
+  return [
+    shebang,
+    `require("node:fs").appendFileSync(${JSON.stringify(ran)}, JSON.stringify({ version: ${JSON.stringify(version)}, args: process.argv.slice(2), fixed: process.env.DISABLE_AUTOUPDATER === "1" || process.env.GROK_DISABLE_AUTOUPDATER === "1" || process.argv.includes("check_for_update_on_startup=false") }) + "\\n");`,
+    `if (process.argv[2] === "--version") { console.log(${JSON.stringify(version)}); process.exit(0); }`,
+    ...rest,
+  ].join("\n");
+}
+
+const nodePlatform = `${process.platform}-${process.arch}`;
+const codexTriple = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-${process.platform === "darwin" ? "apple-darwin" : "unknown-linux-musl"}`;
+const musl = process.platform === "linux" && !process.report.getReport().header.glibcVersionRuntime ? "-musl" : "";
+
+/** Each agent with early versions: where it's found, how it's released, and the tag they're on. */
+const early = [
+  {
+    provider: claude, npm: "@anthropic-ai/claude-code", tag: "next", versions: ["1.1.0", "1.2.0"],
+    start: env => scriptedClaude({ env }),
+    installed: agent => path.join(agent.env.HOME, ".local", "bin", "claude"),
+    packed: version => [`@anthropic-ai/claude-code-${nodePlatform}${musl}`, version, "package/claude"],
+    seed: (agent, id) => agent.seed(id, { model: "opus" }),
+  },
+  {
+    provider: codexProvider, npm: "@openai/codex", tag: "alpha", versions: ["1.1.0-alpha.9", "1.1.0-alpha.10"],
+    start: async env => {
+      const agent = await scriptedCodex();
+      Object.assign(agent.env, env);
+      write(path.join(agent.env.CODEX_HOME, "fixture-catalog.json"), listing("gpt-old"));
+      write(path.join(agent.env.CODEX_HOME, "models_cache.json"), listing("gpt-old"));
+      return agent;
+    },
+    installed: agent => path.join(agent.root, ".local", "bin", "codex"),
+    packed: version => ["@openai/codex", `${version}-${nodePlatform}`, `package/vendor/${codexTriple}/bin/codex`],
+    seed: (agent, id) => agent.seed(id, { model: "gpt-old" }),
+  },
+  {
+    provider: acpProviders.grok, npm: "@xai-official/grok", tag: "alpha", versions: ["1.1.0-alpha.9", "1.1.0-alpha.10"],
+    start: async env => {
+      const agent = await scriptedAcp({ names: ["grok"], agy: false, env: () => env });
+      write(path.join(agent.root, "acp-published.json"), JSON.stringify({ "grok-old": "Grok Old" }));
+      return agent;
+    },
+    installed: agent => path.join(agent.root, ".local", "bin", "grok"),
+    packed: version => [`@xai-official/grok-${nodePlatform}`, version, "package/bin/grok.br"],
+    seed: (agent, id) => agent.seed(id, acpProviders.grok),
+  },
+];
+
+for (const kind of early) {
+  test(`an early version of ${kind.npm} is Kuvo's own copy, used for everything until it's left`, { timeout, skip: process.platform === "win32" && "a stand-in program isn't an .exe" }, async () => {
+    const npm = await registry("1.0.0", kind.npm);
+    const [first, second] = kind.versions;
+    npm.said[kind.tag] = first;
+    const agent = await kind.start({ KUVO_TEST_NPM_REGISTRY: npm.url });
+    const ran = path.join(agent.env.HOME, "ran.jsonl");
+    const installed = kind.installed(agent);
+    const program = fs.readFileSync(installed, "utf8");
+    fs.writeFileSync(installed, release(program, "1.0.0", ran));
+    const before = fs.readFileSync(installed);
+    for (const version of kind.versions) {
+      const [name, named, file] = kind.packed(version);
+      const text = release(program, version, ran);
+      npm.publish(name, named, { [file]: file.endsWith(".br") ? zlib.brotliCompressSync(text) : text }, agent.env.HOME);
+    }
+    // What ran since, but for being asked its version (which the installed one still is).
+    const runs = () => {
+      const lines = fs.readFileSync(ran, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+      fs.writeFileSync(ran, "");
+      return lines.filter(line => line.args[0] !== "--version");
+    };
+    try {
+      // Agents may update themselves here: Kuvo's own copy keeps its version all the same.
+      write(path.join(agent.home, "box", "agents-update-themselves.json"), "true");
+      const box = client(await agent.start(), agent.log);
+      const choose = what => box.ask("POST", "kuvo/agents/early-versions", { provider: kind.provider, do: what });
+      const now = version => until(async () => {
+        const row = await box.row(kind.provider);
+        return row.version === version && row.programUpdate?.state !== "updating" && row;
+      }, () => `It never came to ${version}.\n${agent.log()}`, 30000);
+      const turn = async id => {
+        kind.seed(agent, id);
+        await agent.prompt(id, "hello");
+        const rows = await agent.idles(id);
+        assert.equal(rows.find(row => row.type === "idle").outcome, "succeeded", agent.log());
+      };
+
+      // Its card in Settings, as a person sees it.
+      const shown = async is => {
+        const page = await box.accounts(kind.provider);
+        try {
+          await page.until((_, card) => is(card.value.chip, card.actions.map(action => action.id)));
+        } finally {
+          page.close();
+        }
+      };
+
+      const row = await now("1.0.0");
+      await shown((chip, offers) => !chip && offers.includes("earlyOn") && !offers.includes("goBack"));
+      assert.deepEqual([row.earlyVersions, row.early, row.goBack], [false, undefined, undefined]);
+      const offered = await box.press(kind.provider);
+      assert.deepEqual([offered.action?.id, offered.action?.providers], ["getEarly", [kind.provider]], JSON.stringify(offered));
+      assert.ok(!npm.asked.some(url => url.endsWith(".tgz")), "One was downloaded before anyone asked for it.");
+
+      await choose("get");
+      const taken = await now(first);
+      assert.deepEqual([taken.earlyVersions, taken.early, taken.goBack], [false, true, "1.0.0"]);
+      await shown((chip, offers) => chip && offers.includes("goBack"));
+      runs();
+      await turn("ses_early");
+      await box.press(kind.provider);
+      const used = runs();
+      assert.ok(used.length > 0, "Nothing ran.");
+      assert.deepEqual([...new Set(used.map(line => line.version))], [first], JSON.stringify(used));
+      const conversations = used.filter(line => ["stream-json", "app-server", "stdio"].some(arg => line.args.includes(arg)));
+      assert.ok(conversations.length > 0 && conversations.every(line => line.fixed), JSON.stringify(used));
+      assert.deepEqual(fs.readFileSync(installed), before, "The installed program was changed.");
+
+      // A restart keeps it. On, the next one is an update like any other.
+      await agent.stop();
+      const again = client(await agent.start(), agent.log);
+      Object.assign(box, again);
+      await now(first);
+      npm.said[kind.tag] = second;
+      await choose("on");
+      const next = await until(async () => { const row = await box.row(kind.provider); return row.outdated && row; }, "The next early version was never offered.");
+      assert.deepEqual([next.earlyVersions, next.latestVersion], [true, second]);
+
+      // Back to the installed one, which needs nothing from npm.
+      npm.asked.length = 0;
+      npm.said.fails = true;
+      await choose("back");
+      const normal = await now("1.0.0");
+      assert.deepEqual([normal.earlyVersions, normal.early, normal.goBack], [false, undefined, undefined]);
+      await shown((chip, offers) => !chip && offers.includes("earlyOn") && !offers.includes("goBack"));
+      assert.ok(!npm.asked.some(url => url.endsWith(".tgz")), JSON.stringify(npm.asked));
+      runs();
+      await turn("ses_normal");
+      assert.deepEqual([...new Set(runs().map(line => line.version))], ["1.0.0"]);
+      assert.deepEqual(fs.readFileSync(installed), before, "The installed program was changed.");
+    } finally {
+      await agent.close();
+      await npm.close();
+    }
+  });
+}
+
+test("an agent with no early versions has none to turn on", { timeout }, async () => {
+  const agent = await scriptedAcp({ names: ["agy"], grok: false });
+  agent.env.KUVO_TEST_NPM_REGISTRY = offline;
+  try {
+    const answer = await request(await agent.start(), "POST", "kuvo/agents/early-versions", { provider: acpProviders.agy, do: "on" }, headers);
+    assert.equal(answer.status, 404, answer.text);
+  } finally {
+    await agent.close();
   }
 });

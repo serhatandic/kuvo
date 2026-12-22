@@ -103,7 +103,8 @@ pub enum Tone {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Action {
-    /// `update`: each of `providers`' programs; `updateAll`: every program with a newer version.
+    /// `update`: each of `providers`' programs; `updateAll`: every program with a newer version;
+    /// `getEarly`: each of `providers`' programs to its newest early version, this once.
     pub id: &'static str,
     pub label: &'static str,
     pub providers: Vec<String>,
@@ -237,6 +238,10 @@ impl Facts {
         value.latest.as_deref()
     }
 
+    fn only_early(&self) -> Option<&str> {
+        self.maintenance.as_ref()?.only_early()
+    }
+
     fn update_action(&self, label: &'static str) -> Action {
         Action { id: "update", label, providers: vec![self.provider.clone()] }
     }
@@ -271,7 +276,9 @@ impl Facts {
         {
             let mut line = Line::new(Tone::Warning, "Update didn’t finish");
             line.detail = Some(reason.clone().unwrap_or_else(|| format!("{name} stays as it was")));
-            line.action = Some(self.update_action("Try Again"));
+            // (What didn't finish is what's still newer: an early version is taken by itself.)
+            let id = if self.only_early().is_some() { "getEarly" } else { "update" };
+            line.action = Some(Action { id, ..self.update_action("Try Again") });
             return Some((line, None));
         }
         let (looked, at) = ended?;
@@ -325,6 +332,11 @@ impl Facts {
         }
         if let Some(version) = &looked.updated_to {
             return Line::new(Tone::Plain, format!("{name} is now {version}")).detail("No new models in it");
+        }
+        if let Some(early) = self.only_early() {
+            let mut line = Line::new(Tone::Plain, format!("{name} {early}")).detail("Early version. Can have bugs.");
+            line.action = Some(Action { id: "getEarly", ..self.update_action("Get It") });
+            return line;
         }
         match self.version() {
             Version::Newest | Version::None => Line::new(Tone::Quiet, "Nothing new. Checked {ago}.").since(at),

@@ -674,6 +674,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "model-look-out", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-look-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-look-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-early", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-picker-claude-code", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_claude_code) },
     Screen { slug: "model-picker-favourites", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_favourites) },
     Screen { slug: "model-picker-search-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search_all) },
@@ -1538,6 +1539,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "accounts-check-under-way", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     Screen { slug: "accounts-check-done", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     Screen { slug: "accounts-check-updates", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
+    Screen { slug: "accounts-early", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
+    Screen { slug: "accounts-early-menu", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     Screen { slug: "accounts-update-failed", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     Screen { slug: "accounts-update-retried", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     // The coding agents not running (PROTOCOL.md, "The coding agents' state"): Accounts, Usage,
@@ -1552,6 +1555,7 @@ const SCREENS: &[Screen] = &[
     // One standard for warnings and errors (#339): each placement in the real views.
     Screen { slug: "warn-failed-send", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(warn_failed_send) },
     Screen { slug: "warn-stopped-turn", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "warn-early-version", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "warn-account-ended", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     Screen { slug: "warn-bot-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-move-failed-notifications", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_notifications) },
@@ -5772,7 +5776,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1015);
+    assert_eq!(screens(&[]).count(), 1019);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -5988,6 +5992,11 @@ fn main() -> anyhow::Result<()> {
                     "content": [{ "type": "text", "text": "Added the sliding-window limiter keyed by API token. Next up is the integration test for burst traffic." }],
                     "error": { "name": "APIError", "data": { "message": "Claude usage limit reached. Your limit will reset at 5pm." } } }));
             },
+            "warn-early-version" => {
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_early_u", "time": { "created": NOW - 60_000. }, "text": "Add a test for a taken username" }));
+                stand_in.add_message("ses_dark", serde_json::json!({ "type": "idle", "id": "msg_early_i", "time": { "created": NOW - 58_000. }, "outcome": "failed", "line": "The turn didn’t finish", "tone": "danger",
+                    "metadata": { "kuvo": { "stop": { "kind": "early", "detail": "You’re on an early version, 0.180.0-alpha.19", "actions": [{ "id": "goBack", "label": "Go Back to 0.179.0", "account": "codex-cli" }] } } } }));
+            },
             // #5631: a conversation at its agent's usage limit, three messages waiting (one from
             // another agent), as today (`-today`) and in each draft; another agent's message for the
             // next step; and failed reads one after another.
@@ -6051,6 +6060,8 @@ fn main() -> anyhow::Result<()> {
                     "new" => serde_json::json!({ "tone": "plain", "title": "Opus is new" }),
                     "out" => serde_json::json!({ "tone": "plain", "title": "Claude Code 2.4.2 is out", "detail": "You have 2.4.1", "action": update("Update") }),
                     "updating" => serde_json::json!({ "tone": "busy", "title": "Updating Claude Code…", "detail": "You can keep working" }),
+                    "early" => serde_json::json!({ "tone": "plain", "title": "Codex 0.180.0-alpha.19", "detail": "Early version. Can have bugs.",
+                        "action": { "id": "getEarly", "label": "Get It", "providers": ["codex-cli"] } }),
                     "failed" => serde_json::json!({ "tone": "warning", "title": "Update didn’t finish", "detail": "Claude Code is still 2.4.1 after “claude update”.", "action": update("Try Again") }),
                     _ => serde_json::Value::Null,
                 };
@@ -6499,6 +6510,10 @@ fn main() -> anyhow::Result<()> {
                     let latest = if outdated { "9.0.0" } else { "0.0.1" };
                     stand_in.set_agent_metadata(id, serde_json::json!({ "latestVersion": latest, "outdated": outdated, "updates": true, "updateAll": outdated, "updateCheck": { "state": state, "at": 1 } }));
                 }
+            },
+            "accounts-early" | "accounts-early-menu" => {
+                stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "version": "0.180.0-alpha.19", "latestVersion": "0.180.0-alpha.19", "outdated": false, "updates": true,
+                    "early": true, "earlyVersions": true, "goBack": "0.179.0" }));
             },
             "accounts-update-retried" => {
                 stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "version": "2.0.0", "latestVersion": "2.0.0", "outdated": false, "updates": true,
@@ -7799,6 +7814,8 @@ fn main() -> anyhow::Result<()> {
                 "settings1130-agent-menu" => Some(gpui::point(px(1057.), px(534.))),
                 // Accounts › Cursor's ⋯, Remove in it, though it isn't signed in (#993).
                 "remove993-menu" => Some(gpui::point(px(1126.), px(542.))),
+                // Accounts › Codex's ⋯, on an early version.
+                "accounts-early-menu" => Some(gpui::point(px(1127.), px(440.))),
                 // Appearance › Light theme: its menu (#5268).
                 "themes1202-trying" => Some(gpui::point(px(1037.), px(267.))),
                 // The Vault's Add… (#5656).

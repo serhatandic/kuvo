@@ -869,6 +869,7 @@ impl Flavour for Antigravity {
                 markers: vec![String::new()],
                 dist_tag: None,
             }),
+            early: None,
         })
     }
 

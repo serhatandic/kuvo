@@ -20,8 +20,25 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     hold::{HoldKind, Limits, Metadata, Start},
+    program_updates::{Build, node_platform},
     session_view::Compaction,
 };
+
+/// Codex's npm package for this computer: a release folder, as its own installer lays one out.
+pub(super) fn build() -> Option<Build> {
+    let system = match std::env::consts::OS {
+        "macos" => "apple-darwin",
+        "linux" => "unknown-linux-musl",
+        "windows" => "pc-windows-msvc",
+        _ => return None,
+    };
+    Some(Build {
+        package: "@openai/codex".into(),
+        suffix: format!("-{}", node_platform()?),
+        part: format!("package/vendor/{}-{system}", std::env::consts::ARCH),
+        entry: if cfg!(windows) { "bin/codex.exe" } else { "bin/codex" }.into(),
+    })
+}
 
 /// Codex's plugins that drive your computer (ChatGPT's Computer Use), off for every thread here
 /// even where your Codex settings turn them on: they click around your Mac with no card to allow it.
@@ -140,8 +157,14 @@ impl Program {
         env
     }
 
-    /// Its maker's installer's places, else your PATH.
+    /// The one Kuvo runs: an early version taken here, else the computer's own.
     pub fn executable(&self, env: &Environment) -> Option<Executable> {
+        let own = self.own_executable(env)?;
+        Some(crate::program_updates::in_use(self.home.root(), "codex", own, env))
+    }
+
+    /// The computer's own: its maker's installer's places, else your PATH.
+    pub fn own_executable(&self, env: &Environment) -> Option<Executable> {
         let platform = Platform::current();
         let mut folders: Vec<PathBuf> = Vec::new();
         if env_value(platform, env, "KUVO_TEST_PATH_ONLY") != Some(OsStr::new("1")) {
@@ -184,7 +207,8 @@ impl Program {
             shadow_home(home, &yours);
         }
         let env = self.environment();
-        let executable = self.executable(&env).ok_or_else(|| {
+        // (`prepare` gives the early version instead, where one's in use.)
+        let executable = self.own_executable(&env).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 "Install Codex in Settings › Accounts first.",
@@ -243,9 +267,7 @@ impl Program {
         // file, its lock and a `kuvo-box mcp` process, until the shared server runs out of files.
         command.extend(["-c".into(), "thread_unload_delay_secs=0".into()]);
         // Its own updater off, unless you let the agents update themselves.
-        let updates = fs::read(self.home.settings().join("agents-update-themselves.json"))
-            .is_ok_and(|bytes| matches!(serde_json::from_slice::<bool>(&bytes), Ok(true)));
-        if !updates {
+        if !crate::program_updates::may_update_itself(self.home.root(), "codex") {
             command.extend(["-c".into(), "check_for_update_on_startup=false".into()]);
         }
         command

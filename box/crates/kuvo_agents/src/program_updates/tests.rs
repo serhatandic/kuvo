@@ -38,6 +38,16 @@ fn versions_are_read_and_compared_part_by_part() {
 }
 
 #[test]
+fn only_a_version_written_as_one_reaches_an_installers_command() {
+    for version in ["0.180.0-alpha.19", "1.0.0+build.7"] {
+        assert!(versions::is_written_plainly(version));
+    }
+    for version in ["", "1.0.0; rm -rf ~", "1.0.0'", "$(id)", "--help", "1.0.0\n2"] {
+        assert!(!versions::is_written_plainly(version), "{version}");
+    }
+}
+
+#[test]
 fn an_install_is_owned_by_where_it_really_is() {
     let prefix = |path: &str| npm_global_prefix(path, "@openai/codex");
     assert_eq!(
@@ -478,6 +488,7 @@ mod programs {
                 markers: vec!["/.codex/".into()],
                 dist_tag: None,
             }),
+            early: None,
         }
     }
 
@@ -621,6 +632,7 @@ mod programs {
                     markers: vec!["/.codex/".into()],
                     dist_tag: None,
                 }),
+                early: None,
             }),
             told: AtomicUsize::new(0),
         });
@@ -895,4 +907,61 @@ async fn a_stalled_native_download_finishes_before_the_client_disconnects() {
         .expect("the client disconnects after 90 seconds").unwrap();
     assert!(result.unwrap_err().get_ref().unwrap().downcast_ref::<reqwest::Error>().unwrap().is_timeout());
     assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+/// The three ways the agents pack a release: a program, a folder with its helpers, and a program
+/// that's compressed. Nothing gets out of its folder.
+#[test]
+fn a_release_is_unpacked_as_its_agent_packs_it() {
+    use base64::Engine as _;
+    let home = tempfile::tempdir().unwrap();
+    // (`tar` itself refuses to write a path that climbs out, so its name goes in by hand.)
+    let archive = |files: &[(&str, &[u8])]| {
+        let path = home.path().join("release.tgz");
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(std::fs::File::create(&path).unwrap(), flate2::Compression::fast()));
+        for (name, bytes) in files {
+            let mut header = tar::Header::new_gnu();
+            header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append(&header, *bytes).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        path
+    };
+    let build = |part: &str, entry: &str| Build { package: "stand".into(), suffix: String::new(), part: part.into(), entry: entry.into() };
+    let unpack = |name: &str, build: &Build, files: &[(&str, &[u8])]| {
+        let folder = home.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        releases::unpack(&archive(files), build, &folder).map(|()| folder)
+    };
+
+    let one = unpack("one", &build("package/stand", "stand"), &[("package/README.md", b"no"), ("package/stand", b"program"), ("package/stand-else", b"no")]).unwrap();
+    assert_eq!(std::fs::read(one.join("stand")).unwrap(), b"program");
+    assert_eq!(std::fs::read_dir(&one).unwrap().count(), 1);
+
+    let whole = unpack("whole", &build("package/vendor/here", "bin/stand"), &[
+        ("package/vendor/here/bin/stand", b"program"),
+        ("package/vendor/here/path/helper", b"helper"),
+        ("package/vendor/there/bin/stand", b"another computer's"),
+    ]).unwrap();
+    assert_eq!(std::fs::read(whole.join("bin/stand")).unwrap(), b"program");
+    assert_eq!(std::fs::read(whole.join("path/helper")).unwrap(), b"helper");
+
+    let compressed = base64::engine::general_purpose::STANDARD.decode("CwaAZ3JvayBwcm9ncmFtCgM=").unwrap();
+    let small = unpack("small", &build("package/bin/stand.br", "stand"), &[("package/bin/stand.br", &compressed)]).unwrap();
+    assert_eq!(std::fs::read(small.join("stand")).unwrap(), b"grok program\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for program in [one.join("stand"), whole.join("bin/stand"), small.join("stand")] {
+            assert_eq!(std::fs::metadata(program).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+
+    let climbing = unpack("climbing", &build("package/vendor", "stand"), &[("package/vendor/stand", b"program"), ("package/vendor/../../../out", b"out")]);
+    assert!(climbing.is_err());
+    assert!(!home.path().join("out").exists() && !home.path().parent().unwrap().join("out").exists());
+    assert!(unpack("missing", &build("package/stand", "stand"), &[("package/else", b"no")]).is_err());
 }

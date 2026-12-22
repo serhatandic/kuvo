@@ -510,7 +510,7 @@ pub async fn run(
             }
         });
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
-        agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), engine.clone(), peers.reader(), &mut routes);
+        agents::rows::register(home.to_owned(), rows.clone(), Some(runs.clone()), sessions.clone(), engine.clone(), peers.reader(), &mut routes);
         agent_reads = Some(inventory.clone());
         agent_turns = Some((runs, accounts.feed().clone()));
         if let Some(readers) = &standalone_plans {
@@ -522,6 +522,7 @@ pub async fn run(
                 agents: accounts,
                 limits: Some(limits.clone()),
                 standalone: standalone_plans.clone(),
+                rows: Some(rows),
             }))
             .with_agent_sessions(Arc::new(inventory))
     } else {

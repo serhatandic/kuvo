@@ -25,11 +25,12 @@ use crate::{
     feed::Feed,
     program_updates::{
         Accounts, CHECKED_FOR, Changed, Definition, FileStamp, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
-        Installer, Newest, file_stamp,
+        Installer, Newest, Target, file_stamp,
         install,
         notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves},
         store,
     },
+    removed::AgentList,
     resident::ResidentAgents,
     roster::Entry,
 };
@@ -297,7 +298,7 @@ impl AccountRows {
                 if let Some(result) = ended {
                     let rows = AccountRows(inner);
                     rows.look_after_update(program, result);
-                    rows.ended(program, result.updated);
+                    rows.ended(program, result);
                 }
             }
             tell(&feed, &told, program);
@@ -443,9 +444,13 @@ impl AccountRows {
 
     /// What `entry`'s program is now, as just read: its notices decided, and whether that's
     /// news. A version that moved on (updated in Terminal) runs anew in each account with it.
-    fn noted(&self, entry: &Entry, definition: &Definition, stamp: Option<FileStamp>, value: Maintenance, allow_automatic_update: bool) -> Option<bool> {
+    fn noted(&self, entry: &Entry, definition: &Definition, stamp: Option<FileStamp>, mut value: Maintenance, allow_automatic_update: bool) -> Option<bool> {
+        // (What this reading did, not what's so: the next one is no different from it.)
+        let left_early = std::mem::take(&mut value.left_early);
+        let on_early = value.on_early.then_some(&value.installed);
         let current = || entry.agent.program().is_some_and(|now| {
-            now.executable == definition.executable && file_stamp(&now.executable) == stamp
+            let early = now.early.and_then(|early| store::early(&early.home, early.kind.name())).map(|(version, _)| Some(version));
+            now.executable == definition.executable && file_stamp(&now.executable) == stamp && early.as_ref() == on_early
         });
         if !current() { return None; }
         let kind = entry.account.kind;
@@ -496,9 +501,7 @@ impl AccountRows {
         if decided.changed {
             self.feed().emit("kuvo.updates.notices.updated", json!({}));
         }
-        if let Some(before) = &before
-            && before.installed != value.installed
-        {
+        if left_early || before.as_ref().is_some_and(|before| before.installed != value.installed) {
             let definition = own.agent.program();
             let home = self.0.home.clone();
             let name = program.to_owned();
@@ -573,7 +576,17 @@ impl AccountRows {
 
     /// An update of `program` ended: what it is now is noted (its accounts run it anew if its
     /// version moved), and, updated, that its models changed.
-    fn ended(&self, program: &str, updated: bool) {
+    fn ended(&self, program: &str, result: &UpdateResult) {
+        let updated = result.updated;
+        // Back from an early version is known here and now, also where npm can't be asked.
+        if updated
+            && let Some(value) = lock(&self.0.maintained).get_mut(program)
+            && value.on_early
+            && store::early(&self.0.home, program).is_none()
+        {
+            (value.installed, value.normal, value.on_early) = (result.version.clone(), None, false);
+            if std::mem::take(&mut value.takes_early) { value.latest = None; }
+        }
         let roster = self.0.agents.roster();
         let Some(entry) = roster
             .all()
@@ -816,6 +829,9 @@ impl AccountRows {
                 "updateCommand": own.then(|| maintained.as_ref().and_then(|value| value.shown.clone())).flatten(),
                 "updates": updates && command,
                 "programUpdate": own.then(|| self.0.updates.update_of(program, maintained.as_ref().and_then(|value| value.installed.as_deref()))).flatten(),
+                "early": maintained.as_ref().is_some_and(|value| own && value.on_early).then_some(true),
+                "earlyVersions": own.then(|| entry.agent.program()?.early.map(|early| early.on)).flatten(),
+                "goBack": own.then(|| maintained.as_ref()?.normal.clone()).flatten().filter(|_| !self.0.updates.is_updating(program)),
                 "updateCheck": own.then(|| self.checked(program)).flatten(),
                 "updateAll": updates && command && outdated && !self.0.updates.is_updating(program),
                 "remoteSignIn": facts.remote_sign_in,
@@ -835,6 +851,48 @@ impl AccountRows {
     /// Update All: the programs it started.
     pub async fn update_all(&self) -> Vec<String> {
         self.0.updates.update_all(|program| self.pressed(program)).await
+    }
+
+    /// `provider`'s early versions turned on or off here. On, its newest one is asked for: it's
+    /// offered as any newer version is. Off, the one in use stays until the normal one reaches it.
+    pub fn set_early_versions(&self, provider: &Provider, on: bool) -> Result<(), Refused> {
+        let entry = self.with_early_versions(provider)?;
+        AgentList::early_versions(&self.0.home.join("agents")).set(entry.account.kind, on)
+            .map_err(|error| Refused { status: 500, message: format!("Kuvo couldn’t save that: {error}") })?;
+        self.check_again(Some(&provider.to_string()));
+        Ok(())
+    }
+
+    /// The early version `provider`'s agent is on, and the normal one to go back to, as last read.
+    pub fn early_version(&self, provider: &str) -> Option<(String, Option<String>)> {
+        let program = Provider::parse(provider)?.kind.name();
+        let maintained = lock(&self.0.maintained);
+        let value = maintained.get(program).filter(|value| value.on_early)?;
+        Some((value.installed.clone()?, value.normal.clone()))
+    }
+
+    /// That account's agent taken to its newest early version, this once, or back to the computer's
+    /// own program, which also turns early versions off. Answered as it starts.
+    pub fn move_to(&self, provider: &Provider, target: Target) -> Result<Vec<String>, Refused> {
+        let entry = self.with_early_versions(provider)?;
+        let program = entry.account.kind.name();
+        // (An update under way would be joined, and this forgotten.)
+        if self.0.updates.is_updating(program) {
+            return Err(Refused { status: 409, message: format!("{} is updating. Try again when it’s done.", entry.account.kind.display_name()) });
+        }
+        if target == Target::Normal {
+            AgentList::early_versions(&self.0.home.join("agents")).set(entry.account.kind, false)
+                .map_err(|error| Refused { status: 500, message: format!("Kuvo couldn’t save that: {error}") })?;
+        }
+        self.pressed(program);
+        drop(self.0.updates.update_to(Arc::new(entry), target));
+        Ok(vec![program.into()])
+    }
+
+    fn with_early_versions(&self, provider: &Provider) -> Result<Entry, Refused> {
+        let roster = self.0.agents.roster();
+        let entry = roster.find(provider).filter(|entry| entry.agent.program().is_some_and(|program| program.early.is_some()));
+        entry.cloned().ok_or_else(|| Refused { status: 404, message: "It has no early versions here.".into() })
     }
 
     /// That account's program updated, answered as it starts.

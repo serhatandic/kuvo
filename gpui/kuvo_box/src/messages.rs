@@ -243,6 +243,8 @@ pub enum StopAction {
     OpenAccounts { label: String },
     SignInAgain { label: String, account: String, name: String, side: String },
     UseModel { label: String, model: crate::typed::ModelRef },
+    /// `account`'s agent back on its normal version.
+    GoBack { label: String, account: String },
 }
 
 /// A turn's end, as its box words it (#5615): its line (none where it shows nothing) and its tone
@@ -250,6 +252,8 @@ pub enum StopAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnEnd {
     pub actions: Vec<StopAction>,
+    /// What else to know about it, where it offers something.
+    pub detail: Option<String>,
     pub line: Option<String>,
     pub tone: Option<String>,
     /// Ended at its agent's usage limit, as its box marks it (`kuvo.limit`, #5631); none otherwise.
@@ -523,6 +527,7 @@ impl<'de> Deserialize<'de> for Message {
                     end: raw.get("line").map(|line| TurnEnd {
                         actions: raw.pointer("/metadata/kuvo/stop/actions").and_then(Value::as_array)
                             .into_iter().flatten().filter_map(|a| serde_json::from_value(a.clone()).ok()).collect(),
+                        detail: raw.pointer("/metadata/kuvo/stop/detail").and_then(Value::as_str).map(str::to_owned),
                         line: line.as_str().filter(|line| !line.trim().is_empty()).map(str::to_owned),
                         tone: raw.get("tone").and_then(Value::as_str).map(str::to_owned),
                         limit: raw.pointer("/metadata/kuvo/limit").and_then(|limit| serde_json::from_value(limit.clone()).ok()),

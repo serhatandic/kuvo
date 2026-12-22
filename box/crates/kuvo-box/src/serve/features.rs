@@ -124,6 +124,7 @@ pub(super) fn advertised(
             "agents",
             "agents.updates",
             "agents.updates.check",
+            "agents.updates.early",
             "agents.updates.notices",
             "models.look",
             "agents.undo.status",

@@ -14,6 +14,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In the update menu, each computer stays on one line. A long name is shortened with “…”, and you can point at it to read all of it.
 - The model picker says when its list was last checked. Press the refresh beside it to ask that agent for its models and see whether a newer version is out, then update it there. New models are marked **New**. It works for a session on another computer too.
 - Accounts in Settings has **Check for Updates** for all your coding agents, and **Update All** when more than one has an update. An agent is only called up to date after it was really asked.
+- Claude Code, Codex and Grok can use **Early Versions**: new models sooner, but they can have bugs. Turn them on in Accounts, or get just one from the model picker when it’s the only newer version. Kuvo keeps its own copy, so what you installed stays as it is, and **Go Back** returns to it at once.
 - An agent you update outside Kuvo, in Terminal for example, is noticed right away, along with its new models.
 - The message box shows a model’s thinking level only when you picked one or Kuvo knows which one it uses, instead of “Default”.
 

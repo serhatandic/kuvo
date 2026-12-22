@@ -146,6 +146,8 @@ pub struct ConversationView {
     revisions: Vec<u64>,
     list: ChatListState,
     problem: Option<Problem>,
+    /// The turn's end whose agent was sent back to its normal version, or why it couldn't be.
+    went_back: Option<(String, Result<(), String>)>,
     /// Its computer isn't answering: what's shown is the last copy this computer's box kept.
     away: Option<kuvo_box::messages::Away>,
     /// The one timer redrawing the away line when its words next change: replaced or dropped as
@@ -355,6 +357,7 @@ impl ConversationView {
             revisions: Vec::new(),
             list: ChatListState::new(0, cx),
             problem: None,
+            went_back: None,
             away: None,
             away_tick: None,
             wake: None,
@@ -2825,18 +2828,24 @@ impl Render for ConversationView {
                 let this = list_view.read(cx);
                 let Some(entry) = this.entries.get(ix) else { return div().into_any_element() };
                 let own = match entry {
-                    Entry::TurnEnd { id, line, actions, .. } if !actions.is_empty() => {
-                        let mut notice = kuvo_ui::Notice::inline(SharedString::from(format!("stop-{id}")), Tone::Error, line.clone());
-                        if this.problem.is_none() && this.away.is_none() {
+                    Entry::TurnEnd { id, line, detail, actions, .. } if !actions.is_empty() => {
+                        let went_back = this.went_back.as_ref().filter(|(end, _)| end == id).map(|(_, went)| went);
+                        let detail = match went_back {
+                            Some(Ok(())) => Some("Going back to the normal version. You can keep working.".to_owned()),
+                            Some(Err(why)) => Some(why.clone()),
+                            None => detail.clone(),
+                        };
+                        let mut notice = kuvo_ui::Notice::inline(SharedString::from(format!("stop-{id}")), Tone::Error, line.clone()).detail_opt(detail);
+                        if !matches!(went_back, Some(Ok(()))) && this.problem.is_none() && this.away.is_none() {
                             let buttons = actions.iter().enumerate().map(|(index, action)| {
                                 let label = match action {
-                                    StopAction::OpenAccounts { label } | StopAction::SignInAgain { label, .. } | StopAction::UseModel { label, .. } => label,
+                                    StopAction::OpenAccounts { label } | StopAction::SignInAgain { label, .. } | StopAction::UseModel { label, .. } | StopAction::GoBack { label, .. } => label,
                                 };
-                                let (view, action) = (list_view.downgrade(), action.clone());
+                                let (view, action, end) = (list_view.downgrade(), action.clone(), id.clone());
                                 let key = format!("continue-{id}-{index}");
                                 let button = Button::new(SharedString::from(key.clone()), label.clone())
                                     .size(ButtonSize::Small).on_click(move |_, _, cx| {
-                                        view.update(cx, |this, cx| this.continue_on(&action, cx)).ok();
+                                        view.update(cx, |this, cx| this.continue_on(&end, &action, cx)).ok();
                                     });
                                 div().debug_selector(move || key.into()).child(button)
                             });
@@ -3010,10 +3019,21 @@ impl Render for ConversationView {
 }
 
 impl ConversationView {
-    fn continue_on(&mut self, action: &StopAction, cx: &mut Context<Self>) {
+    fn continue_on(&mut self, end: &str, action: &StopAction, cx: &mut Context<Self>) {
         match action {
             StopAction::OpenAccounts { .. } => self.composer.update(cx, |composer, cx| composer.take_model_action(cx)),
             StopAction::UseModel { model, .. } => self.composer.update(cx, |composer, cx| composer.pick(model.clone(), cx)),
+            StopAction::GoBack { account, .. } => {
+                let (client, account, end) = (self.client.clone(), account.clone(), end.to_owned());
+                let sending = cx.background_spawn(async move { client.early_versions(&account, "back") });
+                cx.spawn(async move |this, cx| {
+                    let answer = sending.await;
+                    this.update(cx, |this, cx| {
+                        this.went_back = Some((end, answer.map_err(|error| kuvo_box::accounts::said(&error))));
+                        cx.notify();
+                    }).ok();
+                }).detach();
+            }
             StopAction::SignInAgain { account, name, label, side } => {
                 use kuvo_box::accounts::Side;
                 let side = match side.as_str() {

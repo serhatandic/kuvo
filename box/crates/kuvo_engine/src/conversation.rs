@@ -123,6 +123,7 @@ impl crate::Engine {
     /// account may have changed several times since the stop.
     pub(crate) async fn limit_words(&self, session: &str, page: &mut Value) {
         self.plan_stop(session, page).await;
+        self.early_stop(page);
         let Some(rows) = page["data"].as_array_mut() else { return };
         if !rows.iter().any(|row| row["metadata"]["kuvo"]["limit"]["said"].is_object()) {
             return;

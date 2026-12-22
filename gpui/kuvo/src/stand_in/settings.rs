@@ -688,6 +688,17 @@ impl Settings {
             }
             return Some((200, json!({})));
         }
+        // An agent's early versions turned on or off, or its program moved to one, or back.
+        if (method, segments.as_slice()) == ("POST", ["kuvo", "agents", "early-versions"].as_slice()) {
+            let Some(account) = self.agents.iter_mut().find(|each| each["id"] == body["provider"] && each["metadata"]["earlyVersions"].is_boolean()) else {
+                return Some((404, json!({ "message": "It has no early versions here." })));
+            };
+            match body["do"].as_str() {
+                Some(on @ ("on" | "off")) => account["metadata"]["earlyVersions"] = json!(on == "on"),
+                _ => account["metadata"]["programUpdate"] = json!({ "state": "updating", "at": 1 }),
+            }
+            return Some((200, json!({})));
+        }
         if agents_side && method == "POST" && api.as_slice() == ["kuvo", "updates"] {
             let mut started = Vec::new();
             for account in self.agents.iter_mut().filter(|each| each["metadata"]["updateAll"] == true) {

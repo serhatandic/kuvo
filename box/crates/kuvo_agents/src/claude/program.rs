@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     account_check::AccountStatus,
+    program_updates::{Build, node_platform},
     sign_in::{Attempt, Request, command as sign_in},
 };
 
@@ -72,6 +73,21 @@ struct Status {
 #[derive(Deserialize)]
 struct Legacy {
     token: String,
+}
+
+/// Claude Code's npm package for this computer: one program.
+pub(super) fn build() -> Option<Build> {
+    let platform = node_platform()?;
+    // (Alpine and the like have musl's C library only.)
+    let musl = cfg!(target_os = "linux")
+        && Path::new(&format!("/lib/ld-musl-{}.so.1", std::env::consts::ARCH)).exists();
+    let program = if cfg!(windows) { "claude.exe" } else { "claude" };
+    Some(Build {
+        package: format!("@anthropic-ai/claude-code-{platform}{}", if musl { "-musl" } else { "" }),
+        suffix: String::new(),
+        part: format!("package/{program}"),
+        entry: program.into(),
+    })
 }
 
 impl Program {
@@ -203,8 +219,7 @@ impl Program {
             "CLAUDE_CODE_TMPDIR".into(),
             self.scratch().join("claude").into(),
         );
-        let updates = fs::read(self.home.settings().join("agents-update-themselves.json"))
-            .is_ok_and(|bytes| matches!(serde_json::from_slice::<bool>(&bytes), Ok(true)));
+        let updates = crate::program_updates::may_update_itself(self.home.root(), "claude");
         if !updates || env.contains_key(OsStr::new("KUVO_AGENTS_REMOTE")) {
             env.insert("DISABLE_AUTOUPDATER".into(), "1".into());
         }
@@ -364,7 +379,14 @@ impl Program {
         self.home.run().join("agents/tmp")
     }
 
+    /// The one Kuvo runs: an early version taken here, else the computer's own.
     pub fn executable(&self, env: &Environment) -> Option<Executable> {
+        let own = self.own_executable(env)?;
+        Some(crate::program_updates::in_use(self.home.root(), "claude", own, env))
+    }
+
+    /// The computer's own.
+    pub fn own_executable(&self, env: &Environment) -> Option<Executable> {
         let platform = Platform::current();
         let mut folders = Vec::new();
         let user_home = if platform == Platform::Windows {

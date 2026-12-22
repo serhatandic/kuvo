@@ -15,6 +15,7 @@ agents.start
 agents.undo.status
 agents.updates
 agents.updates.check
+agents.updates.early
 agents.updates.notices
 agents.voice
 analytics

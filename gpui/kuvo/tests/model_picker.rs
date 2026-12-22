@@ -1259,6 +1259,21 @@ fn the_line_under_the_models_asks_their_agent_and_marks_what_it_brought_without_
     assert_eq!((bounds(cx, "model-look"), bounds(cx, "model-picker")), (Some(line), Some(picker)), "nothing moves as it changes");
 }
 
+/// Get It takes the early version alone; Update takes the newest.
+#[gpui::test]
+fn an_early_version_is_taken_from_the_line_as_itself(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_agent_metadata("claude-code", json!({ "earlyVersions": false }));
+    let early = json!({ "tone": "plain", "title": "Early", "detail": "Can have bugs", "action": { "id": "getEarly", "label": "Get It", "providers": ["claude-code"] } });
+    stand_in.set_look(look(Some(early), None, json!([])));
+    let (_, cx) = on_claude(cx, stand_in.clone());
+    click(cx, "model-look-action");
+    let asked = stand_in.seen_at("POST", "kuvo/agents/early-versions");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].body, Some(json!({ "provider": "claude-code", "do": "get" })));
+    assert!(stand_in.seen_at("POST", "kuvo/agents/api/kuvo/updates/claude-code").is_empty());
+}
+
 #[gpui::test]
 fn news_from_before_the_picker_opened_is_no_news_and_a_new_model_is_marked_until_then(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

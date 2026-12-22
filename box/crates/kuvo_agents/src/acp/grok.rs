@@ -22,7 +22,7 @@ use crate::{
     accounts::AgentKind,
     catalog::Models,
     hold::{HoldKind, Limits, Metadata, Start},
-    program_updates::{Definition, Native},
+    program_updates::{Build, Definition, Early, Native, node_platform},
     rpc::Rpc,
     runtime::AdapterCall,
     session_view::Compaction,
@@ -69,6 +69,18 @@ pub fn grok_installed() -> bool {
     executable(&local::environment()).is_some()
 }
 
+/// Grok's npm package for this computer: one program, packed small.
+fn build() -> Option<Build> {
+    let program = if cfg!(windows) { "grok.exe" } else { "grok" };
+    Some(Build {
+        package: format!("@xai-official/grok-{}", node_platform()?),
+        suffix: String::new(),
+        part: format!("package/bin/{program}.br"),
+        entry: program.into(),
+    })
+}
+
+/// The computer's own.
 fn executable(env: &Environment) -> Option<kuvo_os::platform::Executable> {
     local::program("grok", &[".grok/bin", ".local/bin"], env)
 }
@@ -151,7 +163,7 @@ impl Grok {
 
     fn environment(&self) -> Environment {
         let mut env = local::environment();
-        if !local::agents_update_themselves(&self.home) {
+        if !crate::program_updates::may_update_itself(self.home.root(), "grok") {
             env.insert("GROK_DISABLE_AUTOUPDATER".into(), "1".into());
         }
         if let Some(home) = &self.managed {
@@ -161,8 +173,9 @@ impl Grok {
         env
     }
 
+    /// The one Kuvo runs: an early version taken here, else the computer's own.
     fn executable(&self, env: &Environment) -> Option<kuvo_os::platform::Executable> {
-        executable(env)
+        Some(crate::program_updates::in_use(self.home.root(), "grok", executable(env)?, env))
     }
 
     fn secret(&self, env: &Environment) -> Option<GrokSecret> {
@@ -473,13 +486,14 @@ impl Flavour for Grok {
         let env = self.environment();
         Some(Definition {
             name: "Grok's CLI".into(),
-            executable: self.executable(&env)?.path().to_owned(),
+            executable: executable(&env)?.path().to_owned(),
             npm_package: Some("@xai-official/grok".into()),
             native: Some(Native {
                 args: vec!["update".into()],
                 markers: vec!["/.grok/".into()],
                 dist_tag: None,
             }),
+            early: Early::here(self.home.root(), AgentKind::Grok, &["alpha"], build()),
         })
     }
 
@@ -554,7 +568,8 @@ impl Flavour for Grok {
 
     fn launch(&self, mode: &Mode, _directory: &Path, model: &str) -> io::Result<Launch> {
         let mut env = self.environment();
-        let executable = self.executable(&env).ok_or_else(|| {
+        // (The server's `prepare` gives the early version instead, where one's in use.)
+        let executable = executable(&env).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 "Install Grok in Settings › Accounts first.",

@@ -450,8 +450,10 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     let account = described.value.as_ref().filter(|_| drawing.section == "accounts");
     drawn.account_layout = match account.and_then(|value| value["layout"].as_str()) {
         Some("agentsDown") => Some(AccountLayout::Banner),
-        Some("program") => Some(AccountLayout::Program(account
-            .and_then(|value| value.get("details")).and_then(|details| serde_json::from_value(details.clone()).ok()))),
+        Some("program") => Some(AccountLayout::Program {
+            details: account.and_then(|value| value.get("details")).and_then(|details| serde_json::from_value(details.clone()).ok()),
+            chip: account.and_then(|value| value["chip"].as_str()).filter(|chip| !chip.is_empty()).map(str::to_owned),
+        }),
         Some("signIn") => match account.and_then(|value| value["glyph"].as_str()) {
             Some("person") => Some(AccountLayout::SignedIn {
                 glyph: kuvo_ui::IconName::User,
@@ -578,7 +580,7 @@ pub(super) fn push(described: &Described, action: &Action, drawing: &Drawing) ->
             None => Act::Do { at: At { revision: action.was.clone().unwrap_or_else(|| described.revision.clone()), ..At::of(drawing.section, described) }, action: action.id.clone(), confirm: action.confirm.clone(), asked: false },
         }),
     };
-    Push { label: action.title.clone(), act, removes: action.style.as_deref() == Some("destructive") }
+    Push { label: action.title.clone(), act, removes: action.style.as_deref() == Some("destructive"), detail: action.detail.clone(), checked: action.checked == Some(true) }
 }
 
 /// An account's Sign In or Add Another Account: this app's own sheets, for the account the box names.

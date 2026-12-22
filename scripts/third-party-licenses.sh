@@ -64,6 +64,9 @@ HEADER
     section webpki-roots 1.0.12 https://github.com/rustls/webpki-roots \
         "CDLA-Permissive-2.0. In the GPUI client: Mozilla's list of certificate authorities, as data, unmodified." \
         Licenses/webpki-roots.txt
+    section brotli-decompressor 6.4.2 https://github.com/dropbox/rust-brotli-decompressor \
+        "BSD-3-Clause, as are alloc-no-stdlib 3.0.0 and alloc-stdlib 0.3.0, which it uses (https://github.com/dropbox/rust-alloc-no-stdlib). In the box: unpacking a coding agent's early version." \
+        Licenses/brotli-decompressor.txt
 
     section Sparkle "$(sed -n 's/^VERSION=//p' scripts/sparkle.sh)" https://github.com/sparkle-project/Sparkle \
         "The updater carried in the desktop app bundle." \

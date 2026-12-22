@@ -188,6 +188,10 @@ impl StandIn {
                 let (method, path, sent) = match *action {
                     "startAgents" => ("POST", "kuvo/agents/start".into(), Some(json!({}))),
                     "checkUpdates" => ("POST", "kuvo/agents/check-updates".into(), Some(found["value"]["id"].as_str().map_or(json!({}), |id| json!({ "provider": id })))),
+                    "earlyOn" | "earlyOff" | "goBack" => {
+                        let what = match *action { "earlyOn" => "on", "earlyOff" => "off", _ => "back" };
+                        ("POST", "kuvo/agents/early-versions".into(), Some(json!({ "provider": found["value"]["id"], "do": what })))
+                    }
                     "updateAll" => ("POST", "kuvo/agents/api/kuvo/updates".into(), Some(json!({}))),
                     "install" => ("POST", format!("kuvo/agents/api/integration/{id}/install"), Some(json!({}))),
                     "update" => ("POST", format!("kuvo/agents/api/kuvo/updates/{id}"), Some(json!({}))),

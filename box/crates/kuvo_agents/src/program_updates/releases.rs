@@ -1,4 +1,5 @@
-//! Native agent releases from npm, without an external installer or a Kuvo release catalogue.
+//! Native agent releases from npm, without an external installer or a Kuvo release catalogue:
+//! each checked against the registry's own checksum, as npm does, and run once before it's used.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
@@ -7,7 +8,7 @@ use sha2::{Digest, Sha512};
 use std::{
     fs, io,
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -17,7 +18,7 @@ const EXE: &str = if cfg!(windows) {
     "opencode"
 };
 const MAX_DOWNLOAD: usize = 400_000_000;
-const MAX_EXPANDED: u64 = 500_000_000;
+const MAX_EXPANDED: u64 = 1_000_000_000;
 const MANAGED: &str = ".kuvo-agent-release";
 
 pub fn opencode_package() -> Option<String> {
@@ -35,6 +36,35 @@ pub fn opencode_package() -> Option<String> {
     Some(format!("@opencode/cli-{system}-{cpu}"))
 }
 
+/// One computer's build of an agent on npm, and its program in it.
+#[derive(Clone, Debug)]
+pub struct Build {
+    pub package: String,
+    /// What its version there has behind the agent's own: `-darwin-arm64`, where one package has
+    /// every computer's.
+    pub suffix: String,
+    /// The file or folder of the archive that's it. A `.br` file is unpacked.
+    pub part: String,
+    /// The program, in the folder it's unpacked to.
+    pub entry: PathBuf,
+}
+
+/// This computer as Node names it, which npm packages are named by: `darwin-arm64`.
+pub fn node_platform() -> Option<String> {
+    let system = match std::env::consts::OS {
+        "macos" => "darwin",
+        "linux" => "linux",
+        "windows" => "win32",
+        _ => return None,
+    };
+    let cpu = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        _ => return None,
+    };
+    Some(format!("{system}-{cpu}"))
+}
+
 #[derive(Deserialize)]
 struct Metadata {
     version: String,
@@ -46,15 +76,18 @@ struct Distribution {
     integrity: String,
 }
 
+/// (Tests name a registry of their own.)
+fn test_registry() -> Option<String> {
+    std::env::var("KUVO_TEST_NPM_REGISTRY").ok().filter(|registry| !registry.is_empty())
+}
+
 pub async fn download(root: &Path, package: &str, version: &str) -> io::Result<PathBuf> {
-    let registry = std::env::var("KUVO_TEST_NPM_REGISTRY").ok();
-    download_from(root, package, version, registry.as_deref()).await
+    download_from(root, package, version, test_registry().as_deref()).await
 }
 
 pub(super) async fn download_from(
     root: &Path, package: &str, version: &str, test_registry: Option<&str>,
 ) -> io::Result<PathBuf> {
-    let registry = test_registry.unwrap_or("https://registry.npmjs.org");
     let components = version.split('.').collect::<Vec<_>>();
     if components.len() != 3 || components.iter().any(|part| part.parse::<u64>().is_err()) {
         return Err(io::Error::other("Invalid release version."));
@@ -78,6 +111,35 @@ pub(super) async fn download_from(
             "An incomplete agent release already exists.",
         ));
     }
+    let build = Build {
+        package: package.to_owned(),
+        suffix: String::new(),
+        part: format!("package/bin/{EXE}"),
+        entry: EXE.into(),
+    };
+    let unpacked = unpacked_from(&build, version, root, test_registry).await?;
+    let staged = unpacked.path().join(PROGRAM);
+    fs::write(staged.join(MANAGED), version)?;
+    kuvo_store::files::sync_tree(&staged, root)?;
+    fs::rename(staged, &target)?;
+    kuvo_store::files::sync_parent(&target)?;
+    Ok(executable)
+}
+
+/// The folder in an `unpacked` release that has the program.
+pub(super) const PROGRAM: &str = "program";
+
+/// `version` of `build`, downloaded and unpacked to `PROGRAM` in a folder of its own in `inside`,
+/// gone when dropped. Its checksum is the registry's, and it said its version when it was run.
+pub(super) async fn unpacked(build: &Build, version: &str, inside: &Path) -> io::Result<tempfile::TempDir> {
+    unpacked_from(build, version, inside, test_registry().as_deref()).await
+}
+
+async fn unpacked_from(
+    build: &Build, version: &str, inside: &Path, test_registry: Option<&str>,
+) -> io::Result<tempfile::TempDir> {
+    let registry = test_registry.unwrap_or("https://registry.npmjs.org");
+    let named = format!("{version}{}", build.suffix);
     // A native release can take minutes to transfer. A connection that stops
     // sending bytes must release the install lock before the client gives up.
     let client = reqwest::Client::builder()
@@ -88,9 +150,9 @@ pub(super) async fn download_from(
         .map_err(io::Error::other)?;
     let metadata: Metadata = client
         .get(format!(
-            "{}/{}/{version}",
+            "{}/{}/{named}",
             registry.trim_end_matches('/'),
-            package.replace('/', "%2F")
+            build.package.replace('/', "%2F")
         ))
         .send()
         .await
@@ -101,7 +163,7 @@ pub(super) async fn download_from(
         .await
         .map_err(io::Error::other)?;
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "The agent release doesn't match its registry metadata.");
-    if metadata.version != version {
+    if metadata.version != named {
         return Err(bad());
     }
     let address = reqwest::Url::parse(&metadata.dist.tarball).map_err(io::Error::other)?;
@@ -121,7 +183,7 @@ pub(super) async fn download_from(
         .ok_or_else(bad)?;
     let scratch = tempfile::Builder::new()
         .prefix(".agent-download-")
-        .tempdir_in(root)?;
+        .tempdir_in(inside)?;
     let archive = scratch.path().join("release.tgz");
     let mut output = fs::File::create(&archive)?;
     let mut stream = client
@@ -147,49 +209,68 @@ pub(super) async fn download_from(
     if digest.finalize().as_slice() != integrity {
         return Err(bad());
     }
-    let staged = scratch.path().join("program");
+    let staged = scratch.path().join(PROGRAM);
     fs::create_dir(&staged)?;
-    let path = staged.join(EXE);
-    let unpack = path.clone();
-    tokio::task::spawn_blocking(move || unpack_binary(&archive, &unpack))
-        .await
-        .map_err(io::Error::other)??;
-    if super::installed_version(&path).await.as_deref() != Some(version) {
+    let executable = staged.join(&build.entry);
+    let wanted = build.clone();
+    tokio::task::spawn_blocking(move || {
+        unpack(&archive, &wanted, &staged)?;
+        fs::remove_file(&archive)
+    })
+    .await
+    .map_err(io::Error::other)??;
+    if super::installed_version(&executable).await.as_deref() != Some(version) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "The downloaded agent did not report the expected version.",
         ));
     }
-    fs::write(staged.join(MANAGED), version)?;
-    kuvo_store::files::sync_tree(&staged, root)?;
-    fs::rename(staged, &target)?;
-    kuvo_store::files::sync_parent(&target)?;
-    Ok(executable)
+    Ok(scratch)
 }
 
-fn unpack_binary(archive: &Path, executable: &Path) -> io::Result<()> {
+/// The files of `build.part` in `archive`, in `folder`. Links and anything outside it are left.
+pub(super) fn unpack(archive: &Path, build: &Build, folder: &Path) -> io::Result<()> {
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "The agent release isn't packed as expected.");
     let mut archive = tar::Archive::new(
         flate2::read::GzDecoder::new(fs::File::open(archive)?).take(MAX_EXPANDED),
     );
-    let wanted = format!("package/bin/{EXE}");
     for entry in archive.entries()? {
         let mut entry = entry?;
-        if entry.path_bytes() != wanted.as_bytes() {
+        if !entry.header().entry_type().is_file() {
             continue;
         }
-        if !entry.header().entry_type().is_file() {
-            break;
+        let path = entry.path()?.into_owned();
+        let Ok(rest) = path.strip_prefix(&build.part) else { continue };
+        let whole = rest.as_os_str().is_empty();
+        let relative = if whole { build.entry.as_path() } else { rest };
+        if !relative.components().all(|part| matches!(part, Component::Normal(_))) {
+            return Err(bad());
         }
-        let mut file = fs::File::create(executable)?;
-        if io::copy(&mut entry, &mut file)? != entry.size() {
-            break;
+        let target = folder.join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        #[cfg(unix)]
+        let runs = relative == build.entry || entry.header().mode()? & 0o111 != 0;
+        let mut file = fs::File::create_new(&target)?;
+        if whole && build.part.ends_with(".br") {
+            let mut plain = brotli_decompressor::Decompressor::new(&mut entry, 64 * 1024).take(MAX_EXPANDED);
+            io::copy(&mut plain, &mut file)?;
+        } else {
+            let size = entry.size();
+            if io::copy(&mut entry, &mut file)? != size {
+                return Err(bad());
+            }
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o700))?;
+            file.set_permissions(fs::Permissions::from_mode(if runs { 0o700 } else { 0o600 }))?;
         }
-        return Ok(());
     }
-    Err(io::Error::other("The agent release has no executable."))
+    if folder.join(&build.entry).is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::other("The agent release has no executable."))
+    }
 }

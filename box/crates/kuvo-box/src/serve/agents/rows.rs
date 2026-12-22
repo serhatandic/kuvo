@@ -8,6 +8,7 @@ use bytes::Bytes;
 use kuvo_agents::{
     account_rows::{AccountRows, Refused},
     feed::{Feed, FeedEvent},
+    program_updates::Target,
     session_runs::SessionRuns,
     session_store::SessionStore,
 };
@@ -20,7 +21,8 @@ use kuvo_protocol::routes::{
     post_kuvo_agents_api_integration_provider_install as install,
     post_kuvo_agents_api_kuvo_updates as update_all,
     post_kuvo_agents_api_kuvo_updates_provider as update_one,
-    post_kuvo_agents_check_updates as check_updates, post_kuvo_models_look as look_again,
+    post_kuvo_agents_check_updates as check_updates,
+    post_kuvo_agents_early_versions as early_versions, post_kuvo_models_look as look_again,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Value, json};
@@ -213,6 +215,23 @@ pub(crate) fn register(
         let rows = checking.clone();
         async move {
             rows.check_again(call.body.provider.as_deref());
+            Ok(RouteReply::json::<200>(answer(json!({}))?))
+        }
+    });
+
+    let early = rows.clone();
+    routes.register::<early_versions::Spec, _, _>(Access::Any, move |call| {
+        let rows = early.clone();
+        async move {
+            let provider = provider(Some(&call.body.provider))?;
+            match call.body.field_do.as_str() {
+                "on" => rows.set_early_versions(&provider, true),
+                "off" => rows.set_early_versions(&provider, false),
+                "get" => rows.move_to(&provider, Target::Early).map(drop),
+                "back" => rows.move_to(&provider, Target::Normal).map(drop),
+                _ => return Err(Refusal::new(http::StatusCode::BAD_REQUEST, "This version of Kuvo can’t do that.")),
+            }
+            .map_err(refused)?;
             Ok(RouteReply::json::<200>(answer(json!({}))?))
         }
     });

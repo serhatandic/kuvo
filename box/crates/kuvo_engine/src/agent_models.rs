@@ -32,11 +32,21 @@ pub trait AgentModelSource: Send + Sync {
     /// What Usage calls the account `provider` runs on, and whether a try on it may cost money;
     /// none where Usage doesn't read it.
     fn plan_account(&self, _provider: &str) -> Option<PlanAccount> { None }
+    /// The early version `provider`'s agent is on here, where there's a normal one to go back to.
+    fn early_version(&self, _provider: &str) -> Option<EarlyVersion> { None }
     /// The agent's own resolved level for this saved conversation, where it reported one.
     fn session_effort<'a>(&'a self, _session: &'a str, _provider: &'a str, _model: &'a str) -> CatalogRead<'a, Option<String>> {
         Box::pin(async { Ok(None) })
     }
     fn session_folder<'a>(&'a self, session: &'a str) -> CatalogRead<'a, Option<String>>;
+}
+
+/// An agent's program on an early version, and the normal one to go back to (none: it didn't say
+/// its version).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EarlyVersion {
+    pub installed: String,
+    pub normal: Option<String>,
 }
 
 /// An account as Usage reads it: its name there, and whether a try may cost money (a balance to
