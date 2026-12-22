@@ -144,9 +144,12 @@ fn of_another_setup(files: &Files, link: &Link, setup: &str, id: &str) -> Result
     }
     let described = files.read::<Value>(&format!("bots/{id}/bot.json")).unwrap_or(None);
     Ok(described.is_some_and(|record| {
-        ["primarySetup", "primaryJoin"]
-            .iter()
-            .any(|field| record[*field].as_str().is_some_and(|made| made != setup))
+        // (`primaryNamed`: a former one kept as an ordinary bot, by then of no setup. It stays one
+        // once this computer leaves for a setup of its own, which gets its own Chief.)
+        record["primaryNamed"] == true
+            || ["primarySetup", "primaryJoin"]
+                .iter()
+                .any(|field| record[*field].as_str().is_some_and(|made| made != setup))
     }))
 }
 
@@ -356,6 +359,10 @@ mod tests {
         // computer recorded it was made for that setup.
         let former = "bot_primaryffffffffffffffffffff";
         files.write(&format!("bots/{former}/bot.json"), &json!({"id": former, "primaryJoin": "set_other"})).unwrap();
+        assert_eq!(report(link).evidence, None);
+        // Nor once it's an ordinary bot, its join long finished, with its receipt still here.
+        files.write(&format!("bots/{former}/bot.json"), &json!({"id": former, "primaryNamed": true})).unwrap();
+        files.write(&format!("run/primary-bots/{former}.json"), &json!({"formatVersion": 1})).unwrap();
         assert_eq!(report(link).evidence, None);
         std::fs::remove_dir_all(files.path(&format!("bots/{former}"))).unwrap();
         files.write(&format!("run/primary-bots/{former}.json"), &json!({"formatVersion": 1})).unwrap();
