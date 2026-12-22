@@ -101,6 +101,10 @@ pub(crate) struct Queue {
     user_paused: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limit_stop: Option<LimitStop>,
+    /// When it was last stopped, by the person or its lead: a limit its turn had hit by then, heard
+    /// of only afterwards, isn't one it waits at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopped: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     inbox_moved: Vec<String>,
     /// Tries Kuvo made by itself (at a reset, or a limit's `checkAt`) since the person last sent,
@@ -721,6 +725,9 @@ impl Queue {
         !self.waiting.is_empty()
     }
 
+    /// Stopped at a usage limit, whether or not it has reset since.
+    pub(crate) fn waits_at_limit(&self) -> bool { self.limit_stop.is_some() }
+
     /// Held at a limit, or after one for the person: nothing that waits goes by itself.
     pub(crate) fn has_limit_stop(&self) -> bool { self.limit_stop.is_some() || self.waits_for_you.is_some() }
 
@@ -811,6 +818,7 @@ impl Queue {
             || self.resumed.is_some()
             || self.resumed_limit_at.is_some()
             || self.limit_stop.is_some()
+            || self.stopped.is_some()
             || self.waits_for_you.is_some()
             || self.probes > 0
             || !self.arriving.is_empty()
@@ -1024,6 +1032,18 @@ impl Queue {
     fn cancel_send_now(&mut self) {
         for row in &mut self.waiting {
             row.send_now = false;
+        }
+    }
+
+    /// Stopped, by the person (`by_user`) or its lead: nothing of it goes on by itself from here,
+    /// not at a usage limit's reset either. Only the person's stop stays theirs to end.
+    fn stop(&mut self, by_user: bool) {
+        self.paused = true;
+        self.cancel_send_now();
+        self.limit_stop = None;
+        self.stopped = Some(disk::now());
+        if by_user {
+            self.user_paused = Some(true);
         }
     }
 
@@ -1419,10 +1439,7 @@ async fn holding(
                 .queues
                 .put(session, |queue| {
                     let expires = disk::now() + ARRIVING_FOR;
-                    queue.paused = true;
-                    queue.cancel_send_now();
-                    queue.user_paused = Some(true);
-                    queue.limit_stop = None;
+                    queue.stop(true);
                     queue
                         .arriving
                         .extend(given.iter().map(|id| (id.clone(), expires)));
@@ -1472,7 +1489,7 @@ async fn hold_admitted(
     turn: Option<String>,
     how: Hold,
 ) -> Result<Value, Refusal> {
-    if how == Hold::UserStop || !given.is_empty() {
+    if how != Hold::Queue || !given.is_empty() {
         engine
             .queues
             .put(session, |queue| {
@@ -1480,11 +1497,8 @@ async fn hold_admitted(
                 queue
                     .arriving
                     .extend(given.iter().map(|id| (id.clone(), expires)));
-                if how == Hold::UserStop {
-                    queue.paused = true;
-                    queue.cancel_send_now();
-                    queue.user_paused = Some(true);
-                    queue.limit_stop = None;
+                if how != Hold::Queue {
+                    queue.stop(how == Hold::UserStop);
                 }
             })
             .await
@@ -1519,7 +1533,13 @@ async fn hold_admitted(
     }
     let queue = engine
         .queues
-        .put(session, |queue| queue.keep_held(held, &remaining))
+        .put(session, |queue| {
+            // (Nothing waits where its lead stopped it: the next message starts it again.)
+            if how == Hold::LeadStop && queue.user_paused != Some(true) && queue.waits_for_you.is_none() {
+                queue.paused = false;
+            }
+            queue.keep_held(held, &remaining);
+        })
         .await
         .map_err(save_failed)?;
     if how != Hold::Queue {
@@ -2815,8 +2835,8 @@ async fn acknowledge(
 }
 
 impl Engine {
-    /// Stop for a session someone started: what waits held and its turn stopped; `holds` (the
-    /// user's Stop, or a turn that was under way) pauses its queue too, as Stop does, `items` the
+    /// Stop for a session someone started: what waits held, its turn stopped, and no usage limit's
+    /// reset waited for; `holds` (the user's) pauses its queue too, as Stop does, `items` the
     /// messages sent as it came, `turn` the one it's for, where it says. The queue as it's left.
     pub async fn stop_work(
         &self,
@@ -2849,10 +2869,7 @@ impl Engine {
         }
         let put = self.queues.put(session, |queue| {
             if !if_limited || queue.limit_stop.is_some() {
-                queue.paused = true;
-                queue.cancel_send_now();
-                queue.user_paused = Some(true);
-                queue.limit_stop = None;
+                queue.stop(true);
             }
         });
         put.await.map(drop).map_err(save_failed)
@@ -3248,6 +3265,7 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
         if let Some(limit) = limit
             && !saved.user_paused.unwrap_or_default()
             && (!saved.paused || saved.limit_stop.is_some())
+            && saved.stopped.is_none_or(|stopped| stopped < at)
         {
             // A failed inbox read must still leave the reason and reset time saved.
             let mut limit = limit.clone();

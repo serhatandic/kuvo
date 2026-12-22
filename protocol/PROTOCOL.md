@@ -1142,6 +1142,11 @@ and another ask names its own news. Other computers receive the same Activity fa
   home.
 - **Answering asks.** A bot allows only what its own conversation could do without asking. **A
   session in Ask First always asks you**, whatever the bot's mode, on every computer.
+- **Stopping.** Stop, `stop_session` and Stop All follow one rule, whatever the session is doing
+  (working, waiting at a usage limit, asking, at rest): everything it would do by itself ends. Its
+  turn, what it left running, its own wake-ups and watches, and its wait for a limit's reset go; a
+  bot's schedule isn't a session's and stays. What waits in its queue is held. With nothing held, a
+  message starts it again; else Resume does. Only the person's stop is `userPaused`.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.
 - **Background work.** The conversation follows its own turn through the owner's runtime
