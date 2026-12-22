@@ -917,7 +917,7 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
             _ => parts
                 .iter()
                 .filter_map(|n| match &step.content[*n] {
-                    Content::Text(text) => Some(markdown::units(&labeled(items, text, true), &[*n as u32])),
+                    Content::Text(text) => Some(markdown::block_units(&parsed(items, text), &[*n as u32])),
                     _ => None,
                 })
                 .flatten()
@@ -960,7 +960,7 @@ fn stopped_units(step: &Step, units: &mut Vec<Unit>) {
 }
 
 fn letter_units(letter: &Letter, base: &[u32], opened: bool, items: Option<&Items>) -> Vec<Unit> {
-    let mut units = if opened { markdown::units(&labeled(items, &letter.said, true), base) } else { Vec::new() };
+    let mut units = if opened { markdown::block_units(&parsed(items, &letter.said), base) } else { Vec::new() };
     if let Some(error) = &letter.error {
         units.extend(Notice::units(&[base, &[NOTICE]].concat(), error, ""));
     }
@@ -1043,7 +1043,7 @@ pub fn message_units(message: &Message, open: &HashSet<Fold>, items: Option<&Ite
             let mut units = Vec::new();
             for (n, content) in step.content.iter().enumerate() {
                 match content {
-                    Content::Text(text) if !text.trim().is_empty() => units.extend(markdown::units(&labeled(items, text, true), &[n as u32])),
+                    Content::Text(text) if !text.trim().is_empty() => units.extend(markdown::block_units(&parsed(items, text), &[n as u32])),
                     Content::Tool { .. } if sends(content) => {
                         let card_key = format!("{}:{n}", step.id);
                         for (c_ix, letter) in sent_letters(step, n).iter().enumerate() {
@@ -1220,7 +1220,7 @@ fn said(words: &str, pasted: &[Pasted], label: &dyn Fn(&str) -> String) -> Vec<S
 /// words and each part pasted, in order, a paragraph apart, folded or not (what it quotes isn't
 /// selectable). Folded, what's hidden is still there to select and copy.
 fn said_units(words: &str, pasted: &[Pasted], items: Option<&Items>) -> Vec<Unit> {
-    said(words, pasted, &|text| labeled(items, text, false).into_owned())
+    said(words, pasted, &|text| labeled(items, text).into_owned())
         .into_iter()
         .filter_map(|said| match said {
             Said::Words { text, unit } | Said::Pasted { text, unit, .. } => Some(Unit::new(&[unit], text, Lead::Paragraph)),
@@ -1250,10 +1250,16 @@ fn cut(line: &str, most: usize) -> Cow<'_, str> {
 /// The fold of a message `key` that has nothing pasted (its words folded whole).
 const WHOLE_WORDS: usize = usize::MAX;
 
-/// `text` with the Work Queue items it names as their chips' labels, where they're known
-/// ([`Items::labeled`]).
-fn labeled<'a>(items: Option<&Items>, text: &'a str, markdown: bool) -> Cow<'a, str> {
-    items.map_or(Cow::Borrowed(text), |items| items.labeled(text, markdown))
+/// Plain text `text` with the Work Queue items it names as their chips' labels, where they're
+/// known ([`Items::labeled`]).
+fn labeled<'a>(items: Option<&Items>, text: &'a str) -> Cow<'a, str> {
+    items.map_or(Cow::Borrowed(text), |items| items.labeled(text))
+}
+
+/// Markdown `text` as blocks, with the Work Queue items it names as their chips' labels, where
+/// they're known ([`Items::parsed`]).
+fn parsed(items: Option<&Items>, text: &str) -> Vec<markdown::Block> {
+    items.map_or_else(|| markdown::parse(text), |items| items.parsed(text))
 }
 
 /// Markdown that draws the items it names as their chips.
@@ -1338,7 +1344,7 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
     }
     // Its words, in the order they were written.
     let inline = looks.items.as_ref().map(|items| items.inline());
-    let shown = said(&parts.words, &parts.pasted, &|text| labeled(looks.items.as_deref(), text, false).into_owned());
+    let shown = said(&parts.words, &parts.pasted, &|text| labeled(looks.items.as_deref(), text).into_owned());
     let has_pasted = shown.iter().any(|said| matches!(said, Said::Pasted { .. }));
     let ends_in_box = matches!(shown.last(), Some(Said::Pasted { .. }));
     let blocks: Vec<AnyElement> = shown
@@ -1639,7 +1645,7 @@ fn posted_letter(step: &Step, parts: &[usize]) -> Option<Letter> {
 
 /// Block `n` of a step's words, as Markdown, with the pictures written in it.
 fn words_block(step: &Step, n: usize, text: &str, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks) -> AnyElement {
-    let mut words = with_items(Markdown::new(SharedString::from(format!("{}:{n}", step.id)), &labeled(looks.items.as_deref(), text, true)).selectable(sel(&[n as u32])), looks);
+    let mut words = with_items(Markdown::from_blocks(SharedString::from(format!("{}:{n}", step.id)), parsed(looks.items.as_deref(), text)).selectable(sel(&[n as u32])), looks);
     // (Pictures written in its words, drawn as the conversation reads them.)
     if text.contains("![") {
         words = words.pictures(crate::pictures::words_pictures(&step.id, n, text, MADE.0, looks));
@@ -2260,7 +2266,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
         };
         let said = whole.then(|| {
             let selector = format!("{id}-said");
-            let words = body.take().filter(|_| n == 0).unwrap_or_else(|| with_items(Markdown::new(SharedString::from(format!("{id}-said")), &labeled(looks.items.as_deref(), &letter.said, true)).selectable(sel(&[n as u32])), looks).into_any_element());
+            let words = body.take().filter(|_| n == 0).unwrap_or_else(|| with_items(Markdown::from_blocks(SharedString::from(format!("{id}-said")), parsed(looks.items.as_deref(), &letter.said)).selectable(sel(&[n as u32])), looks).into_any_element());
             div().debug_selector(move || selector).min_w_0().border_l_2().border_color(c.border).pl(SET_IN - px(2.)).child(words)
         });
         // (Its box's words alone say it: "It wasn't delivered.")

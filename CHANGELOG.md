@@ -46,6 +46,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The cloud icon in the sidebar is the same size as the icons around it.
 - Every dialog has its name at the top from the moment it opens, also while it’s loading or when something couldn’t be read. Dialogs with buttons close with **Cancel**, without a second × in the corner. Esc works as before.
 - On a session’s card, every label fits on one line, and checks that are still running are grey instead of amber.
+- In chats, bold, italic and struck-through text that starts or ends with a Work Queue number is formatted again, instead of showing its `**`, `*` or `~~` marks.
 
 - In group chats, messages and the written result show bold text, lists, code, tables and links as other chats do. Copy across messages to keep the Markdown, or select text and choose **Quote** to reply to it.
 - If a Mac update can’t read the keys Kuvo keeps in your Keychain, Kuvo goes back to the version you had by itself and says why in Settings. Your keys and conversations stay as they were.
