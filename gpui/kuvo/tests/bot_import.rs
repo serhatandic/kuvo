@@ -431,7 +431,8 @@ fn open_goes_to_bot_chat_with_quiet_needs_line_inline_add_key_and_dismiss(cx: &m
     assert!(!shown(cx, "chat-needs-line"));
     assert_eq!(bodies(&stand_in, "POST", "kuvo/bot-import/reminders/dismiss"), vec![json!({ "bot": "bot_herald" })]);
     click(cx, "back");
-    assert!(shown(cx, "new-name-field"), "Back skips the import page that closed when the bot opened");
+    assert!(!shown(cx, "bot-import"), "Back skips the import page that closed when the bot opened");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.area() == Area::Bots && workspace.bot_chat().is_none()), "to Bots, where the + was pressed");
 }
 
 #[gpui::test]

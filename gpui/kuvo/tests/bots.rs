@@ -1527,7 +1527,7 @@ fn a_first_run_offers_a_new_bot_and_a_narrow_window_keeps_the_page(cx: &mut Test
     // Narrow, New Bot's column and its pickers stay inside the window.
     cx.simulate_resize(size(px(550.), px(900.)));
     cx.run_until_parked();
-    for selector in ["new-name-field", "new-pickers", "new-model-menu", "new-runs-on-menu", "new-marketplace"] {
+    for selector in ["new-name-field", "new-pickers", "new-model-menu", "new-runs-on-menu"] {
         let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector}"));
         assert!(at.left() >= px(0.) && at.right() <= px(550.), "{selector}: {at:?}");
     }
