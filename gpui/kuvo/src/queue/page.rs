@@ -18,7 +18,7 @@ use kuvo_ui::{ColumnAlign, ColumnRowHeight, column as cell, pressable_column_row
 };
 
 use super::{attachments, editor};
-use super::marks::{label_chip, label_dot, no_priority_mark, priority_mark, status_mark, who_mark};
+use super::marks::{label_chip, label_dot, priority_mark, status_mark, who_mark};
 use super::{Act, DELETED, Field, NORMAL, QueueView, Row, Scope, Sheet, Shown, Target, source_name};
 use crate::areas::look_tint;
 use crate::dots::Dot;
@@ -30,7 +30,7 @@ const GAP: gpui::Pixels = space::S1;
 /// The gap between the status pills, whatever is between them.
 const GAP_PILLS: gpui::Pixels = space::S2;
 
-/// A priority mark's place: the first column; what it draws (dashes or bars) is 12 wide, inset 2.
+/// A priority mark's place: the first column; what it draws (bars) is 12 wide, inset 2.
 const MARK: f32 = 16.;
 const MARK_INSET: f32 = 2.;
 
@@ -249,8 +249,8 @@ impl QueueView {
                 .tooltip(move |_, cx| Tooltip::new(named.clone()).build(cx))
                 .child(status_mark(&item.status, cx)).into_any_element()
         };
-        // Its priority, where one was set (Normal is no mark), in a place of its own.
-        // (None set: three faint dashes, so the first column is never empty.)
+        // Its priority, where one was set (Normal is no mark), in a place of its own: kept, empty,
+        // where none is, so the rows line up.
         let set = !item.priority.is_empty() && item.priority != NORMAL;
         let priority_selector = format!("item-{id}-priority-{}", if set { item.priority.as_str() } else { "none" });
         // (Its priority in words on hover: "Priority: Urgent", "No priority".)
@@ -261,7 +261,7 @@ impl QueueView {
         };
         let priority = div().id(SharedString::from(format!("{priority_selector}-mark"))).debug_selector(move || priority_selector).flex_none().w(px(MARK)).h(px(MARK)).flex().items_center().justify_center()
             .tooltip(move |_, cx| Tooltip::new(priority_words.clone()).build(cx))
-            .child(if set { priority_mark(&item.priority, cx) } else { no_priority_mark(cx) });
+            .when(set, |d| d.child(priority_mark(&item.priority, cx)));
         // Its labels, as the box's view names them: the first ones, then how many more. (Not the
         // label whose list this is: the sidebar and the title say it.)
         let here = match &self.shown {
@@ -360,8 +360,7 @@ impl QueueView {
         let mid = row_height / 2.;
         let x = lead - STEP + px(MARK / 2.);
         let tree_line = (depth > 0).then(|| {
-            // (A mark's bars reach 5.5 below its row's middle: the line meets them there, a hair
-            // under the dashes.)
+            // (A mark's bars reach 5.5 below its row's middle: the line meets them there.)
             // (Across the gap above it too.)
             let top = if tree.first { -(mid - px(5.)) - GAP } else { -GAP };
             let selector = format!("item-{id}-tree");
@@ -403,8 +402,12 @@ impl QueueView {
             .children(item.done_as.clone().filter(|_| !narrow).map(|words| {
                 div().flex_none().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group.clone(), move |s| s.text_color(hover_faint)).child(words)
             }))
-            // The columns: each its own width, so they line up row to row.
-            .child(cell(px(if narrow { 180. } else { 290. }), ColumnAlign::End).gap(space::S1).children(chips))
+            // Its labels, as wide as they are (up to a width), so its title has the rest. They end
+            // where every row's do, before the columns, each its own width.
+            .when(!chips.is_empty(), |d| {
+                let selector = format!("item-{}-labels", item.id);
+                d.child(div().debug_selector(move || selector).flex().flex_none().items_center().justify_end().overflow_hidden().max_w(kuvo_ui::theme::scaled(px(if narrow { 180. } else { 290. }))).gap(space::S1).children(chips))
+            })
             .child(cell(px(22.), ColumnAlign::Center).children(who))
             .child(cell(px(72.), ColumnAlign::End).children(due))
             .child(cell(px(30.), ColumnAlign::End).text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).children(ago))

@@ -168,14 +168,14 @@ pub fn glyph(state: PullState) -> Option<IconName> {
     })
 }
 
-/// A state's colour: red to fix, amber to wait on, green to merge or review, violet merged, grey
-/// nothing to do.
+/// A state's colour: red to fix, amber where changes were asked for, green to merge or review,
+/// violet merged, grey nothing to do (checks still running go on by themselves).
 fn tint(state: PullState, cx: &App) -> Hsla {
     let c = &cx.theme().colors;
     match state {
-        PullState::Draft | PullState::Unknown => c.text_faint,
+        PullState::Draft | PullState::Running | PullState::Unknown => c.text_faint,
         PullState::WaitingReview | PullState::Approved => c.success,
-        PullState::Running | PullState::ChangesRequested => c.warning,
+        PullState::ChangesRequested => c.warning,
         PullState::Failing | PullState::Conflicts | PullState::Closed => c.danger,
         PullState::Merged => c.art.parts[3],
     }
@@ -196,6 +196,12 @@ fn row_tint(state: PullState, cx: &App) -> Hsla {
 #[cfg(feature = "stand-in")]
 pub fn row_color(state: &str, cx: &App) -> Hsla {
     row_tint(serde_json::from_value(serde_json::json!(state)).unwrap_or(PullState::Unknown), cx)
+}
+
+/// [`tint`] for a state as its computer names it, for tests.
+#[cfg(feature = "stand-in")]
+pub fn card_color(state: &str, cx: &App) -> Hsla {
+    tint(serde_json::from_value(serde_json::json!(state)).unwrap_or(PullState::Unknown), cx)
 }
 
 /// The mark before a row's time where its session has a pull request; none (and no room kept)
@@ -363,8 +369,8 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
     let red = ensure_minimum_contrast(c.danger, panel_bg, APCA_FAINT + 15.);
     let green = ensure_minimum_contrast(c.success, panel_bg, APCA_FAINT + 15.);
     let words_color = |state: PullState| match state {
-        PullState::Draft | PullState::WaitingReview | PullState::Unknown => c.text_muted,
-        PullState::Running | PullState::ChangesRequested => c.warning_text,
+        PullState::Draft | PullState::Running | PullState::WaitingReview | PullState::Unknown => c.text_muted,
+        PullState::ChangesRequested => c.warning_text,
         PullState::Approved => green,
         PullState::Failing | PullState::Conflicts | PullState::Closed => red,
         PullState::Merged => c.art.parts[3],
@@ -373,12 +379,13 @@ pub fn card(seen: Seen, cx: &App) -> AnyElement {
     let label_width = ROW_LABELS.iter().map(|label| kuvo_ui::path::text_width(label, TypeSize::Small.size(), cx)).fold(px(0.), Pixels::max) + px(1.);
     let row = |key: &'static str, label: &'static str, value: AnyElement| -> gpui::Div {
         let selector = format!("session-card-row-{key}");
+        let label_selector = format!("session-card-label-{key}");
         div()
             .debug_selector(move || selector)
             .flex()
             .items_start()
             .gap(space::S3)
-            .child(div().flex_none().w(label_width).text_role(TextRole::RowLabel).text_color(c.text_muted).child(label))
+            .child(div().debug_selector(move || label_selector).flex_none().w(label_width).whitespace_nowrap().text_role(TextRole::RowLabel).text_color(c.text_muted).child(label))
             .child(div().flex().flex_1().min_w_0().overflow_hidden().text_role(TextRole::RowLabel).text_color(c.text).child(value))
     };
     let mut rows: Vec<AnyElement> = Vec::new();

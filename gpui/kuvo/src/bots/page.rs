@@ -25,7 +25,7 @@ use crate::model_picker::{Catalog, ModelPicker};
 use crate::areas::bot_face;
 
 /// The widest the page's cards grow (Settings' width).
-const PAGE_WIDTH: f32 = 680.;
+const PAGE_WIDTH: f32 = 720.;
 /// The widest a row's value is drawn before it gives way.
 const VALUE_WIDTH: f32 = 300.;
 const ELSEWHERE_AVATAR_SIZE: f32 = 96.;
@@ -58,7 +58,7 @@ impl BotsView {
                 .pt(space::S4)
                 .child(crate::computers::joining::status_line("bots-offline", line, true, cx))
                 .into_any_element(),
-            Item::MemoryFile { file, first, last, open } => self.memory_file(file, first, last, open, cx),
+            Item::MemoryFile { file, name, first, last, open } => self.memory_file(file, name, first, last, open, cx),
             Item::MemoryEditor { last } => self.memory_editor(last, cx),
             Item::Heading(id,title,note)=>self.heading(id,title,note,cx),
             Item::WorkRow(row,first,last)=>self.work_row(row,first,last,cx),
@@ -115,12 +115,10 @@ impl BotsView {
                 .on_click(cx.listener(|this, _, _, cx| this.act(Act::ShowAll, cx)))
                 .into_any_element(),
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
-            Item::Note { key, words, .. } if key == "work-none" => Empty::new("work-none", words)
-                .action(Button::new("open-first-chat", "Open Chat").icon(IconName::Message)
-                    .on_click(cx.listener(|this, _, _, cx| this.act(Act::Chat, cx))))
-                .into_any_element(),
+            // (Open Chat is in the page's header.)
+            Item::Note { key, words, .. } if key == "work-none" => Empty::new("work-none", words).into_any_element(),
             Item::Note { key, words, .. } if key == "queue-empty" => Empty::new("queue-empty", words)
-                .action(Button::new("bot-add-item", "Add Item…").icon(IconName::Plus).disabled(self.read_only())
+                .action(Button::new("bot-add-item", "Add Item…").icon(IconName::Plus).size(ButtonSize::Small).disabled(self.read_only())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(bot) = this.bot() {
                             cx.emit(super::BotsEvent::AddItem(bot.id.clone()));

@@ -371,8 +371,12 @@ impl Bots {
                 let selected = query("memoryFile").filter(|file| files.contains_key(file)).or_else(|| files.keys().next().cloned());
                 let rows: Vec<_> = files.iter().map(|(file, text)| {
                     let open = Some(file) == selected.as_ref();
-                    json!({"id":file,"title":file,"kind":"file","detail":if open {text.as_str()} else {""},
-                        "meta":if open {format!("revision-{text}")} else {String::new()},"action":if open {"edit"} else {"select"}})
+                    let mut row = json!({"id":file,"title":file,"kind":"file","detail":if open {text.as_str()} else {""},
+                        "meta":if open {format!("revision-{text}")} else {String::new()},"action":if open {"edit"} else {"select"}});
+                    if file == "MEMORY.md" {
+                        row["label"] = json!("Main notes");
+                    }
+                    row
                 }).collect();
                 let mut memory = json!({"id":"memory","title":"Memory","rows":rows});
                 if files.is_empty() {
@@ -807,7 +811,7 @@ fn templates(projects: &[(String, String)], market: &super::marketplace::Market)
 /// A bot's sessions, the latest first: the stand-in's own project sessions, working for it.
 fn work(bot: &str, now: f64) -> Vec<Value> {
     let session = |id: &str, title: &str, project: &str, state: &str, ago: f64| {
-        let mut session = json!({ "session": id, "title": title, "folder": format!("{HOME}/Projects/{project}"), "project": format!("{HOME}/Projects/{project}"), "startedBy": bot, "depth": 1, "state": state, "started": now - ago, "tokens": 48_210, "provider": "claude", "model": { "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }, "account": { "name": "Claude Code", "title": "Claude" } });
+        let mut session = json!({ "session": id, "title": title, "folder": format!("{HOME}/Projects/{project}"), "project": project, "startedBy": bot, "depth": 1, "state": state, "started": now - ago, "tokens": 48_210, "provider": "claude", "model": { "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }, "account": { "name": "Claude Code", "title": "Claude" } });
         if state == "asking" {
             session["asks"] = json!("Wants to run a command: npm run migrate");
         }

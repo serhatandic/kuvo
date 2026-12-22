@@ -10,8 +10,9 @@
 //! - [`Notice::inline`]: one line where it belongs (under a message, in an account row, under a
 //!   turn, over the composer); its line wraps when it's long rather than hiding the box's words.
 //! - [`Notice::listed`]: title over its line, a row in a popover (the title bar's notifications):
-//!   never more than those two lines, each cut with "…", when it happened ([`Notice::at`]) at its
-//!   line's end, never cut; beside both lines, a slot as tall as them ([`listed_slot`]) with one
+//!   never more than those two lines, each cut with "…" (why something failed is said whole, on as
+//!   many as it takes: [`Notice::wraps`]), when it happened ([`Notice::at`]) at its line's end,
+//!   never cut; beside both lines, a slot as tall as them ([`listed_slot`]) with one
 //!   glyph centred in it at [`LISTED_GLYPH`], the same on every row: what it's about
 //!   ([`Notice::mark`], a coding agent's mark) or its tone's icon.
 //! - [`Notice::callout`]: the inline row standing on its own on a page, over or under what it's
@@ -91,6 +92,7 @@ pub struct Notice {
     below: Vec<AnyElement>,
     at: Option<SharedString>,
     form: Form,
+    wraps: bool,
     selectable: Option<crate::markdown::Selectable>,
 }
 
@@ -130,7 +132,7 @@ impl Notice {
     }
 
     fn new(id: SharedString, tone: Tone, title: SharedString, form: Form) -> Self {
-        Self { id, tone, icon: None, leading: None, mark: None, title, detail: None, action: None, trailing: None, below: Vec::new(), at: None, form, selectable: None }
+        Self { id, tone, icon: None, leading: None, mark: None, title, detail: None, action: None, trailing: None, below: Vec::new(), at: None, form, wraps: false, selectable: None }
     }
 
     /// Include both lines in a transcript's selection, after the words they describe.
@@ -141,10 +143,12 @@ impl Notice {
 
     pub fn units(base: &[u32], title: &str, detail: &str) -> Vec<crate::selection::Unit> {
         use crate::selection::{Lead, Unit};
-        vec![
-            Unit::new(&[base, &[0]].concat(), title, Lead::Paragraph),
-            Unit::new(&[base, &[1]].concat(), detail, Lead::Line),
-        ]
+        let mut units = vec![Unit::new(&[base, &[0]].concat(), title, Lead::Paragraph)];
+        // (Without a line, as one is drawn without: only its title.)
+        if !detail.trim().is_empty() {
+            units.push(Unit::new(&[base, &[1]].concat(), detail, Lead::Line));
+        }
+        units
     }
 
     /// When it happened, in the box's words ("2m ago"), at its line's end (a listed row): never
@@ -176,6 +180,13 @@ impl Notice {
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         let detail = detail.into();
         self.detail = (!detail.trim().is_empty()).then_some(detail);
+        self
+    }
+
+    /// A listed row's line said whole, on as many lines as it takes: why something failed, which is
+    /// no use cut short.
+    pub fn wraps(mut self) -> Self {
+        self.wraps = true;
         self
     }
 
@@ -334,7 +345,14 @@ impl RenderOnce for Notice {
                         .child(title.truncate())
                         // Its one line, cut with "…" before when it happened, which never is.
                         .when(two_lines, |d| {
-                            let has_detail = self.detail.is_some();
+                            let wraps = self.wraps;
+                            // (Said whole, when it happened follows its last word, never broken.)
+                            let (detail, at) = match (self.detail, self.at) {
+                                (Some(detail), Some(at)) if wraps => (Some(SharedString::from(format!("{detail} ·\u{a0}{}", at.replace(' ', "\u{a0}")))), None),
+                                other => other,
+                            };
+                            let has_detail = detail.is_some();
+                            let detail_selector = format!("{root_at}-detail");
                             let at_selector = format!("{root_at}-at");
                             d.child(
                                 div()
@@ -344,8 +362,8 @@ impl RenderOnce for Notice {
                                     .gap(px(4.))
                                     .text_ui(TypeSize::Caption)
                                     .text_color(c.text_muted)
-                                    .children(self.detail.map(|detail| div().min_w_0().flex_shrink_1().truncate().child(detail)))
-                                    .children(self.at.map(|at| div().debug_selector(move || at_selector).flex_none().child(if has_detail { SharedString::from(format!("· {at}")) } else { at }))),
+                                    .children(detail.map(|detail| div().debug_selector(move || detail_selector).min_w_0().flex_shrink_1().when(!wraps, |d| d.truncate()).child(detail)))
+                                    .children(at.map(|at| div().debug_selector(move || at_selector).flex_none().child(if has_detail { SharedString::from(format!("· {at}")) } else { at }))),
                             )
                         })
                         .children(self.below),

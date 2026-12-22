@@ -816,6 +816,12 @@ fn a_note_is_edited_in_place_and_deleted_once_asked(cx: &mut TestAppContext) {
     cx.simulate_input(" More.");
     click(cx, "note-cancel");
     assert!(!shown(cx, "note-editing"));
+    // So does Escape, from the box.
+    point_at(cx, "item-note-0");
+    click(cx, &format!("note-edit-{first}"));
+    assert!(shown(cx, "note-editing"));
+    keys(cx, "escape");
+    assert!(!shown(cx, "note-editing") && shown(cx, "item-note-0"));
     assert_eq!(sent(&stand_in).len(), 1);
     // Delete asks first: Cancel keeps it, Delete deletes it.
     point_at(cx, "item-note-0");
@@ -3253,13 +3259,18 @@ fn comments_and_replies_are_its_activity_in_the_order_they_happened(cx: &mut Tes
     keys(cx, "cmd-enter");
     assert_eq!(sent(&stand_in).last(), Some(&json!({ "comment": { "text": "Looks right to me." } })));
     let note = item_said(&stand_in, "wqi_234")["notes"][0].clone();
-    assert!(shown(cx, "item-note-0") && shown(cx, "reply-0-box"));
-    // A reply to it, in its card.
-    click(cx, "reply-0-box");
+    assert!(shown(cx, "item-note-0") && shown(cx, "reply-0-open") && !shown(cx, "reply-0-box"), "Reply, no box yet");
+    // Reply opens its box, in its card, with the keyboard in it; Escape closes an empty one.
+    click(cx, "reply-0-open");
+    assert!(shown(cx, "reply-0-box") && !shown(cx, "reply-0-open"));
+    keys(cx, "escape");
+    assert!(!shown(cx, "reply-0-box") && shown(cx, "reply-0-open") && shown(cx, "item-note-0"));
+    click(cx, "reply-0-open");
     cx.simulate_input("Agreed.");
     click(cx, "reply-0-send");
     assert_eq!(sent(&stand_in).last(), Some(&json!({ "comment": { "text": "Agreed.", "replyTo": note["at"] } })));
     assert!(shown(cx, "item-note-0-reply-0") && !shown(cx, "item-note-1"));
+    assert!(!shown(cx, "reply-0-box") && shown(cx, "reply-0-open"), "sent, its box closes");
     // Created, the priority set, then the comment with its reply under it.
     let activity = page.read_with(cx, |page, _| page.activity());
     let words: Vec<String> = activity.iter().map(|entry| match entry {
@@ -3300,7 +3311,7 @@ fn a_picture_pasted_into_a_comment_or_reply_can_be_removed_before_posting(cx: &m
 
     // The reply box does the same.
     let note = item_said(&stand_in, "wqi_234")["notes"][0].clone();
-    click(cx, "reply-0-box");
+    click(cx, "reply-0-open");
     cx.simulate_input("Agreed.");
     paste(cx);
     assert!(shown(cx, "attached-0") && shown(cx, "detach-0"));
@@ -3444,8 +3455,8 @@ fn a_sub_items_line_runs_from_its_parents_mark_into_each_of_its_own(cx: &mut Tes
     let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
     let mark_of = |cx: &mut VisualTestContext, id: &str| ["none", "low", "high", "urgent"].iter().find_map(|level| bounds(cx, &format!("item-{id}-priority-{level}"))).expect("its mark");
     for (parent, children) in [("wqi_234", &["wqi_236", "wqi_245"][..]), ("wqi_233", &["wqi_237"][..])] {
-        // No priority set: a faint mark all the same, so the first column is never empty.
-        let mark = bounds(cx, &format!("item-{parent}-priority-none")).expect("a no-priority mark");
+        // No priority set: nothing drawn, its place kept.
+        let mark = bounds(cx, &format!("item-{parent}-priority-none")).expect("its priority's place");
         let mut reach = mark.bottom() - px(2.);
         for (at, child) in children.iter().enumerate() {
             let line = bounds(cx, &format!("item-{child}-tree")).expect("its line");
@@ -3757,4 +3768,23 @@ fn the_box_words_an_items_history_its_main_button_and_an_empty_list(cx: &mut Tes
     click(cx, "queue-search");
     cx.simulate_input("zzz");
     assert!(shown(cx, "queue-empty-Nothing here, as the box says it."));
+}
+
+/// An item's labels take the width they need, not a column of their own: its title has the rest,
+/// and without labels all of it. The labels still end where every row's do.
+#[gpui::test]
+fn a_title_has_the_room_its_labels_leave(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let long = "Switching to Rust stops a computer for a whole-home copy, and the Mini was down for sixteen minutes while it copied everything over to the new one";
+    for (item, labels) in [("wqi_234", json!([])), ("wqi_235", json!(["lbl_bug"])), ("wqi_236", json!(["lbl_docs", "lbl_launch"]))] {
+        stand_in.work_item_fixture(item, json!({ "title": long, "labels": labels, "relations": [], "status": "todo" }), None);
+    }
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    let title = |cx: &mut VisualTestContext, item: &str| bounds(cx, &format!("item-{item}-title")).expect("its title");
+    let (none, one, two) = (title(cx, "wqi_234"), title(cx, "wqi_235"), title(cx, "wqi_236"));
+    assert!(none.right() > one.right() && one.right() > two.right(), "{none:?} {one:?} {two:?}");
+    assert!(!shown(cx, "item-wqi_234-labels"));
+    let (one_labels, two_labels) = (bounds(cx, "item-wqi_235-labels").unwrap(), bounds(cx, "item-wqi_236-labels").unwrap());
+    assert!(one_labels.left() - one.right() < px(24.), "no empty room between them: {one:?} {one_labels:?}");
+    assert!((one_labels.right() - two_labels.right()).abs() <= px(1.), "they end in one line");
 }

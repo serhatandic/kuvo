@@ -1230,7 +1230,7 @@ fn the_bell_says_when_each_came_updates_all_at_once_and_clear_all_leaves_what_is
     assert!(shown(cx, "notifications-notice-ntc_ask") && !shown(cx, "notifications-clear-all"));
 }
 
-/// A bell row is never more than two lines: its line cut with "…" before when it came, which is
+/// A bell row with news is never more than two lines: its line cut with "…" before when it came, which is
 /// never cut; and its agent's mark is beside both lines, at the one size every row's icon is.
 #[gpui::test]
 fn a_bell_row_is_two_lines_its_time_whole_beside_its_agents_mark(cx: &mut TestAppContext) {
@@ -1250,8 +1250,8 @@ fn a_bell_row_is_two_lines_its_time_whole_beside_its_agents_mark(cx: &mut TestAp
     let two_lines = kuvo_ui::TypeSize::Small.line_height() + px(1.) + kuvo_ui::TypeSize::Caption.line_height();
     assert!(row.size.height <= two_lines + px(14.) + px(1.), "two lines and its padding, no more: {:?}", row.size.height);
     let at = bounds(cx, "notice-ntc_grok-at").expect("when it came");
-    let done = bounds(cx, "notice-updated-ntc_grok").expect("its Updated");
-    assert!(at.right() <= done.left() && at.top() >= row.top() + px(7.) + kuvo_ui::TypeSize::Small.line_height(), "on its second line, whole, before Updated: {at:?}");
+    let done = bounds(cx, "notice-updated-ntc_grok").expect("its check");
+    assert!(at.right() <= done.left() && at.top() >= row.top() + px(7.) + kuvo_ui::TypeSize::Small.line_height(), "on its second line, whole, before its check: {at:?}");
     let mark = bounds(cx, "notice-ntc_grok-mark").expect("Grok's mark");
     assert!((mark.size.height - kuvo_ui::notice::LISTED_GLYPH.pixels()).abs() <= px(1.) && (mark.center().y - row.center().y).abs() <= px(1.), "beside both lines: {mark:?} {row:?}");
 }
@@ -2018,4 +2018,28 @@ fn plan_notices_follow_the_senders_delivery_when_finishes_are_muted(cx: &mut Tes
     assert_eq!(desk.borrow().posts[0].title, "Almost Out");
     assert_eq!(notifier.read_with(cx, |n, _| n.in_kuvo().len()), 0);
     assert_eq!(cx.update(|cx| yours::now(cx).notifications.show(NoticeKind::Usage)), yours::Show::Everywhere);
+}
+
+/// Why an update failed is said whole, on as many lines as it takes: the row grows with it. An
+/// update that went through says so once: a check beside its title.
+#[gpui::test]
+fn a_failed_updates_reason_is_said_whole(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    let long = "This Mac · The update could not be installed: another copy of it was still running, and it didn’t close when it was asked to. Quit it, then try again.";
+    let mut done = update_row("ntc_done", "Codex updated to 0.174.0", ("codex", "codex-cli"), "updated");
+    done["detail"] = json!(long);
+    stand_in.list_bell(vec![listed_update(long, "Try Again", false), done]);
+    hear(&stand_in, &notifier, cx);
+    click(cx, "notifications");
+    let line = kuvo_ui::TypeSize::Caption.line_height();
+    let why = bounds(cx, "notice-ntc_none-detail").expect("why it failed");
+    assert!(why.size.height >= line * 2., "on more than one line: {why:?}");
+    let row = bounds(cx, "notice-ntc_none").expect("its row");
+    let again = bounds(cx, "notice-update-ntc_none").expect("Try Again");
+    assert!(why.bottom() <= row.bottom() && why.right() <= again.left(), "inside its row, beside Try Again: {why:?} {row:?} {again:?}");
+    assert!(bounds(cx, "notice-ntc_done-detail").expect("its line").size.height <= line + px(1.), "news stays on its one line");
+    let check = bounds(cx, "notice-updated-ntc_done").expect("its check");
+    assert!(check.size.width <= px(20.), "only a check: {check:?}");
 }

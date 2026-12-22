@@ -212,21 +212,25 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
             (notice.detail(), Some(busy.into_any_element()))
         }
         Act::Update(Updating::Done) => {
+            // (Its title says it's updated: here only a check, with the box's word for it on hover.)
             let selector = format!("notice-updated-{id}");
+            let said = words.progress.clone();
             let done = div()
+                .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector)
                 .flex()
                 .items_center()
-                .gap(space::S1_5)
-                .text_ui(TypeSize::Small)
-                .text_color(c.text_muted)
                 .child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.success))
-                .children(words.progress.clone());
+                .when_some(said, |d, said| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(said.clone()).build(cx)));
             (notice.detail(), Some(done.into_any_element()))
         }
         Act::Nothing => (notice.detail(), None),
     };
     let mut row = kuvo_ui::Notice::listed(SharedString::from(format!("notice-{id}")), kuvo_ui::Tone::Info, notice.title.clone()).detail(detail).at(notice.at.clone());
+    // Why an update failed (or can't be asked for now) is said whole, on as many lines as it takes.
+    if matches!(notice.act, Act::Update(Updating::Offered | Updating::Failed(_))) {
+        row = row.wraps();
+    }
     if let Some(mark) = mark {
         row = row.mark(mark);
     }

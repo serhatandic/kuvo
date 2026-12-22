@@ -93,7 +93,7 @@ pub struct Bot {
 // The tints stand for `BotLook.Tint`'s (KuvoClient's ClientDesign/BotAvatar.swift): sky, coral,
 // lime and violet.
 pub const BOTS: &[Bot] = &[
-    Bot { name: "Mira", job: "Looks after the website", now: "1 at work, 1 waiting on you", working: true, asking: 1, tint: 0x4F9CF5, round: true },
+    Bot { name: "Mira", job: "Looks after the website", now: "1 waiting on you · 1 at work", working: true, asking: 1, tint: 0x4F9CF5, round: true },
     Bot { name: "Inbox Helper", job: "Drafts replies to support mail", now: "Waiting on you", working: false, asking: 1, tint: 0xF2735C, round: false },
     Bot { name: "Release Captain", job: "Ships a beta every Friday", now: "Wakes up Fri 09:00", working: false, asking: 0, tint: 0x8CCC4F, round: false },
     Bot { name: "Docs Keeper", job: "Keeps the docs matching the code", now: "Finished 3h ago", working: false, asking: 0, tint: 0x8A5CF5, round: true },

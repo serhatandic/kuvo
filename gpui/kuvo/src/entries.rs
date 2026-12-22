@@ -938,7 +938,7 @@ fn stopped_units(step: &Step, units: &mut Vec<Unit>) {
 fn letter_units(letter: &Letter, base: &[u32], opened: bool, items: Option<&Items>) -> Vec<Unit> {
     let mut units = if opened { markdown::units(&labeled(items, &letter.said, true), base) } else { Vec::new() };
     if let Some(error) = &letter.error {
-        units.extend(Notice::units(&[base, &[NOTICE]].concat(), "Not delivered", error));
+        units.extend(Notice::units(&[base, &[NOTICE]].concat(), error, ""));
     }
     units
 }
@@ -2126,8 +2126,9 @@ pub fn waiting_asks(rows: &[Entry], asking: &HashMap<String, String>) -> HashSet
     waiting
 }
 
-/// How far a message's text (and its preview) is set in from its line: past the quiet rule.
-const SET_IN: gpui::Pixels = px(14.);
+/// How far a message's text (and its preview) is set in: to where its line's words start, past its
+/// mark (12) and the gap after it (6). Opened, the quiet rule stands in that room.
+const SET_IN: gpui::Pixels = px(18.);
 
 /// Messages to or from another session, bot or group chat, a lead's sessions' news, and wake-ups,
 /// each without a box: one faint line naming the direction and the party, its time and › (opening
@@ -2150,11 +2151,10 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
         let (mark, tint) = letter.mark(c);
         let leading: AnyElement = if letter.busy {
             spinner(SharedString::from(format!("{id}-spin")), IconSize::XSmall, c.text_faint).into_any_element()
-        } else if letter.error.is_some() {
-            Icon::new(IconName::Warning).size(IconSize::XSmall).color(c.danger).into_any_element()
         } else if waits {
             div().flex().justify_center().w(IconSize::XSmall.pixels()).child(Dot::NeedsYou.row(cx)).into_any_element()
         } else {
+            // (Not delivered too: what its box says of that, under it, has the one red icon.)
             Icon::new(mark).size(IconSize::XSmall).color(tint).into_any_element()
         };
         // ›: the session, the bot or the group chat, on its own (the rest of the line opens the text).
@@ -2231,7 +2231,8 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
             let words = body.take().filter(|_| n == 0).unwrap_or_else(|| with_items(Markdown::new(SharedString::from(format!("{id}-said")), &labeled(looks.items.as_deref(), &letter.said, true)).selectable(sel(&[n as u32])), looks).into_any_element());
             div().debug_selector(move || selector).min_w_0().border_l_2().border_color(c.border).pl(SET_IN - px(2.)).child(words)
         });
-        let error = letter.error.clone().map(|error| div().min_w_0().pl(SET_IN).child(Notice::inline(SharedString::from(format!("{id}-error")), Tone::Error, "Not delivered").detail(error).selectable(sel(&[n as u32, NOTICE]))));
+        // (Its box's words alone say it: "It wasn't delivered.")
+        let error = letter.error.clone().map(|error| div().min_w_0().pl(SET_IN).child(Notice::inline(SharedString::from(format!("{id}-error")), Tone::Error, error).selectable(sel(&[n as u32, NOTICE]))));
         // (Where it was sent, how it went as its box says it: one quiet line, only shown whole.)
         let note = letter.note.clone().filter(|_| whole).map(|note| {
             let selector = format!("{id}-note");
@@ -3239,7 +3240,7 @@ mod tests {
     }
 
     /// A send its box says how it went (`sendResult`, #5050): one refused before anything was sent
-    /// stays among the steps (no message line, no "Not delivered"); one sent and not delivered says
+    /// stays among the steps (no message line, no "It wasn't delivered."); one sent and not delivered says
     /// so in the box's words and to whom, never the tool's raw reply; one sent whose step erred
     /// (its delivery unconfirmed) is no failure.
     #[test]
@@ -3276,6 +3277,9 @@ mod tests {
         // it (#5347).
         assert_eq!(sent[0].note.as_deref(), Some("Its delivery couldn't be confirmed."));
         assert_eq!(failed[0].note, None, "not delivered: said as that, once");
+        // What a copy of it says is what's drawn: that it wasn't delivered, once.
+        let said: Vec<_> = letter_units(&failed[0], &[0], false, None).into_iter().map(|unit| unit.text).collect();
+        assert_eq!(said, ["It wasn't delivered."]);
         assert!(matches!(&rows[3], Entry::Words { .. }));
         // (The refused one opens with the rest of its steps.)
         assert_eq!(counted(&rows), [("count-a1", Some(1))]);

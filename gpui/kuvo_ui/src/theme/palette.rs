@@ -168,7 +168,7 @@ pub(crate) fn kuvo_light() -> Palette {
         border_strong: hex(0xD5D5DB),
         text: hex(0x1D1D21),
         text_muted: hex(0x5A5A62),
-        text_faint: hex(0x7E7E87),
+        text_faint: hex(0x6E6E77),
         text_on_primary: hex(0xFFFFFF),
         text_on_accent: hex(0xFFFFFF),
         icon: hex(0x74747C),

@@ -22,6 +22,12 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
                 .detail("Studio")
                 .at(Some("2m ago"))
                 .trailing(Button::new("n-update", "Update").outlined().size(ButtonSize::Row)), cx),
+            section("A listed notification that failed, its reason said whole", Notice::listed("n-listed-failed", Tone::Info, "Codex 2.0.0 is available")
+                .mark(kuvo_ui::icon::Mark::of_service("codex").unwrap())
+                .detail("Studio · The update could not be installed: another copy of it was still running. Quit it, then try again.")
+                .wraps()
+                .at(Some("2m ago"))
+                .trailing(Button::new("n-again", "Try Again").outlined().size(ButtonSize::Row)), cx),
             section("A card that sums up what’s behind it, and a list opened in its place", summary(cx), cx),
             section("A notice in each tone: stopped, needs you, news, done", tones(cx), cx),
         ],

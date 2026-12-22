@@ -296,6 +296,8 @@ mod tests {
         assert!(!allows("bot_other"));
         assert!(!kuvo_engine::work_source(home.path(), "bot_watch", "ses_other", "bot_lead"));
         let [sources, choices, memory] = details(&read(), &list, None);
+        // (Its main file by a name in words; its title stays the file, which saves name it by.)
+        assert_eq!((&memory["rows"][0]["title"], &memory["rows"][0]["label"]), (&json!("MEMORY.md"), &json!("Main notes")));
         assert_eq!(sources["rows"][0]["id"], "bot_lead");
         assert_eq!(choices["rows"][0]["id"], "bot_other");
         assert_eq!(memory["rows"][0]["id"], "memory");

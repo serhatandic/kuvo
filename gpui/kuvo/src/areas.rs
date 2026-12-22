@@ -1826,7 +1826,7 @@ mod tests {
     #[test]
     fn an_older_boxs_bot_is_worded_from_its_facts() {
         let says = |now| line(&bot(serde_json::json!({ "now": now })), true);
-        assert_eq!(says(serde_json::json!({ "working": 1, "asking": 1, "state": "needsYou" })), Some(("1 at work, 1 waiting on you".into(), Some("1 waiting on you".into()))));
+        assert_eq!(says(serde_json::json!({ "working": 1, "asking": 1, "state": "needsYou" })), Some(("1 waiting on you · 1 at work".into(), Some("1 waiting on you".into()))));
         assert_eq!(says(serde_json::json!({ "working": 2, "asking": 0, "state": "working" })), Some(("2 at work".into(), None)));
         assert_eq!(says(serde_json::json!({ "working": 0, "asking": 0, "finished": HOUR })), Some(("Last active 3h ago".into(), None)));
         assert_eq!(says(serde_json::json!({ "working": 0, "asking": 0 })), None, "a bot with no session listed shows its job");

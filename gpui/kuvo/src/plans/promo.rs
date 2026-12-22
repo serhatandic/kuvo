@@ -196,7 +196,7 @@ pub fn rail_card(rail: &Rail, plans: Act, open: Rc<dyn Fn(&str, &mut Window, &mu
     }
 }
 
-/// The rail's button: the accent's cloud, the same size as the rail's others; `open`: its card is.
+/// The rail's button: a cloud, the size and colour of the rail's others; `open`: its card is.
 pub fn rail_button(size: gpui::Pixels, open: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
     let c = &cx.theme().colors;
     div()
@@ -211,5 +211,5 @@ pub fn rail_button(size: gpui::Pixels, open: bool, cx: &App) -> gpui::Stateful<g
         .cursor_pointer()
         .when(open, |d| d.bg(c.selected))
         .hover(|s| s.bg(c.hover))
-        .child(kuvo_ui::Icon::new(IconName::Cloud).size(IconSize::Rail).color(c.accent_text))
+        .child(kuvo_ui::Icon::new(IconName::Cloud).size(IconSize::Rail).color(if open { c.text } else { c.icon }))
 }

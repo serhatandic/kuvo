@@ -90,7 +90,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 - `LoadingLabel`: quiet progress for something being read.
 - `CouldntLoad`: what couldn't be read, why, and Try Again.
-- `Notice`, `NoticeSlot`: a notice in a page or over a conversation's composer. In the bell, use `Notice::listed` with `.at` for time and `.mark` for a coding agent’s icon.
+- `Notice`, `NoticeSlot`: a notice in a page or over a conversation's composer. In the bell, use `Notice::listed` with `.at` for time and `.mark` for a coding agent’s icon; `.wraps` where its line says why something failed, so it’s never cut.
 
 ## Content
 

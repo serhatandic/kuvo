@@ -73,9 +73,6 @@ fn result_words(d: &GroupChatDetail, result: &GroupChatResult) -> (Vec<String>, 
     for item in &result.open {
         add("Still open", std::iter::once(&item.question).chain(&item.positions).chain(&item.missing).cloned().collect());
     }
-    if result.tasks.is_empty() {
-        add("Who does what", vec!["No work assigned.".into()]);
-    }
     for task in &result.tasks {
         let name = person(d, &task.member).map_or("Member", |p| p.name.as_str());
         let after = task.depends_on.iter().filter_map(|id| result.tasks.iter().find(|t| &t.id == id));

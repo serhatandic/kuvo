@@ -1237,7 +1237,7 @@ impl FirstRun {
             return match sign_in.step() {
                 sign_in::Step::Failed(why) => row
                     .description_element(div().debug_selector(|| "sign-in-failure".into()).text_ui(TypeSize::Small).text_color(c.danger).child(why.clone()))
-                    .end_slot(Button::new("sign-in-again", "Try again").size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(&key, cx)))),
+                    .end_slot(Button::new("sign-in-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(&key, cx)))),
                 sign_in::Step::Working(_) | sign_in::Step::Loading => row.title_extra(spinner("sign-in-loading", IconSize::Nav, c.icon)).end_slot(cancel),
                 sign_in::Step::Waiting { attempt, .. } if sign_in.browser_only() => {
                     row.title_extra(spinner("sign-in-waiting", IconSize::Nav, c.icon))
@@ -1351,7 +1351,7 @@ impl FirstRun {
                 .into_any_element();
         }
         match self.offer(entry) {
-            Some(_) => Button::new(SharedString::from(format!("first-run-{key}-act")), if self.problems.contains_key(&key) { "Try again" } else if entry.plan { "Sign in" } else if entry.ways.primary().any(|way| way.kind == "external") { "Connect" } else { "Add key" })
+            Some(_) => Button::new(SharedString::from(format!("first-run-{key}-act")), if self.problems.contains_key(&key) { "Try Again" } else if entry.plan { "Sign In" } else if entry.ways.primary().any(|way| way.kind == "external") { "Connect" } else { "Add Key" })
                 .size(ButtonSize::Small)
                 .on_click(cx.listener(move |this, _, _, cx| this.act(&key, cx)))
                 .into_any_element(),

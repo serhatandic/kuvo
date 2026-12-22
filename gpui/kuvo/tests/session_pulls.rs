@@ -1,7 +1,9 @@
 //! A session's pull request in the sidebar (#5481): one mark per state in a column before the
 //! time, drawn from the state and words its computer sends, and the card a row shows on hover.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use std::sync::Arc;
+
+use gpui::{Bounds, Entity, Modifiers, NoopTextSystem, Pixels, PlatformTextSystem, TestAppContext, TestDispatcher, VisualTestContext, px, size};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -302,4 +304,58 @@ fn a_long_branch_truncates_inside_the_card_and_the_labels_take_only_their_own_wi
     let folder = bounds(cx, "session-card-row-folder").expect("folder row");
     let value = bounds(cx, "session-card-folder-/home/sam/billing").expect("folder value");
     assert!(value.left() - folder.left() < px(90.), "the gap follows the longest label, not half the card: {:?}", value.left() - folder.left());
+}
+
+/// A text system that sets a line's letters a little apart, as a real one does at small sizes: a
+/// laid-out line is wider than its letters' own widths added up.
+struct Spaced(NoopTextSystem);
+
+impl PlatformTextSystem for Spaced {
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> anyhow::Result<()> { self.0.add_fonts(fonts) }
+    fn all_font_names(&self) -> Vec<String> { self.0.all_font_names() }
+    fn font_id(&self, font: &gpui::Font) -> anyhow::Result<gpui::FontId> { self.0.font_id(font) }
+    fn font_metrics(&self, font: gpui::FontId) -> gpui::FontMetrics { self.0.font_metrics(font) }
+    fn typographic_bounds(&self, font: gpui::FontId, glyph: gpui::GlyphId) -> anyhow::Result<Bounds<f32>> { self.0.typographic_bounds(font, glyph) }
+    fn advance(&self, font: gpui::FontId, glyph: gpui::GlyphId) -> anyhow::Result<gpui::Size<f32>> { self.0.advance(font, glyph) }
+    fn glyph_for_char(&self, font: gpui::FontId, ch: char) -> Option<gpui::GlyphId> { self.0.glyph_for_char(font, ch) }
+    fn glyph_raster_bounds(&self, params: &gpui::RenderGlyphParams) -> anyhow::Result<Bounds<gpui::DevicePixels>> { self.0.glyph_raster_bounds(params) }
+    fn rasterize_glyph(&self, params: &gpui::RenderGlyphParams, bounds: Bounds<gpui::DevicePixels>) -> anyhow::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> { self.0.rasterize_glyph(params, bounds) }
+    fn recommended_rendering_mode(&self, font: gpui::FontId, size: Pixels) -> gpui::TextRenderingMode { self.0.recommended_rendering_mode(font, size) }
+    fn layout_line(&self, text: &str, size: Pixels, runs: &[gpui::FontRun]) -> gpui::LineLayout {
+        let mut line = self.0.layout_line(text, size, runs);
+        for glyph in line.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
+            glyph.position.x += px(0.5) * text[..glyph.index].chars().count() as f32;
+        }
+        line.width += px(0.5) * text.chars().count() as f32;
+        line
+    }
+}
+
+/// The card's label column takes its widest label as it's laid out: "Changes" once broke onto two
+/// lines, its column as narrow as its letters without the room between them.
+#[test]
+fn every_label_on_the_card_is_on_one_line() {
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(Spaced(NoopTextSystem::new())));
+    {
+        let (_workspace, cx) = open(&mut cx, every_state());
+        hover(cx, "ses_webhook");
+        let one_line = kuvo_ui::TypeSize::Small.line_height();
+        let (label, value) = (bounds(cx, "session-card-label-changes").expect("Changes"), bounds(cx, "session-card-added-+31").expect("its value"));
+        let wide = cx.update(|window, _| {
+            let run = gpui::TextRun { len: 7, font: gpui::font(kuvo_ui::theme::UI_FONT), color: Default::default(), background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_line("Changes".into(), kuvo_ui::TypeSize::Small.size(), &[run], None).width
+        });
+        assert!(label.size.height <= one_line + px(1.), "one line: {label:?}");
+        assert!(label.size.width >= wide && label.right() <= value.left(), "with room for all of it ({wide:?}): {label:?} {value:?}");
+    }
+    cx.quit();
+}
+
+/// Checks still running ask nothing of you: grey on the card, as in the sidebar.
+#[gpui::test]
+fn the_card_colours_only_a_state_that_says_something(cx: &mut TestAppContext) {
+    cx.update(|cx| Theme::init(Appearance::Light, cx));
+    let of = |state: &str, cx: &mut TestAppContext| cx.update(|cx| kuvo::session_card::card_color(state, cx));
+    assert_eq!(of("running", cx), of("draft", cx));
+    assert_ne!(of("changes-requested", cx), of("draft", cx));
 }
