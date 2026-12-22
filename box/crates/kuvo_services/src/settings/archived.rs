@@ -207,7 +207,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
                 session,
                 action,
                 revision,
-                &ctx.request,
+                ctx.asker(),
             )
             .await;
     }

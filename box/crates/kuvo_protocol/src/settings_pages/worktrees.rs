@@ -171,6 +171,14 @@ pub fn page(read: &Read) -> Value {
     made("worktrees", "Worktrees", vec![titled("folders", "Folders", rows), card])
 }
 
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::asks("worktrees-folder", None),
+    super::marks::asks("projects-folder", None),
+    super::marks::asks("unused-worktrees", Some("remove-unused")),
+    super::marks::asks("*", Some("remove")),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

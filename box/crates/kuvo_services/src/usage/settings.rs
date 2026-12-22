@@ -480,31 +480,35 @@ impl Service {
     /// A member proposes the whole versioned unit, like a ring pin. Return the main
     /// computer's accepted version so the next field can be saved against it.
     async fn save_caps(&self, caps: super::caps::Caps, based: &Value) -> Result<Value, Refusal> {
-        let stale = || Refusal::new(StatusCode::CONFLICT, "Usage caps changed. Read them again.");
+        if !caps.valid() && self.shared().is_some_and(|s| !s.primary) {
+            return Err(bad("These caps couldn’t be saved."));
+        }
+        self.save_part("pauseCaps", json!(caps), based).await
+    }
+
+    /// Keeps one of the settings whole, on the setup's main computer from any of its computers.
+    pub(crate) async fn save_part(&self, part: &str, wanted: Value, based: &Value) -> Result<Value, Refusal> {
+        let stale = || Refusal::new(StatusCode::CONFLICT, if part == "pauseCaps" { "Usage caps changed. Read them again." } else { "Usage settings changed. Read them again." });
         let Some(shared) = self.shared().filter(|s| !s.primary) else {
-            let answer = self.route(Some(json!({"pauseCaps":caps,"based":{"pauseCaps":based}})), false).await?;
-            if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|part| part == "pauseCaps")) {
+            let answer = self.route(Some(json!({part:wanted,"based":{part:based}})), false).await?;
+            if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|each| each == part)) {
                 return Err(stale());
             }
             return Ok(answer);
         };
-        let version = self.read(Some(&shared))?.units.get("pauseCaps").map(|u| u.stamp.version());
+        let version = self.read(Some(&shared))?.units.get(part).map(|u| u.stamp.version());
         if json!(version) != *based {
             return Err(stale());
         }
-        if !caps.valid() {
-            return Err(bad("These caps couldn’t be saved."));
-        }
         let mut setup = self.setup.clone();
         let id = shared.id.clone();
-        let wanted = json!(caps);
-        setup.edit_usage_unit("pauseCaps", wanted.clone(), Some(shared)).await?;
+        setup.edit_usage_unit(part, wanted.clone(), Some(shared)).await?;
         let wait = async {
             loop {
                 let Some(current) = setup.usage_setup().filter(|s| s.id == id) else {
                     return Err(stale());
                 };
-                if let Some(unit) = self.read(Some(&current))?.units.get("pauseCaps") {
+                if let Some(unit) = self.read(Some(&current))?.units.get(part) {
                     if unit.value == wanted {
                         return self.route(None, false).await;
                     }
@@ -518,7 +522,8 @@ impl Service {
             }
         };
         tokio::time::timeout(std::time::Duration::from_secs(8), wait).await
-            .map_err(|_| Refusal::new(StatusCode::CONFLICT, "Sent to your main computer. Kuvo couldn’t confirm the change yet."))?
+            // (`sent`: it's kept to send on, and is made whenever the main computer has it.)
+            .map_err(|_| Refusal::json(StatusCode::CONFLICT, json!({"message":"Sent to your main computer. Kuvo couldn’t confirm the change yet.","sent":true})))?
     }
 
     pub fn codex_fallback(&self) -> (Option<String>, bool) {

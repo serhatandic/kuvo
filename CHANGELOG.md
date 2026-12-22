@@ -33,6 +33,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - An agent you update outside Kuvo, in Terminal for example, is noticed right away, along with its new models.
 - The message box shows a model’s thinking level only when you picked one or Kuvo knows which one it uses, instead of “Default”.
 
+- Ask an agent to see or change a setting, check your coding agents for updates, or say what fills your disk. It does what’s easy to put back, like your default model, time zone or branch prefix, and tells you what it was. It asks you on a card before anything that deletes, interrupts work or gives agents more power. Your passwords, signing in, and stopping or removing Kuvo stay yours alone, in Full Access too.
 - On Windows, clock times are your PC’s own, summer time included. They used to be in UTC.
 - On Windows, Alt+Tab, Alt+Esc and clicks with Alt held no longer open the app menu. Alt pressed alone and F10 still do.
 - In Welcome, you can install and sign in to several accounts at once, each with its own **Cancel**. If one doesn’t work out, its row says why. On Windows, Kuvo finds a Codex that came with its desktop app instead of installing it again.

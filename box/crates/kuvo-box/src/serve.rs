@@ -976,6 +976,9 @@ pub async fn run(
     .with_proposals(proposals.clone(), resident_marketplace.service.clone())
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
+    let agent_settings = archives.for_agents();
+    agent_settings.register(&proposals);
+    work.attach_agent_settings(agent_settings.clone());
     bots.set_notices(work.notices.clone());
     // (A bot's Vault ask is told as the agents' asks are, and leaves the bell as they do.)
     let _vault_news = work.follow_vault_asks(vault.session_waiting());
@@ -1469,6 +1472,7 @@ pub async fn run(
             &serde_json::to_vec(&dispatcher.route_inventory())?,
         )?;
     }
+    agent_settings.attach(&dispatcher);
     if let Some(browser_tools) = browser_tools {
         browser_tools.attach(&dispatcher);
     }

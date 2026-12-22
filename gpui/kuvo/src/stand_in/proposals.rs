@@ -21,6 +21,10 @@ pub enum Proposal {
     ByHand,
     /// Something that isn't a skill: a setting.
     Setting,
+    /// One that deletes, with nothing to set.
+    SettingDelete,
+    /// One that can't be done any more.
+    SettingGone,
 }
 
 fn field(key: &str, title: &str, style: &str, now: &str) -> Value {
@@ -79,11 +83,24 @@ pub fn ask(which: Proposal, session: &str) -> Value {
             card
         }
         Proposal::Setting => {
-            let mut card = base("Approvals", "Change a setting", "Change", vec![
-                json!({ "key": "approval", "title": "New sessions", "style": "line", "was": "Ask first", "now": "Full access", "editable": false }),
+            let mut card = base("Permissions", "Setting on Studio", "Change", vec![
+                json!({ "key": "value", "title": "New sessions start in", "style": "line", "was": "Ask First", "now": "Accept Edits", "editable": false }),
             ]);
             card["proposal"]["kind"] = json!("setting");
-            card["proposal"]["warning"] = json!("Agents in new sessions will run commands without asking you.");
+            card["proposal"]["reason"] = json!("You asked to stop being asked about every edit.");
+            card
+        }
+        Proposal::SettingDelete | Proposal::SettingGone => {
+            let mut card = base("Storage › 14 archived sessions › Delete", "Delete 14 archived sessions? · Studio", "Delete Sessions", vec![]);
+            card["proposal"]["kind"] = json!("setting");
+            if matches!(which, Proposal::SettingGone) {
+                card["proposal"].as_object_mut().expect("a proposal").remove("accept");
+                card["proposal"]["line"] = json!("Setting on Studio");
+                card["proposal"]["note"] = json!("This can’t be done now. None now.");
+            } else {
+                card["proposal"]["destructive"] = json!(true);
+                card["proposal"]["warning"] = json!("Their conversations are deleted from Studio. This can’t be undone.");
+            }
             card
         }
     }
@@ -149,7 +166,8 @@ impl StandIn {
             Proposal::Change | Proposal::Since => ("Last time you pushed the tag yourself. And 5% is too much, make it 2.", "Both are in the skill now, once you save it."),
             Proposal::Theirs => ("The design skill keeps inventing colors. Ours are in theme.css.", "It tells agents to pick an accent color. I'd have it use yours instead."),
             Proposal::ByHand => ("I want to fix a line in the release skill myself.", "Here it is."),
-            Proposal::Setting => ("Stop asking me about every command in new sessions.", "That's one setting."),
+            Proposal::Setting => ("Stop asking me about every edit in new sessions.", "That's one setting."),
+            Proposal::SettingDelete | Proposal::SettingGone => ("The disk is almost full. What can go?", "Your archived sessions take 4.2 GB."),
         };
         let mut state = self.state();
         state.messages.insert(session.to_owned(), vec![

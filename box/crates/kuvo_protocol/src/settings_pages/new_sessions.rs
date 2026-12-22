@@ -150,6 +150,12 @@ pub fn add_access(page: &mut Value, approval: &Value) {
     page["groups"][0]["rows"].as_array_mut().unwrap().push(mode);
 }
 
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::does("agent", None),
+    super::marks::does("thinking", None),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

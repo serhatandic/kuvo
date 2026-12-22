@@ -78,3 +78,10 @@ pub fn page(groups: &[Group], delete_all: Option<&Value>) -> Value {
     }
     page
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::does("session-*", Some("unarchive")),
+    super::marks::asks("session-*", Some("delete")),
+    super::marks::asks("delete-all", Some("delete-all")),
+];
