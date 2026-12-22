@@ -113,6 +113,19 @@ fn write(home: &Path, kept: &Kept) {
     }
 }
 
+/// OpenCode gave the kept list just now, the same or not.
+pub(crate) fn confirmed(home: &Path) {
+    if let Ok(file) = std::fs::File::options().write(true).open(file(home)) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
+/// When OpenCode last gave the kept list itself (ms).
+pub(crate) fn listed_at(home: &Path) -> Option<u64> {
+    let kept: Kept = serde_json::from_slice(&std::fs::read(file(home)).ok()?).ok()?;
+    (kept.source == Source::Engine).then(|| modified(&file(home)))
+}
+
 fn modified(path: &Path) -> u64 {
     std::fs::metadata(path)
         .and_then(|meta| meta.modified())

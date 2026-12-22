@@ -603,7 +603,7 @@ impl BoxClient {
 }
 
 /// An effort's name as a chip shows it ("xhigh" → "Extra"), by the box's own rule.
-pub use crate::bot_words::effort_title;
+pub use crate::bot_words::{effort_beside, effort_title};
 
 #[cfg(test)]
 mod tests {

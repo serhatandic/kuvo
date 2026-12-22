@@ -209,6 +209,21 @@ impl CatalogCache {
         save(engine, found.map(|(_, raw)| raw).unwrap_or_default(), keeping).await;
     }
 
+    /// A person asked for the list anew: never one kept from a moment ago. None where OpenCode
+    /// couldn't ask its providers.
+    pub(super) async fn ask(&self, engine: &Engine, lease: &Lease) -> Option<Catalog> {
+        let asked = crate::model_refresh::revalidate_picker(engine, lease, "").await;
+        let keeping = self.keeping.clone().lock_owned().await;
+        let (catalog, raw) = Catalog::read(lease, "").await?;
+        self.invalidate(false);
+        save(engine, raw, keeping).await;
+        if !asked {
+            return None;
+        }
+        super::kept::confirmed(&engine.home);
+        Some(catalog)
+    }
+
     fn finished(&self, key: Key, number: u64, refresh: bool, found: Option<&Catalog>) {
         let now = Instant::now();
         self.reads.send_modify(|reads| {

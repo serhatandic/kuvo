@@ -69,6 +69,7 @@ pub fn icon_named(name: &str) -> IconName {
         "message" => IconName::Message,
         "pencil" => IconName::Pencil,
         "mic" => IconName::Mic,
+        "check" => IconName::Check,
         _ => IconName::Sliders,
     }
 }
@@ -476,13 +477,15 @@ pub struct Row {
     pub aside: Option<String>,
     /// Quiet words before its control, each apart: only what isn't as usual.
     pub tags: Vec<String>,
+    /// How a program's version stands, beside it, an icon before its words.
+    pub standing: Option<(String, Option<IconName>)>,
     /// A list's filters, before its search (drawn over its card).
     pub chips: Vec<Chip>,
 }
 
 impl Row {
     pub fn new(key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, control: Control) -> Row {
-        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None, tags: Vec::new(), chips: Vec::new() }
+        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None, tags: Vec::new(), standing: None, chips: Vec::new() }
     }
 
     pub(super) fn leading(mut self, leading: Leading) -> Row {

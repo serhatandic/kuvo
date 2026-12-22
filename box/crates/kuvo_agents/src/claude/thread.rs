@@ -3438,6 +3438,9 @@ impl Actor {
             .context_model()
             .unwrap_or(&turn.model.id)
             .to_owned();
+        if message["type"] == "result" && message["is_error"] != true {
+            self.models.ran(&turn.model.id, &model).await;
+        }
         for event in &mut events {
             self.tasks.describe_tool(event);
             match event {

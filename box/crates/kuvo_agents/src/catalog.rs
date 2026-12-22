@@ -18,6 +18,31 @@ pub struct Models {
     /// clients word. None once the agent has listed its models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<ModelsState>,
+    /// When its agent last listed them (ms), as the adapter keeps it. None: not known.
+    #[serde(skip)]
+    pub listed_at: Option<u64>,
+}
+
+/// When the list kept in `file` was last confirmed by its agent.
+pub(crate) fn listed_at(file: &std::path::Path) -> Option<u64> {
+    let at = std::fs::metadata(file).ok()?.modified().ok()?;
+    u64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+
+/// Codex and Grok name their models even when their maker doesn't answer: from what they kept, or
+/// from a list built into them. Only the file they keep the maker's answer in tells the two
+/// apart. They ask again once it's a few minutes old, so one written this lately is an answer.
+pub(crate) fn maker_answered(cache: &std::path::Path) -> std::io::Result<()> {
+    let recent = listed_at(cache)
+        .is_some_and(|at| kuvo_store::now_ms_u64().saturating_sub(at) < 10 * 60_000);
+    recent.then_some(()).ok_or_else(|| std::io::Error::other("Its maker didn't answer."))
+}
+
+/// The list kept in `file` was confirmed just now, unchanged.
+pub(crate) fn confirmed(file: &std::path::Path) {
+    if let Ok(file) = std::fs::File::options().write(true).open(file) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
 }
 
 /// A coding agent's model list that isn't known yet, as a state code clients word.
@@ -69,6 +94,15 @@ pub struct Speed {
     pub description: Option<String>,
 }
 
+/// A model an account gained since its list was last known here.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Arrival {
+    pub id: String,
+    pub name: String,
+    /// When it was first listed (ms).
+    pub at: u64,
+}
+
 pub struct CatalogEntry {
     pub account: Account,
     pub status: Result<AccountStatus, CheckFailure>,
@@ -84,9 +118,64 @@ pub(crate) struct ModelCache {
     last: Option<Models>,
     identity: Option<String>,
     next_discovery: Option<Instant>,
+    pub arrivals: Arrivals,
+}
+
+/// The version a model's name says: "Opus 5.6" and "Opus 5.5" differ, "Opus 5.6 (1M)" doesn't.
+pub(crate) fn version_said(name: &str) -> &str {
+    let from = name.find(|c: char| c.is_ascii_digit()).unwrap_or(name.len());
+    let rest = &name[from..];
+    let to = rest.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(rest.len());
+    rest[..to].trim_end_matches('.')
+}
+
+/// What an agent's list gained while this box runs.
+#[derive(Debug, Default)]
+pub(crate) struct Arrivals {
+    /// The last list its agent confirmed, by id and name: a failed read says nothing against it.
+    seen: Option<Vec<(String, String)>>,
+    new: Vec<Arrival>,
+}
+
+impl Arrivals {
+    /// Compares a list its agent confirmed with the one before: a model not listed then, or an
+    /// alias that moved to another version, is new. The first list known here has nothing new.
+    pub fn compare(&mut self, listed: Vec<(String, String)>) {
+        if listed.is_empty() {
+            return;
+        }
+        if let Some(seen) = &self.seen {
+            let at = kuvo_store::now_ms_u64();
+            for (id, name) in &listed {
+                let known = seen.iter().any(|(old, was)| {
+                    old == id && version_said(was) == version_said(name)
+                });
+                // An alias whose version is listed under another id already brought nothing.
+                if !known && !seen.iter().any(|(_, was)| was == name) {
+                    self.new.retain(|one| &one.id != id);
+                    self.new.push(Arrival { id: id.clone(), name: name.clone(), at });
+                }
+            }
+        }
+        self.new.retain(|one| listed.iter().any(|(id, _)| id == &one.id));
+        self.seen = Some(listed);
+    }
+
+    /// Each until the box stops.
+    pub fn new(&self) -> &[Arrival] {
+        &self.new
+    }
 }
 
 impl ModelCache {
+    fn compare(&mut self, models: &Models) {
+        if models.state.is_some() {
+            return;
+        }
+        let own = models.models.iter().filter(|model| !model.provisional && !model.hidden);
+        self.arrivals.compare(own.map(|model| (model.id.clone(), model.name.clone())).collect());
+    }
+
     pub fn clear(&mut self) {
         *self = Self {
             epoch: self.epoch + 1,
@@ -124,7 +213,37 @@ impl Entry {
             .is_some_and(|models| models.complete)
     }
 
-    async fn catalog(&self, refresh: bool) -> CatalogEntry {
+    /// The models it gained since its list was last known here, each until the box stops.
+    pub(crate) async fn arrivals(&self) -> Vec<Arrival> {
+        self.model_cache.lock().await.arrivals.new().to_vec()
+    }
+
+    /// Asks its agent for its models now, whenever it last did, without a turn: the list it
+    /// answered with. An error is no answer, never an empty list. What was known stays known.
+    pub(crate) async fn ask(&self) -> std::io::Result<Models> {
+        // (What's kept is what the answer is compared with, also just after the box started.)
+        let before = self.catalog(false).await;
+        if !before.status.as_ref().is_ok_and(|status| status.installed && status.signed_in) {
+            return Err(std::io::Error::other("It isn't signed in here."));
+        }
+        // Asking can start a program in the account's folder: never while it's signing in.
+        // (Looked at, not held: a sign-in that starts meanwhile needn't wait, and drops the answer.)
+        drop(self.admission()?);
+        let epoch = self.model_cache.lock().await.epoch;
+        let models = self.agent.ask_models().await?;
+        let mut cache = self.model_cache.lock().await;
+        if cache.epoch != epoch {
+            return Err(std::io::Error::other("Its sign-in changed while it was asked."));
+        }
+        // (A read that started before this answer has nothing to add to it.)
+        cache.next += 1;
+        cache.applied = cache.next;
+        cache.compare(&models);
+        cache.last = Some(models.clone());
+        Ok(models)
+    }
+
+    pub(crate) async fn catalog(&self, refresh: bool) -> CatalogEntry {
         loop {
             let (epoch, read) = {
                 let mut cache = self.model_cache.lock().await;
@@ -165,9 +284,13 @@ impl Entry {
                     cache.last = None;
                     cache.identity = Some(identity.clone());
                     cache.next_discovery = None;
+                    cache.arrivals = Arrivals::default();
                 }
                 match answer {
-                    Some(Ok(models)) => cache.last = Some(models),
+                    Some(Ok(models)) => {
+                        cache.compare(&models);
+                        cache.last = Some(models);
+                    }
                     None => cache.last = None,
                     Some(Err(_)) => cache.last = None,
                 }
@@ -198,5 +321,50 @@ impl Entry {
                 unavailable: unavailable || pending,
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(models: &[(&str, &str)]) -> Models {
+        Models {
+            complete: true,
+            models: models.iter().map(|(id, name)| Model { id: (*id).into(), name: (*name).into(), ..Model::default() }).collect(),
+            ..Models::default()
+        }
+    }
+
+    fn new(cache: &ModelCache) -> Vec<&str> {
+        cache.arrivals.new().iter().map(|one| one.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_model_is_new_when_it_wasnt_listed_or_its_alias_moved_to_another_version() {
+        let mut cache = ModelCache::default();
+        cache.compare(&listed(&[("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.6")]));
+        assert!(new(&cache).is_empty(), "the first list has nothing to compare with");
+        cache.compare(&listed(&[("opus", "Opus 5.5 (1M context)"), ("sonnet", "Sonnet 5.6")]));
+        assert!(new(&cache).is_empty(), "other words for the same version aren't news");
+        cache.compare(&listed(&[("opus", "Opus 5.6"), ("sonnet", "Sonnet 5.6"), ("claude-opus-5-5", "Opus 5.5 (1M context)")]));
+        assert_eq!(new(&cache), ["Opus 5.6"], "the older version under its own id isn't new");
+        cache.compare(&listed(&[("sonnet", "Sonnet 5.6")]));
+        assert!(new(&cache).is_empty(), "one that's gone again isn't offered as new");
+    }
+
+    #[test]
+    fn a_list_that_isnt_its_agents_own_is_never_compared() {
+        let mut cache = ModelCache::default();
+        cache.compare(&listed(&[("opus", "Opus 5.5")]));
+        let mut guess = listed(&[("haiku", "Haiku")]);
+        guess.state = Some(ModelsState::Reading);
+        cache.compare(&guess);
+        let mut provisional = listed(&[("default", "Grok (its default model)")]);
+        provisional.models[0].provisional = true;
+        cache.compare(&provisional);
+        assert!(new(&cache).is_empty());
+        cache.compare(&listed(&[("opus", "Opus 5.5"), ("fable", "Fable 5.2")]));
+        assert_eq!(new(&cache), ["Fable 5.2"]);
     }
 }

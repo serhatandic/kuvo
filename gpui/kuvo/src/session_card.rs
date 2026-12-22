@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Styled, Task, div, prelude::FluentBuilder as _, px};
-use kuvo_box::models::{ModelState, effort_title};
+use kuvo_box::models::{ModelState, effort_beside};
 use kuvo_box::sessions::{Pull, PullState};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
@@ -57,7 +57,7 @@ impl Model {
     fn of(state: &ModelState) -> Option<Model> {
         let model = state.model.as_ref()?;
         let name = state.name.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| model.id.clone());
-        let effort = model.variant.as_deref().or(state.effective_effort.as_deref()).filter(|level| !level.trim().is_empty()).map(effort_title);
+        let effort = effort_beside(model.variant.as_deref(), state.effective_effort.as_deref());
         Some(Model { name, effort, service: state.provider.clone() })
     }
 }

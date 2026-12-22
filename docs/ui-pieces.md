@@ -37,6 +37,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `TextRow`: words in a row that never spill out of it (truncated or wrapped).
 - `card_piece`, `card_hairline`, `CardCorners`: a card drawn a row at a time, in a long list.
 - `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list). A picker with columns uses `picker_header` for each title, its search with `SearchField::header`, so their lines are one.
+- `PickerLine`: the line under a picker's list: when it was last checked, its refresh, and what came of the last one with at most one thing to do. One height in every state, so nothing moves.
 - `ListHeader`: a group's heading over its card or rows.
 - `Empty`: what's there when there's nothing, or it can't be done here. Use `Empty::reason` under an unavailable control, with the info icon in a list row.
 - `Card`: a card of parts under its header. `.featured` for the one to look at first among cards side by side; `.raised` for a plain card lifted on the lighter surface with no border or glow beside a plain card; `.fills` so cards side by side end on one line; `.band(…)` for a slim tinted band across the top saying what holds for that card alone (a plan's launch price, "Recommended" at its end), solid on a featured card.

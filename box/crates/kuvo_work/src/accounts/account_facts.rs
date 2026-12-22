@@ -551,6 +551,9 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
             } else if !compatible {
                 actions.push(action("update", "Update", false));
             }
+        } else if !added && !installs && latest.is_empty() && flag("updates") && !updating && meta.get("updateCheck").is_some_and(|check| check["state"] == "checked") {
+            // (Its installer was asked, and doesn't say which is newest: only its updater knows.)
+            actions.push(action("update", "Update", false));
         }
         if !added && !installs && flag("signsOut") && (!said.is_empty() || standing == Standing::Ended) {
             let stays = match flag("signOutStops") {

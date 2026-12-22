@@ -123,7 +123,9 @@ pub(super) fn advertised(
         features.extend([
             "agents",
             "agents.updates",
+            "agents.updates.check",
             "agents.updates.notices",
+            "models.look",
             "agents.undo.status",
             "agents.edit-resend",
             "sessions.summary-limits",

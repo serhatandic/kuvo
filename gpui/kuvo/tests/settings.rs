@@ -1689,6 +1689,39 @@ mod live {
         assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-program-claude-code")).as_deref(), Some("2.4.2"));
     }
 
+    /// Every agent checked from the heading: each card says how it went beside its version, and
+    /// more than one update is offered together. The cards stay where they are.
+    #[gpui::test]
+    fn a_check_for_updates_says_how_each_agent_stands_without_moving_the_cards(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (_host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
+        let place = bounds(cx, "row-program-codex-cli");
+        assert!(!shown(cx, "row-program-claude-code-standing"), "nothing's claimed before a check");
+        click(cx, "row-agents-updates-check-for-updates");
+        assert_eq!(acted(&stand_in, "agents-updates", "checkUpdates").len(), 1);
+        assert!(shown(cx, "row-program-claude-code-busy-label"));
+        assert_eq!(bounds(cx, "row-program-codex-cli"), place);
+
+        let said = |id: &str, more: serde_json::Value| stand_in.set_agent_metadata(id, more);
+        said("claude-code", json!({ "latestVersion": "2.4.1", "updateCheck": { "state": "checked", "at": 2 } }));
+        said("codex-cli", json!({ "updateCheck": { "state": "failed", "at": 2 } }));
+        said("opencode-agent", json!({ "updateCheck": { "state": "checked", "at": 2 } }));
+        advance(cx, 2);
+        assert!(shown(cx, "row-program-claude-code-standing") && shown(cx, "row-program-opencode-agent-standing"));
+        assert!(shown(cx, "row-program-codex-cli-notice") && !shown(cx, "row-program-codex-cli-standing"));
+        click(cx, "row-program-codex-cli-try-again");
+        assert_eq!(acted(&stand_in, "program-codex-cli", "checkUpdates").len(), 1);
+
+        for id in ["claude-code", "codex-cli"] {
+            said(id, json!({ "latestVersion": "9.0.0", "outdated": true, "updates": true, "updateAll": true, "updateCheck": { "state": "checked", "at": 3 } }));
+        }
+        advance(cx, 2);
+        assert!(shown(cx, "row-agents-updates-words") && !shown(cx, "row-agents-updates-check-for-updates"));
+        click(cx, "row-agents-updates-update-all");
+        assert_eq!(acted(&stand_in, "agents-updates", "updateAll").len(), 1);
+        assert!(shown(cx, "row-program-claude-code-busy-label") && shown(cx, "row-program-codex-cli-busy-label"));
+    }
+
     /// An update started elsewhere shows on Accounts as the box reads it again, by itself; Accounts
     /// left, it's asked for no more.
     #[gpui::test]

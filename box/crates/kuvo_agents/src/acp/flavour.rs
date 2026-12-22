@@ -136,6 +136,10 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     }
     /// Its models, as last listed: never by starting it.
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models>;
+    /// Its models, asked of it now without a turn (`Agent::ask_models`).
+    fn ask_models(&self) -> AdapterCall<'_, Models> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
     fn sign_in(&self, request: Request) -> AdapterCall<'_, std::sync::Arc<dyn Attempt>>;
     fn sign_out(&self) -> AdapterCall<'_, ()>;
     fn remove_credentials(&self) -> AdapterCall<'_, ()>;

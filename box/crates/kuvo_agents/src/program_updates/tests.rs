@@ -490,7 +490,7 @@ mod programs {
         });
         let (updates, _) = updates(&home, account.clone());
         let found = updates
-            .maintenance(account.definition.as_ref().unwrap(), true)
+            .maintenance(account.definition.as_ref().unwrap(), Newest::Read)
             .await;
         assert_eq!(found.installed.as_deref(), Some("1.0.0"));
         assert_eq!(found.shown.as_deref(), Some("stand update"));
@@ -580,6 +580,18 @@ mod programs {
         };
         assert_eq!((Some(message), reason), (result.message.clone(), result.reason.clone()));
         assert_eq!(account.told.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn an_updater_that_finds_nothing_newer_leaves_it_up_to_date() {
+        let home = tempfile::tempdir().unwrap();
+        let definition = program(home.path(), None);
+        let script = std::fs::read_to_string(&definition.executable).unwrap().replace("exit 1", "exit 0");
+        std::fs::write(&definition.executable, script).unwrap();
+        let account = Arc::new(Stand { definition: Some(definition), told: AtomicUsize::new(0) });
+        let (updates, _) = updates(&home, account.clone());
+        assert!(!updates.update(account).await.updated);
+        assert!(matches!(updates.update_of("stand", None), Some(ProgramUpdate::Current { .. })));
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@ use std::{
 };
 
 use kuvo_agents::{
+    account_rows::look,
     accounts::{AgentKind, Provider},
     acp::AcpFactory,
     claude::{ClaudeFactory, adopt_console_folder},
@@ -214,6 +215,26 @@ impl kuvo_engine::OpenCodeServer for OpenCodePort {
             }
         });
         events
+    }
+}
+
+/// OpenCode's models, for a look for new ones: its server lists them to the engine.
+pub(super) struct OpenCodeModels(pub kuvo_engine::Engine);
+
+fn listed(from: kuvo_engine::EngineModels) -> look::Listed {
+    look::Listed { models: from.models, at: from.listed_at }
+}
+
+impl look::Elsewhere for OpenCodeModels {
+    fn kept(&self) -> futures_util::future::BoxFuture<'_, Option<look::Listed>> {
+        Box::pin(async { self.0.kept_models().await.map(listed) })
+    }
+
+    fn ask(&self) -> futures_util::future::BoxFuture<'_, std::io::Result<look::Listed>> {
+        Box::pin(async {
+            let answer = self.0.ask_models().await;
+            answer.map(listed).ok_or_else(|| std::io::Error::other("OpenCode couldn't ask its providers."))
+        })
     }
 }
 

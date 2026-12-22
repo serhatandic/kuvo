@@ -3,7 +3,12 @@
 //! whether Update All updates it, and its ways in. The box's to say, so every client shows the
 //! same. Its program's update notices are decided as its program is read.
 
-use kuvo_os::timer_fires::{self, Timer};
+pub mod look;
+
+use kuvo_os::{
+    timer_fires::{self, Timer},
+    watch::{FileSet, WatchHub},
+};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -20,7 +25,7 @@ use crate::{
     feed::Feed,
     program_updates::{
         Accounts, CHECKED_FOR, Changed, Definition, FileStamp, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
-        Installer, file_stamp,
+        Installer, Newest, file_stamp,
         install,
         notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves},
         store,
@@ -245,6 +250,7 @@ struct Inner {
     // Automatic attempts are at most once per observed version per day (including failures).
     automatic_attempts: Plain<HashMap<String, (String, std::time::Instant)>>,
     opencode_staged: Plain<Option<FileStamp>>,
+    looks: look::Looks,
     plan_names: std::sync::OnceLock<Arc<dyn Fn(&str, &str) -> Option<(String, Option<String>)> + Send + Sync>>,
 }
 
@@ -289,7 +295,9 @@ impl AccountRows {
                     feed.emit("kuvo.updates.notices.updated", json!({}));
                 }
                 if let Some(result) = ended {
-                    AccountRows(inner).ended(program, result.updated);
+                    let rows = AccountRows(inner);
+                    rows.look_after_update(program, result);
+                    rows.ended(program, result.updated);
                 }
             }
             tell(&feed, &told, program);
@@ -305,6 +313,7 @@ impl AccountRows {
             deferred: Plain::default(),
             automatic_attempts: Plain::default(),
             opencode_staged: Plain::default(),
+            looks: Default::default(),
             plan_names: Default::default(),
         }));
         let _ = cell.set(Arc::downgrade(&rows.0));
@@ -313,6 +322,7 @@ impl AccountRows {
             rows.feed().emit("kuvo.updates.notices.updated", json!({}));
         }
         rows.check_programs();
+        rows.follow_programs();
         rows
     }
 
@@ -362,7 +372,7 @@ impl AccountRows {
                 }
                 for entry in programs {
                     let opencode = entry.account.kind == AgentKind::OpenCode;
-                    let Some((value, changed)) = rows.read_program(&entry, false, opencode).await else { continue };
+                    let Some((value, changed)) = rows.read_program(&entry, Newest::Kept, opencode).await else { continue };
                     // Provision an admitted rental even with automatic upgrades
                     // off. An Accounts refresh never reinstalls a removed agent.
                     if opencode && kuvo_os::rental::rented(&rows.0.home)
@@ -383,6 +393,50 @@ impl AccountRows {
                     }
                 }
                 drop(rows);
+            }
+        });
+    }
+
+    /// A program replaced outside Kuvo (updated in Terminal) is read as soon as its file changes,
+    /// so its accounts run the new version, and list its models, from then on.
+    fn follow_programs(&self) {
+        /// An installer writes several files: read once they're written.
+        const SETTLE: Duration = Duration::from_millis(300);
+        let rows = Arc::downgrade(&self.0);
+        let mut roster = self.0.agents.roster_changes();
+        tokio::spawn(async move {
+            let mut watched = FileSet::new(WatchHub::default());
+            let mut seen: HashMap<AgentKind, Option<FileStamp>> = HashMap::new();
+            loop {
+                let Some(inner) = rows.upgrade() else { return };
+                let here = AccountRows(inner);
+                let mut programs: Vec<(Entry, PathBuf)> = Vec::new();
+                for entry in roster.borrow_and_update().all() {
+                    if !programs.iter().any(|(one, _)| one.account.kind == entry.account.kind)
+                        && !here.0.agents.removed().has(entry.account.kind)
+                        && let Some(definition) = entry.agent.program()
+                    {
+                        programs.push((entry.clone(), definition.executable));
+                    }
+                }
+                // (The name on PATH, and the file a link leads to: an installer moves either.)
+                watched.set_files(programs.iter().map(|(_, path)| path.clone()).collect());
+                for (entry, path) in programs {
+                    let kind = entry.account.kind;
+                    let stamp = file_stamp(&path);
+                    let before = seen.insert(kind, stamp.clone());
+                    // (Its first reading is `check_programs`'; an update of Kuvo's own reads it too.)
+                    if before.is_some_and(|before| before != stamp) && stamp.is_some() && !here.0.updates.is_updating(kind.name())
+                        && here.read_program(&entry, Newest::Kept, false).await.is_some_and(|(_, changed)| changed)
+                    {
+                        tell(here.feed(), &here.0.agents, kind.name());
+                    }
+                }
+                drop(here);
+                tokio::select! {
+                    () = watched.changed() => timer_fires::sleep(Timer::AgentProgramSettle, SETTLE).await,
+                    changed = roster.changed() => if changed.is_err() { return },
+                }
             }
         });
     }
@@ -476,7 +530,7 @@ impl AccountRows {
         Some(before.as_ref() != Some(&value))
     }
 
-    async fn read_program(&self, entry: &Entry, fresh: bool, allow_automatic_update: bool) -> Option<(Maintenance, bool)> {
+    async fn read_program(&self, entry: &Entry, newest: Newest, allow_automatic_update: bool) -> Option<(Maintenance, bool)> {
         let Some(definition) = entry.agent.program() else {
             if entry.account.kind == AgentKind::OpenCode {
                 let (value, removed, notices) = self.0.updates.with_running("opencode", |running| {
@@ -497,7 +551,7 @@ impl AccountRows {
             return None;
         };
         let stamp = file_stamp(&definition.executable);
-        let mut value = self.0.updates.maintenance(&definition, fresh).await;
+        let mut value = self.0.updates.maintenance(&definition, newest).await;
         if entry.account.kind == AgentKind::OpenCode
             && value.compatibility.is_none() && value.installed.is_some()
             && *lock(&self.0.opencode_staged) != stamp
@@ -532,7 +586,7 @@ impl AccountRows {
         let (rows, program) = (self.clone(), program.to_owned());
         tokio::spawn(async move {
             // (Read afresh by the update: what its accounts list from here.)
-            rows.read_program(&entry, false, true).await;
+            rows.read_program(&entry, Newest::Kept, true).await;
             if updated {
                 rows.feed()
                     .emit("model.updated", json!({ "program": program }));
@@ -550,7 +604,8 @@ impl AccountRows {
         let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let late = answered.clone();
         let asked = tokio::spawn(async move {
-            let (value, changed) = rows.read_program(&account, fresh, true).await?;
+            let newest = if fresh { Newest::Read } else { Newest::Kept };
+            let (value, changed) = rows.read_program(&account, newest, true).await?;
             if changed && late.load(std::sync::atomic::Ordering::SeqCst) {
                 rows.feed().emit(
                     "integration.updated",
@@ -594,7 +649,7 @@ impl AccountRows {
             pending.insert(program.to_owned(), std::time::Instant::now());
             let (rows, entry) = (self.clone(), entry.clone());
             tokio::spawn(async move {
-                if rows.read_program(&entry, false, true).await.is_some_and(|(_, changed)| changed) {
+                if rows.read_program(&entry, Newest::Kept, true).await.is_some_and(|(_, changed)| changed) {
                     tell(rows.feed(), &rows.0.agents, entry.account.kind.name());
                 }
             });
@@ -761,6 +816,7 @@ impl AccountRows {
                 "updateCommand": own.then(|| maintained.as_ref().and_then(|value| value.shown.clone())).flatten(),
                 "updates": updates && command,
                 "programUpdate": own.then(|| self.0.updates.update_of(program, maintained.as_ref().and_then(|value| value.installed.as_deref()))).flatten(),
+                "updateCheck": own.then(|| self.checked(program)).flatten(),
                 "updateAll": updates && command && outdated && !self.0.updates.is_updating(program),
                 "remoteSignIn": facts.remote_sign_in,
                 "modelsComplete": lists_every_model,
@@ -778,7 +834,7 @@ impl AccountRows {
 
     /// Update All: the programs it started.
     pub async fn update_all(&self) -> Vec<String> {
-        self.0.updates.update_all().await
+        self.0.updates.update_all(|program| self.pressed(program)).await
     }
 
     /// That account's program updated, answered as it starts.
@@ -797,6 +853,7 @@ impl AccountRows {
                 ),
             });
         }
+        self.pressed(entry.account.kind.name());
         drop(self.0.updates.update(Arc::new(entry.clone())));
         Ok(vec![entry.account.kind.name().into()])
     }

@@ -11,10 +11,10 @@ use futures_util::future::{BoxFuture, FutureExt, Shared};
 use kuvo_os::process::{Spawn, Stdio};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::catalog::{Model, Models, ModelsState};
+use crate::catalog::{Model, Models, ModelsState, version_said};
 
 use super::{program::Program, wire};
 
@@ -22,7 +22,7 @@ type Loading = Shared<BoxFuture<'static, Result<Models, Arc<io::Error>>>>;
 
 struct Discovery {
     /// Claude has listed the models but is still measuring their context windows.
-    listed: Option<Models>,
+    listed: watch::Sender<Option<Models>>,
     cancel: CancellationToken,
     result: Loading,
 }
@@ -190,6 +190,33 @@ impl Catalog {
         }
     }
 
+    /// A turn on the listed alias `asked` ran on `real`, as Claude Code said. The alias had moved
+    /// on since it was listed: it's named after the model it stands for now. An exact model keeps
+    /// its own name, and a turn that fell back to another family says nothing about the alias.
+    pub async fn ran(&self, asked: &str, real: &str) {
+        let Some(now) = resolved_name(real) else { return };
+        let Some((family, version)) = now.split_once(' ') else { return };
+        let mut cache = self.cache.lock().await;
+        let Some(entry) = cache.models.as_mut().and_then(|models| {
+            models.models.iter_mut().find(|each| {
+                !each.provisional && (each.id == asked || each.aliases.iter().any(|alias| alias == asked))
+            })
+        }) else {
+            return;
+        };
+        let was = version_said(&entry.name);
+        let same_family = entry.name.split_whitespace().next()
+            .is_some_and(|word| word.eq_ignore_ascii_case(family));
+        if entry.id.starts_with("claude-") || !same_family || was.is_empty() || was == version {
+            return;
+        }
+        entry.name = entry.name.replacen(was, version, 1);
+        self.save(&cache).await;
+        if let Some(feed) = &self.feed {
+            feed.emit("model.updated", json!({"program":"claude"}));
+        }
+    }
+
     async fn save(&self, cache: &Cache) {
         let Some(models) = cache.models.clone() else {
             return;
@@ -202,8 +229,16 @@ impl Catalog {
             return;
         };
         let path = self.path.clone();
-        let _ = tokio::task::spawn_blocking(move || kuvo_store::files::write_atomic(&path, &bytes))
-            .await;
+        // The file's time is when Claude Code listed these, not when a turn added a fact to them.
+        let listed_at = cache.listed_at;
+        let _ = tokio::task::spawn_blocking(move || {
+            kuvo_store::files::write_atomic(&path, &bytes)?;
+            match listed_at {
+                Some(at) => std::fs::File::options().write(true).open(&path)?.set_modified(at),
+                None => Ok(()),
+            }
+        })
+        .await;
     }
 
     async fn prepare(&self, program: &Program) {
@@ -239,6 +274,37 @@ impl Catalog {
         }
     }
 
+    /// Asks Claude Code for its models now, however lately it listed them. It answers with the
+    /// list; the context windows it still measures reach the kept list by themselves. The kept
+    /// list stays as it was where Claude Code doesn't answer.
+    pub async fn ask(&self, program: Program) -> io::Result<Models> {
+        let (generation, mut listed, result) = loop {
+            let earlier = {
+                let _lifecycle = self.lifecycle.lock().await;
+                self.prepare(&program).await;
+                let mut cache = self.cache.lock().await;
+                let generation = cache.generation;
+                let asking = self.probe(&mut cache, program.clone());
+                if asking.listed.borrow().is_none() {
+                    break (generation, asking.listed.subscribe(), asking.result.clone());
+                }
+                asking.result.clone()
+            };
+            // It listed them before this question and still measures them: asked again after.
+            let _ = earlier.await;
+        };
+        let early = async { listed.wait_for(Option::is_some).await.ok().and_then(|models| models.clone()) };
+        let mut models = tokio::select! {
+            Some(models) = early => models,
+            answer = result => answer.map_err(|error| io::Error::new(error.kind(), error))?,
+        };
+        if self.cache.lock().await.generation != generation {
+            return Err(io::Error::other("Claude's sign-in changed while listing models."));
+        }
+        models.listed_at = millis(SystemTime::now());
+        Ok(models)
+    }
+
     pub async fn read(&self, program: Program, refresh: bool) -> io::Result<Models> {
         let _lifecycle = self.lifecycle.lock().await;
         self.prepare(&program).await;
@@ -247,11 +313,11 @@ impl Catalog {
             // Start or join the probe, then report its current state immediately.
             self.start_discovery(&mut cache, program);
         }
-        if let Some(listed) = cache.loading.as_ref().and_then(|loading| loading.listed.clone()) {
-            return Ok(listed);
+        if let Some(listed) = cache.loading.as_ref().and_then(|loading| loading.listed.borrow().clone()) {
+            return Ok(Models { listed_at: millis(SystemTime::now()), ..listed });
         }
         if let Some(models) = &cache.models {
-            return Ok(models.clone());
+            return Ok(Models { listed_at: cache.listed_at.and_then(millis), ..models.clone() });
         }
         let state = if cache.loading.is_some() {
             ModelsState::Reading
@@ -309,7 +375,7 @@ impl Catalog {
             return Err(cancelled());
         }
         let loading = cache.loading.as_mut().ok_or_else(cancelled)?;
-        loading.listed = Some(self.stamp(models, generation));
+        loading.listed.send_replace(Some(self.stamp(models, generation)));
         if let Some(feed) = &self.feed {
             feed.emit("model.updated", json!({"program":"claude"}));
         }
@@ -357,7 +423,7 @@ impl Catalog {
                 result.map(|(models, _)| catalog.stamp(models, generation))
             }.boxed().shared();
             tokio::spawn(task.clone());
-            Discovery { listed: None, cancel, result: task }
+            Discovery { listed: watch::channel(None).0, cancel, result: task }
         })
     }
 }
@@ -721,25 +787,33 @@ impl Info {
     }
 
     fn resolved_name(&self) -> Option<String> {
-        let native = self.resolved_model.as_deref()?;
-        let mut parts = native
-            .strip_prefix("claude-")
-            .unwrap_or(native)
-            .split('-')
-            .filter(|part| {
-                !part.is_empty()
-                    && (part.bytes().all(|b| b.is_ascii_alphabetic())
-                        || part.len() <= 2 && part.bytes().all(|b| b.is_ascii_digit()))
-            });
-        let maker = parts.next()?;
-        let family = maker[..1].to_ascii_uppercase() + &maker[1..];
-        let version = parts.collect::<Vec<_>>().join(".");
-        Some(if version.is_empty() {
-            family
-        } else {
-            format!("{family} {version}")
-        })
+        resolved_name(self.resolved_model.as_deref()?)
     }
+}
+
+/// The name of the model an exact id stands for: `claude-opus-5-6` is "Opus 5.6".
+fn resolved_name(native: &str) -> Option<String> {
+    let mut parts = native
+        .strip_prefix("claude-")
+        .unwrap_or(native)
+        .split('-')
+        .filter(|part| {
+            !part.is_empty()
+                && (part.bytes().all(|b| b.is_ascii_alphabetic())
+                    || part.len() <= 2 && part.bytes().all(|b| b.is_ascii_digit()))
+        });
+    let maker = parts.next()?;
+    let family = maker[..1].to_ascii_uppercase() + &maker[1..];
+    let version = parts.collect::<Vec<_>>().join(".");
+    Some(if version.is_empty() {
+        family
+    } else {
+        format!("{family} {version}")
+    })
+}
+
+fn millis(at: SystemTime) -> Option<u64> {
+    u64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 
 fn named_models(list: &[Info], windows: Option<&HashMap<String, u64>>) -> Models {
@@ -956,5 +1030,47 @@ mod tests {
         assert_eq!(kept.models[0].id, "opus");
         assert_eq!(kept.models[0].name, "Opus 5.5");
         assert!(kept.state.is_none());
+    }
+
+    async fn listing(dir: &std::path::Path, id: &str, name: &str) -> Catalog {
+        let catalog = Catalog::new(dir.join("catalog.json"), None).unwrap();
+        let mut cache = catalog.cache.lock().await;
+        cache.initialized = true;
+        cache.listed_at = Some(SystemTime::now() - Duration::from_secs(7200));
+        cache.models = Some(catalog.stamp(
+            Models { complete: true, models: vec![model(id.into(), name.into(), Vec::new(), true, false)], ..Models::default() }, 0,
+        ));
+        drop(cache);
+        catalog
+    }
+
+    async fn name(catalog: &Catalog) -> String {
+        catalog.cache.lock().await.models.as_ref().unwrap().models[0].name.clone()
+    }
+
+    #[tokio::test]
+    async fn an_alias_is_named_after_the_model_its_turn_ran_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = listing(dir.path(), "opus", "Opus 5.5 (1M context)").await;
+        catalog.ran("opus", "claude-opus-5-5").await;
+        assert_eq!(name(&catalog).await, "Opus 5.5 (1M context)");
+        catalog.ran("opus", "claude-sonnet-5-6").await;
+        assert_eq!(name(&catalog).await, "Opus 5.5 (1M context)", "a fallback isn't what the alias stands for");
+        catalog.ran("default", "claude-opus-5-6-20261215").await;
+        assert_eq!(name(&catalog).await, "Opus 5.6 (1M context)");
+
+        let exact = listing(dir.path(), "claude-opus-5-5", "Opus 5.5").await;
+        exact.ran("claude-opus-5-5", "claude-opus-5-6").await;
+        assert_eq!(name(&exact).await, "Opus 5.5");
+    }
+
+    #[tokio::test]
+    async fn a_fact_from_a_turn_doesnt_make_the_list_look_newly_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = listing(dir.path(), "opus", "Opus 5.5").await;
+        catalog.note("opus", 200_000).await;
+        let listed = crate::catalog::listed_at(&dir.path().join("catalog.json")).unwrap();
+        let age = kuvo_store::now_ms_u64() - listed;
+        assert!(age >= 7_000_000, "the list says it was checked {age} ms ago");
     }
 }

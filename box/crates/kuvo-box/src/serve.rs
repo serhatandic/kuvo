@@ -480,6 +480,7 @@ pub async fn run(
             let limits = limits.clone();
             move |provider, mark| limits.account_display(provider, Some(mark))
         });
+        rows.use_elsewhere(Arc::new(agents::OpenCodeModels(engine.clone())));
         // Usage and account/model pickers follow the same names. Meter-only
         // updates do not cause a catalog reload.
         tokio::spawn({

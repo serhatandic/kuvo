@@ -427,10 +427,16 @@ impl Antigravity {
     /// reads it (#5305); closing it ends `agy` and removes that conversation. Only for a sign-in
     /// of `agy`'s here.
     async fn open_for_usage(&self) -> io::Result<Option<crate::roster::UsageOpen>> {
+        let opened = self.open_unsent().await?;
+        Ok(opened.map(|(_, close)| crate::roster::UsageOpen::new(close)))
+    }
+
+    /// A conversation of `agy`'s that's sent nothing: what it said as it opened, and closing it.
+    async fn open_unsent(&self) -> io::Result<Option<(Value, BoxFuture<'static, ()>)>> {
         if self.agy_sign_in().is_none() {
             return Ok(None);
         }
-        let launch = self.launch_for()?;
+        let mut launch = self.launch_for()?;
         let temporary = launch.temporary.clone();
         let cwd = launch.start.cwd.clone().unwrap_or_default();
         let forget = |temporary: &Option<PathBuf>| {
@@ -438,7 +444,14 @@ impl Antigravity {
                 let _ = std::fs::remove_dir_all(temporary);
             }
         };
-        let controller = match Directory::for_home(&self.home).start(&self.holder, launch.start).await {
+        let started = async {
+            let _staged = match self.program() {
+                Some(definition) => local::from_kuvos_copy(&self.home, AgentKind::Antigravity, definition, &mut launch.start).await?,
+                None => None,
+            };
+            Directory::for_home(&self.home).start(&self.holder, launch.start).await
+        };
+        let controller = match started.await {
             Ok(controller) => controller,
             Err(error) => {
                 forget(&temporary);
@@ -484,7 +497,7 @@ impl Antigravity {
             forget(&temporary);
         };
         match opened {
-            Ok(_) => Ok(Some(crate::roster::UsageOpen::new(Box::pin(close)))),
+            Ok(setup) => Ok(Some((setup, Box::pin(close)))),
             Err(failure) => {
                 close.await;
                 Err(io::Error::from(failure))
@@ -787,9 +800,30 @@ impl Flavour for Antigravity {
                     .unwrap_or_else(|| context_window(model))
             };
             Ok(match self.saved_models() {
-                Some(catalog) => local::models(&catalog, context, model_name),
+                Some(catalog) => Models {
+                    listed_at: crate::catalog::listed_at(&self.models_file()),
+                    ..local::models(&catalog, context, model_name)
+                },
                 None => local::provisional("Antigravity"),
             })
+        })
+    }
+
+    /// `agy` lists them as a conversation opens: one is opened, sent nothing, and closed.
+    fn ask_models(&self) -> AdapterCall<'_, Models> {
+        Box::pin(async move {
+            let credential = self.credential();
+            let Some((setup, close)) = self.open_unsent().await? else {
+                return Err(io::Error::other("Antigravity isn't signed in here."));
+            };
+            let listed = self.save_models(&Setup::read(&setup), credential.as_deref(), true);
+            // (It takes a while to end, and its list is here.)
+            tokio::spawn(close);
+            if !listed {
+                return Err(io::Error::other("Antigravity couldn't list its models."));
+            }
+            crate::catalog::confirmed(&self.models_file());
+            self.models(false).await
         })
     }
 

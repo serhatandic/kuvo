@@ -345,6 +345,16 @@ pub async fn act_account(
         ctx.ask(Method::POST, "kuvo/agents/start", Some(json!({}))).await?;
         return Ok(());
     }
+    // (On the heading, for every agent here; on a card, for its own.)
+    if action["id"] == "checkUpdates" {
+        let provider = row["value"]["id"].as_str().map(|id| json!({ "provider": id }));
+        ctx.ask(Method::POST, "kuvo/agents/check-updates", Some(provider.unwrap_or(json!({})))).await?;
+        return Ok(());
+    }
+    if action["id"] == "updateAll" {
+        ctx.ask(Method::POST, "kuvo/agents/api/kuvo/updates", Some(json!({}))).await?;
+        return Ok(());
+    }
     let id = row["value"]["id"].as_str().ok_or_else(no_action)?;
     let id = percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC);
     let (method, path, body) = match action["id"].as_str() {
@@ -440,16 +450,18 @@ mod tests {
         let first = describe(&catalog);
         let groups = first["groups"].as_array().unwrap();
         assert_eq!(groups.iter().map(|g|g["id"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["agent-claude-code","agent-codex-cli","agent-opencode-agent","providers","add-agent"]);
+            ["agents-updates","agent-claude-code","agent-codex-cli","agent-opencode-agent","providers","add-agent"]);
+        let groups = &groups[1..];
         let rows = groups[0]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
         let head = &rows[0];
         assert_eq!(head["id"], "program-claude-code");
         assert!(head["versionWords"].is_string());
         assert_eq!(head["actions"][0]["id"], "update");
-        assert_eq!(head["actions"][1]["id"], "remove");
-        assert_eq!(head["actions"][2]["id"], "addAnother");
-        assert_eq!(head["actions"][2]["placement"], "button");
+        let placed = |id: &str| head["actions"].as_array().unwrap().iter().find(|action| action["id"] == id).map(|action| action["placement"].clone());
+        assert_eq!(placed("remove"), Some(json!("menu")));
+        assert_eq!(placed("checkUpdates"), Some(json!("menu")));
+        assert_eq!(placed("addAnother"), Some(json!("button")));
         assert_eq!(rows[1]["id"], "account-agents-claude-code@a");
         assert_eq!(rows[1]["title"], catalog["agents"][5]["metadata"]["accountShortName"]);
         assert!(rows[1]["versionWords"].is_null());
@@ -460,9 +472,54 @@ mod tests {
         assert_eq!(groups[2]["rows"][1]["id"], "account-engine-opencode-go");
         catalog["agents"][4]["metadata"] = json!({"versionChecked":true,"version":"1.2.3"});
         let later = describe(&catalog);
-        let filled = &later["groups"][0]["rows"][0];
+        let filled = &later["groups"][1]["rows"][0];
         assert_eq!(head["revision"], filled["revision"]);
         assert_eq!(filled["versionWords"], "1.2.3");
+    }
+
+    /// A card and the heading over the cards, for an agent whose metadata has `more`.
+    fn after_check(more: Value) -> (Value, Value) {
+        let agent = |id: &str, service: &str, more: &Value| {
+            let mut entry = json!({"id":id,"service":service,"name":service,"state":"signedIn","actions":[],
+                "metadata":{"versionChecked":true,"version":"1.2.3"}});
+            entry["metadata"].as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            entry
+        };
+        let page = accounts::page(&json!({"agents":[agent("claude-code", "claude", &more), agent("codex-cli", "codex", &more)]}), true);
+        (page["groups"][1]["rows"][0].clone(), page["groups"][0]["rows"][0].clone())
+    }
+
+    #[test]
+    fn an_agent_is_up_to_date_only_once_its_newest_version_was_read() {
+        let ids = |row: &Value| row["actions"].as_array().unwrap().iter().map(|action| (action["id"].as_str().unwrap().to_owned(), action["placement"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
+        let check = |place: &str| ("checkUpdates".to_owned(), place.to_owned());
+        // Never checked by a person: nothing's claimed.
+        let (card, heading) = after_check(json!({"latestVersion":"1.2.3"}));
+        assert!(card["standing"].is_null() && card["busy"].is_null() && card["notice"].is_null());
+        assert_eq!((ids(&card), ids(&heading)), (vec![check("menu")], vec![check("button")]));
+        let (card, heading) = after_check(json!({"latestVersion":"1.2.3","updateCheck":{"state":"checking","at":1}}));
+        assert!(card["busy"].is_string() && heading["busy"].is_string() && card["standing"].is_null());
+        assert!(ids(&card).is_empty());
+        assert!(heading["actions"][0]["can"]["why"].is_string());
+        let (card, _) = after_check(json!({"latestVersion":"1.2.3","updateCheck":{"state":"checked","at":1}}));
+        assert_eq!(card["standing"]["icon"], "check");
+        let (card, _) = after_check(json!({"updateCheck":{"state":"checked","at":1}}));
+        assert!(card["standing"]["words"].is_string() && card["standing"]["icon"].is_null(), "no newest is known");
+        let (card, _) = after_check(json!({"latestVersion":"1.2.3","updateCheck":{"state":"failed","at":1}}));
+        assert!(card["standing"].is_null());
+        assert_eq!(card["notice"]["tone"], "warning");
+        assert_eq!(ids(&card), [check("button")]);
+    }
+
+    #[test]
+    fn more_than_one_update_is_offered_together_over_the_cards() {
+        let (card, heading) = after_check(json!({"latestVersion":"2.0.0","outdated":true,"updateAll":true,"updateCheck":{"state":"checked","at":1}}));
+        assert!(card["standing"].is_null());
+        assert_eq!(heading["actions"][0]["id"], "updateAll");
+        assert!(heading["line"].as_str().unwrap().contains('2'));
+        // Under way: nothing to check or update again.
+        let (card, _) = after_check(json!({"latestVersion":"2.0.0","outdated":true,"programUpdate":{"state":"updating","at":1}}));
+        assert!(card["actions"].as_array().unwrap().iter().all(|action| action["id"] != "checkUpdates"));
     }
 
     #[test]

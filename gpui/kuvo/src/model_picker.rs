@@ -8,11 +8,15 @@
 //! - along the bottom, where they apply (the composer's), Standard | Fast for a provider with a fast
 //!   mode, and the conversation's permissions.
 //!
+//! Under the list, when it was last checked, with a refresh ([`look`]).
+//!
 //! What it offers, your favourites, the speeds and the modes' words are the box's
 //! (`kuvo/models/offered`, `kuvo/models/starred`, `kuvo/models/speed`, the approval's `options`):
 //! every client's picker shows the same. What's drawn is worked out once per list ([`Catalog`]),
 //! and only the rows in sight are drawn (`uniform_list`), so it opens at once and scrolls through
 //! hundreds; what's typed is matched off the UI thread, and a newer search drops the one before it.
+
+mod look;
 
 use kuvo_ui::{Raised as _, popover};
 use std::{
@@ -121,6 +125,8 @@ pub struct Entry {
     /// It's under its rail's account switch (two or more accounts), which names its account.
     pub switched: bool,
     pub provider: SharedString,
+    /// It's a coding agent's, not one OpenCode lists.
+    pub agent: bool,
     /// Its place in the rail.
     pub rail: usize,
     pub efforts: Vec<String>,
@@ -313,6 +319,7 @@ impl Catalog {
                 detail: None,
                 switched: false,
                 provider: model.provider_id.clone().into(),
+                agent: model.side == Side::Agents,
                 rail,
                 efforts: model.efforts.clone(),
                 speeds: model.speeds.clone(),
@@ -526,6 +533,8 @@ pub struct ModelPicker {
     /// A search on its way, dropped (and stopped, `cancel`) as a newer one starts.
     searching: Option<Task<()>>,
     model_events: Vec<Task<()>>,
+    /// The line under the list, from a box that looks for new models.
+    look: Option<look::Looking>,
     cancel: Arc<AtomicBool>,
     /// Return (or a ⌘ number: which row) was pressed before the search was found: that row of what
     /// it finds is picked.
@@ -639,6 +648,7 @@ impl ModelPicker {
             expanded: Default::default(),
             searching: None,
             model_events: Vec::new(),
+            look: None,
             cancel: Arc::new(AtomicBool::new(false)),
             pick_when_found: None,
             notice: None,
@@ -688,6 +698,7 @@ impl ModelPicker {
         if let Some(row) = picker.selected {
             picker.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
+        picker.follow_look(cx);
         picker
     }
 
@@ -1602,6 +1613,9 @@ impl ModelPicker {
                     }
                     None => item,
                 };
+                // (Listed since this picker opened.)
+                let new = matches!(kind, Row::Model(ix) if self.is_new(&self.catalog.entries[ix].reference.provider_id, &self.catalog.entries[ix].reference.id));
+                let item = if new { item.trailing(kuvo_ui::Chip::new(SharedString::from(item_selector.replacen("model-row-", "model-new-", 1)), "New").small().quiet()) } else { item };
                 // ☆ on the row highlighted (the pointer's, or the keyboard's); ★ always where starred.
                 let item = match star {
                     Some((ix, on)) => item.trailing(
@@ -2083,7 +2097,8 @@ impl Render for ModelPicker {
             .children(self.problem.clone().map(|problem| div().px(popover::content_side()).pb(space::S1).child(kuvo_ui::Notice::said("model-picker-problem", kuvo_ui::Tone::Warning, problem))))
             .children(self.catalog_note.clone().or_else(|| self.note.clone()).map(|note| {
                 div().flex().flex_col().child(kuvo_ui::Divider::horizontal().strong().mx(popover::content_side())).child(div().px(popover::content_side()).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))
-            }));
+            }))
+            .children(self.look_line(cx));
         let reasoning = self.reasoning_column(cx);
         let width = RAIL + MIDDLE + if reasoning.is_some() { RIGHT } else { 0. };
         let speed = self.speed_switch(cx);

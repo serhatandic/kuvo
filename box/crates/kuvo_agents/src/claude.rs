@@ -679,6 +679,11 @@ impl Agent for Claude {
         Box::pin(self.models.read(self.program.clone(), refresh))
     }
 
+    /// Its own list, as Claude Code gives it before any prompt.
+    fn ask_models(&self) -> AdapterCall<'_, Models> {
+        Box::pin(self.models.ask(self.program.clone()))
+    }
+
     fn keep_account(&self) -> Duration {
         Duration::from_secs(30)
     }

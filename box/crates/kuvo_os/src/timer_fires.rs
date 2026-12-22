@@ -38,6 +38,7 @@ timers! {
     RemoteWorkRows => "remote-work.rows",
     AgentSignInExpiry => "agents.sign-in-expiry",
     AgentSignInSettle => "agents.sign-in-settle",
+    AgentProgramSettle => "agents.program-settle",
     AgentConversationExpiry => "agents.conversation-expiry",
     CodexServerExpiry => "agents.codex-server-expiry",
     AcpServerExpiry => "agents.acp-server-expiry",

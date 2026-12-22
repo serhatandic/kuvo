@@ -180,6 +180,10 @@ impl Agent for Acp {
         self.flavour().models(refresh)
     }
 
+    fn ask_models(&self) -> AdapterCall<'_, Models> {
+        self.flavour().ask_models()
+    }
+
     fn can_generate(&self) -> bool {
         true
     }

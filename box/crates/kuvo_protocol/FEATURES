@@ -14,6 +14,7 @@ agents.send-result
 agents.start
 agents.undo.status
 agents.updates
+agents.updates.check
 agents.updates.notices
 agents.voice
 analytics
@@ -186,6 +187,7 @@ messages.session-news
 messages.tool-failures
 messages.tool-titles
 messages.wake-cards
+models.look
 models.offered
 models.offered.accounts
 models.offered.choice

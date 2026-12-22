@@ -95,6 +95,14 @@ pub struct AccountAction {
     pub sheet_title: Option<String>,
 }
 
+/// How something stands, quietly beside its name: its words, and an icon's name before them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Standing {
+    pub words: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
 /// A secret row's buttons, in the box's words.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SecretWords {
@@ -820,6 +828,9 @@ pub struct Row {
     /// part of its line.
     #[serde(default, rename = "versionWords")]
     pub version_words: Option<String>,
+    /// How a program's version stands, as last checked ("Up to date"), beside it.
+    #[serde(default)]
+    pub standing: Option<Standing>,
     /// What a choice shows, in the box's words (a model with its thinking).
     #[serde(default, rename = "words")]
     pub shown: Option<String>,

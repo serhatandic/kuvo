@@ -54,6 +54,7 @@ pub mod lines;
 pub mod link;
 pub mod mentions;
 pub mod local;
+pub mod look;
 pub mod messages;
 pub mod models;
 pub mod moves;

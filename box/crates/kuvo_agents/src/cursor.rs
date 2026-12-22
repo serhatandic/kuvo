@@ -331,23 +331,39 @@ impl Shared {
             && cat.version == 1
             && !cat.models.is_empty()
         {
-            return Ok(to_models(&cat));
+            return Ok(self.listed(&cat));
         }
-        let raw = async {
-            let (bun, dir) = self.ensure_runtime().await?;
-            worker::call_oneshot(
-                bun.executable().to_owned(),
-                dir,
-                self.environment(),
-                "inspect",
-                self.catalog_params(&key, &credential),
-                SIDECAR_TIMEOUT,
-            )
-            .await?
-            .map_err(|e| io::Error::other(e.message))
-        }
-        .await;
-        Ok(to_models(&self.catalog_result(&credential, raw)?))
+        let raw = self.inspect(&key, &credential).await;
+        Ok(self.listed(&self.catalog_result(&credential, raw)?))
+    }
+
+    /// Cursor's list as its service answers now. No answer leaves the list kept as it was.
+    async fn ask_catalog(&self) -> io::Result<Models> {
+        let _guard = self.catalog_refresh.lock().await;
+        let (key, credential) =
+            self.api_key().ok_or_else(|| io::Error::other("Cursor isn't signed in here."))?;
+        let raw = self.inspect(&key, &credential).await?;
+        let cat = self.accept_catalog(&credential, &raw)?;
+        crate::catalog::confirmed(&self.catalog_file());
+        Ok(self.listed(&cat))
+    }
+
+    fn listed(&self, cat: &CachedCatalog) -> Models {
+        Models { listed_at: crate::catalog::listed_at(&self.catalog_file()), ..to_models(cat) }
+    }
+
+    async fn inspect(&self, key: &str, credential: &str) -> io::Result<Value> {
+        let (bun, dir) = self.ensure_runtime().await?;
+        worker::call_oneshot(
+            bun.executable().to_owned(),
+            dir,
+            self.environment(),
+            "inspect",
+            self.catalog_params(key, credential),
+            SIDECAR_TIMEOUT,
+        )
+        .await?
+        .map_err(|e| io::Error::other(e.message))
     }
 
     fn validated_selection(&self, cat: &CachedCatalog, model: &ModelRef) -> io::Result<Value> {
@@ -468,6 +484,10 @@ impl Agent for Cursor {
 
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models> {
         Box::pin(self.shared.catalog(refresh))
+    }
+
+    fn ask_models(&self) -> AdapterCall<'_, Models> {
+        Box::pin(self.shared.ask_catalog())
     }
 
     fn can_generate(&self) -> bool {

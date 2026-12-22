@@ -52,7 +52,7 @@ pub(super) async fn install(home: &Path, update: bool) -> UpdateResult {
     };
     // Use the same release channel as Accounts. If the lookup fails
     // during initial setup we can still request the known minimum directly.
-    let latest = npm_latest(opencode::PACKAGE, true, None).await;
+    let latest = npm_latest(opencode::PACKAGE, true, None).await.unwrap_or_else(|last| last);
     let target = match latest.filter(|version| !too_old(Some(version))) {
         Some(version) => version,
         None if !managed || too_old(before.as_deref()) => opencode::MINIMUM.to_owned(),

@@ -187,6 +187,8 @@ impl StandIn {
                 let id = kuvo_box::paths::segment(found["value"]["id"].as_str().unwrap_or_default());
                 let (method, path, sent) = match *action {
                     "startAgents" => ("POST", "kuvo/agents/start".into(), Some(json!({}))),
+                    "checkUpdates" => ("POST", "kuvo/agents/check-updates".into(), Some(found["value"]["id"].as_str().map_or(json!({}), |id| json!({ "provider": id })))),
+                    "updateAll" => ("POST", "kuvo/agents/api/kuvo/updates".into(), Some(json!({}))),
                     "install" => ("POST", format!("kuvo/agents/api/integration/{id}/install"), Some(json!({}))),
                     "update" => ("POST", format!("kuvo/agents/api/kuvo/updates/{id}"), Some(json!({}))),
                     "rename" => ("PATCH", format!("kuvo/agents/api/kuvo/accounts/{id}"), Some(json!({ "label": body["values"]["label"] }))),
