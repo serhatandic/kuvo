@@ -103,6 +103,31 @@ fn a_chat_shows_who_wrote_each_message_and_whos_talking_now(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_bots_steps_open_and_close_with_their_count_kept_under_the_pointer(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    let chat = chat(&workspace, cx, "grp_launch");
+    cx.simulate_resize(size(px(1080.), px(520.)));
+    cx.run_until_parked();
+    chat.update(cx, |chat, cx| {
+        chat.list().scroll_by(px(-60.));
+        // (Clear of the composer.)
+        chat.list().scroll_by(px(90.));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!chat.read_with(cx, |chat, _| chat.list().is_following()));
+    let before = bounds(cx, "steps-gm_l5").expect("Mira's count");
+    let height = |cx: &mut VisualTestContext| bounds(cx, "entry-gm_l5").expect("its message").size.height;
+    let closed = height(cx);
+    for opened in [true, false] {
+        cx.simulate_click(before.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(height(cx) > closed, opened);
+        assert_eq!(bounds(cx, "steps-gm_l5").map(|count| count.origin), Some(before.origin));
+    }
+}
+
+#[gpui::test]
 fn a_bot_that_left_the_chat_is_still_named_and_its_wrap_up_shows_the_parts(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     let chat = chat(&workspace, cx, "grp_design");
