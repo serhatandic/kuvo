@@ -23,9 +23,11 @@ use url::Url;
 use crate::config::in_test_folder;
 
 use super::{
+    git_refs,
     github::{self, Asking, SignIn},
     names::{SkillAbout, decode_uri_component, is_github_folder, is_relative_file, skill_about},
-    store::{SKILL_FILE_LIMIT, SKILL_MAX_FILES, SkillFailure, SkillPackage, SkillSource, SkillStore, is_commit_id, is_repo_id, megabytes, named_package, pack_file},
+    store::{SKILL_FILE_LIMIT, SKILL_MAX_FILES, SkillFailure, SkillPackage, SkillSource, SkillStore, is_commit_id, is_repo_id, named_package, pack_file, too_large, too_many_files},
+    web::Web,
 };
 
 const SEG: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
@@ -54,14 +56,25 @@ pub struct SkillRepository {
 pub struct RepositorySkill {
     pub name: String, pub path: String, pub files: Vec<String>,
     /// In file order. Never trusted as the download bound.
-    #[serde(skip_serializing)] sizes: Vec<Option<u64>>,
-    #[serde(skip_serializing)] unsupported: bool,
+    #[serde(skip_serializing)] pub(super) sizes: Vec<Option<u64>>,
+    #[serde(skip_serializing)] pub(super) unsupported: bool,
 }
 
 #[derive(Deserialize)]
 struct GitHubTree { #[serde(default)] tree: Vec<GitHubTreeEntry>, #[serde(default)] truncated: bool }
 #[derive(Deserialize)]
 struct GitHubTreeEntry { #[serde(rename = "type")] kind: Option<String>, mode: Option<String>, path: String, #[serde(default)] size: Option<u64> }
+
+/// A repository's file list at a commit, as far as skills go.
+pub(super) struct Tree { pub skills: Vec<RepositorySkill>, pub readme: Option<String>, pub partial: bool }
+
+impl SkillRepository {
+    /// One at a commit, for reading its files.
+    pub(super) fn pinned(owner: &str, name: &str, commit: &str) -> Self {
+        let id = format!("{owner}/{name}");
+        Self { title: id.clone(), id, owner: owner.into(), name: name.into(), summary: String::new(), branch: commit.into() }
+    }
+}
 
 impl RepositorySkill {
     fn in_dot_folder(&self) -> bool { self.path.split('/').any(|p| p.starts_with('.')) }
@@ -140,7 +153,11 @@ struct ResolvedGitHub {
 }
 
 pub struct SkillLibrary {
-    api: String, raw: String, client: reqwest::Client, sign_in: SignIn,
+    api: String, raw: String, git: String, client: reqwest::Client, sign_in: SignIn, pub(super) web: Web,
+    /// The file lists last read, by repository and commit: they can't change.
+    trees: Mutex<Vec<(String, Arc<Tree>)>>,
+    /// Makers' pictures, small and kept while the box runs.
+    pictures: Mutex<HashMap<String, (&'static str, Vec<u8>)>>,
     looked_up: Mutex<HashMap<String, (SkillRepository, Instant)>>,
     abouts: Mutex<HashMap<String, SkillAbout>>,
     about_sem: Arc<Semaphore>,
@@ -150,18 +167,19 @@ impl SkillLibrary {
     pub(crate) fn for_store(store: &SkillStore) -> Self {
         let in_test = in_test_folder(&store.home, &store.account_home);
         let test = in_test.then(|| std::env::var("KUVO_TEST_GITHUB").ok().filter(|v| !v.is_empty())).flatten();
-        let (api, raw) = test.map_or_else(|| (github::API.to_owned(), github::RAW.to_owned()), |b| (b.clone(), b));
+        let web = Web::new(test.as_ref().map(|b| format!("{b}/web")));
+        let (api, raw, git) = test.map_or_else(|| (github::API.to_owned(), github::RAW.to_owned(), "https://github.com".to_owned()), |b| (b.clone(), b.clone(), b));
         // (A test's box never uses this computer's own sign-in.)
         let sign_in = if in_test { SignIn::Without } else { SignIn::for_endpoints(&api, &raw) };
         Self {
-            api, raw, sign_in, client: reqwest::Client::builder().timeout(Duration::from_secs(30)).build().unwrap_or_default(),
+            api, raw, git, sign_in, web, trees: Default::default(), pictures: Default::default(), client: reqwest::Client::builder().timeout(Duration::from_secs(30)).build().unwrap_or_default(),
             looked_up: Mutex::new(HashMap::new()), abouts: Mutex::new(HashMap::new()), about_sem: Arc::new(Semaphore::new(16)),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn with_endpoints(store: &SkillStore, api: String, raw: String) -> Self {
-        Self { api, raw, ..Self::for_store(store) }
+        Self { web: Web::new(Some(format!("{api}/web"))), git: api.clone(), api, raw, ..Self::for_store(store) }
     }
 
     /// Asks with this GitHub sign-in, as the computer's own is.
@@ -208,9 +226,27 @@ impl SkillLibrary {
 
     /// Every skill the repository holds, copies in dot-folders included.
     pub(crate) async fn skills_in(&self, repo: &SkillRepository) -> Result<(Vec<RepositorySkill>, bool), SkillFailure> {
+        let tree = self.tree(repo).await?;
+        Ok((tree.skills.clone(), tree.partial))
+    }
+
+    pub(super) async fn tree(&self, repo: &SkillRepository) -> Result<Arc<Tree>, SkillFailure> {
+        let key = is_commit_id(&repo.branch).then(|| format!("{}@{}", repo.id.to_ascii_lowercase(), repo.branch));
+        if let Some(key) = &key && let Some((_, tree)) = self.trees.lock().ok().and_then(|t| t.iter().find(|(k, _)| k == key).cloned()) { return Ok(tree); }
+        let tree = Arc::new(self.read_tree(repo).await?);
+        if let Some(key) = key && let Ok(mut trees) = self.trees.lock() {
+            trees.retain(|(k, _)| *k != key);
+            if trees.len() >= 12 { trees.remove(0); }
+            trees.push((key, tree.clone()));
+        }
+        Ok(tree)
+    }
+
+    async fn read_tree(&self, repo: &SkillRepository) -> Result<Tree, SkillFailure> {
         let resp = self.github(&format!("{}/repos/{}/{}/git/trees/{}?recursive=1", self.api, repo.owner, repo.name, utf8_percent_encode(&repo.branch, SEG)), Asking::Api).await?;
         if resp.status() != StatusCode::OK { return Err(SkillFailure::new(404, format!("{} wasn’t found on GitHub.", repo.id))); }
         let tree: GitHubTree = github_json(resp, 8 * 1024 * 1024).await?;
+        let readme = tree.tree.iter().filter(|e| !e.path.contains('/') && e.path.to_ascii_lowercase().starts_with("readme")).map(|e| e.path.clone()).min_by_key(|p| !p.to_ascii_lowercase().ends_with(".md"));
         fn dirname(f: &str) -> &str { f.rsplit_once('/').map_or("", |(dir, _)| dir) }
         let regular = |e: &GitHubTreeEntry| e.kind.as_deref() == Some("blob") && e.mode.as_deref() != Some("120000");
         let folders: HashSet<String> = tree.tree.iter().filter(|e| regular(e) && e.path.ends_with("/SKILL.md")).map(|e| dirname(&e.path).into()).collect();
@@ -223,10 +259,15 @@ impl SkillLibrary {
             let mut dir = dirname(&entry.path);
             while !dir.is_empty() && !folders.contains(dir) { dir = dirname(dir); }
             if dir.is_empty() && (!is_root || entry.path.starts_with('.')) { continue; }
-            let Contents { files, sizes, unsupported } = by_folder.entry(dir.into()).or_default();
-            if !regular(&entry) { *unsupported = true; continue; }
-            files.push(entry.path);
-            sizes.push(entry.size);
+            // A skill inside another is also part of that one. (The repository's own folder isn't
+            // made of the skills in it.)
+            loop {
+                let Contents { files, sizes, unsupported } = by_folder.entry(dir.into()).or_default();
+                if regular(&entry) { files.push(entry.path.clone()); sizes.push(entry.size); } else { *unsupported = true; }
+                dir = dirname(dir);
+                while !dir.is_empty() && !folders.contains(dir) { dir = dirname(dir); }
+                if dir.is_empty() { break; }
+            }
         }
         let mut sorted: Vec<String> = folders.into_iter().collect();
         sorted.sort();
@@ -236,26 +277,75 @@ impl SkillLibrary {
             let Contents { files, sizes, unsupported } = by_folder.remove(&folder).unwrap_or_default();
             RepositorySkill { name, files, sizes, unsupported, path: folder }
         }).collect();
-        Ok((skills, tree.truncated))
+        Ok(Tree { skills, readme, partial: tree.truncated })
     }
 
     pub(crate) async fn about_skill(&self, repo: &SkillRepository, folder: &str) -> SkillAbout {
         self.read_about(repo, folder).await.unwrap_or_default()
     }
 
-    async fn read_about(&self, repo: &SkillRepository, folder: &str) -> Result<SkillAbout, SkillFailure> {
+    pub(super) async fn read_about(&self, repo: &SkillRepository, folder: &str) -> Result<SkillAbout, SkillFailure> {
         let key = format!("{}@{}:{folder}", repo.id.to_ascii_lowercase(), repo.branch);
         if let Some(hit) = self.abouts.lock().ok().and_then(|m| m.get(&key).cloned()) { return Ok(hit); }
         let _permit = self.about_sem.acquire().await.ok();
         if let Some(hit) = self.abouts.lock().ok().and_then(|m| m.get(&key).cloned()) { return Ok(hit); }
         let file = if folder.is_empty() { "SKILL.md".into() } else { format!("{folder}/SKILL.md") };
-        let resp = self.github(&self.raw_url(repo, &file), Asking::File).await?;
-        if resp.status() != StatusCode::OK { return Err(SkillFailure::new(502, format!("{file} couldn’t be read on GitHub. Try again."))); }
-        let bytes = limited_bytes(resp, README_BYTES).await?;
-        let text = String::from_utf8_lossy(&bytes);
-        let about = skill_about(&text);
+        let about = skill_about(&self.read_text(repo, &file).await?);
         if let Ok(mut map) = self.abouts.lock() { if map.len() > 5_000 { map.clear(); } map.insert(key, about.clone()); }
         Ok(about)
+    }
+
+    pub(super) async fn read_text(&self, repo: &SkillRepository, file: &str) -> Result<String, SkillFailure> {
+        let resp = self.github(&self.raw_url(repo, file), Asking::File).await?;
+        if resp.status() != StatusCode::OK { return Err(SkillFailure::new(502, format!("{file} couldn’t be read on GitHub. Try again."))); }
+        Ok(String::from_utf8_lossy(&limited_bytes(resp, README_BYTES).await?).into_owned())
+    }
+
+    /// The picture someone has on GitHub. (It isn't its API, so its allowance stays.)
+    pub(crate) async fn picture(&self, owner: &str) -> Result<(&'static str, Vec<u8>), SkillFailure> {
+        let missing = || SkillFailure::new(404, "There’s no picture.");
+        if !is_repo_id(&format!("{owner}/x")) { return Err(missing()); }
+        let key = owner.to_ascii_lowercase();
+        if let Some(kept) = self.pictures.lock().ok().and_then(|p| p.get(&key).cloned()) { return Ok(kept); }
+        let url = Url::parse(&format!("https://github.com/{owner}.png?size=96")).map_err(|_| missing())?;
+        let got = self.web.get(&url, 512 * 1024).await?;
+        let kind = match got.bytes.as_slice() {
+            [0x89, b'P', b'N', b'G', ..] => "image/png",
+            [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+            [b'G', b'I', b'F', b'8', ..] => "image/gif",
+            _ => return Err(missing()),
+        };
+        if let Ok(mut pictures) = self.pictures.lock() {
+            if pictures.len() >= 200 { pictures.clear(); }
+            pictures.insert(key, (kind, got.bytes.clone()));
+        }
+        Ok((kind, got.bytes))
+    }
+
+    /// Someone's public repositories, the ones changed last first.
+    pub(super) async fn repositories_of(&self, owner: &str) -> Result<Vec<Value>, SkillFailure> {
+        let resp = self.github(&format!("{}/users/{}/repos?per_page=100&sort=pushed", self.api, utf8_percent_encode(owner, SEG)), Asking::Api).await?;
+        if resp.status() != StatusCode::OK { return Err(SkillFailure::new(404, format!("There’s no one called {owner} on GitHub."))); }
+        github_json(resp, 8 * 1024 * 1024).await
+    }
+
+    /// A repository at the commit the start of `at` names (a branch, tag or commit; the default
+    /// branch with none), that name, and the folder `at` goes on with.
+    pub(super) async fn pin(&self, owner: &str, name: &str, at: &[String]) -> Result<(SkillRepository, Option<String>, Vec<String>), SkillFailure> {
+        let first = at.first().map(String::as_str);
+        if let Some(commit) = first.filter(|c| is_commit_id(c)) { return Ok((SkillRepository::pinned(owner, name, commit), Some(commit.into()), at[1..].to_vec())); }
+        if let Some(refs) = git_refs::read(&self.client, &self.git, &format!("{owner}/{name}"), first.filter(|f| *f != "HEAD")).await
+            && let Some((commit, r#ref, taken)) = refs.starting(at)
+        {
+            return Ok((SkillRepository::pinned(owner, name, &commit), r#ref, at[taken..].to_vec()));
+        }
+        // Its API also knows short commits, and tells a repository that isn't there.
+        let known = self.repository(owner, name).await?;
+        let named = first.filter(|f| *f != "HEAD");
+        let resp = self.github(&format!("{}/repos/{}/commits/{}", self.api, known.id, utf8_percent_encode(named.unwrap_or(&known.branch), SEG)), Asking::Api).await?;
+        let commit = if resp.status().is_success() { github_json::<Value>(resp, 8 * 1024 * 1024).await?.get("sha").and_then(Value::as_str).filter(|s| is_commit_id(s)).map(str::to_owned) } else { None };
+        let Some(commit) = commit else { return Err(SkillFailure::new(404, "GitHub could not resolve that version.")); };
+        Ok((SkillRepository::pinned(&known.owner, &known.name, &commit), named.map(str::to_owned), at.get(1..).unwrap_or_default().to_vec()))
     }
 
     /// The skill called `wanted` in a folder of the repository: by its name in SKILL.md, which may
@@ -303,11 +393,13 @@ impl SkillLibrary {
             return Err(SkillFailure::new(400, "Give a GitHub repository, a skill folder, and optionally a branch, tag or commit."));
         }
         let (owner, name) = repo_str.split_once('/').unwrap();
-        let known = self.repository(owner, name).await?;
-        let resp = self.github(&format!("{}/repos/{}/commits/{}", self.api, known.id, utf8_percent_encode(r#ref.as_deref().unwrap_or(&known.branch), SEG)), Asking::Api).await?;
-        let commit = if resp.status().is_success() { github_json::<Value>(resp, 8 * 1024 * 1024).await?.get("sha").and_then(Value::as_str).filter(|s| is_commit_id(s)).map(str::to_owned) } else { None };
-        let Some(commit) = commit else { return Err(SkillFailure::new(404, "GitHub could not resolve that version.")); };
-        Ok(ResolvedGitHub { repository: repo_str, folder: folder_str, known, commit, r#ref })
+        // A link's branch can have slashes in its name, so the folder starts where the branch ends.
+        let linked = given.get("link").is_some() && r#ref.is_some();
+        let mut at: Vec<String> = r#ref.iter().cloned().collect();
+        if linked { at.extend(folder_str.split('/').filter(|p| !p.is_empty()).map(str::to_owned)); }
+        let (known, found, rest) = self.pin(owner, name, &at).await?;
+        let commit = known.branch.clone();
+        Ok(ResolvedGitHub { repository: repo_str, folder: if linked { rest.join("/") } else { folder_str }, known, commit, r#ref: if linked { found } else { r#ref } })
     }
 
     /// The commit a GitHub skill's source resolves to, without downloading its files.
@@ -338,20 +430,16 @@ impl SkillLibrary {
         };
         let folder_str = entry.path.clone();
         let listed = entry.sizes.iter().flatten().copied().fold(0u64, u64::saturating_add);
-        let too_large = |size: Option<u64>| SkillFailure::new(422, match size {
-            Some(size) => format!("“{}” is {}. Kuvo takes a skill of up to {}.", entry.name, megabytes(size), megabytes(SKILL_FILE_LIMIT as u64)),
-            None => format!("“{}” is larger than {}, the most Kuvo takes for a skill.", entry.name, megabytes(SKILL_FILE_LIMIT as u64)),
-        });
         if !legacy && entry.unsupported {
             return Err(SkillFailure::new(422, "This skill contains a link or submodule. Choose a skill with regular files only."));
         }
         if !legacy && entry.files.len() > SKILL_MAX_FILES {
-            return Err(SkillFailure::new(422, format!("“{}” has {} files. Kuvo takes a skill of up to {SKILL_MAX_FILES}.", entry.name, entry.files.len())));
+            return Err(too_many_files(entry.files.len()));
         }
         if listed > SKILL_FILE_LIMIT as u64 { return Err(too_large(Some(listed))); }
         // Several at once, as a skill can have hundreds of small files, and kept in their order.
         let (this, pinned, folder) = (self, &pinned, folder_str.as_str());
-        let mut downloads = futures_util::stream::iter(entry.files.iter().zip(&entry.sizes).map(|(file, expected)| async move {
+        let each: Vec<_> = entry.files.iter().zip(&entry.sizes).map(|(file, expected)| async move {
             let rel = if folder.is_empty() { file.as_str() } else { &file[folder.len() + 1..] };
             if !is_relative_file(rel) || rel.contains(':') { return Err(SkillFailure::new(422, "The skill has an unsupported path.")); }
             let resp = this.github(&this.raw_url(pinned, file), Asking::File).await?;
@@ -366,7 +454,8 @@ impl SkillLibrary {
                 return Err(SkillFailure::new(502, format!("GitHub returned a different size for {rel}. Try again.")));
             }
             Ok(Some((bytes.len(), pack_file(rel, &bytes))))
-        })).buffered(DOWNLOADS);
+        }).collect();
+        let mut downloads = futures_util::stream::iter(each).buffered(DOWNLOADS);
         let (mut files, mut total) = (Vec::with_capacity(entry.files.len()), 0usize);
         while let Some(file) = downloads.next().await {
             let Some((size, file)) = file? else { return Err(too_large(None)) };

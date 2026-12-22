@@ -453,7 +453,7 @@ fn rewrite_skill_name(text: &str, new_name: &str) -> String {
     format!("---\n{}{}", lines.join("\n"), &rest[end..])
 }
 
-fn renamed_files(package: &SkillPackage, target: &str) -> Result<Vec<SkillFile>, SkillFailure> {
+pub(super) fn renamed_files(package: &SkillPackage, target: &str) -> Result<Vec<SkillFile>, SkillFailure> {
     let bad = || SkillFailure::new(422, "SKILL.md of the chosen skill isn’t readable text.");
     let mut files = Vec::with_capacity(package.files.len());
     for file in &package.files {

@@ -28,6 +28,7 @@ mod rental_export;
 mod group_chats;
 mod session_prs;
 mod marketplace_fleet;
+mod marketplace_look;
 mod vault_backup;
 mod vault_import;
 mod vault_ssh;
@@ -348,6 +349,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     rental_export::extend(&mut answers)?;
     group_chats::extend(&mut answers)?;
     marketplace_fleet::extend(&mut answers)?;
+    marketplace_look::extend(&mut answers)?;
     vault_backup::extend(&mut answers)?;
     vault_import::extend(&mut answers)?;
     vault_ssh::extend(&mut answers)?;

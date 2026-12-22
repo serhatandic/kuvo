@@ -906,6 +906,20 @@ impl Connections {
         }
     }
 
+    /// Whether an address answers the way a service agents can use does, and not as any site
+    /// would: it names itself, or says how to sign in to it.
+    pub(super) async fn is_service(&self, url: &Url) -> bool {
+        let app = InstalledApp {
+            id: "look".into(), title: "look".into(), category: String::new(), summary: String::new(), url: url.to_string(), auth: "open".into(), origin: "custom".into(),
+            logo: None, headers: Default::default(), codemode: None, vault_header: None, installation: None,
+        };
+        match self.probe_app(&app).await {
+            Ok((Some(challenge), ..)) => challenge.resource_metadata.is_some() || url.path().trim_end_matches('/').ends_with("/mcp") || url.path().trim_end_matches('/').ends_with("/sse"),
+            Ok((None, name, _)) => name.is_some(),
+            Err(_) => false,
+        }
+    }
+
     /// Only raster images of bounded size and dimensions are served to clients. An
     /// advertised icon is never sent an app grant, configured header or redirect.
     pub async fn custom_logo(&self, app: &InstalledApp) -> Result<(&'static str, Vec<u8>), ConnectionError> {

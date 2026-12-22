@@ -53,7 +53,8 @@ impl GitHub {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
-                while !request.ends_with(b"\r\n\r\n") {
+                // (Asked for its branches it gets a body too, which it needn't read to answer.)
+                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
                     if socket.read_buf(&mut request).await.unwrap() == 0 {
                         break;
                     }
@@ -327,7 +328,7 @@ async fn a_skill_over_the_limit_is_named_before_any_download() {
     assert_eq!(status, 422);
     assert_eq!(
         body["message"],
-        "“claude-api” is 117 MB. Kuvo takes a skill of up to 20 MB."
+        "This skill is 117 MB. Kuvo takes one of up to 20 MB."
     );
     assert_eq!(github.downloaded(), Vec::<String>::new());
     assert!(!installed);
@@ -351,7 +352,7 @@ async fn the_downloaded_bytes_are_held_to_the_limit_whatever_the_list_says() {
         assert_eq!(
             body["message"],
             if listed.is_some() { "GitHub returned a different size for shared/harness-audit.md. Try again." }
-            else { "“claude-api” is larger than 20 MB, the most Kuvo takes for a skill." }
+            else { "This skill is larger than 20 MB, the most Kuvo takes." }
         );
         assert!(!installed);
     }
@@ -418,6 +419,8 @@ async fn found(library: &SkillLibrary, given: Value, legacy: bool) -> Result<Str
         Ok(skill) => {
             let mut files: Vec<_> = skill.files.iter().map(|f| f.path.as_str()).collect();
             files.sort();
+            // (With those of a skill inside it, which is part of it.)
+            files.retain(|f| !f.starts_with("subskills/print/"));
             assert_eq!(files, ["SKILL.md", "reference/color.md"]);
             Ok(skill.source.unwrap().path)
         }
@@ -634,7 +637,10 @@ async fn the_computers_github_sign_in_goes_along_to_github() {
     let (status, answer, installed) = preview_signed_in(&github, Some(TOKEN)).await;
     assert_eq!((status, installed), (200, true), "{answer}");
     let sent = Some(format!("Bearer {TOKEN}"));
-    assert!(github.signed.lock().unwrap().iter().all(|sign_in| *sign_in == sent));
+    // (Its branches are asked for as git does, without one: that has no limit to run into.)
+    let asked = github.asked.lock().unwrap().clone();
+    let signed: Vec<_> = github.signed.lock().unwrap().iter().zip(&asked).filter(|(_, path)| !path.ends_with("/git-upload-pack")).map(|(sign_in, _)| sign_in.clone()).collect();
+    assert!(!signed.is_empty() && signed.iter().all(|sign_in| *sign_in == sent), "{asked:?}");
     assert!(!answer.to_string().contains(TOKEN));
 }
 

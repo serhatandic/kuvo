@@ -61,7 +61,8 @@ impl GitHub {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
-                while !request.ends_with(b"\r\n\r\n") {
+                // (Asked for its branches it gets a body too, which it needn't read to answer.)
+                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
                     if socket.read_buf(&mut request).await.unwrap() == 0 {
                         break;
                     }

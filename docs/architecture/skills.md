@@ -114,6 +114,31 @@ main can take them again.
 When a standalone computer joins, its enrollment carries the bounded inline copy.
 Packages left out stay on the joining computer for the same adoption path.
 
+## What a pasted text leads to
+
+`POST kuvo/marketplace/look` (feature `marketplace.look`) takes any text and says what it is: a
+skill in full, several to choose from, a service, a command, nothing there with what would work,
+or words to search for. It understands a repository, a folder or file in one, a ZIP, a person or
+organization on GitHub, any other web page, an `npx skills add` line, and a folder or ZIP on this
+computer (`~` too). A page is read as text: Kuvo looks in it for a line that adds a skill, then
+for links to repositories, and follows at most three steps and six repositories in 45 seconds.
+`trail` says how it got there.
+
+A repository's branch and commit come from Git's own ref listing and its files from one request
+for the whole tree, so one look costs one request of GitHub's hourly allowance; each `SKILL.md` is
+read as a raw file, which costs none. Copies of one skill in several agents' folders count once.
+Nothing else is downloaded until someone adds it: an offer's `add` names the commit and folder,
+and `look/add` fetches exactly those. When a folder is over the limit, Kuvo looks in
+the repository's `README` for a link to the author's own ZIP of that skill in a GitHub
+release, takes that instead, and `note` says so.
+
+An offer says what it is in this setup: `installed` when it's here already, or `as` with a free
+name when another skill has its name. Adding never replaces a skill.
+
+The list answer's `page` has the rows as they are drawn: Yours, with what needs someone first, and
+Browse. `late` says what of it isn't confirmed; nothing is offered to add until it is. A maker's
+picture is fetched once by the box and served from `makers/:owner`, so no client asks GitHub.
+
 ## Delivery to agents
 
 Only Kuvo's own enabled skills are delivered through vendor-specific

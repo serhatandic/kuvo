@@ -1283,6 +1283,9 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
         {"computer":"Desk","name":"Desk","state":"signed-in","label":"Desk · Signed in"},
         {"computer":"Lab","name":"Lab","state":"not-yet","label":"Lab · Not signed in yet"},
     ]));
+    // The page's own row: someone's needed, so it comes first and offers the sign-in.
+    let row = &browse["page"]["yours"][0]["rows"][0];
+    assert_eq!((&row["id"], &row["needs"], &row["line"], &row["action"]), (&json!("example"), &json!(true), &json!("Signed in on 2 of 3 computers"), &json!({"id":"sign-in","title":"Sign In"})));
     let ticks: Vec<&Value> = card["signIns"].as_array().unwrap().iter().map(|row| &row["pick"]).collect();
     assert_eq!(ticks, [&json!({"ticked":true,"enabled":false}), &json!({"ticked":true,"enabled":false}), &json!({"ticked":true,"enabled":true})]);
     assert_eq!(card["pick"]["go"], "Sign In on {count} Computers");
@@ -1341,6 +1344,8 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert_eq!(card["signedIn"]["words"], "Signed in");
     assert!(card["signedIn"].get("dots").is_none() && card["signedIn"].get("action").is_none() && card.get("pick").is_none(), "{card}");
     assert_eq!(browse["areas"][0]["filters"].as_array().unwrap().len(), 1, "Not Signed In goes once nothing's missing");
+    let row = browse["page"]["yours"][0]["rows"].as_array().unwrap().iter().find(|row| row["id"] == "example").unwrap();
+    assert_eq!((&row["state"], row.get("needs"), row.get("action")), (&json!("Connected"), None, None));
     let oauth = |vault: &VaultResident| {
         vault
             .with_vault_now(|v| {
@@ -2861,9 +2866,11 @@ async fn a_github_skill_over_the_earlier_limits_keeps_its_source_on_every_comput
     // A newer commit of it, saved from the other computer.
     let was = json!(skill_revision(&skill));
     skill.source.as_mut().unwrap().commit = "b".repeat(40);
+    skill.files[1] = kuvo_setup::marketplace_data::pack_file(&skill.files[1].path, b"newer");
     let (status, answer) = desk.save_skill_with_id(skill.clone(), Some(&was)).await;
     assert_eq!(status, 200, "{answer}");
-    assert_eq!(studio.installations.read().unwrap().skills, [skill]);
+    // (Compared before it's printed: it's 4 MB of files.)
+    assert!(studio.installations.read().unwrap().skills == [skill], "the other computer has the newer one, and where it's from");
     relay.stop().await;
     desk_relay.stop().await;
 }

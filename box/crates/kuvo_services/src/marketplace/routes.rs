@@ -60,6 +60,10 @@ mod fleet_tests;
 pub mod skill_editor;
 #[path = "skill_import.rs"]
 mod skill_import;
+#[path = "look.rs"]
+mod look;
+#[path = "page.rs"]
+mod page;
 #[path = "list_state.rs"]
 pub(super) mod list_state;
 
@@ -390,9 +394,9 @@ impl MarketplaceService {
                 Err(_) => { remember(&mut next); continue; }
             };
             if commit == src.commit { continue; }
-            match self.skill_library.github_skill(&given, false).await {
-                Ok(p) => {
-                    let offered = InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None };
+            // (It may be here under a name of its own.)
+            match self.skill_library.github_skill(&given, false).await.and_then(|p| look::renamed(p, Some(&skill.name))) {
+                Ok(offered) => {
                     if skill_revision(&offered) != skill_revision(skill) {
                         let version = offered.source.as_ref().map(|source| source.commit.clone()).unwrap_or_default();
                         next.insert(skill.name.clone(), AvailableUpdate { version, skill: offered });
@@ -707,6 +711,7 @@ impl MarketplaceService {
             card
         }).collect();
 
+        let page = page::page(&apps, &skill_cards, &list);
         let mut skills_area = build_area("skills", "Skills", skill_cards, query, json!([
             { "id": "preview", "title": "Add from Link or Folder", "form": preview_form() },
             { "id": "create", "title": "New Skill", "form": create_form() },
@@ -722,7 +727,7 @@ impl MarketplaceService {
         let areas: Vec<Value> = [Some(apps_area), bots_area(agents, query, check), Some(skills_area)].into_iter().flatten().collect();
         let mut answer = json!({
             "title": "Marketplace", "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
-            "areas": areas,
+            "areas": areas, "page": page,
         });
         answer["listState"] = json!(list.id());
         if !known { unconfirmed_areas(&mut answer, &list); }
@@ -1777,6 +1782,23 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         Ok(refreshed) => (200, json!({ "refreshed": refreshed })),
         Err(_) => (200, json!({ "refreshed": false, "message": "The catalog couldn’t be refreshed. Showing the last available copy." })),
     });
+    let looks = svc.clone();
+    routes.register::<post_kuvo_marketplace_look::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let service = looks.clone();
+        async move { reply(service.look(&call.request, &parse_body(&call.request.body)).await) }
+    });
+    reg!(routes, svc, post_kuvo_marketplace_look_add::Spec, |s, _q, b| s.look_add(&b).await);
+    {
+        let s = svc.clone();
+        routes.register::<get_kuvo_marketplace_makers_id::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+            let (s, raw) = (s.clone(), call.param("id").map(str::to_owned));
+            async move {
+                let owner = decode_id(raw.as_deref(), true).map_err(pair_refusal)?;
+                let (mime, bytes) = s.skill_library.picture(&owner).await.map_err(SkillFailure::into_refusal)?;
+                Ok(RouteReply::bytes::<200>(mime, bytes))
+            }
+        });
+    }
     let _ = svc.connections.vault.integrations.set(Arc::downgrade(&svc));
     let custom = svc.clone();
     routes.register::<post_kuvo_marketplace_apps_custom::Spec, _, _>(Access::DesktopOrPaired, move |call| {
@@ -2024,11 +2046,10 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         Err(e) => e,
         Ok(st) => match st.skills.into_iter().find(|x| x.name == id).and_then(|x| Some((x.source.clone()?, x))) {
             None => no(404, MISSING),
-            Some((src, installed)) => match s.skill_library.github_skill(&github_source_body(&src, opt(&b, "ref")), false).await {
-                Ok(p) => {
-                    let newest = InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None };
+            Some((src, installed)) => match s.skill_library.github_skill(&github_source_body(&src, opt(&b, "ref")), false).await.and_then(|p| look::renamed(p, Some(&id))) {
+                Ok(newest) => {
                     // (A repository moves on without this skill changing.)
-                    let current = newest.name == installed.name && same_files(&newest.files, &installed.files);
+                    let current = same_files(&newest.files, &installed.files);
                     let (status, mut answer) = s.stage_preview(newest);
                     if current { answer["current"] = json!(true); }
                     (status, answer)

@@ -1261,8 +1261,8 @@ handshake; older receivers ignore it.
 - Offer Open only for a session or a supported `data.open` destination. Both the bell and a
   system notification use `usage:<limits row>|<computer key>|<Accounts row>` to select that plan
   on the shared rail, falling back to the named computer’s Accounts row. The sender can be a
-  different computer. `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace ›
-  Skills. A `skill-updates` notice has one body naming the skills with new versions; it is told once
+  different computer. `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace, at
+  what the setup has. A `skill-updates` notice has one body naming the skills with new versions; it is told once
   per check that finds versions not told before, and never twice for the same versions.
 - An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or
   `"updated"`; `action: "update"` where a client may offer Update (`POST
@@ -1641,6 +1641,10 @@ What a client must know that the routes don't say.
   With `marketplace.skills.editor`, the writing computer keeps drafts, checks editor versions, and
   submits only explicit Save against the read shared revision. Read again with `after` to receive
   streaming draft snapshots. See [the editor contract](../docs/architecture/skills.md#the-editor-rust-box-marketplaceskillseditor).
+  With `marketplace.look`, any pasted text goes to `look`: with `first` it's answered from the text
+  alone, and `kind: "looking"` means asking again without it goes and looks (up to 45 s). An
+  offer's `add` goes back to `look/add` as it came. `page` on the list has every row as it's drawn.
+  See [what a pasted text leads to](../docs/architecture/skills.md#what-a-pasted-text-leads-to).
   See [integration sign-in routes](../docs/architecture/marketplace-sign-in.md).
   An integration's row draws what's missing from `signedIn` (`dots`, `short`, `action`) and its
   sheet's ticks and buttons from `pick`; a box without them is drawn with its `status` words alone.
