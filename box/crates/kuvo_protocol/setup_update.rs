@@ -22,6 +22,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             // Where it stands, said once, and what's said under it: none where there's nothing to say.
             ("title", serde_json::json!("string")),
             ("words", serde_json::json!("string")),
+            // The computers that say they're downloading, preparing or switching now, empty where
+            // none is. A box without it calls one that's only behind updating too.
+            ("updating", serde_json::json!({"list":{"object":{"key":"string","name":"string"}}})),
         ] {
             fields.0.to_mut().push(Field {
                 name: name.into(),
@@ -35,6 +38,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             // At its row's right. `tone`: `quiet` (no words), `busy`, `away` or `plain`; one a newer
             // box adds is drawn as `plain`.
             add(answer, &[list, "*"], "status", r#"{"object":{"tone":"string","words?":"string"}}"#)?;
+            // When it last looked for an update (Unix ms), where its `behindReasons` says how long ago.
+            add(answer, &[list, "*"], "updateChecked", r#""number""#)?;
             // Under its name.
             add(answer, &[list, "*"], "line", r#""string""#)?;
             // Where its `compatibility` is `behind` or `held`.

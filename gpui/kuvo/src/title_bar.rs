@@ -514,6 +514,14 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
         let full = crate::fleet::words(line);
         let fewer = state != full;
         let state_color = if wants_you { c.warning_text } else if off { c.text_faint } else { c.text_muted };
+        let long = row.name.chars().count() + state.chars().count() > ROW_FITS;
+        let more = !wants_you && (fewer || full.chars().count() > CUT_FROM);
+        let rests = match (long, more) {
+            (true, true) => Some(format!("{}: {full}", row.name)),
+            (true, false) => Some(row.name.clone()),
+            (false, true) => Some(full),
+            (false, false) => None,
+        };
         let selector = format!("fleet-row-{}", row.key);
         let unknown = (state == "Version unknown").then(|| format!("fleet-version-unknown-{}", row.key));
         checklist.push(
@@ -529,13 +537,17 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
                 .text_ui(TypeSize::Small)
                 .child(div().w(IconSize::Nav.pixels()).flex_none().flex().justify_center().child(crate::fleet::checklist_mark(&row.key, line, cx)))
                 .children(unknown.map(|id| div().absolute().debug_selector(move || id)))
-                .child(div().flex_1().min_w_0().text_color(if off { c.text_muted } else { c.text }).child(row.name.clone()))
+                // (One line each: the state keeps its width, and a long name is cut.)
+                .child({
+                    let selector = format!("fleet-name-card-{}", row.key);
+                    div().debug_selector(move || selector).flex_1().min_w_0().truncate().text_color(if off { c.text_muted } else { c.text }).child(row.name.clone())
+                })
                 .child({
                     let selector = format!("fleet-line-card-{}", row.key);
-                    div().debug_selector(move || selector).flex_none().max_w(space::S10 * 4.75).text_ui(TypeSize::Caption).text_color(state_color).child(state)
+                    div().debug_selector(move || selector).flex_none().max_w(space::S10 * 4.75).truncate().text_ui(TypeSize::Caption).text_color(state_color).child(state)
                 })
-                // (All its words on resting there, where fewer are shown: its few words, or a long line cut.)
-                .when(!wants_you && (fewer || full.chars().count() > CUT_FROM), |d| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(full.clone()).build(cx)))
+                // (On resting there, what's cut: its name, and all its words where fewer are shown.)
+                .when_some(rests, |d, words| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx)))
                 .into_any_element(),
         );
         // The reason, only under the one that needs you; Try Again beside it where the box offers it.
@@ -659,6 +671,9 @@ fn here_ways(here: &HereSays, busy: bool, cx: &Context<Workspace>) -> Option<Any
 
 /// A computer's state words longer than this may be cut at the row's right.
 const CUT_FROM: usize = 26;
+
+/// The characters of a computer's name and its state that surely fit on one line of the card.
+const ROW_FITS: usize = 40;
 
 /// A quiet row at the menu's foot: its icon and words, a button you can tab to and press.
 fn quiet_row(id: &'static str, icon: IconName, words: &'static str, cx: &Context<Workspace>) -> Button {

@@ -824,7 +824,7 @@ impl Resident {
                 }
                 change = changes.recv() => match change {
                     Some(Change::Update(update)) => {
-                        let announce = self.view.update.facts != update.facts
+                        let announce = !self.view.update.facts.same_news(&update.facts)
                             || self.view.update.bridge != update.bridge;
                         self.view.update = update;
                         if announce && let Some(publisher) = &mut publisher {

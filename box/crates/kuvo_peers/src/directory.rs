@@ -353,6 +353,59 @@ pub struct UpdateFacts {
     pub receiving: Option<ReleaseProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cannot: Option<CannotUpdate>,
+    /// What its own updater says of itself; none from an older computer, which doesn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updater: Option<UpdaterFacts>,
+}
+
+impl UpdateFacts {
+    /// Whether they say the same, but for when its updater last looked: that rides along with what's
+    /// sent anyway, and is never a reason to send.
+    pub(crate) fn same_news(&self, other: &Self) -> bool {
+        let news = |facts: &Self| {
+            let mut facts = facts.clone();
+            if let Some(updater) = &mut facts.updater {
+                updater.checked_at = None;
+            }
+            facts
+        };
+        news(self) == news(other)
+    }
+}
+
+/// What a computer's updater is doing, and what came of its last look for a release (`updater`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdaterFacts {
+    /// `preparing` (downloading a release or making it ready) or `installing`; none while nothing is
+    /// under way. A newer computer may say another, which is neither.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
+    /// How its last look went, as `kuvo/info` says it (`releaseCheck`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    /// When that was (Unix milliseconds), as of its last announcement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<i64>,
+    /// Why it can't take the release it found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// The release its own feed has for it, newer than the one it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+}
+
+impl UpdaterFacts {
+    pub const PREPARING: &str = "preparing";
+    pub const INSTALLING: &str = "installing";
+
+    pub fn installing(&self) -> bool {
+        self.doing.as_deref() == Some(Self::INSTALLING)
+    }
+
+    pub fn under_way(&self) -> bool {
+        self.installing() || self.doing.as_deref() == Some(Self::PREPARING)
+    }
 }
 
 /// Why a computer's release feed has been unreachable a while, as its last check said
@@ -507,6 +560,10 @@ impl ComputerFacts {
                 .extra
                 .get("cannot")
                 .and_then(|value| serde_json::from_value(value.clone()).ok()),
+            updater: self
+                .extra
+                .get("updater")
+                .and_then(|value| serde_json::from_value(value.clone()).ok()),
         }
     }
 }
@@ -607,6 +664,7 @@ impl<'de> Deserialize<'de> for ComputerFacts {
                         | "switching"
                         | "receiving"
                         | "cannot"
+                        | "updater"
                         | "candidate"
                         | "releaseManifest"
                         | "releaseTarget"

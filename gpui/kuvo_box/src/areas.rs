@@ -958,6 +958,7 @@ pub struct FleetWaiting {
 
 /// Your computers, the answering box first.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Computers {
     #[serde(default, deserialize_with = "readable")]
     pub computers: Vec<Computer>,
@@ -975,6 +976,39 @@ pub struct Computers {
     /// Whether a quiet sandbox offer applies (no sandbox, and work waits on an away computer).
     #[serde(default, rename = "offerSandbox")]
     pub offer_sandbox: bool,
+}
+
+impl<'de> Deserialize<'de> for Computers {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let mut said = Self::deserialize(deserializer)?;
+        said.only_known_updates();
+        Ok(said)
+    }
+}
+
+impl Computers {
+    /// COMPAT(2027-03-11): a box that doesn't name the computers updating (`setupUpdate.updating`)
+    /// calls every one behind the release getting ready. Only one switching, or getting it this
+    /// far, is known to be: the others are read as behind, and the setup as updating only with one.
+    fn only_known_updates(&mut self) {
+        let Some(update) = self.setup_update.as_mut().filter(|update| update.updating.is_none()) else { return };
+        let mut under_way = false;
+        for computer in &mut self.computers {
+            let Some(row) = computer.fleet_update.as_mut() else { continue };
+            if row.state == "getting-ready" && row.line.fill.is_none() {
+                let words = row.current.as_deref().map_or("On an older version", crate::update_menu::short).to_owned();
+                row.state = "behind".into();
+                row.line = FleetLine { words: words.clone(), tone: "off".into(), short: None, brief: words, phase: None, fill: None };
+                update.behind_reasons.remove(&computer.key);
+            } else {
+                under_way |= matches!(row.state.as_str(), "getting-ready" | "updating");
+            }
+        }
+        if update.state == "updating" && !under_way {
+            update.state = "unknown".into();
+            (update.title, update.words, update.reason) = (None, None, None);
+        }
+    }
 }
 
 /// The setup's one update (`setupUpdate`): its state, the version, and the computers away or
@@ -997,6 +1031,10 @@ pub struct SetupUpdate {
     /// The box's words for why each computer, by its key, is behind.
     #[serde(default, rename = "behindReasons")]
     pub behind_reasons: std::collections::HashMap<String, String>,
+    /// The computers downloading, preparing or switching now, as each says of itself; none from a
+    /// box that doesn't say.
+    #[serde(default)]
+    pub updating: Option<Vec<NamedComputer>>,
     /// Where it stands, said once, and what's said under it; no title where there's nothing to say,
     /// or from a box that doesn't say.
     #[serde(default)]
@@ -2127,6 +2165,32 @@ mod tests {
         assert_eq!((facts.actions.len(), facts.action("connect").map(|action| action.label.as_str())), (1, Some("Connect")));
         let waits: Computer = serde_json::from_str(r#"{"key":"k4","name":"attic","actions":[{"id":"remove","label":"Remove","why":"Quit the old app first."}]}"#).unwrap();
         assert_eq!(waits.action("remove").and_then(|action| action.why.as_deref()), Some("Quit the old app first."));
+    }
+
+    /// An older box calls each computer behind the release getting ready: only one it knows to be is.
+    #[test]
+    fn an_older_box_has_computers_updating_only_where_it_knows() {
+        use serde_json::{Value, json};
+        let list = |fill: Value, updating: Option<Value>| {
+            let row = |key: &str, fill: Value| json!({ "key": key, "name": key, "reach": "connected", "fleetUpdate": {
+                "current": "0.8.0-beta.100", "target": "0.8.0-beta.101", "state": "getting-ready", "canRetry": false,
+                "line": { "words": "Getting ready…", "brief": "Getting ready…", "tone": "working", "phase": "getting-ready", "fill": fill } } });
+            let mut list = json!({
+                "computers": [row("lab", fill), row("ci", Value::Null)],
+                "setupUpdate": { "state": "updating", "version": "0.8.0-beta.101", "away": [], "behind": [{ "key": "lab", "name": "lab" }, { "key": "ci", "name": "ci" }],
+                    "title": "Getting ready…", "words": "2 still to switch", "reason": "2 still to switch", "behindReasons": { "lab": "Getting ready…", "ci": "Getting ready…" } },
+            });
+            if let Some(updating) = updating {
+                list["setupUpdate"]["updating"] = updating;
+            }
+            let said: Computers = serde_json::from_value(list).unwrap();
+            let phases: Vec<_> = said.computers.iter().map(|computer| computer.fleet_update.as_ref().unwrap().line.phase.is_some()).collect();
+            let update = said.setup_update.unwrap();
+            (phases, update.state, update.title.is_some(), update.behind.len(), update.behind_reasons.len())
+        };
+        assert_eq!(list(Value::Null, None), (vec![false, false], "unknown".into(), false, 2, 0), "neither is known to be");
+        assert_eq!(list(json!(0.4), None), (vec![true, false], "updating".into(), true, 2, 1), "one is, this far");
+        assert_eq!(list(Value::Null, Some(json!([]))), (vec![true, true], "updating".into(), true, 2, 2), "a newer box is taken at its word");
     }
 
     #[test]

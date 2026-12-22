@@ -55,7 +55,7 @@ impl Looked {
     }
 
     /// (One a newer computer names that this app doesn't know reads as none.)
-    fn read(word: &str) -> Option<Self> {
+    pub fn read(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|looked| looked.word() == word)
     }
 }
@@ -135,6 +135,8 @@ pub struct Status {
     pub runs: Option<String>,
     /// The release it's getting or has prepared.
     pub release: Option<String>,
+    /// Its last look found nothing newer.
+    pub nothing_newer: bool,
 }
 
 /// The computer's own pack and the pack for its platform in the listed release.
@@ -154,15 +156,51 @@ impl<'a> ListedBuild<'a> {
 
 pub const DIFFERENT_BUILD: &str = "This computer runs a different build of the same Kuvo version.";
 
-fn short(version: &str) -> &str {
+/// A version as it's said in few words: "beta.101".
+pub fn short(version: &str) -> &str {
     version.split_once('-').map_or(version, |(_, beta)| beta)
 }
 
-fn covers(version: &str, target: &str) -> bool {
+/// Whether `version` is `target` or newer.
+pub fn covers(version: &str, target: &str) -> bool {
     matches!((order(version),order(target)),(Some(a), Some(b)) if a >= b)
 }
 
 impl Status {
+    /// It runs a build of the release that isn't the one signed for it.
+    pub fn different_build(version: &str) -> Self {
+        Self::new(Mark::Failed, format!("{} · Different build", short(version)), Some(DIFFERENT_BUILD.into()))
+    }
+
+    /// It hasn't said which version it runs.
+    pub fn unconfirmed(name: &str) -> Self {
+        Self::new(Mark::Away, "Version unknown", Some(format!("{name} hasn’t confirmed its running version.")))
+    }
+
+    /// It names a new enough version, but not that it can do what's new in it.
+    pub fn features_unconfirmed(name: &str, version: &str) -> Self {
+        Self::new(
+            Mark::Away,
+            format!("{} · Unconfirmed", short(version)),
+            Some(format!("Kuvo couldn’t confirm the new features on {name}.")),
+        )
+    }
+
+    /// `label` where there's room for only part of it, beside a name in a sidebar: its step, or the
+    /// version it's still on where nothing is under way and there's nothing for it to get.
+    pub fn brief(&self) -> &str {
+        match self.label.split_once(" · ") {
+            Some((version, _)) if self.nothing_newer => version,
+            Some((_, step)) => step,
+            None => &self.label,
+        }
+    }
+
+    /// An update is under way: the only two marks drawn with a spinner.
+    pub fn under_way(&self) -> bool {
+        matches!(self.mark, Mark::Preparing | Mark::Switching)
+    }
+
     fn new(mark: Mark, label: impl Into<String>, detail: impl Into<Option<String>>) -> Self {
         Self {
             mark,
@@ -170,6 +208,7 @@ impl Status {
             detail: detail.into(),
             runs: None,
             release: None,
+            nothing_newer: false,
         }
     }
     pub fn app(
@@ -232,11 +271,7 @@ impl Read {
             && reply.running_release.as_deref() == Some(target)
             && build.is_some_and(|b| b.mismatch(target).is_some())
         {
-            return Status::new(
-                Mark::Failed,
-                format!("{} · Different build", short(target)),
-                Some(DIFFERENT_BUILD.into()),
-            );
+            return Status::different_build(target);
         }
         status
     }
@@ -294,14 +329,10 @@ impl Read {
             );
         }
         let Some(version) = &answer.running_release else {
-            return Status::new(
-                Away,
-                "Version unknown",
-                Some(format!("{name} hasn’t confirmed its running version.")),
-            );
+            return Status::unconfirmed(name);
         };
         if !covers(version, target) {
-            return behind(answer, name, version, now);
+            return Updater::from(answer).status(name, version, now);
         }
         let features = answer
             .features
@@ -320,11 +351,7 @@ impl Read {
                 && !permissions.iter().all(|name| features.contains(name)))
             || crate::gate::compatibility(&features) != crate::gate::Compatibility::Open
         {
-            return Status::new(
-                Away,
-                format!("{} · Unconfirmed", short(version)),
-                Some(format!("Kuvo couldn’t confirm the new features on {name}.")),
-            );
+            return Status::features_unconfirmed(name, version);
         }
         Status::new(Current, short(version), None)
     }
@@ -406,60 +433,94 @@ pub fn heading(target: &str, app: &Status, work: Option<(&str, &Status)>) -> Hea
     }
 }
 
-/// A computer on an older version than the target. That alone never means it's updating: only a step
-/// it reports itself does. Otherwise its own last look says why it's still there.
-fn behind(answer: &Receipt, name: &str, version: &str, now: f64) -> Status {
-    let still = || {
-        let mut status = Status::new(Mark::Behind, short(version), Some(format!("{name} still runs {}.", short(version))));
-        status.runs = Some(version.into());
-        status
-    };
-    // (Its own feed may be on another release than the app's.)
-    let release = answer.release_target.as_deref().filter(|release| !covers(version, release));
-    if let Some(release) = release {
-        let mut status = still().progress(
-            answer.release_step.as_deref(),
-            answer.release_fill,
-            answer.release_problem.as_deref(),
-            answer.rolled_back_to.as_deref().filter(|back| *back == version),
-        );
-        if status.mark != Mark::Behind {
-            status.release = Some(release.into());
-            return status;
+/// What a computer on an older version says of its own updater: to the app that asks it
+/// (`Receipt`), and to the computers that list it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Updater<'a> {
+    /// The newer release it's getting, has prepared or found.
+    pub release: Option<&'a str>,
+    /// How far it is with it: `getting-ready`, `ready` or `switching`; anything else is nothing
+    /// under way.
+    pub step: Option<&'a str>,
+    pub fill: Option<f32>,
+    /// Why it couldn't update to it.
+    pub problem: Option<&'a str>,
+    /// It tried that release and went back to the version it runs.
+    pub went_back: bool,
+    /// How its last look for a release went, and when (Unix milliseconds).
+    pub looked: Option<Looked>,
+    pub looked_at: Option<f64>,
+    /// Why it can't take the release it found.
+    pub look_problem: Option<&'a str>,
+}
+
+impl<'a> From<&'a Receipt> for Updater<'a> {
+    fn from(answer: &'a Receipt) -> Self {
+        Self {
+            release: answer.release_target.as_deref(),
+            step: answer.release_step.as_deref(),
+            fill: answer.release_fill,
+            problem: answer.release_problem.as_deref(),
+            went_back: answer.rolled_back_to.is_some() && answer.rolled_back_to == answer.running_release,
+            looked: answer.looked(),
+            looked_at: answer.release_checked,
+            look_problem: answer.release_check_problem.as_deref(),
         }
     }
-    let when = answer.release_checked.and_then(|at| age(at, now)).map(|age| age.words);
-    let (step, detail) = match answer.looked() {
-        Some(Looked::Checking) => (Some("Checking…".into()), format!("{name} is checking for updates.")),
-        Some(Looked::Never) => (Some("Not checked yet".into()), format!("{name} hasn’t checked for updates yet.")),
-        Some(Looked::NothingNewer) => match when {
-            Some(when) => (Some(format!("Checked {when}")), format!("{name} checked for updates {when} and found nothing newer.")),
-            None => (Some("Nothing newer".into()), format!("{name} checked for updates and found nothing newer.")),
-        },
-        Some(Looked::Failed) => (
-            Some("Check failed".into()),
-            match when {
-                Some(when) => format!("{name} couldn’t check for updates {when}. It tries again by itself."),
-                None => format!("{name} couldn’t check for updates. It tries again by itself."),
+}
+
+impl Updater<'_> {
+    /// How a computer that runs an older `version` stands. That alone never means it's updating:
+    /// only a step it reports itself does. Otherwise its own last look says why it's still there.
+    pub fn status(&self, name: &str, version: &str, now: f64) -> Status {
+        let still = || {
+            let mut status = Status::new(Mark::Behind, short(version), Some(format!("{name} still runs {}.", short(version))));
+            status.runs = Some(version.into());
+            status
+        };
+        // (Its own feed may be on another release than the app's.)
+        let release = self.release.filter(|release| !covers(version, release));
+        if let Some(release) = release {
+            let mut status = still().progress(self.step, self.fill, self.problem, self.went_back);
+            if status.mark != Mark::Behind {
+                status.release = Some(release.into());
+                return status;
+            }
+        }
+        let when = self.looked_at.and_then(|at| age(at, now)).map(|age| age.words);
+        let (step, detail) = match self.looked {
+            Some(Looked::Checking) => (Some("Checking…".into()), format!("{name} is checking for updates.")),
+            Some(Looked::Never) => (Some("Not checked yet".into()), format!("{name} hasn’t checked for updates yet.")),
+            Some(Looked::NothingNewer) => match when {
+                Some(when) => (Some(format!("Checked {when}")), format!("{name} checked for updates {when} and found nothing newer.")),
+                None => (Some("Nothing newer".into()), format!("{name} checked for updates and found nothing newer.")),
             },
-        ),
-        Some(Looked::Found) => (
-            Some("Not started".into()),
-            format!("{name} found {} and isn’t downloading it yet.", release.map_or("a newer version", short)),
-        ),
-        Some(Looked::Blocked) => (
-            Some("Can’t update yet".into()),
-            answer.release_check_problem.clone().unwrap_or_else(|| format!("{name} can’t take the newer version it found yet.")),
-        ),
-        // An older computer reports its steps but not its checks.
-        None => (None, format!("{name} doesn’t say when it last checked for updates.")),
-    };
-    let mut status = still();
-    if let Some(step) = step {
-        status.label = format!("{} · {step}", status.label);
+            Some(Looked::Failed) => (
+                Some("Check failed".into()),
+                match when {
+                    Some(when) => format!("{name} couldn’t check for updates {when}. It tries again by itself."),
+                    None => format!("{name} couldn’t check for updates. It tries again by itself."),
+                },
+            ),
+            Some(Looked::Found) => (
+                Some("Not started".into()),
+                format!("{name} found {} and isn’t downloading it yet.", release.map_or("a newer version", short)),
+            ),
+            Some(Looked::Blocked) => (
+                Some("Can’t update yet".into()),
+                self.look_problem.map_or_else(|| format!("{name} can’t take the newer version it found yet."), str::to_owned),
+            ),
+            // An older computer reports its steps but not its checks.
+            None => (None, format!("{name} doesn’t say when it last checked for updates.")),
+        };
+        let mut status = still();
+        status.nothing_newer = self.looked == Some(Looked::NothingNewer);
+        if let Some(step) = step {
+            status.label = format!("{} · {step}", status.label);
+        }
+        status.detail = Some(detail);
+        status
     }
-    status.detail = Some(detail);
-    status
 }
 
 /// An announcement is useful for progress, never for proof of a running
@@ -470,7 +531,7 @@ impl Status {
         phase: Option<&str>,
         fill: Option<f32>,
         reason: Option<&str>,
-        restored: Option<&str>,
+        went_back: bool,
     ) -> Self {
         use Mark::*;
         let (mark, step) = match phase {
@@ -487,7 +548,7 @@ impl Status {
             _ if reason.is_some() => {
                 self.detail = reason.map(str::to_owned);
                 self.mark = Failed;
-                if restored.is_some() {
+                if went_back {
                     self.label = format!("Back on {}", self.label);
                 } else {
                     self.label.push_str(" · Can’t update");

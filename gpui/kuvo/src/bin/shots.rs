@@ -8289,7 +8289,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // Try Again, under way, and offered by the box that lists it; a computer that can't be used,
     // older or out of reach, as the window shows it.)
     for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
-        "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep",
+        "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep", "state-long-name", "state-settings-behind", "state-settings-updating", "state-settings-prepared", "state-settings-older", "state-settings-page",
         "state-stopped", "state-starting", "state-couldnt-start", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
@@ -8372,6 +8372,11 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                         }
                     }
                     "nothing-newer" => looked("nothing-newer"),
+                    "long-name" => {
+                        looked("nothing-newer");
+                        stand_in.row_says("key_studio", serde_json::json!({ "name": "studio-mini-upstairs" }));
+                    }
+                    "settings-behind" | "settings-updating" | "settings-prepared" | "settings-older" | "settings-page" => settings_update(&stand_in, state),
                     "checking" => looked("checking"),
                     "not-checked" => says("releaseCheck", serde_json::json!("never")),
                     "check-failed" => looked("failed"),
@@ -8520,7 +8525,11 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                                 "couldnt-start" => Some(Stands::Failed { why: "This Mac’s disk is full.".into(), download: None }),
                                 _ => None,
                             };
-                            if let Some(stands) = stands {
+                            if state == "settings-page" {
+                                home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_studio", None, window, cx));
+                            } else if let ("settings-behind" | "settings-updating" | "settings-prepared" | "settings-older", None) = (state, &stands) {
+                                home.workspace().clone().update(cx, |workspace, cx| workspace.show_in_computers("this", window, cx));
+                            } else if let Some(stands) = stands {
                                 if state.starts_with("settings-") {
                                     home.workspace().clone().update(cx, |workspace, cx| workspace.show_in_computers("this", window, cx));
                                 }
@@ -8581,6 +8590,51 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
         }
     }
     Ok(())
+}
+
+/// Settings while computers are behind, as the box says it: two behind with nothing under way
+/// (`settings-behind`, and one's page: `settings-page`), one of them preparing the update
+/// (`settings-updating`), one that prepared it (`settings-prepared`), and an older box's guess
+/// that both are getting ready (`settings-older`).
+fn settings_update(stand_in: &StandIn, state: &str) {
+    use serde_json::json;
+    let (app, theirs) = ("0.8.0-beta.101", "0.8.0-beta.100");
+    let named = [("key_studio", "studio-mini"), ("key_old", "old-mini")];
+    let older = state == "settings-older";
+    let mut reasons = json!({});
+    for (at, (key, name)) in named.into_iter().enumerate() {
+        let (label, step, phase, why) = match (state, at) {
+            ("settings-older", _) => ("Getting ready…", "getting-ready", Some("getting-ready"), "Getting ready…".to_owned()),
+            ("settings-updating", 0) => ("beta.100 · Preparing…", "getting-ready", Some("getting-ready"), format!("{name} is preparing the update.")),
+            ("settings-prepared", 0) => ("beta.100 · Prepared", "ready", Some("ready"), format!("{name} has prepared the update and is waiting to switch.")),
+            (_, 0) => ("beta.100 · Checked 5m ago", "behind", None, format!("{name} checked for updates 5m ago and found nothing newer.")),
+            _ => ("beta.100 · Not started", "behind", None, format!("{name} found beta.101 and isn’t downloading it yet.")),
+        };
+        let mut line = json!({ "words": label, "brief": label, "tone": "working" });
+        if let Some(phase) = phase {
+            line["phase"] = json!(phase);
+        }
+        reasons[key] = json!(why);
+        let busy = label.ends_with('…') && !older;
+        stand_in.row_says(key, json!({
+            "reach": "connected", "title": "Connected",
+            "status": { "tone": if busy { "busy" } else { "plain" }, "words": match label.split_once(" · ") { _ if older => "Not up to date", Some((version, "Checked 5m ago")) => version, Some((_, step)) => step, None => label } },
+            "fleetUpdate": { "current": theirs, "target": app, "state": step, "canRetry": false, "line": line },
+        }));
+    }
+    let list = |of: &[(&str, &str)]| json!(of.iter().map(|(key, name)| json!({ "key": key, "name": name })).collect::<Vec<_>>());
+    let mut update = json!({ "version": app, "away": [], "behind": list(&named), "behindReasons": reasons });
+    let (says, title, words) = match state {
+        "settings-older" => ("updating", "Updating to Kuvo 0.8.0-beta.101…", "2 still to switch."),
+        "settings-updating" => ("updating", "Updating to Kuvo 0.8.0-beta.101…", "studio-mini is preparing the update. old-mini still runs beta.100."),
+        "settings-prepared" => ("ready", "Kuvo 0.8.0-beta.101 is ready", "studio-mini has prepared the update and is waiting to switch. old-mini still runs beta.100."),
+        _ => ("unknown", "Kuvo 0.8.0-beta.101", "studio-mini and old-mini still run beta.100."),
+    };
+    (update["state"], update["title"], update["words"]) = (json!(says), json!(title), json!(words));
+    if !older {
+        update["updating"] = list(if state == "settings-updating" { &named[..1] } else { &[] });
+    }
+    stand_in.setup_update(update);
 }
 
 fn usage_page(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "Usage", window, cx); }

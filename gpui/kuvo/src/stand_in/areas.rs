@@ -127,6 +127,8 @@ pub struct Areas {
     pub retry_refused: Option<String>,
     /// What renaming named each computer, by key.
     pub renamed: Vec<(String, String)>,
+    /// Fields the box says of a computer's row, by key, over the sample's.
+    pub row_says: Vec<(String, Value)>,
     /// The machines still joining (`joining`), as the box lists them.
     pub joining: Vec<Value>,
     /// The setup code it last made (`kuvo/computers/add/code`): the code and when it ends (ms).
@@ -802,6 +804,12 @@ fn listed(areas: &Areas) -> Vec<Value> {
                         "current": null, "target": target, "state": "behind", "canRetry": false,
                         "line": { "words": "Getting beta.38 ready…", "phase": "getting-ready", "tone": "working", "brief": "Getting ready…" },
                     });
+                }
+            }
+            let key = computer["key"].clone();
+            for (_, fields) in areas.row_says.iter().filter(|(of, _)| key == json!(of)) {
+                for (name, value) in fields.as_object().into_iter().flatten() {
+                    computer[name.as_str()] = value.clone();
                 }
             }
             if areas.as_macs.iter().any(|key| computer["key"] == json!(key)) {

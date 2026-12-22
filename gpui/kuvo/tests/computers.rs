@@ -286,6 +286,38 @@ fn without_the_boxs_reasons_the_update_is_worded_as_before(cx: &mut TestAppConte
     assert!(words.contains("old-mini") && words.contains("older version"), "{words}");
 }
 
+/// An older box says the setup updates for every computer that's only behind: nothing at work is
+/// drawn for it, in the summary or on the computer's page.
+#[gpui::test]
+fn an_older_boxs_guess_that_computers_update_isnt_drawn(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let line = serde_json::json!({ "words": "Getting ready…", "brief": "Getting ready…", "tone": "working", "phase": "getting-ready" });
+    stand_in.row_says("key_devbox", serde_json::json!({ "fleetUpdate": { "current": "0.8.0", "target": "0.9.0", "state": "getting-ready", "canRetry": false, "line": line } }));
+    let update = serde_json::json!({
+        "state": "updating", "version": "0.9.0", "away": [], "behind": [{ "key": "key_devbox", "name": "devbox" }],
+        "title": "Updating to Kuvo 0.9.0…", "words": "1 still to switch.", "behindReasons": { "key_devbox": "Getting ready…" },
+    });
+    stand_in.setup_update(update.clone());
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    let (title, words) = said(&page, cx, "setup-update").expect("it's still said to be behind");
+    assert!(!shown(cx, "setup-update-spin") && title != update["title"] && words.contains("devbox"), "{title}: {words}");
+    click(cx, "settings-computer-key_devbox");
+    assert_ne!(said(&page, cx, "notice-behind").expect("behind").1, "Getting ready…");
+}
+
+/// A box that names the computers under way is drawn at its word.
+#[gpui::test]
+fn the_summary_spins_only_while_the_box_names_a_computer_updating(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = serde_json::json!([{ "key": "key_devbox", "name": "devbox" }]);
+    let update = |state: &str, updating: serde_json::Value| serde_json::json!({
+        "state": state, "version": "0.9.0", "away": [], "behind": devbox, "updating": updating, "title": "The update’s title", "words": "The update’s words.",
+    });
+    stand_in.setup_update(update("updating", devbox.clone()));
+    let (_workspace, _page, cx) = open(cx, stand_in);
+    assert!(shown(cx, "setup-update") && shown(cx, "setup-update-spin"));
+}
+
 /// The stand-in as a box that words its rows: `words` goes over what it lists.
 struct Worded(StandIn, fn(&mut serde_json::Value));
 

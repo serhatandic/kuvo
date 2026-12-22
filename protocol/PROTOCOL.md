@@ -1164,6 +1164,14 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   are let finish first. Staging, or being behind, never blocks ordinary work. Rows carry the box's
   `line` and `phase` (`getting-ready`, `ready`, `switching`, `done`, `off`), which only move
   forward. `update.fleet` is still advertised for older computers' barrier flow.
+- **What an updater is doing** is said only by its own computer, never worked out from its version.
+  Its announcement carries `computer.updater`: `doing` (`preparing` or `installing`; absent with
+  nothing under way), and `check`, `checkedAt`, `problem` and `release`, what its last look found.
+  It's sent when one of these changes; `checkedAt` alone goes with the next announcement. A
+  computer behind the release that says nothing under way has a row in state `behind`, without a
+  `phase`: draw no spinner. An older one has no `updater`, so nothing is said of its checks.
+  `setupUpdate.updating` names the computers under way. A box without it also says `updating` and
+  `getting-ready` of computers that are only behind: draw those as behind.
 - **Update All (Rust).** `POST kuvo/update {"now":true}` on any computer asks its keeper for a fresh
   feed check; it can't advance a release's signed switch time. Draw the optional `setupUpdate.reason` and
   `setupUpdate.behindReasons[key]` from Computers, rather than deriving a reason from versions.
