@@ -7,9 +7,9 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui::{
-    AnimationExt as _, App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Transformation, Window, div, percentage, prelude::FluentBuilder as _, px, svg,
+    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder as _, px, svg,
 };
 
 use crate::{
@@ -676,8 +676,9 @@ pub fn point(words: impl Into<SharedString>, accent: bool, cx: &App) -> gpui::Di
         .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text).child(words.into()))
 }
 
-/// A spinner: a turning arc, for work in progress. Holds still when the system asks for less
-/// motion (GPUI's animations do that themselves). Tests find it by its id.
+/// A spinner: a turning arc, for work in progress. It turns in the frame already drawn, so it never
+/// draws its window again, and all of them turn together. Holds still when the system asks for less
+/// motion (GPUI does that itself). Tests find it by its id.
 pub fn spinner(id: impl Into<ElementId>, size: IconSize, color: Hsla) -> impl IntoElement {
     let id: ElementId = id.into();
     let selector = id.to_string();
@@ -687,9 +688,7 @@ pub fn spinner(id: impl Into<ElementId>, size: IconSize, color: Hsla) -> impl In
         .size(size.pixels())
         .flex_none()
         .text_color(color)
-        .with_animation(id, crate::motion::spin_animation(), |svg, delta| {
-            svg.with_transformation(Transformation::rotate(percentage(delta)))
-        })
+        .with_timed_transformation(crate::motion::spin())
 }
 
 /// An icon turning in place while its work runs (a ↻ while it refreshes), as a spinner turns;
@@ -703,9 +702,7 @@ pub fn turning(id: impl Into<ElementId>, icon: IconName, size: IconSize, color: 
         .size(size.pixels())
         .flex_none()
         .text_color(color)
-        .with_animation(id, crate::motion::spin_animation(), |svg, delta| {
-            svg.with_transformation(Transformation::rotate(percentage(delta)))
-        })
+        .with_timed_transformation(crate::motion::spin())
 }
 
 fn loading_is_visible(elapsed: Duration) -> bool {
@@ -797,16 +794,15 @@ impl RenderOnce for LoadingLabel {
         }
         let started = *window.use_keyed_state((self.id.clone(), "started"), cx, |_, _| std::time::Instant::now()).read(cx);
         let color = cx.theme().colors.text_muted;
-        let reduce_motion = cx.reduce_motion();
+        // (A read that's quick says nothing.)
+        let pulse = crate::motion::pulse(window, cx);
+        let strength = if !cx.reduce_motion() && !loading_is_visible(started.elapsed()) { 0. } else { pulse };
         div().debug_selector(move || selector).w_full().flex().items_center()
             .when(self.dense, |d| d.px(space::S2).py(space::S1_5))
             .when(!self.dense, |d| d.min_h(px(if self.compact { 24. } else { 160. })).justify_center())
             .when(self.fill, |d| d.flex_1().h_full().min_h_0())
             .text_ui(TypeSize::Small).text_color(color).child(self.words)
-            .with_animation(self.id, crate::motion::pulse_animation(), move |label, delta| {
-                let opacity = if !reduce_motion && !loading_is_visible(started.elapsed()) { 0. } else { delta };
-                label.opacity(opacity)
-            })
+            .opacity(strength)
             .into_any_element()
     }
 }

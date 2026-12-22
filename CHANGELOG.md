@@ -60,6 +60,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Bring Your Bots Over scrolls past the last bot’s details while the action bar stays in place. Closing it returns you to where you started, including your place in Marketplace.
 - Bots keep calm in lists: they breathe while they work, look up while they think and hop when they need you, for ten minutes at most. Point at one and it wakes up. On a bot’s own page they’re as lively as before, and finishing takes under three seconds instead of almost six.
 - Idle bots no longer jump a little as they blink.
+- Kuvo does far less work while your agents do theirs: a spinner beside a session, bot or project no longer makes the whole window redraw 60 times a second.
 - One line at the end of a chat says what the agent is doing right now, like Reasoning, Running a command, Making changes or Waiting on you, with a small mark for each and how long it’s been. When nothing has come from an agent for two minutes, the line says so.
 - Chats read as one text while an agent works. Commands no longer add rows between its paragraphs or push them around: the line at the end counts the steps, and you can open the count to see every step in order, including the ones that failed on the way. If a turn ends on a step that failed, that step stays in the chat. Older conversations look the same.
 - Bots have larger, more colourful faces. Their last reply appears under their name unless they’re offline or need your attention.

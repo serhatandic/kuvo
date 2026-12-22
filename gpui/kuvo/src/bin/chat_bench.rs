@@ -90,19 +90,22 @@ fn main() -> anyhow::Result<()> {
         kuvo::bind_keys(cx);
     });
     println!("| Scenario | Frames drawn in 60 s | Ticks that drew (CPU) avg / p95 / max | CPU a minute |\n|---|---|---|---|");
-    for (label, running, commands, reduced, alone) in [
-        ("Nothing running", false, false, false, true),
-        ("A long think", true, false, false, true),
-        ("Commands come and go", true, true, false, true),
-        ("Commands come and go, Reduce Motion", true, true, true, true),
-        ("Commands come and go, another session's spinner in the sidebar", true, true, false, false),
+    // (`others`: the other sessions at work, each with its spinner in the sidebar.)
+    const SIX: &[&str] = &["ses_signup", "ses_cms", "ses_limits", "ses_webhook", "ses_push", "ses_recipes"];
+    for (label, running, commands, reduced, others) in [
+        ("Nothing running", false, false, false, &[][..]),
+        ("Nothing here, one other session at work", false, false, false, &SIX[..1]),
+        ("Nothing here, six other sessions at work", false, false, false, SIX),
+        ("A long think", true, false, false, &[]),
+        ("Commands come and go", true, true, false, &[]),
+        ("Commands come and go, Reduce Motion", true, true, true, &[]),
+        ("Commands come and go, one other session at work", true, true, false, &SIX[..1]),
+        ("Commands come and go, six other sessions at work", true, true, false, SIX),
     ] {
         cx.update(|cx| cx.set_reduce_motion(reduced));
         let stand_in = StandIn::at(Replies::Never, NOW);
-        // (No other session works: its spinner in the sidebar would draw every frame by itself.)
-        if alone {
-            stand_in.set_running("ses_signup", false);
-            stand_in.set_facts("ses_signup", |facts| facts["running"] = json!(false));
+        for session in SIX {
+            stand_in.set_running(session, others.contains(session));
         }
         let client = BoxClient::new(stand_in);
         let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
