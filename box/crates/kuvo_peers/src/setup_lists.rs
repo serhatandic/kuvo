@@ -10,8 +10,12 @@ use std::{
     time::Duration,
 };
 
+pub use kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemSandboxBotStatus as RentalSaid;
 use kuvo_protocol::routes::types::{
     GetKuvoComputersStatus200ComputersItemAtWorkItem, GetKuvoComputersStatus200FleetUpdate,
+    GetKuvoComputersStatus200ComputersItemReach as ComputerReach,
+    GetKuvoComputersStatus200ComputersItemSandbox as Rental,
+    GetKuvoComputersStatus200ComputersItemSandboxState as RentalState,
     PostKuvoUpdateRetryStatus202 as FleetRow,
 };
 use kuvo_store::files::{FileStamp, file_stamp};
@@ -37,6 +41,7 @@ use crate::{
     kept,
     lists::{self, Computer, Lists, Local},
     notices::{self, History},
+    ownership::{WakeStatus, Wakes},
     parts::{self, Part, Parts},
     reach::{Millis, Reach, Standing, UpdatePresence},
     relay::{self, Relay},
@@ -61,10 +66,44 @@ pub struct Archives {
     pub groups: Vec<ArchiveGroup>,
 }
 
-/// The rented computers this box's account knows of, by key, and whether each one's plan is live
-/// (ready or running: on standby it wakes by itself), as the account service last said. Known
-/// only on the computer that holds the account; elsewhere a rental is known by what it says.
-pub type RentalPlans = BTreeMap<ComputerKey, bool>;
+/// The rented computers this box's account knows of, by key, as the account service last said.
+/// Known only on the computer that holds the account; elsewhere a rental is known by what it says.
+pub type RentalPlans = BTreeMap<ComputerKey, RentalPlan>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RentalPlan {
+    state: RentalState,
+    /// The service confirmed it's asleep now, not only out of reach.
+    sleeping: bool,
+}
+
+impl RentalPlan {
+    pub fn of(rental: &Rental) -> Self {
+        Self { state: rental.state, sleeping: rental.sleeping == Some(true) }
+    }
+
+    /// Ready or running: on standby it wakes by itself. Paused, ended, failed or still being made,
+    /// it's away like any other computer.
+    pub fn live(self) -> bool {
+        matches!(self.state, RentalState::Ready | RentalState::Live | RentalState::RenewalFailed)
+    }
+
+    /// What's said while this rented computer (`name`) stands as `reach`, by its bots and by
+    /// group chats alike: that it's being woken, or asleep. None where neither is known, so
+    /// it's away like any other. `wake` is [`Reader::wake_status`].
+    pub(crate) fn said(self, reach: ComputerReach, wake: Option<WakeStatus>, name: &str) -> Option<RentalSaid> {
+        if reach == ComputerReach::Connected || self.state == RentalState::Ended {
+            return None;
+        }
+        if let Some(waking) = wake.filter(|wake| *wake != WakeStatus::Retry) {
+            return Some(RentalSaid { asleep: false, words: waking.words(name).1 });
+        }
+        // Standby promises automatic wake even for an unexplained drop. Only confirmed
+        // sleep replaces the unreachable state.
+        (reach == ComputerReach::Away && self.live() && self.sleeping)
+            .then(|| RentalSaid { asleep: true, words: format!("Asleep on {name}") })
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct RemoteArchives {
@@ -111,9 +150,18 @@ pub struct Reader {
     agent_mail: watch::Receiver<AgentMail>,
     clock: Clock,
     pub(crate) run: Arc<PathBuf>,
+    /// The rented computers being woken, for everything that says how one stands.
+    pub(crate) wakes: Wakes,
 }
 
 impl Reader {
+    /// What group chats say of a rented computer that isn't answering, as its bots do.
+    pub fn rental_said(&self, key: &ComputerKey, name: &str) -> Option<RentalSaid> {
+        let view = self.view();
+        let plan = view.rental_plans.as_ref()?.get(key)?;
+        plan.said(crate::routes::peer_reach(&view, key, self.now()).0, self.wake_status(*key), name)
+    }
+
     pub fn confirm_queue(&self, revision: Option<QueueRevision>) {
         self.heartbeat.lock().unwrap().queue = revision;
     }
@@ -383,6 +431,7 @@ impl ResidentPeers {
                 agent_mail,
                 clock,
                 run: files,
+                wakes: Wakes::default(),
             },
             changes,
             relay: handle,
@@ -1593,7 +1642,7 @@ pub(crate) fn controlled_reader(run: PathBuf, roster: Roster, bridge: BridgeAdmi
     view.bridge = Some(Arc::new(bridge));
     let (publish, views) = watch::channel(Arc::new(view));
     let (_, agent_mail) = watch::channel(AgentMail::new());
-    (Reader { heartbeat: Arc::default(), views, agent_mail, clock: Arc::new(move || clock), run: Arc::new(run) }, publish)
+    (Reader { heartbeat: Arc::default(), views, agent_mail, clock: Arc::new(move || clock), run: Arc::new(run), wakes: Wakes::default() }, publish)
 }
 
 #[cfg(test)]
@@ -2067,7 +2116,7 @@ mod announced_tests {
         let view = Resident::load(run.path().to_owned(), other_computer(), None).view;
         let (views, watched) = watch::channel(Arc::new(view.clone()));
         let (told, agent_mail) = watch::channel(AgentMail::new());
-        let mut reader = Reader { heartbeat: Arc::default(), views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()) };
+        let mut reader = Reader { heartbeat: Arc::default(), views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()), wakes: Wakes::default() };
         drop(told);
         assert!(reader.changed_or_agents_told().now_or_never().is_none(), "still waiting");
         views.send_replace(Arc::new(view));
@@ -2084,7 +2133,7 @@ mod announced_tests {
         let view = Resident::load(run.path().to_owned(), other_computer(), None).view;
         let (views, watched) = watch::channel(Arc::new(view.clone()));
         let (_, agent_mail) = watch::channel(AgentMail::new());
-        let reader = Reader { heartbeat: Arc::default(), views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()) };
+        let reader = Reader { heartbeat: Arc::default(), views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()), wakes: Wakes::default() };
         let mut changed = view.clone();
         changed.relay_connected = !view.relay_connected;
         views.send_replace(Arc::new(changed));

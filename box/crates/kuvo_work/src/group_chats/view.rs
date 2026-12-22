@@ -76,7 +76,10 @@ pub fn computers(reader: &Reader) -> Vec<Computer> {
     for m in v.roster.members_by_name() {
         let key = encode(&m.key);
         let name = m.name.clone();
+        // (A rented one that's asleep, or being woken, says so as its bots do.)
+        let rental = reader.rental_said(&m.key, &name);
         let (freshness, notice) = match v.confirmed_announcement(&key) {
+            _ if rental.is_some() => (Freshness::Unavailable, rental.map(|said| said.words)),
             _ if !v.relay_connected || v.away(&m.key) => (
                 Freshness::Unavailable,
                 Some(format!("Reconnecting to {name}…")),

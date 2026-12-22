@@ -19,6 +19,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In group chats, messages and the written result show bold text, lists, code, tables and links as other chats do. Copy across messages to keep the Markdown, or select text and choose **Quote** to reply to it.
 - If a Mac update can’t read the keys Kuvo keeps in your Keychain, Kuvo goes back to the version you had by itself and says why in Settings. Your keys and conversations stay as they were.
 - If the new Kuvo Helper can’t start after a Mac update, Kuvo goes back to the version you had by itself, and later updates still install.
+- The sidebar’s **Group Chats** no longer lists computers it’s reconnecting to, checking or waiting to update. Where a group chat needs a sleeping sandbox, it says “Asleep on Sandbox”, as the sandbox’s bots do.
 - Group chats show each session’s provider icon alongside bot faces and use the same progress line as other chats.
 
 - Marketplace shows search in Bots only when there are ready-made bots to search. Only Skills suggests pasting a link.

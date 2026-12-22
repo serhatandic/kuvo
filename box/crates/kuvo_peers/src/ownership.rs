@@ -95,10 +95,12 @@ pub struct Handle {
     /// A rented computer whose plan ended: it isn't woken (its plan's banner says where it stands).
     rental_ended: Option<Arc<dyn Fn(&str, &ComputerKey) -> bool + Send + Sync>>,
     receive_custody: bool,
-    wakes: Arc<Mutex<BTreeMap<ComputerKey, Wake>>>,
 }
 
-struct Wake {
+/// Every reader of this computer's lists shares them (`Reader::wake_status`).
+pub(crate) type Wakes = Arc<Mutex<BTreeMap<ComputerKey, Wake>>>;
+
+pub(crate) struct Wake {
     began: Instant,
     at: i64,
     last: Instant,
@@ -117,6 +119,28 @@ pub enum WakeStatus {
 }
 /// While work waits for a rented computer to wake, its wake is asked for again this often.
 const WAKE_ASKED_AGAIN: Duration = Duration::from_secs(30);
+
+impl Reader {
+    /// How the waking of a rented computer goes; none where none was asked for, or it's over.
+    pub(crate) fn wake_status(&self, peer: ComputerKey) -> Option<WakeStatus> {
+        let view = self.view();
+        let mut wakes = self.wakes.lock().unwrap();
+        let wake = wakes.get(&peer)?;
+        // Provider running is not proof that an authenticated Kuvo peer is answering; a word
+        // from it since the wake was asked is, and that wake is over then, even if it has gone
+        // back to sleep since (its work done in a few seconds, before anyone looked).
+        let id = encode(&peer);
+        let heard = view.announced.get(&id).and_then(|said| said.heard);
+        if heard.is_some_and(|at| at >= wake.at) {
+            wakes.remove(&peer);
+            return None;
+        }
+        if wake.refused {
+            return Some(WakeStatus::Retry);
+        }
+        Some(WakeStatus::after(wake.began.elapsed()))
+    }
+}
 
 impl WakeStatus {
     /// How long work sent to a rented computer on standby waits for it to wake and answer.
@@ -423,7 +447,6 @@ impl Handle {
             rental_peer: None,
             rental_ended: None,
             receive_custody: false,
-            wakes: Default::default(),
         }
     }
 
@@ -493,7 +516,7 @@ impl Handle {
     fn mark_wake_as(&self, peer: ComputerKey, refused: bool) {
         let now = Instant::now();
         let view = self.reader.view();
-        let mut wakes = self.wakes.lock().unwrap();
+        let mut wakes = self.reader.wakes.lock().unwrap();
         wakes.retain(|key, wake| {
             view.roster.member(key).is_some() && wake.began.elapsed() < Duration::from_secs(300)
         });
@@ -527,7 +550,7 @@ impl Handle {
             return false;
         }
         if retry {
-            self.wakes.lock().unwrap().retain(|key, wake| {
+            self.reader.wakes.lock().unwrap().retain(|key, wake| {
                 *key != peer || (!wake.refused && wake.began.elapsed() < WakeStatus::RETRY_AFTER)
             });
         }
@@ -540,7 +563,7 @@ impl Handle {
         }
         // One ask at a time: a wake asked for in the last ten seconds is under way, and one
         // refused in the last minute is only asked again by Try Again (`wake_rental` with retry).
-        if let Some(wake) = self.wakes.lock().unwrap().get(&peer) {
+        if let Some(wake) = self.reader.wakes.lock().unwrap().get(&peer) {
             let quiet = if wake.refused { Duration::from_secs(60) } else { Duration::from_secs(10) };
             if wake.last.elapsed() < quiet {
                 return !wake.refused;
@@ -612,25 +635,7 @@ impl Handle {
     }
 
     pub fn wake_status(&self, peer: ComputerKey) -> Option<WakeStatus> {
-        if self.rental_ended(&peer) {
-            return None;
-        }
-        let view = self.reader.view();
-        let mut wakes = self.wakes.lock().unwrap();
-        let wake = wakes.get(&peer)?;
-        // Provider running is not proof that an authenticated Kuvo peer is answering; a word
-        // from it since the wake was asked is, and that wake is over then, even if it has gone
-        // back to sleep since (its work done in a few seconds, before anyone looked).
-        let id = encode(&peer);
-        let heard = view.announced.get(&id).and_then(|said| said.heard);
-        if heard.is_some_and(|at| at >= wake.at) {
-            wakes.remove(&peer);
-            return None;
-        }
-        if wake.refused {
-            return Some(WakeStatus::Retry);
-        }
-        Some(WakeStatus::after(wake.began.elapsed()))
+        if self.rental_ended(&peer) { None } else { self.reader.wake_status(peer) }
     }
 
     /// Subscribe to grant and accepted-setup changes independently of relay announcements.

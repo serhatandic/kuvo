@@ -348,10 +348,14 @@ fn a_sandbox_is_on_standby_only_while_it_said_so_and_its_plan_is_live() {
     // It said so, and nobody here holds the account: on standby.
     said(&mut view, vec![crate::manage::RENTAL_GUEST_FEATURE.into()]);
     assert!(!away(&view));
+    let plan = |state: &str| crate::setup_lists::RentalPlan::of(&serde_json::from_value(json!({
+        "id": "sb_1", "plan": "pro", "billing": "monthly", "state": state, "pendingPlan": null, "pendingBilling": null,
+        "overCapacity": false, "subscriptionId": "sub_1", "renews": null, "status": "active",
+    })).unwrap());
     // Its plan is live: on standby.
-    view.rental_plans = Some(Arc::new([(PEER, true)].into()));
+    view.rental_plans = Some(Arc::new([(PEER, plan("ready"))].into()));
     assert!(!away(&view));
     // Its plan is paused or ended: away.
-    view.rental_plans = Some(Arc::new([(PEER, false)].into()));
+    view.rental_plans = Some(Arc::new([(PEER, plan("paused"))].into()));
     assert!(away(&view));
 }
