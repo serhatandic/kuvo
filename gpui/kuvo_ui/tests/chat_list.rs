@@ -232,3 +232,37 @@ fn the_jump_button_shows_whenever_you_are_away_from_the_end_with_nothing_new(cx:
     cx.run_until_parked();
     assert!(!shown(cx), "back at the end");
 }
+
+#[gpui::test]
+fn what_opens_above_the_message_you_pressed_leaves_it_where_it_is(cx: &mut TestAppContext) {
+    let (view, cx) = conversation(cx, vec![300., 0., 700., 0., 500., 20., 400.]);
+    view.update(cx, |view, cx| {
+        view.list.scroll_by(px(-250.));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let pressed = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.painted.borrow()[&5]);
+    let before = pressed(cx);
+    assert!(before.top() > px(0.) && before.bottom() < px(400.), "in view: {before:?}");
+    let fold = |heights: [f32; 2], cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.list.hold(5);
+            for (ix, height) in [1, 3].into_iter().zip(heights) {
+                view.grow(ix, height, cx);
+            }
+        });
+        cx.run_until_parked();
+    };
+    // Far more than the list measures around the view, then closed again.
+    fold([1800., 160.], cx);
+    assert_eq!(pressed(cx), before);
+    fold([-1800., -160.], cx);
+    assert_eq!(pressed(cx), before);
+    // What opens inside the message itself, above its end: the end stays.
+    view.update(cx, |view, cx| {
+        view.list.hold(5);
+        view.grow(5, 700., cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pressed(cx).bottom(), before.bottom());
+}

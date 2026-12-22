@@ -516,11 +516,16 @@ impl GroupChatView {
     /// Opens or closes a bot's step.
     pub fn toggle(&mut self, fold: Fold, cx: &mut Context<Self>) {
         let step = fold.step().to_owned();
+        let turn = matches!(fold, Fold::Turn(_));
         if !self.open.remove(&fold) {
             self.open.insert(fold);
         }
         // (A message line in a bot's message is keyed by that message's id and where it is.)
         if let Some(ix) = self.rows.iter().position(|row| row.key() == step || step.strip_prefix(row.key()).is_some_and(|rest| rest.starts_with(':'))) {
+            // (Its steps open above their count, at its end.)
+            if turn {
+                self.list.hold(ix);
+            }
             self.list.changed(ix);
         }
         cx.notify();
