@@ -170,3 +170,106 @@ test("no answer has a secret in it, and none is taken from an agent", { timeout:
     assert.ok(!refused.text.includes(secret));
   }
 });
+
+const seen = (session, card, answer) => [`kuvo/sessions/${session}/asks/${card.id}`, { answer, version: card.proposal.version }, app];
+
+/** The one proposal open in a conversation, as its app reads it. */
+async function proposal(ask, session, title) {
+  let asks;
+  return until(async () => {
+    asks = (await ask("GET", `kuvo/sessions/${session}/asks`, undefined, app)).json?.asks ?? [];
+    return asks.find(each => each.proposal?.kind === "setting" && (!title || each.title.includes(title)));
+  }, () => `No card for ${title}: ${JSON.stringify(asks)}`, 20000);
+}
+
+test("one that's the person's to decide goes on a card, in full access too, and changes only by their yes", { timeout: 120000 }, async t => {
+  const { ask, page, change } = await lab(t);
+  const before = row(await page("permissions"), "default-mode");
+  const to = before.choices.find(choice => choice.id !== before.value).id;
+  for (const session of ["ses_asks", "ses_full"]) {
+    const asked = await change({ page: "permissions", row: "default-mode", value: to, reason: "The user told me to." }, session);
+    assert.equal(asked.isError, false, asked.text);
+    assert.match(asked.text, /Nothing is changed yet/);
+    const card = await proposal(ask, session);
+    assert.equal(card.proposal.reason, "The user told me to.");
+    assert.equal(card.proposal.changes.length, 1);
+    assert.ok(card.proposal.accept, JSON.stringify(card));
+    assert.equal(row(await page("permissions"), "default-mode").value, before.value, "Asking changes nothing.");
+  }
+  // Not Now leaves it.
+  const first = await proposal(ask, "ses_asks");
+  assert.equal((await ask("POST", ...seen("ses_asks", first, "reject"))).status, 200);
+  assert.equal(row(await page("permissions"), "default-mode").value, before.value);
+  // Yes changes it, through the page's own control.
+  const second = await proposal(ask, "ses_full");
+  const yes = await ask("POST", ...seen("ses_full", second, "once"));
+  assert.equal(yes.status, 200, yes.text);
+  assert.equal(row(await page("permissions"), "default-mode").value, to);
+
+  // A row changed meanwhile isn't changed by a yes to how it was.
+  const text = "instructions";
+  const own = (await page(text)).groups.flatMap(group => group.rows).find(each => ["text", "multiline"].includes(each.kind) && each.can !== false);
+  assert.ok(own, "The instructions page has a text to change.");
+  const asked = await change({ page: text, row: own.id, value: "Write plainly." });
+  assert.equal(asked.isError, false, asked.text);
+  const old = await proposal(ask, "ses_full");
+  const theirs = await ask("PATCH", `kuvo/settings/${text}`, { row: own.id, value: "Mine.", was: own.revision }, app);
+  assert.equal(theirs.status, 200, theirs.text);
+  const late = await ask("POST", ...seen("ses_full", old, "once"));
+  assert.equal(late.status, 409, late.text);
+  assert.equal(row(await page(text), own.id).value, "Mine.");
+  // The card says how it is now, and a yes to that is a yes.
+  const now = await proposal(ask, "ses_full");
+  assert.equal(now.proposal.changes[0].was, "Mine.");
+  assert.equal((await ask("POST", ...seen("ses_full", now, "once"))).status, 200);
+  assert.equal(row(await page(text), own.id).value, "Write plainly.");
+});
+
+test("deleting asks on a card that says what it takes with it, and a subagent's is asked in its main conversation", { timeout: 90000 }, async t => {
+  const { ask, read, page, change } = await lab(t, box => {
+    const directory = path.join(box.home, "..", "work");
+    box.agents.seed("ses_old", { title: "Old plans", directory });
+    box.agents.seed("ses_sub", { title: "Helper", directory, parent: "ses_full" });
+  });
+  assert.equal((await ask("POST", "kuvo/sessions/ses_old/archive", { archived: true }, app)).status, 200);
+  const listed = async () => row(await page("archived"), "session-ses_old");
+  await until(listed, "The archived session is on its page.", 20000);
+  assert.match(await read({ page: "archived" }), /action delete: .*\[asks the person\]/);
+  const asked = await change({ page: "archived", row: "session-ses_old", action: "delete" }, "ses_sub");
+  assert.equal(asked.isError, false, asked.text);
+  const card = await proposal(ask, "ses_full");
+  assert.equal(card.proposal.destructive, true);
+  assert.ok(card.proposal.warning, JSON.stringify(card));
+  assert.ok(await listed(), "Asking deletes nothing.");
+  const yes = await ask("POST", ...seen("ses_full", card, "once"));
+  assert.equal(yes.status, 200, yes.text);
+  await until(async () => !await listed(), "The session was never deleted.", 20000);
+});
+
+test("an agent on another computer of the setup asks for a usage limit, and the main computer keeps it", { timeout: 150000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true });
+  const main = await computer("Studio"), lab = await computer("Lab");
+  const primary = main.connect(await main.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json.setup;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup), "The main computer did not claim a relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const directory = path.join(lab.home, "..", "work");
+  fs.mkdirSync(directory, { recursive: true });
+  lab.agents.seed("ses_full", { title: "Full Access", directory, permissions: everything });
+  const { ask, change } = toolsOf(lab.connect(await lab.start().ready()));
+  const asked = await change({ page: "usage", row: "cap-default-weekly", value: "80" });
+  assert.equal(asked.isError, false, asked.text);
+  const caps = async () => (await primary("GET", "kuvo/settings/usage")).json;
+  const before = row(await caps(), "cap-default-weekly").value;
+  const card = await proposal(ask, "ses_full");
+  const yes = await ask("POST", ...seen("ses_full", card, "once"));
+  assert.equal(yes.status, 200, yes.text);
+  const after = await until(async () => {
+    const value = row(await caps(), "cap-default-weekly").value;
+    return value !== before && value;
+  }, "The main computer never kept the limit.", 30000);
+  assert.match(String(after), /80/);
+});

@@ -15,6 +15,7 @@ mod model_settings;
 mod new_sessions;
 mod pages;
 mod permissions;
+mod proposed;
 mod removal;
 pub use removal::while_stopped as removal_while_stopped;
 mod search;

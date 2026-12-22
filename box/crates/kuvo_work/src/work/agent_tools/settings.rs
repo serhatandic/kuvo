@@ -2,7 +2,10 @@
 //! What an agent may change by itself is decided there (`kuvo_services::settings`), from the
 //! setting alone: a conversation's mode, or whoever its agent says asked, changes nothing.
 
-use kuvo_services::settings::{AgentSettings, Asked};
+use kuvo_services::{
+    proposals::{Asker, Proposals},
+    settings::{AgentSettings, Asked},
+};
 use serde_json::{Map, Value};
 
 use super::{Caller, refused, said};
@@ -11,28 +14,47 @@ use crate::work::{Work, watch::tools::Said};
 const STARTING: &str = "Kuvo is still starting on this computer. Try again in a moment.";
 
 impl Work {
-    pub fn attach_agent_settings(&self, settings: AgentSettings) {
-        let _ = self.agent_settings.set(settings);
+    pub fn attach_agent_settings(&self, settings: AgentSettings, proposals: Proposals) {
+        let _ = self.agent_settings.set((settings, proposals));
     }
 
     pub(super) async fn settings_read_tool(&self, args: &Map<String, Value>) -> Said {
-        let Some(settings) = self.agent_settings.get() else {
+        let Some((settings, _)) = self.agent_settings.get() else {
             return refused(STARTING);
         };
         settings.read(args).await.map_or_else(refused, said)
     }
 
     pub(super) async fn settings_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
-        let Some(settings) = self.agent_settings.get() else {
+        let Some((settings, proposals)) = self.agent_settings.get() else {
             return refused(STARTING);
         };
-        if caller.is_none() {
+        let Some(caller) = caller else {
             return refused("Only a conversation on this computer can change its settings.");
-        }
+        };
         match settings.change(args).await {
             Asked::Done(words) => said(words),
             Asked::Refused(why) => refused(why),
-            Asked::Card(wanted) => refused(format!("{} is for the person to decide, and Kuvo can't ask them here yet. Tell them where it is.", wanted.title)),
+            // (Never in a subagent's own conversation: the person doesn't read there.)
+            Asked::Card(wanted) if caller.data["parentID"].is_string() || caller.data["metadata"]["kuvo"]["engineFor"].is_string() => {
+                refused(format!("{} is for the person to decide, and a subagent can't ask them. Say in your result what should change and why, so the conversation you work for asks.", wanted.title))
+            }
+            Asked::Card(wanted) => {
+                let title = wanted.title.clone();
+                let asker = Asker {
+                    session: caller.session.clone(),
+                    bot: caller.bot.as_ref().map(|bot| bot.id.clone()),
+                    name: caller.bot.is_some().then(|| caller.name.clone()),
+                };
+                let reason = args.get("reason").and_then(Value::as_str).map(str::to_owned);
+                match proposals.propose(asker, wanted.draft(reason)).await {
+                    Ok(made) => said(format!(
+                        "{title} is for the user to decide: asked them, on a card in this conversation{}. Nothing is changed yet. You get their answer as a message, so go on or end your turn; don't wait, and don't change it another way.",
+                        if made.replaced { ", in place of the one you asked before" } else { "" }
+                    )),
+                    Err(why) => refused(why),
+                }
+            }
         }
     }
 }

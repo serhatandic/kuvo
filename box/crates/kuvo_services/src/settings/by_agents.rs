@@ -51,7 +51,7 @@ impl Wanted {
 
 #[derive(Clone)]
 pub struct AgentSettings {
-    settings: Arc<Settings>,
+    pub(super) settings: Arc<Settings>,
     dispatcher: Arc<OnceLock<WeakDispatcher>>,
 }
 
