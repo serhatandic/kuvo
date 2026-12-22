@@ -14,6 +14,11 @@ const INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo. Do quick ask
 const ONBOARDING: &str = "While the user is getting started, show them around. Before suggesting a setup step, read setup-state.json in your folder: it records what this setup has done so far, not what it needs. One computer is enough. Answer their question first and offer at most one next step; never ask for credentials in chat or check in unasked.";
 pub(super) const DISMISS_ERROR: &str = "This bot has no getting-started checklist to dismiss.";
 const CHECKLIST: &str = "setup-state.json";
+const NAME: &str = "Chief";
+/// In a former Chief's `bot.json`: whether to name it after its computer was settled. It's asked
+/// once, so a name the user gives it later stays, "Chief" too. The setup reads it as well: such a
+/// bot is no setup's Chief (`kuvo_setup` primary_bot).
+const NAMED: &str = "primaryNamed";
 
 pub(crate) fn is_primary(id: &str) -> bool {
     kuvo_peers::directory::is_primary_bot(id)
@@ -98,7 +103,7 @@ impl Bots {
                 None => None,
             };
             let mut given = json!({
-                "name": "Chief",
+                "name": NAME,
                 "look": {"color": "indigo", "shape": "round", "face": "bright"},
                 "personality": "preset.mentor",
                 "job": {"line": if ready { MAIN_JOB } else { JOB }, "details": INSTRUCTIONS}
@@ -118,23 +123,29 @@ impl Bots {
     }
 
     /// Finish the accepted installer join before bots are published. Keep a used
-    /// guide as an ordinary bot; only discard a provably untouched greeting.
-    /// An unreadable conversation is never evidence that it was unused.
+    /// guide as an ordinary bot, named after its computer; only discard a provably untouched
+    /// greeting. An unreadable conversation is never evidence that it was unused.
     pub async fn finish_joined_primaries(&self) {
         for id in crate::wakes::folder::names(&self.inner.bots)
             .into_iter()
             .filter(|id| is_primary(id))
         {
+            // (With `primarySetup`, it's a setup's own Chief: never touched here.)
             let Some(bot) = BotHere::read(&self.inner.bots, &id)
-                .filter(|bot| bot.field("primaryJoin").is_some())
+                .filter(|bot| bot.field("primarySetup").is_none())
             else {
                 continue;
             };
-            if !bot.moving() && self.untouched_primary(&bot).await {
+            let joined = bot.field("primaryJoin").is_some();
+            if joined && !bot.moving() && self.untouched_primary(&bot).await {
                 if let Err((_, reason)) = self.delete(&id).await {
                     eprintln!("Kuvo could not retire the former Chief: {reason}");
                 }
-            } else {
+                continue;
+            }
+            // (One kept by an earlier release is named here too, at its first start on this one.)
+            let named = !bot.moving() && self.name_former_primary(&bot).await;
+            if joined {
                 // Reconcile any valid user-edited job before marking a retell pending.
                 if let Err(error) = super::job::reconcile_job(&bot).and_then(|()|
                     here::change_description(&bot.folder, |record| {
@@ -150,12 +161,49 @@ impl Bots {
                     eprintln!("Kuvo could not finish the former Chief's job: {error}");
                     continue;
                 }
-                // Tell the retained bot before it can be used on its new setup.
-                if let Some(engine) = self.inner.engine.bot_engine() {
-                    self.freshen(&engine, &bot).await;
-                }
+            }
+            // Tell the retained bot before it can be used on its new setup.
+            if (joined || named) && let Some(engine) = self.inner.engine.bot_engine() {
+                self.freshen(&engine, &bot).await;
             }
         }
+    }
+
+    /// Names a former Chief after this computer, where it still has the name Kuvo gave it: the
+    /// setup's own is the only plain "Chief". Whether it was renamed.
+    async fn name_former_primary(&self, bot: &BotHere) -> bool {
+        let computer = here::plain_name(&self.inner.computer);
+        if computer.is_empty() || computer == self.here() {
+            return false; // its computer's name isn't known: asked again at the next start
+        }
+        let name = format!("{NAME} ({computer})");
+        let mut named = false;
+        let saved = here::change_description(&bot.folder, |record| {
+            let Some(mut fields) = record.filter(|fields| !fields.contains_key(NAMED)) else {
+                return Ok(None);
+            };
+            // (Not noted as an edit of the user's: a rename of theirs still on its way wins.)
+            if fields.get("name").and_then(Value::as_str) == Some(NAME)
+                && !super::edit::times_of(&bot.folder, &fields)?.contains_key("name")
+            {
+                fields.insert("name".into(), json!(name));
+                fields.insert("updated".into(), json!(super::job::stamp()));
+                named = true;
+            }
+            fields.insert(NAMED.into(), json!(true));
+            Ok(Some(fields))
+        }, true);
+        if let Err(error) = saved {
+            eprintln!("Kuvo could not name the former Chief after its computer: {error}");
+            return false;
+        }
+        if named {
+            if let Some(engine) = self.inner.engine.bot_engine() {
+                engine.rename(&bot.session, &name).await;
+            }
+            self.changed();
+        }
+        named
     }
 
     async fn untouched_primary(&self, bot: &BotHere) -> bool {

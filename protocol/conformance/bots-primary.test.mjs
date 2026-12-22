@@ -42,6 +42,13 @@ const job = "Your main bot: runs things for you across Kuvo, starts and follows 
 function instructions(computer, bot) {
   return readJSON(path.join(computer.home, "agents/sessions", bot.session, "agent.json")).kuvoInstructions["kuvo.bot"];
 }
+// The name Kuvo shows for the other computer in the setup, as its main computer lists it.
+async function shownName(main) {
+  const { computers, you } = (await main("GET", "kuvo/setup")).json;
+  const other = computers.find(row => row.key !== you.key);
+  assert.ok(other?.name, "The other computer has no name.");
+  return other.name;
+}
 function assertCoordinator(text) {
   for (const word of ["start_session", "send_message", "list_agents", "list_models", "Work Queue", "kuvo_help"]) {
     assert.ok(text.includes(word), word);
@@ -712,6 +719,8 @@ for (const [used, brokenJob] of [[false, false], [true, false], [true, true]]) {
         const rows = await transcript(member, former.session);
         return rows.some(row => row.type === "idle" && row.outcome === "succeeded") && rows;
       }, "The standalone guide did not answer.");
+      // A name the user gave it stays when it's kept.
+      if (brokenJob) assert.equal((await member("PATCH", `kuvo/bots/${former.id}`, { name: "Boss" }, headers)).status, 200);
     } else {
       // Reading the greeting is not sending it a message.
       assert.equal((await member("POST", `kuvo/sessions/${former.session}/read`, {}, headers)).status, 200);
@@ -743,6 +752,19 @@ for (const [used, brokenJob] of [[false, false], [true, false], [true, true]]) {
       return list?.primaryBot === own.id && list.elsewhere.some(row => row.id === former.id) === used;
     }, "The setup did not list the retained bots.");
     if (used) {
+      // Kept, it's named after its computer everywhere; the setup's own stays the only plain Chief.
+      const name = brokenJob ? "Boss" : `Chief (${await shownName(main)})`;
+      assert.equal(local.bots[0].name, name);
+      assert.deepEqual(local.bots[0].look, former.look);
+      assert.equal(local.elsewhere[0].name, "Chief");
+      await until(async () => {
+        const list = (await main("GET", "kuvo/bots")).json;
+        return list?.elsewhere.find(row => row.id === former.id)?.name === name && list.bots.find(row => row.id === own.id)?.name === "Chief";
+      }, `The setup did not list the retained bot as ${name}.`);
+      if (!brokenJob) {
+        assert.ok(instructions(b, former).includes(name), "The retained bot was not told its name.");
+        assert.equal((await member("GET", `kuvo/agents/api/session/${former.session}`)).json.data.title, name);
+      }
       assert.equal(readJSON(descriptor).primarySetup, undefined);
       if (brokenJob) {
         assert.ok(readJSON(descriptor).primaryJoin, "The interrupted cleanup has no retry marker.");
@@ -779,3 +801,76 @@ for (const [used, brokenJob] of [[false, false], [true, false], [true, true]]) {
     }
   });
 }
+
+test("a used Chief kept by an earlier release is named after its computer once, and leaving the setup ends with one Chief", { timeout: 180000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true });
+  const a = await computer("Studio");
+  const b = await computer("Lab");
+  installKit(a, true);
+  installKit(b, true);
+  const main = a.connect(await a.start().ready());
+  const own = await primary(main);
+  let process = b.start();
+  let member = b.connect(await process.ready());
+  const former = await primary(member);
+  const sent = await member("POST", `kuvo/sessions/${former.session}/send`,
+    { id: "msg_beforejoin", words: "Hello Chief", delivery: "steer" }, headers);
+  assert.equal(sent.status, 200, sent.text);
+  await until(async () => (await transcript(member, former.session)).some(row => row.type === "idle"), "The standalone guide did not answer.");
+  await process.stop();
+  const setup = (await main("GET", "kuvo/setup")).json;
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "The main did not claim its relay lease.");
+  const joined = await b.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const descriptor = path.join(b.home, "bots", former.id, "bot.json");
+  // As an earlier release kept it: an ordinary bot, still plainly Chief.
+  const { primaryJoin, ...kept } = readJSON(descriptor);
+  assert.ok(primaryJoin);
+  assert.equal(kept.name, "Chief");
+  write(descriptor, JSON.stringify(kept));
+  // (Its first run was finished, as on any computer that's used.)
+  write(path.join(b.home, "run/welcomed.json"), '{"formatVersion":1}\n');
+  const restart = async () => {
+    await process.stop();
+    process = b.start();
+    member = b.connect(await process.ready());
+  };
+  const nameOf = async id => (await member("GET", "kuvo/bots")).json.bots.find(row => row.id === id)?.name;
+  process = b.start();
+  member = b.connect(await process.ready());
+  const named = `Chief (${await shownName(main)})`;
+  assert.equal(await nameOf(former.id), named);
+  assert.ok(instructions(b, former).includes(named), "The retained bot was not told its name.");
+  await until(async () => (await main("GET", "kuvo/bots")).json?.elsewhere.some(row => row.id === former.id && row.name === named),
+    "The setup did not list the bot's new name.");
+  // A later name is the user's, "Chief" too, also once the time of that edit is forgotten.
+  assert.equal((await member("PATCH", `kuvo/bots/${former.id}`, { name: "Chief" }, headers)).status, 200);
+  await process.stop();
+  const { edited, ...renamed } = readJSON(descriptor);
+  assert.ok(edited.name);
+  write(descriptor, JSON.stringify(renamed));
+  fs.rmSync(path.join(path.dirname(descriptor), "edited.json"), { force: true });
+  await restart();
+  assert.equal(await nameOf(former.id), "Chief");
+  assert.equal((await member("PATCH", `kuvo/bots/${former.id}`, { name: named }, headers)).status, 200);
+  assert.equal((await main("GET", "kuvo/bots")).json.bots.find(row => row.id === own.id).name, "Chief");
+  // Out of the setup again, this computer has one Chief of its own beside the bot it kept.
+  const key = (await member("GET", "kuvo/setup")).json.you.key;
+  const removed = await main("POST", `kuvo/computers/${key}/unlink`, { operation: Buffer.alloc(16, 61).toString("base64url") }, headers);
+  assert.equal(removed.status, 200, removed.text);
+  await until(() => {
+    const link = readJSON(path.join(b.home, "run/link.json"));
+    return link.setup?.role === "primary" && !link.localUnlink;
+  }, "Lab did not finish leaving.", 30000);
+  const alone = async when => {
+    const chief = await primary(member);
+    assert.notEqual(chief.id, former.id, when);
+    const { bots } = (await member("GET", "kuvo/bots")).json;
+    assert.deepEqual(bots.map(row => row.name).sort(), ["Chief", named], when);
+  };
+  await alone("After leaving");
+  await restart();
+  await alone("After a restart");
+});
