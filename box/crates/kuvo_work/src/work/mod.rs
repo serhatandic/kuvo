@@ -108,6 +108,8 @@ pub struct Work {
     limits: Option<kuvo_services::usage::limits::Service>,
     resets: Option<kuvo_services::usage::resets::Resets>,
     work_asks: session_asks::WorkAsks,
+    /// What agents propose for you to approve, and the skills they read and propose.
+    proposing: Option<(kuvo_services::proposals::Proposals, std::sync::Arc<kuvo_services::marketplace::routes::MarketplaceService>)>,
     names: kuvo_services::git::ProjectNames,
     /// Each conversation's failure last told you (`run/notices/failures.json`): the same failure
     /// again isn't news.
@@ -140,6 +142,7 @@ impl Work {
             limits: None,
             resets: None,
             work_asks: session_asks::WorkAsks::new(home, settings.clone()),
+            proposing: None,
             names: kuvo_services::git::ProjectNames::default(),
             failures: crate::notices::failures::Failures::new(home),
             background_commands: background_commands::BackgroundCommands::new(home),
@@ -197,6 +200,15 @@ impl Work {
 
     pub fn with_resets(mut self, resets: kuvo_services::usage::resets::Resets) -> Self {
         self.resets = Some(resets);
+        self
+    }
+
+    pub fn with_proposals(
+        mut self,
+        proposals: kuvo_services::proposals::Proposals,
+        skills: std::sync::Arc<kuvo_services::marketplace::routes::MarketplaceService>,
+    ) -> Self {
+        self.proposing = Some((proposals, skills));
         self
     }
 

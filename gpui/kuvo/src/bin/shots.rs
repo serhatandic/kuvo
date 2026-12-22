@@ -839,6 +839,23 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "runs-on-open", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(runs_on_open) },
     Screen { slug: "computer-settings", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_settings) },
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // What an agent proposes, a skill, in each state of its card.
+    Screen { slug: "proposal-new", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-new-edited", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-new-narrow", width: 860., height: 700., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-change", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-change-whole", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-since", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-theirs", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-by-hand", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-by-hand-changed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-adding", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-name-taken", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-not-saved", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-added", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-saved", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-not-added", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-setting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What the box asks itself: an item from the vault.
     Screen { slug: "asking-project", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-project-folder", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -6389,6 +6406,17 @@ fn main() -> anyhow::Result<()> {
             },
             "feedback-unread" => stand_in.feedback_unread(true),
             "asking-project" | "asking-project-folder" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::project_ask(screen.slug == "asking-project-folder")]),
+            _ if screen.slug.starts_with("proposal-") => {
+                use kuvo::stand_in::proposals::Proposal;
+                stand_in.proposing("ses_dark", match screen.slug.trim_start_matches("proposal-") {
+                    "change" | "change-whole" | "saved" => Proposal::Change,
+                    "since" => Proposal::Since,
+                    "theirs" => Proposal::Theirs,
+                    "by-hand" | "by-hand-changed" => Proposal::ByHand,
+                    "setting" => Proposal::Setting,
+                    _ => Proposal::New,
+                }, NOW);
+            },
             "asking-vault" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]),
             _ => if let Some(has_key) = match screen.slug { "asking-vault-key" => Some(true), "asking-vault-no-key" => Some(false), _ => None } {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(has_key)]);
@@ -7412,6 +7440,37 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            if let Some(state) = screen.slug.strip_prefix("proposal-") {
+                match state {
+                    "name-taken" => agents.refuse_proposal(409, "You already have a skill called Release checklist. Give this one another name.", Some("name")),
+                    "not-saved" => agents.refuse_proposal(503, "The main computer couldn’t be reached, so nothing was saved. What you changed is still here.", None),
+                    _ => {}
+                }
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let view = workspace.read(cx).conversation().expect("the chat").clone();
+                    let card = view.read(cx).asks().clone();
+                    card.update(cx, |card, cx| {
+                        let write = |card: &kuvo::ask_card::AskCard, key: &str, from: &str, to: &str, cx: &mut Context<kuvo::ask_card::AskCard>| {
+                            let field = card.proposed_field(key).expect("its field");
+                            field.update(cx, |field, cx| field.set_text(field.text().replace(from, to), cx));
+                        };
+                        match state {
+                            "new-edited" => write(card, "description", ", or says one is ready to go out.", ".", cx),
+                            "change-whole" => card.edit_proposal(cx),
+                            "by-hand-changed" => write(card, "instructions", "more than 5%", "more than 2%", cx),
+                            "name-taken" | "not-saved" | "added" | "saved" => card.accept_proposal(cx),
+                            "not-added" => card.turn_down_proposal(cx),
+                            _ => {}
+                        }
+                    });
+                })?;
+                cx.run_until_parked();
+                if matches!(state, "added" | "saved" | "not-added") {
+                    cx.update_window(any, |root, window, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| workspace.open_read_at_once("ses_dark", window, cx)))?;
+                    cx.run_until_parked();
+                }
+            }
             // Started again after it was read: what it said before is kept, as last checked.
             if screen.slug == "queue-starting" {
                 agents.starting(true);
@@ -8079,6 +8138,15 @@ fn main() -> anyhow::Result<()> {
                 cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
+            }
+            // (While its answer is on its way: nothing runs between this and the picture.)
+            if screen.slug == "proposal-adding" {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let card = workspace.read(cx).conversation().expect("the chat").read(cx).asks().clone();
+                    card.update(cx, |card, cx| card.accept_proposal(cx));
+                    window.refresh();
+                })?;
             }
             let image = cx.capture_screenshot(any)?;
             if chrome_frame(screen.slug).is_some() {

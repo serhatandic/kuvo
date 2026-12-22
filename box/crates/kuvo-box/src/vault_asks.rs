@@ -9,6 +9,7 @@ use kuvo_engine::{
 };
 use kuvo_server::{DispatchRequest, Refusal};
 use kuvo_services::browser::manager::BrowserAsks;
+use kuvo_services::proposals::Proposals;
 use kuvo_services::vault::{Resident, VaultAskReply, VaultDecision, VaultWaiting};
 use kuvo_work::work::session_asks::WorkAsks;
 use tokio::{sync::watch, task::JoinHandle};
@@ -17,20 +18,23 @@ pub(crate) struct VaultAsks {
     vault: Arc<Resident>,
     work: WorkAsks,
     browser: BrowserAsks,
+    proposals: Proposals,
     waiting: watch::Receiver<Arc<Vec<ExternalWaiting>>>,
     updates: JoinHandle<()>,
 }
 
 impl VaultAsks {
-    pub fn new(vault: Arc<Resident>, work: WorkAsks, browser: BrowserAsks) -> Self {
+    pub fn new(vault: Arc<Resident>, work: WorkAsks, browser: BrowserAsks, proposals: Proposals) -> Self {
         let mut source = vault.session_waiting();
         let mut work_source = work.waiting();
+        let mut proposed = proposals.waiting();
         let mut browser_changes = browser.changes();
         let requests = browser.clone();
         let (publish, waiting) = watch::channel(joined(
             &requests,
             &source.borrow_and_update(),
             &work_source.borrow_and_update(),
+            &proposed.borrow_and_update(),
         ));
         let updates = tokio::spawn(async move {
             loop {
@@ -38,11 +42,13 @@ impl VaultAsks {
                     changed = source.changed() => if changed.is_err() { break; },
                     changed = browser_changes.changed() => if changed.is_err() { break; },
                     changed = work_source.changed() => if changed.is_err() { break; },
+                    changed = proposed.changed() => if changed.is_err() { break; },
                 }
                 publish.send_replace(joined(
                     &requests,
                     &source.borrow_and_update(),
                     &work_source.borrow_and_update(),
+                    &proposed.borrow_and_update(),
                 ));
             }
         });
@@ -50,6 +56,7 @@ impl VaultAsks {
             vault,
             work,
             browser,
+            proposals,
             waiting,
             updates,
         }
@@ -69,6 +76,7 @@ impl ExternalAsks for VaultAsks {
         viewer: &'a DispatchRequest,
     ) -> AskResult<'a, Vec<ExternalAsk>> {
         Box::pin(async move {
+            let proposed = self.proposals.cards(sessions).await;
             self.vault.session_asks(sessions, viewer).await.map(|asks| {
                 asks.into_iter()
                     .map(|ask| ExternalAsk {
@@ -77,6 +85,7 @@ impl ExternalAsks for VaultAsks {
                     })
                     .chain(self.work.cards(sessions))
                     .chain(self.browser.session_cards(sessions))
+                    .chain(proposed)
                     .collect()
             })
         })
@@ -84,6 +93,12 @@ impl ExternalAsks for VaultAsks {
 
     fn reply<'a>(&'a self, answer: ExternalReply<'a>) -> AskResult<'a, ()> {
         Box::pin(async move {
+            if answer.kind == ExternalAskKind::Proposal {
+                return self
+                    .proposals
+                    .reply(answer.session, answer.id, answer.decision, answer.given, answer.request)
+                    .await;
+            }
             if answer.kind == ExternalAskKind::Browser {
                 return self
                     .browser
@@ -130,6 +145,10 @@ impl ExternalAsks for VaultAsks {
         self.waiting.clone()
     }
 
+    fn reopen(&self, session: &str, id: &str) -> Result<(), Refusal> {
+        self.proposals.reopen(session, id)
+    }
+
     fn unreadable<'a>(
         &'a self,
         session: &'a str,
@@ -174,6 +193,7 @@ fn joined(
     browser: &BrowserAsks,
     rows: &[VaultWaiting],
     work: &[ExternalWaiting],
+    proposed: &[ExternalWaiting],
 ) -> Arc<Vec<ExternalWaiting>> {
     Arc::new(
         rows.iter()
@@ -185,6 +205,7 @@ fn joined(
                 posted: row.posted,
             })
             .chain(work.iter().cloned())
+            .chain(proposed.iter().cloned())
             .chain(browser.card_waiting())
             .collect(),
     )

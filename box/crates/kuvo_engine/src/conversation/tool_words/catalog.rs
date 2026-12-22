@@ -463,6 +463,8 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
     ("answer_ask", "Answered a session", "Answering a session"),
     ("list_models", "Listed the models", "Listing the models"),
     ("make_project", "Made a project", "Making a project"),
+    ("skill_read", "Read the skills", "Reading the skills"),
+    ("skill_propose", "Proposed a skill", "Proposing a skill"),
     (
         "list_projects",
         "Listed the projects",
@@ -570,6 +572,12 @@ pub(super) fn target(name: &str) -> Option<Target> {
             "name",
             "Made the project {}",
             "Making the project {}",
+            false,
+        ),
+        "skill_read" => (
+            "name",
+            "Read the skill {}",
+            "Reading the skill {}",
             false,
         ),
         "queue_add" => (

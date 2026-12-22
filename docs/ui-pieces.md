@@ -23,6 +23,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `Dropdown`: a field that opens a list to pick one value.
 - `TextInput` puts a frame around a `TextField`; `.line(AnswerLine)` keeps a line under it for its hint, its wait and what went wrong. `TextField::grouped(4)` holds a code in capitals and groups (XXXX-XXXX-XXXX) as it's typed or pasted.
 - Use `TextField::multi_line(min, max).markdown()` for Markdown prose. Preview and Write keep the same draft, selection and undo history. Set `submits_on_enter(false)` where Return adds a line. Keep commands, secrets and other literal values plain.
+- `TextField::inline()`: a text that's changed where it's read, with no frame: it washes under the pointer and the keyboard. Its owner says what's wrong with it in words beside it.
 - `SearchField`: a field that searches, with its glass and clear button.
 - `UnderlineTabs`, `Tab`: a page's tabs on a rule.
 - `tabs::tab_preview` frames a browser tab preview or the action to open another tab.
@@ -41,6 +42,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `ListHeader`: a group's heading over its card or rows.
 - `Empty`: what's there when there's nothing, or it can't be done here. Use `Empty::reason` under an unavailable control, with the info icon in a list row.
 - `Card`: a card of parts under its header. `.featured` for the one to look at first among cards side by side; `.raised` for a plain card lifted on the lighter surface with no border or glow beside a plain card; `.fills` so cards side by side end on one line; `.band(…)` for a slim tinted band across the top saying what holds for that card alone (a plan's launch price, "Recommended" at its end), solid on a featured card.
+- `ProposalCard`: what an agent proposes, to say yes or no to: its icon, name and what it is, its texts (`labelled`, `text`) or only the lines that differ (`band`), and its answers with a line beside them. `said` puts what came of it, or what went wrong, there in words. Once answered the same card is its record; turned down it's one line. Shown on the gallery's Rows page.
 - `Divider` draws a 1 px line. Use `Divider::popover()` between padded popover rows, `Divider::horizontal()` when the parent already supplies the padding, and `Divider::row_edge(side)` at the top or bottom of a fixed row. A `Card` aligns its own dividers. Use `.flush_with_inset(side)` when its parts supply their own nonstandard padding.
 
 ## Popovers, menus and dialogs
@@ -70,7 +72,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
 - `bot_row`: a bot or a group chat in the sidebar, a 40 px face (or two of its members') and its two lines. `bot_lines` lays those out: the name with a computer or a time beside it, and under them the subtitle with the status mark at its end.
-- `Avatar`, `AvatarFrame`: someone or something with no face of its own; the frame that holds a face. Bot faces are in `bot`.
+- `Avatar`, `AvatarFrame`: someone or something with no face of its own; the frame that holds a face (`AvatarFrame::tile` for one that holds an icon). Bot faces are in `bot`.
 - `Chip`: a short tag (filter, status, label, a file in the composer); `FilterChip` filters a list.
 - `QuoteChip`: what's quoted in a message being written, above its field.
 - `count_badge`: a count in a pill.
@@ -100,7 +102,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. Your own message sits on `colors.bubble`.
 - `CodeBlock`: code, highlighted, numbered where asked, scrolling sideways.
 - `OutputWell`: a command's output in a sunken well.
-- `DiffView`: a file's changes.
+- `DiffView`: a file's changes. `.prose()` for words rather than code: lines wrap, with no line numbers.
 - `ChatListState`, `chat_list`: a conversation's list of messages, following its end.
 - `SelectableText`, `SelectionArea`: text that can be selected and copied across rows; `selection::name_chip` draws a file's name in sent words as the composer drew it.
 - `backdrop`: the dotted backdrop.

@@ -340,7 +340,8 @@ pub async fn run(
     // The answer's wake-up must use the ownership fence as other box messages do.
     // Attach before the external ask holder to avoid a resident/engine cycle.
     vault.attach_engine(engine.clone());
-    let engine = engine.with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), work_asks.clone(), browser_asks.clone())));
+    let proposals = kuvo_services::proposals::Proposals::new(home);
+    let engine = engine.with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), work_asks.clone(), browser_asks.clone(), proposals.clone())));
     // (OpenCode's models and sign-ins read on its one server, the agent's.)
     let engine = match opencode.clone() {
         Some(server) => engine.with_opencode_server(Arc::new(agents::OpenCodePort(server))),
@@ -880,6 +881,7 @@ pub async fn run(
     stamp("marketplace started");
     let _ = marketplace_reader.set(resident_marketplace.service.clone());
     resident_marketplace.service.give_tool_relay(tools.clone());
+    resident_marketplace.service.give_proposals(&proposals);
     if let Some(native) = browser_tools.as_ref() {
         native.set_marketplace(&resident_marketplace.service);
         if let Some(agents) = engine.agent_source() {
@@ -888,6 +890,7 @@ pub async fn run(
             native.set_skill_editor(editor);
         }
     }
+    proposals.attach_engine(engine.clone());
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
     wakes.register(&mut routes);
     // (A machine names itself on its asks; a Mac's own aren't named.)
@@ -970,6 +973,7 @@ pub async fn run(
     .with_background(agent_background.clone())
     .with_limits(limits.clone())
     .with_work_asks(work_asks)
+    .with_proposals(proposals.clone(), resident_marketplace.service.clone())
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
     bots.set_notices(work.notices.clone());

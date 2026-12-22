@@ -594,6 +594,13 @@ impl MarketplaceView {
         self.open_app_on(id, None, computer.map(str::to_owned), window, cx);
     }
 
+    /// A skill's page, from outside the Marketplace.
+    pub fn open_skill_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_section(Section::Skills, cx);
+        self.close_sheet(cx);
+        self.open_skill(id, window, cx);
+    }
+
     fn query(&self) -> MarketQuery {
         let words = if self.section == Section::Skills && is_link(&self.words) { String::new() } else { self.words.clone() };
         let added = self.added && self.section == Section::Apps;

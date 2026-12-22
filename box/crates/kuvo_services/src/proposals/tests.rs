@@ -1,0 +1,184 @@
+use super::*;
+use kuvo_server::Caller;
+
+/// A shelf of notes agents propose to write on: a kind as small as one can be.
+#[derive(Default)]
+struct Shelf {
+    note: Mutex<String>,
+    refuses: Mutex<Option<&'static str>>,
+}
+
+impl ProposalKind for Shelf {
+    fn view<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<View, String>> {
+        Box::pin(async move {
+            let was = self.note.lock().unwrap().clone();
+            Ok(View {
+                line: Some("A note".into()),
+                verb: Some("Save".into()),
+                changes: vec![Change {
+                    key: "note".into(),
+                    title: "Note".into(),
+                    was: Some(was.clone()),
+                    now: payload["note"].as_str().map(str::to_owned),
+                    editable: true,
+                    ..Change::default()
+                }],
+                base: was,
+                ..View::default()
+            })
+        })
+    }
+
+    fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>> {
+        Box::pin(async move {
+            if let Some(why) = *self.refuses.lock().unwrap() {
+                return Err(Refusal::new(StatusCode::CONFLICT, why));
+            }
+            let text = answer.edited.get("note").map_or_else(|| payload["note"].as_str().unwrap(), String::as_str);
+            *self.note.lock().unwrap() = text.to_owned();
+            Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), title: None, open: None, told: "Saved.".into() })
+        })
+    }
+}
+
+struct Desk {
+    _home: tempfile::TempDir,
+    shelf: Arc<Shelf>,
+    proposals: Proposals,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let shelf = Arc::new(Shelf::default());
+        let proposals = Proposals::new(home.path());
+        proposals.register("note", shelf.clone());
+        Self { _home: home, shelf, proposals }
+    }
+
+    async fn propose(&self, note: &str) -> Proposed {
+        self.proposals.propose(Asker { session: "ses_a".into(), ..Asker::default() }, Draft {
+            kind: "note",
+            key: "note:desk".into(),
+            title: "Save the note?".into(),
+            declined: "The note wasn't saved.".into(),
+            declined_words: "Not saved".into(),
+            quiet: false,
+            reason: None,
+            payload: json!({ "note": note }),
+        }).await.unwrap()
+    }
+
+    async fn cards(&self) -> Vec<Value> {
+        self.proposals.cards(&["ses_a".to_owned()]).await.iter().map(|ask| match &ask.card {
+            ExternalCard::Proposal(card) => json!(card),
+            _ => unreachable!(),
+        }).collect()
+    }
+
+    async fn answer(&self, card: &Value, decision: ExternalDecision, given: Value) -> Result<(), StatusCode> {
+        let request = DispatchRequest {
+            method: http::Method::POST,
+            path: String::new(),
+            headers: http::HeaderMap::new(),
+            body: Default::default(),
+            caller: Caller::Paired {
+                transport: kuvo_server::Transport::Relay,
+                pairing: kuvo_server::Pairing::verified([1; 32], "paired".into(), "test".into(), true, || true),
+            },
+        };
+        self.proposals.reply("ses_a", card["id"].as_str().unwrap(), decision, &given, &request).await
+            .map_err(|refusal| refusal.status())
+    }
+
+    fn note(&self) -> String {
+        self.shelf.note.lock().unwrap().clone()
+    }
+}
+
+fn saw(card: &Value) -> Value {
+    json!({ "version": card["proposal"]["version"] })
+}
+
+/// Nothing is saved until the person says so, and what's saved is the text as they left it.
+#[tokio::test]
+async fn saved_as_the_person_left_it() {
+    let desk = Desk::new();
+    desk.propose("Milk").await;
+    assert_eq!(desk.note(), "");
+    let card = desk.cards().await.remove(0);
+    assert_eq!((card["kind"].as_str(), card["dismiss"].as_bool()), (Some("other"), Some(true)));
+    let mut given = saw(&card);
+    given["edited"] = json!({ "shelf": "Oats" });
+    assert_eq!(desk.answer(&card, ExternalDecision::Once, given.clone()).await, Err(StatusCode::BAD_REQUEST));
+    given["edited"] = json!({ "note": "Milk and oats" });
+    desk.answer(&card, ExternalDecision::Once, given.clone()).await.unwrap();
+    assert_eq!(desk.note(), "Milk and oats");
+    assert!(desk.cards().await.is_empty());
+    assert_eq!(desk.answer(&card, ExternalDecision::Once, given).await, Err(StatusCode::NOT_FOUND));
+}
+
+/// Proposed again, the open card is replaced, and an answer to what it was before isn't taken.
+#[tokio::test]
+async fn proposed_again_replaces_the_open_one() {
+    let desk = Desk::new();
+    let first = desk.propose("Milk").await;
+    let old = desk.cards().await.remove(0);
+    let second = desk.propose("Bread").await;
+    assert_eq!(second, Proposed { id: first.id, replaced: true });
+    let cards = desk.cards().await;
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["proposal"]["changes"][0]["now"], "Bread");
+    for decision in [ExternalDecision::Once, ExternalDecision::Reject] {
+        assert_eq!(desk.answer(&old, decision, saw(&old)).await, Err(StatusCode::CONFLICT));
+    }
+    assert_eq!(desk.note(), "");
+}
+
+/// What it's about changed after the card was read: the answer isn't taken, and the card says how
+/// things are now.
+#[tokio::test]
+async fn an_answer_to_older_values_is_not_taken() {
+    let desk = Desk::new();
+    desk.propose("Milk").await;
+    let card = desk.cards().await.remove(0);
+    *desk.shelf.note.lock().unwrap() = "Eggs".into();
+    assert_eq!(desk.answer(&card, ExternalDecision::Once, saw(&card)).await, Err(StatusCode::CONFLICT));
+    assert_eq!(desk.note(), "Eggs");
+    let card = desk.cards().await.remove(0);
+    assert_eq!(card["proposal"]["changes"][0]["was"], "Eggs");
+    desk.answer(&card, ExternalDecision::Once, saw(&card)).await.unwrap();
+    assert_eq!(desk.note(), "Milk");
+}
+
+/// A card stays when it can't be saved, and across a restart; turned down, nothing is saved.
+#[tokio::test]
+async fn kept_until_answered() {
+    let desk = Desk::new();
+    desk.propose("Milk").await;
+    *desk.shelf.refuses.lock().unwrap() = Some("The shelf is full.");
+    let card = desk.cards().await.remove(0);
+    assert_eq!(desk.answer(&card, ExternalDecision::Once, saw(&card)).await, Err(StatusCode::CONFLICT));
+    assert_eq!(desk.cards().await, vec![card.clone()]);
+
+    let again = Proposals::new(desk._home.path());
+    assert_eq!(again.waiting().borrow().len(), 1);
+    // (Before its kind is there it says so, and offers no yes.)
+    let desk = Desk { proposals: again, ..desk };
+    let early = desk.cards().await.remove(0);
+    assert!(early["proposal"]["accept"].is_null() && early["proposal"]["note"].is_string());
+    desk.proposals.register("note", desk.shelf.clone());
+    assert_eq!(desk.cards().await, vec![card.clone()]);
+    desk.answer(&card, ExternalDecision::Reject, json!({})).await.unwrap();
+    assert_eq!(desk.note(), "");
+    assert!(desk.cards().await.is_empty());
+
+    // Opened again, it's the same proposal, and takes a yes.
+    let id = card["id"].as_str().unwrap();
+    assert!(desk.proposals.reopen("ses_a", id).is_ok());
+    let card = desk.cards().await.remove(0);
+    *desk.shelf.refuses.lock().unwrap() = None;
+    desk.answer(&card, ExternalDecision::Once, saw(&card)).await.unwrap();
+    assert_eq!(desk.note(), "Milk");
+    assert_eq!(desk.proposals.reopen("ses_a", id).unwrap_err().status(), StatusCode::NOT_FOUND);
+}
