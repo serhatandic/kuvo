@@ -508,7 +508,6 @@ impl Navigation {
             ("terminal/element.rs" | "terminal/mod.rs", _) => &["Terminal"],
             ("settings/sign_in.rs", _) => &["{account}", "Sign In"],
             ("marketplace.rs", "app_sheet") => &["Apps", "{app}"],
-            ("marketplace.rs", "agent_sheet") => &["Agents", "{agent}"],
             ("marketplace.rs", "skill_sheet" | "preview_sheet") => &["Skills", "{skill}"],
             _ => &[],
         };
@@ -587,14 +586,6 @@ impl Scanner<'_> {
             && self.nav.market.get("Apps") == Some(&label)
         {
             keywords.extend([String::from("apps"), String::from("connected apps")]);
-        }
-        // Marketplace used to call its ready-made bots Agents. Keep that search
-        // local to this page so coding agents elsewhere retain their own paths.
-        if self.source.ends_with("/marketplace.rs")
-            && self.function == "label"
-            && self.nav.market.get("Agents") == Some(&label)
-        {
-            keywords.push("browse agents".into());
         }
         // Search words describe an action without changing the literal UI label.
         if label.starts_with("New ") {

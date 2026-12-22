@@ -1,10 +1,9 @@
-//! The Marketplace (#750): integrations to connect, ready-made bots and skills, free, for the
-//! whole setup. The box serves all of it (`kuvo/marketplace`, PROTOCOL.md "Marketplace"): the
-//! catalog, its categories and counts, what's added and connected, each logo, and the words of every
-//! action and form. This view draws what it says, by area (the sidebar: Integrations, Bots,
-//! Skills) as a calm two-column list narrowed by filter chips over it (#5311), and sends what you do
-//! from sheets over it: Connect, Add Integration from one field, Add an agent, a skill's preview,
-//! and the box's forms.
+//! The Marketplace (#750): integrations to connect and skills, free, for the whole setup. The box
+//! serves all of it (`kuvo/marketplace`, PROTOCOL.md "Marketplace"): the catalog, its categories and
+//! counts, what's added and connected, each logo, and the words of every action and form. This view
+//! draws what it says, by area (the sidebar: Integrations, Skills) as a calm two-column list
+//! narrowed by filter chips over it (#5311), and sends what you do from sheets over it: Connect, Add
+//! Integration from one field, a skill's preview, and the box's forms.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -13,17 +12,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, IntoElement, KeyDownEvent, Render,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, Image, IntoElement, KeyDownEvent, Render,
     SharedString, Task, Window, canvas, div, img, prelude::*, px,
 };
 use kuvo_box::BoxClient;
-use kuvo_box::areas::Look;
 use kuvo_box::marketplace::{
-    AddAgent, AddIntegration, AgentDetails, AgentOptions, AppDetails, Connected, FormField, Market, MarketAction, MarketArea,
+    AddIntegration, AppDetails, Connected, FormField, Market, MarketAction, MarketArea,
     MarketComputer, MarketForm, MarketItem, MarketQuery, SignIn, SkillDetails, SkillFile, SkillPreview,
 };
 use kuvo_ui::output::{DiffView, parse_patch};
-use kuvo_box::typed::ModelRef;
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
 use kuvo_ui::small::{FilterChip, Switch};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
@@ -38,22 +35,20 @@ mod skill_import;
 pub use sign_ins::{RowWords, SheetWords};
 pub use skill_editor::{EditorEvent, SkillEditorView};
 
-/// The Marketplace's three areas, as its sidebar lists them.
+/// The Marketplace's two areas, as its sidebar lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Apps,
-    Agents,
     Skills,
 }
 
 impl Section {
-    pub const ALL: [Section; 3] = [Section::Apps, Section::Agents, Section::Skills];
+    pub const ALL: [Section; 2] = [Section::Apps, Section::Skills];
 
     /// Its id in the box's answer.
     pub fn id(self) -> &'static str {
         match self {
             Section::Apps => "apps",
-            Section::Agents => "agents",
             Section::Skills => "skills",
         }
     }
@@ -61,7 +56,6 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Section::Apps => "Integrations",
-            Section::Agents => "Bots",
             Section::Skills => "Skills",
         }
     }
@@ -69,27 +63,10 @@ impl Section {
     fn icon(self) -> IconName {
         match self {
             Section::Apps => IconName::Grid,
-            Section::Agents => IconName::Bots,
             Section::Skills => IconName::Sparkle,
         }
     }
 }
-
-/// A bot made from an agent on this window's computer: the workspace opens its conversation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BotMade {
-    pub bot: String,
-    pub session: String,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum BotStart {
-    New,
-    Import,
-}
-
-impl EventEmitter<BotStart> for MarketplaceView {}
-impl EventEmitter<BotMade> for MarketplaceView {}
 
 #[derive(Clone)]
 enum Logo {
@@ -122,24 +99,10 @@ struct AppSheet {
     fields: Vec<(FormField, Entity<TextField>)>,
     sign_in: Option<SignIn>,
     callback: Entity<TextField>,
-    /// The Add sheet it was opened from, to go back to once connected.
-    then: Option<Box<Sheet>>,
     /// Each computer's sign-in, where the box keeps them per computer (#5457).
     checklist: sign_ins::Checklist,
     /// Opened for one computer's sign-in (its key; from its row in the Vault, #5638): read so.
     focus: Option<String>,
-}
-
-struct AgentSheet {
-    id: String,
-    details: Reading<AgentDetails>,
-    computer: Option<String>,
-    options: Reading<AgentOptions>,
-    model: Option<ModelRef>,
-    /// The routines turned on (each starts off).
-    on: HashSet<String>,
-    name: Entity<TextField>,
-    request: String,
 }
 
 #[derive(Clone)]
@@ -249,7 +212,6 @@ enum Sheet {
     Add(AddSheet),
     App(AppSheet),
     Form(FormSheet),
-    Agent(AgentSheet),
     Preview(PreviewSheet),
     Skill(SkillSheet),
     Update(UpdateSheet),
@@ -301,8 +263,6 @@ pub struct MarketplaceView {
     /// An integration's sheet's body, as it scrolls (to the row it was opened for, #5638): each
     /// one starts at its top; other sheets keep their own.
     sheet_scroll: gpui::ScrollHandle,
-    /// The agent sheet's model picker, open or not.
-    model_menu: kuvo_ui::menu::PopoverMenuHandle,
     visible: bool,
     section: Section,
     category: Option<String>,
@@ -318,9 +278,6 @@ pub struct MarketplaceView {
     typing: Option<Task<()>>,
     /// Reads the page again when the box said it's still completing it.
     again: Option<Task<()>>,
-    /// The last known catalog on this visit had bots to search. Keep the field
-    /// while reading matches so it doesn't lose focus between keystrokes.
-    bots_searchable: bool,
     /// The next read's answer waits for this (a test's).
     #[cfg(feature = "stand-in")]
     held_read: Option<async_channel::Receiver<()>>,
@@ -380,7 +337,6 @@ impl MarketplaceView {
         Self {
             page_scroll: gpui::ScrollHandle::new(),
             client,
-            model_menu: Default::default(),
             visible: false,
             section: Section::Apps,
             category: None,
@@ -393,7 +349,6 @@ impl MarketplaceView {
             reading: None,
             typing: None,
             again: None,
-            bots_searchable: false,
             #[cfg(feature = "stand-in")]
             held_read: None,
             sheet_again: None,
@@ -449,7 +404,7 @@ impl MarketplaceView {
         if let Some((title, beside)) = self.editor.as_ref().and_then(|(editor, _)| editor.read(cx).title(cx)) {
             return (title.into(), Some(beside.into()));
         }
-        (self.section_label(self.section).to_owned().into(), Some("Marketplace".into()))
+        (self.section.label().to_owned().into(), Some("Marketplace".into()))
     }
 
     /// The skill page open, if one is.
@@ -498,19 +453,9 @@ impl MarketplaceView {
         }
     }
 
-    /// The main computer didn't answer: the page's line says so, with Try Again. (Never for Bots:
-    /// they come from the catalog, not from the list it keeps.)
+    /// The main computer didn't answer: the page's line says so, with Try Again.
     fn unanswered(&self) -> bool {
-        self.section != Section::Agents && matches!(&self.market, Reading::Ready(market) if market.unanswered())
-    }
-
-    /// Use the catalog's own Bots heading when available.
-    fn section_label(&self, section: Section) -> &str {
-        if section == Section::Agents && let Reading::Ready(market) = &self.market
-            && let Some(area) = market.area(section.id()) {
-            return &area.title;
-        }
-        section.label()
+        matches!(&self.market, Reading::Ready(market) if market.unanswered())
     }
 
     /// Whether only added integrations are shown (the Added chip).
@@ -541,18 +486,6 @@ impl MarketplaceView {
         self.area()?.items.iter().find(|item| item.id == id)?.status.as_ref().map(|status| status.words.clone())
     }
 
-    /// The look a listed bot's row draws.
-    pub fn bot_look(&self, id: &str) -> Option<Look> {
-        self.area()?.items.iter().find(|item| item.id == id).map(item_look)
-    }
-
-    /// The look the open Add Bot sheet draws.
-    pub fn sheet_bot_look(&self) -> Option<Look> {
-        let Some(Sheet::Agent(sheet)) = &self.sheet else { return None };
-        let Reading::Ready(details) = &sheet.details else { return None };
-        Some(item_look(&details.item))
-    }
-
     /// The open area's line under its title, in the box's words (how its list stands, where it
     /// isn't confirmed).
     pub fn area_line(&self) -> Option<String> {
@@ -575,7 +508,7 @@ impl MarketplaceView {
         self.section
     }
 
-    /// Opens an area (Bots, from New Bot), from the top.
+    /// Opens an area, from the top.
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.pick_section(section, cx);
     }
@@ -591,7 +524,7 @@ impl MarketplaceView {
             return;
         }
         self.close_sheet(cx);
-        self.open_app_on(id, None, computer.map(str::to_owned), window, cx);
+        self.open_app_on(id, computer.map(str::to_owned), window, cx);
     }
 
     fn query(&self) -> MarketQuery {
@@ -601,30 +534,10 @@ impl MarketplaceView {
         MarketQuery { words, category: self.category.clone(), added, missing }
     }
 
-    fn read_now(&mut self, cx: &mut Context<Self>) {
-        self.forget_bots(cx);
-        self.read(false, cx);
-    }
-
-    /// Try Again, from the bar. A bot catalog that couldn't be read is checked again first: the
-    /// box would otherwise repeat what its last check came to.
-    fn try_again(&mut self, cx: &mut Context<Self>) {
-        let check = self.section == Section::Agents;
-        self.forget_bots(cx);
-        self.read(check, cx);
-    }
-
-    /// Bots, loading: what an earlier search or visit listed says nothing about this one.
-    fn forget_bots(&mut self, cx: &mut Context<Self>) {
-        if self.section == Section::Agents {
-            self.market = Reading::NotYet;
-            cx.notify();
-        }
-    }
 
     /// Reads the page as it's asked for now, in place of any read under way; what's shown stays
-    /// until it answers. `check`: the box checks its catalog first.
-    fn read(&mut self, check: bool, cx: &mut Context<Self>) {
+    /// until it answers.
+    fn read_now(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let query = self.query();
         #[cfg(feature = "stand-in")]
@@ -632,10 +545,6 @@ impl MarketplaceView {
         #[cfg(not(feature = "stand-in"))]
         let held: Option<async_channel::Receiver<()>> = None;
         let read = cx.background_executor().spawn(async move {
-            // (Refused by a box that can't: the page still says what it knows.)
-            if check && let Err(error) = client.refresh_marketplace() && !matches!(error, kuvo_box::Error::Refused(_)) {
-                return Err(error);
-            }
             client.marketplace(&query)
         });
         self.reading = Some(cx.spawn(async move |this, cx| {
@@ -659,26 +568,17 @@ impl MarketplaceView {
         match result {
             Ok(market) => {
                 self.reachability = Reachability::Reached;
-                // (The box is still completing it: read again then, as it says. Bots it listed stay
-                // meanwhile: it may be completing only the integrations.)
+                // (The box is still completing it: read again then, as it says.)
                 self.again = market.read_again_in.map(|ms| cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(ms.clamp(500, 30_000))).await;
-                    this.update(cx, |this, cx| this.read(false, cx)).ok();
+                    this.update(cx, |this, cx| this.read_now(cx)).ok();
                 }));
-                let bots = self.section == Section::Agents;
-                let unread = market.bots_problem().filter(|_| bots).map(str::to_owned);
-                if bots && unread.is_none() && let Some(area) = market.area(Section::Agents.id()) {
-                    self.bots_searchable = area.count > 0;
-                }
-                self.market = match unread {
-                    Some(why) => Reading::Failed(why),
-                    None => Reading::Ready(market),
-                };
+                self.market = Reading::Ready(market);
             }
             Err(error) => {
                 self.reachability = Reachability::Unreachable;
-                // (What it said last stays while it can't say more; Bots say they couldn't be read.)
-                if self.section == Section::Agents || !matches!(self.market, Reading::Ready(_)) {
+                // (What it said last stays while it can't say more.)
+                if !matches!(self.market, Reading::Ready(_)) {
                     self.market = Reading::Failed(kuvo_box::accounts::said(&error));
                 }
             }
@@ -691,11 +591,6 @@ impl MarketplaceView {
             return;
         }
         self.words = words;
-        // (What the words before found, or are still finding, is never shown for these.)
-        if self.section == Section::Agents {
-            self.reading = None;
-            self.forget_bots(cx);
-        }
         self.typing = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(250)).await;
             this.update(cx, |this, cx| {
@@ -711,11 +606,6 @@ impl MarketplaceView {
         self.leave_skill_editor(cx);
         if self.section == section && self.category.is_none() && !self.added && !self.missing {
             return;
-        }
-        self.bots_searchable = false;
-        // (Why Bots couldn't be read says nothing about another area.)
-        if self.section == Section::Agents && matches!(self.market, Reading::Failed(_)) {
-            self.market = Reading::NotYet;
         }
         self.section = section;
         self.category = None;
@@ -1222,12 +1112,12 @@ impl MarketplaceView {
                     // (Where each computer signs in on its own: the sheet of its computers, to sign in on
                     // all of them from; one that asks for nothing shows none.)
                     if let (Some(id), true) = (added.id.clone().filter(|_| added.kind == "web"), this.signs_in_everywhere()) {
-                        this.open_app(&id, None, window, cx);
+                        this.open_app(&id, window, cx);
                         if let Some(Sheet::App(sheet)) = &mut this.sheet {
                             sheet.checklist.just_added = true;
                         }
                     } else if let (Some(id), Some(sign_in)) = (added.id.clone(), added.sign_in.clone()) {
-                        this.open_app(&id, None, window, cx);
+                        this.open_app(&id, window, cx);
                         kuvo_ui::links::open(&sign_in.opens, kuvo_ui::links::Place::SignIn, cx);
                         this.follow_sign_in(sign_in, window, cx);
                     }
@@ -1252,18 +1142,18 @@ impl MarketplaceView {
 
     // ---- Apps ----
 
-    fn open_app(&mut self, id: &str, then: Option<Box<Sheet>>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_app_on(id, then, None, window, cx);
+    fn open_app(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_app_on(id, None, window, cx);
     }
 
-    fn open_app_on(&mut self, id: &str, then: Option<Box<Sheet>>, focus: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_app_on(&mut self, id: &str, focus: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let callback = cx.new(|cx| TextField::new(cx).in_frame().placeholder("http://localhost:…"));
         // (A new sheet starts at its top.)
         self.sheet_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let checklist = sign_ins::Checklist { reveal: std::rc::Rc::new(std::cell::Cell::new(focus.is_some())), ..Default::default() };
         self.sheet_again = None;
         self.sheet_settle = None;
-        self.sheet = Some(Sheet::App(AppSheet { id: id.to_owned(), details: Reading::NotYet, fields: Vec::new(), sign_in: None, callback, then, checklist, focus: focus.clone() }));
+        self.sheet = Some(Sheet::App(AppSheet { id: id.to_owned(), details: Reading::NotYet, fields: Vec::new(), sign_in: None, callback, checklist, focus: focus.clone() }));
         self.sheet_problem = None;
         let wanted = id.to_owned();
         let (asked, asked_on) = (wanted.clone(), focus.clone());
@@ -1385,13 +1275,12 @@ impl MarketplaceView {
                         this.follow_sign_in(sign_in, window, cx);
                         this.read_now(cx);
                     }
-                    Ok(Connected::Done { connection }) if connection.as_deref() == Some("ready") => this.connected(window, cx),
+                    Ok(Connected::Done { connection }) if connection.as_deref() == Some("ready") => this.connected(cx),
                     Ok(Connected::Done { .. }) => {
                         this.read_now(cx);
                         if let Some(Sheet::App(sheet)) = &this.sheet {
                             let id = sheet.id.clone();
-                            let then = None;
-                            this.reopen_app(&id, then, window, cx);
+                            this.reopen_app(&id, window, cx);
                         }
                     }
                     Err(error) => this.sheet_problem = Some(kuvo_box::accounts::said(&error)),
@@ -1416,15 +1305,12 @@ impl MarketplaceView {
         }
     }
 
-    fn reopen_app(&mut self, id: &str, then: Option<Box<Sheet>>, window: &mut Window, cx: &mut Context<Self>) {
-        let (then, focus) = match self.sheet.take() {
-            Some(Sheet::App(sheet)) => (then.or(sheet.then), sheet.focus),
-            other => {
-                self.sheet = other;
-                (then, None)
-            }
+    fn reopen_app(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = match &self.sheet {
+            Some(Sheet::App(sheet)) => sheet.focus.clone(),
+            _ => None,
         };
-        self.open_app_on(id, then, focus, window, cx);
+        self.open_app_on(id, focus, window, cx);
     }
 
     fn after_app(&mut self, done: kuvo_box::Result<serde_json::Value>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1433,22 +1319,21 @@ impl MarketplaceView {
                 self.read_now(cx);
                 if let Some(Sheet::App(sheet)) = &self.sheet {
                     let id = sheet.id.clone();
-                    self.reopen_app(&id, None, window, cx);
+                    self.reopen_app(&id, window, cx);
                 }
             }
             Err(error) => self.sheet_problem = Some(kuvo_box::accounts::said(&error)),
         }
     }
 
-    /// Connected: back to the Add sheet it came from (its options read again), or closed.
-    fn connected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Connected: the sheet closes, or stays for the computers still to do.
+    fn connected(&mut self, cx: &mut Context<Self>) {
         self.following = None;
         self.read_now(cx);
         // (Where the box keeps each computer's sign-in, the sheet stays: this computer's row says
         // it's signed in, and the others are still to do.)
         if self.keeps_sign_ins()
             && let Some(Sheet::App(sheet)) = &mut self.sheet
-            && sheet.then.is_none()
         {
             sheet.sign_in = None;
             sheet.checklist.signing_on = None;
@@ -1457,20 +1342,7 @@ impl MarketplaceView {
             self.reread_app(cx);
             return;
         }
-        let then = match self.sheet.take() {
-            Some(Sheet::App(sheet)) => sheet.then,
-            _ => None,
-        };
-        match then.map(|sheet| *sheet) {
-            Some(Sheet::Agent(agent)) => {
-                let computer = agent.computer.clone();
-                self.sheet = Some(Sheet::Agent(agent));
-                if let Some(computer) = computer {
-                    self.read_options(computer, window, cx);
-                }
-            }
-            _ => self.close_sheet(cx),
-        }
+        self.close_sheet(cx);
         cx.notify();
     }
 
@@ -1486,9 +1358,9 @@ impl MarketplaceView {
                 let (client, id, attempt) = (client.clone(), id.clone(), sign_in.attempt.clone());
                 let state = cx.background_executor().spawn(async move { client.marketplace_sign_in(&id, &attempt) }).await;
                 let finished = this
-                    .update_in(cx, |this, window, cx| match state {
+                    .update(cx, |this, cx| match state {
                         Ok(state) if state.state == "connected" => {
-                            this.connected(window, cx);
+                            this.connected(cx);
                             true
                         }
                         Ok(_) => false,
@@ -1524,153 +1396,7 @@ impl MarketplaceView {
         self.run(
             move |client| client.finish_marketplace_sign_in(&id, &attempt, &address),
             |this, done, window, cx| match done {
-                Ok(_) => this.finished_here(window, cx),
-                Err(error) => this.sheet_problem = Some(kuvo_box::accounts::said(&error)),
-            },
-            window,
-            cx,
-        );
-    }
-
-    // ---- Agents ----
-
-    fn open_agent(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let name = cx.new(|cx| TextField::new(cx).in_frame());
-        self.sheet = Some(Sheet::Agent(AgentSheet {
-            id: id.to_owned(),
-            details: Reading::NotYet,
-            computer: None,
-            options: Reading::NotYet,
-            model: None,
-            on: HashSet::new(),
-            name,
-            request: new_request(),
-        }));
-        self.sheet_problem = None;
-        let wanted = id.to_owned();
-        self.run(
-            move |client| client.marketplace_agent(&wanted),
-            |this, read, window, cx| {
-                let Some(Sheet::Agent(sheet)) = &mut this.sheet else { return };
-                match read {
-                    Ok(details) => {
-                        let title = details.item.title.clone();
-                        sheet.name.update(cx, |field, cx| field.set_text(title, cx));
-                        let computer = details.computers.iter().find(|computer| computer.here).or(details.computers.first()).map(|computer| computer.key.clone());
-                        sheet.details = Reading::Ready(details);
-                        if let Some(computer) = computer {
-                            this.read_options(computer, window, cx);
-                        }
-                    }
-                    Err(error) => sheet.details = Reading::Failed(kuvo_box::accounts::said(&error)),
-                }
-            },
-            window,
-            cx,
-        );
-        window.focus(&self.sheet_focus, cx);
-    }
-
-    fn read_options(&mut self, computer: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Sheet::Agent(sheet)) = &mut self.sheet else { return };
-        sheet.computer = Some(computer.clone());
-        sheet.options = Reading::NotYet;
-        let id = sheet.id.clone();
-        self.run(
-            move |client| client.agent_options(&id, &computer),
-            |this, read, _, _| {
-                let Some(Sheet::Agent(sheet)) = &mut this.sheet else { return };
-                match read {
-                    Ok(options) => {
-                        // The model the box suggests, unless one's picked that's still offered.
-                        let offered = |model: &ModelRef| options.offered.models.iter().any(|each| each.is_offered() && each.is(model));
-                        if !sheet.model.as_ref().is_some_and(offered) {
-                            sheet.model = options.offered.starting.clone().flatten().filter(offered).or_else(|| options.offered.models.iter().find(|model| model.is_offered()).map(|model| model.reference()));
-                        }
-                        sheet.on.retain(|id| options.routines.iter().any(|routine| &routine.id == id));
-                        sheet.options = Reading::Ready(options);
-                    }
-                    Err(error) => sheet.options = Reading::Failed(kuvo_box::accounts::said(&error)),
-                }
-            },
-            window,
-            cx,
-        );
-    }
-
-    /// The one model picker (#975) for the agent's sheet: its computer's models, the one picked
-    /// marked; a pick is the agent's model.
-    fn agent_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<crate::model_picker::ModelPicker>> {
-        let Some(Sheet::Agent(sheet)) = &self.sheet else { return None };
-        let Reading::Ready(options) = &sheet.options else { return None };
-        let (offered, current, client) = (options.offered.clone(), sheet.model.clone(), self.client.clone());
-        let (view, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let catalog = Arc::new(crate::model_picker::Catalog::new(&offered, |_| true));
-        let catalog_states = offered.catalog_states();
-        Some(cx.new(|cx| {
-            crate::model_picker::ModelPicker::new(
-                catalog,
-                offered.starred.clone(),
-                current,
-                Some(client),
-                Rc::new(move |picked, _, cx| {
-                    let Some(picked) = picked else { return };
-                    view.update(cx, |this, cx| {
-                        if let Some(Sheet::Agent(sheet)) = &mut this.sheet {
-                            sheet.model = Some(picked);
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                }),
-                window,
-                cx,
-            )
-            .on_starred(Rc::new(move |starred, cx| {
-                kept.update(cx, |this, _| {
-                    if let Some(Sheet::Agent(sheet)) = &mut this.sheet
-                        && let Reading::Ready(options) = &mut sheet.options
-                    {
-                        options.offered.starred = Some(starred);
-                    }
-                })
-                .ok();
-            }))
-            .catalog_states(catalog_states)
-        }))
-    }
-
-    /// Opens the agent's model picker, as a click on its model does (shots).
-    pub fn open_agent_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(picker) = self.agent_model_picker(window, cx) {
-            self.model_menu.open(picker, window, cx);
-            cx.notify();
-        }
-    }
-
-    fn add_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Sheet::Agent(sheet)) = &self.sheet else { return };
-        let (Reading::Ready(details), Some(computer), Some(model)) = (&sheet.details, &sheet.computer, &sheet.model) else { return };
-        let add = AddAgent {
-            computer: computer.clone(),
-            model: ModelRef { variant: None, ..model.clone() },
-            version: details.item.version.clone().unwrap_or_default(),
-            name: sheet.name.read(cx).text().trim().to_owned(),
-            routines: details.item.routines.iter().filter(|routine| sheet.on.contains(&routine.id)).map(|routine| routine.id.clone()).collect(),
-            request: sheet.request.clone(),
-        };
-        let here = details.computers.iter().any(|each| each.here && &each.key == computer);
-        let id = sheet.id.clone();
-        self.run(
-            move |client| client.add_marketplace_agent(&id, &add),
-            move |this, made, _, cx| match made {
-                Ok(made) => {
-                    this.close_sheet(cx);
-                    this.read_now(cx);
-                    if here {
-                        cx.emit(BotMade { bot: made.bot.id.clone(), session: made.bot.session.clone() });
-                    }
-                }
+                Ok(_) => this.finished_here(cx),
                 Err(error) => this.sheet_problem = Some(kuvo_box::accounts::said(&error)),
             },
             window,
@@ -1807,13 +1533,7 @@ impl MarketplaceView {
     fn retry_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.working { return; }
         match &self.sheet {
-            Some(Sheet::App(sheet)) => self.reopen_app(&sheet.id.clone(), None, window, cx),
-            Some(Sheet::Agent(sheet)) if matches!(sheet.options, Reading::Failed(_)) => {
-                if let Some(key) = sheet.computer.clone() {
-                    self.read_options(key, window, cx);
-                }
-            }
-            Some(Sheet::Agent(sheet)) => self.open_agent(&sheet.id.clone(), window, cx),
+            Some(Sheet::App(sheet)) => self.reopen_app(&sheet.id.clone(), window, cx),
             Some(Sheet::Skill(sheet)) => self.open_skill(&sheet.id.clone(), window, cx),
             Some(Sheet::Update(sheet)) => self.open_update(&sheet.id.clone(), window, cx),
             Some(Sheet::Preview(sheet)) => match sheet.source.clone() {
@@ -1989,8 +1709,7 @@ impl MarketplaceView {
     /// What a row does when it's pressed: its sheet.
     fn open_item(&mut self, section: Section, item: &MarketItem, window: &mut Window, cx: &mut Context<Self>) {
         match section {
-            Section::Apps => self.open_app(&item.id, None, window, cx),
-            Section::Agents => self.open_agent(&item.id, window, cx),
+            Section::Apps => self.open_app(&item.id, window, cx),
             Section::Skills if item.origin.as_deref() != Some("found") || !item.actions.is_empty() => self.open_skill(&item.id, window, cx),
             Section::Skills => {}
         }
@@ -2002,7 +1721,7 @@ impl MarketplaceView {
         let c = cx.theme().colors.clone();
         let sections = Section::ALL.into_iter().map(|section| {
             let id = format!("market-section-{}", section.id());
-            let row = NavRow::new(SharedString::from(id.clone()), self.section_label(section).to_owned())
+            let row = NavRow::new(SharedString::from(id.clone()), section.label().to_owned())
                 .selected(self.section == section)
                 .icon(section.icon())
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_section(section, cx)));
@@ -2022,18 +1741,6 @@ impl MarketplaceView {
     }
 
     // ---- The page ----
-
-    fn bot_starts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let start = |key: &'static str, title: &'static str, words: &'static str, action: BotStart| {
-            ListRow::new(key, title).selector(key).inset().tab_stop().description(words)
-                .opens(cx.listener(move |_, _, _, cx| cx.emit(action)))
-        };
-        div().flex().flex_col()
-            .child(start("market-new-bot", "New Bot", "Start from scratch and tell your bot what to do.", BotStart::New))
-            .when(self.client.imports_bots(), |rows| rows
-                .child(Divider::horizontal())
-                .child(start("market-import-bots", "Bring Your Bots Over", "Import bots from another app on this computer.", BotStart::Import)))
-    }
 
     fn action_buttons(&self, actions: Vec<MarketAction>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.section == Section::Apps {
@@ -2080,12 +1787,9 @@ impl MarketplaceView {
         buttons
     }
 
-    /// Whether Search shows: once there's a list to narrow, and for Bots through every read after.
+    /// Whether Search shows: once there's a list to narrow.
     fn searchable(&self) -> bool {
-        match self.section {
-            Section::Agents => self.bots_searchable,
-            _ => self.area().is_some(),
-        }
+        self.area().is_some()
     }
 
     fn search_box(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -2104,12 +1808,10 @@ impl MarketplaceView {
     /// the right, Search, then the filter chips.
     fn header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let empty_bots = self.section == Section::Agents && self.area().is_some_and(|area| area.count == 0);
         let (title, line, failed) = match (&self.market, self.area()) {
-            (Reading::Ready(_), Some(area)) if empty_bots => (area.title.clone(), area.empty.clone(), false),
             (Reading::Ready(_), Some(area)) => (area.title.clone(), area.line.clone(), false),
-            (Reading::Failed(why), _) => (self.section_label(self.section).to_owned(), why.clone(), true),
-            _ => (self.section_label(self.section).to_owned(), "Loading…".to_owned(), false),
+            (Reading::Failed(why), _) => (self.section.label().to_owned(), why.clone(), true),
+            _ => (self.section.label().to_owned(), "Loading…".to_owned(), false),
         };
         let stale = failed || self.unanswered();
         let area = self.area().cloned();
@@ -2130,7 +1832,7 @@ impl MarketplaceView {
                     .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
                     // (One that couldn't be read, or that the main computer didn't answer for,
                     // says so in the bar under it, with Try Again.)
-                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(div().when(empty_bots, |d| d.debug_selector(|| "market-empty".into())).child(line.clone())))),
+                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line.clone()))),
             )
             .child(div().flex().when(importing, |d| d.flex_wrap()).when(!importing, |d| d.flex_none()).items_center().gap(space::S2).children(buttons));
         let search = self.search_box(cx);
@@ -2140,10 +1842,9 @@ impl MarketplaceView {
             .flex_col()
             .gap(space::S3)
             .child(top)
-            .when(self.section == Section::Agents, |d| d.child(self.bot_starts(cx)))
-            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).bar()))
+            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.read_now(cx))).bar()))
             .when(searchable, |d| d.child(search))
-            .when_some(area.filter(|_| !empty_bots), |d, area| d.child(self.chips(&area, cx)))
+            .when_some(area, |d, area| d.child(self.chips(&area, cx)))
             .into_any_element()
     }
 
@@ -2177,9 +1878,6 @@ impl MarketplaceView {
 
     fn tile(&mut self, section: Section, item: &MarketItem, size: f32, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        if section == Section::Agents {
-            return crate::bot_face::still_bot_face(&item.id, &item_look(item), px(size));
-        }
         let frame = div().size(px(size)).flex_none().rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).overflow_hidden().flex().items_center().justify_center();
         if let Some(route) = item.logo.clone() {
             return match self.logo(&route, cx) {
@@ -2334,9 +2032,6 @@ impl MarketplaceView {
         let section = self.section;
         let switch_title = area.here.as_ref().map(|here| here.switch_title.clone()).unwrap_or_default();
         let mut out = Vec::new();
-        if section == Section::Agents && area.count == 0 {
-            return out;
-        }
         // One list, narrowed by the chips over it: what's shown, and the way back to all.
         let line = (self.category.is_some() || self.added || self.missing).then(|| self.filtered_line(&area, cx));
         let list = if area.items.is_empty() {
@@ -2930,163 +2625,6 @@ impl MarketplaceView {
         Some(self.frame_parts("market-app-sheet", width, head.unwrap_or(SheetHead::Title(String::new())), body, left, buttons, None, cx))
     }
 
-    fn agent_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(Sheet::Agent(sheet)) = &self.sheet else { return None };
-        let c = cx.theme().colors.clone();
-        let (details, options) = (match &sheet.details {
-            Reading::Ready(details) => Ok(details.clone()),
-            Reading::Failed(why) => Err(Some(why.clone())),
-            Reading::NotYet => Err(None),
-        }, match &sheet.options {
-            Reading::Ready(options) => Ok(options.clone()),
-            Reading::Failed(why) => Err(Some(why.clone())),
-            Reading::NotYet => Err(None),
-        });
-        let (computer, model, on, name) = (sheet.computer.clone(), sheet.model.clone(), sheet.on.clone(), sheet.name.clone());
-        let mut body = Vec::new();
-        let mut buttons = vec![self.cancel(cx)];
-        let details = match details {
-            Ok(details) => details,
-            Err(why) => {
-                body.push(match why {
-                    Some(why) => self.sheet_failure("market-sheet-failed", why, cx),
-                    None => self.waiting("Loading…", cx),
-                });
-                return Some(self.frame("market-agent-sheet", 600., SheetHead::Title("Add Bot".into()), body, buttons, None, cx));
-            }
-        };
-        let labels = details.labels.clone();
-        let face = crate::bot_face::still_bot_face(&details.item.id, &item_look(&details.item), px(44.));
-        let head = self.subject(face.into_any_element(), details.item.title.clone(), details.item.summary.clone(), None);
-        body.push(div().flex().flex_col().gap(space::S1).child(self.label(labels.name.clone().unwrap_or_default(), cx)).child(self.input("market-field-name".into(), &name, false, cx)).into_any_element());
-        // Runs on: the setup's computers, those away shown but not picked.
-        let computers = details.computers.clone();
-        let shown = computers.iter().find(|each| Some(&each.key) == computer.as_ref()).map(|each| each.name.clone()).unwrap_or_default();
-        let view = cx.entity().downgrade();
-        let computer_menu = PopoverMenu::new(
-            "market-computer-menu",
-            picker("market-computer", Some(Icon::new(IconName::Computer).size(IconSize::Nav).color(c.icon).into_any_element()), shown, (computers.len() > 1).then(|| format!("{} computers", computers.len()))),
-            move |_, cx| {
-                let (view, computers) = (view.clone(), computers.clone());
-                cx.new(|cx| {
-                    let mut menu = Menu::new(cx).width(px(280.));
-                    for each in computers {
-                        let (view, key) = (view.clone(), each.key.clone());
-                        menu = menu.entry(MenuEntry::new(each.name.clone()).icon(IconName::Computer).disabled(!each.available).on_select(move |window, cx| {
-                            view.update(cx, |this, cx| this.read_options(key.clone(), window, cx)).ok();
-                        }));
-                    }
-                    menu
-                })
-            },
-        )
-        .fill();
-        body.push(div().flex().flex_col().gap(space::S1).child(self.label(labels.computer.clone().unwrap_or_default(), cx)).child(computer_menu).into_any_element());
-        match &options {
-            Err(Some(why)) => body.push(self.sheet_failure("market-options-failed", why.clone(), cx)),
-            Err(None) => body.push(self.waiting("Loading…", cx)),
-            Ok(options) => {
-                let offered = options.offered.clone();
-                // The one model picker (#975): the agent's model, as anywhere a model's picked.
-                let shown = model.as_ref().and_then(|model| offered.models.iter().find(|each| each.is(model)));
-                let picked = shown.map(|each| each.name.clone()).unwrap_or_default();
-                let mark = shown.and_then(|each| {
-                    let (_, path) = kuvo_ui::icon::provider_mark(&each.provider_id)?;
-                    Some(kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Nav).color(kuvo_ui::icon::provider_mark_color(&each.provider_id).unwrap_or(c.icon)).into_any_element())
-                });
-                let leading = mark.unwrap_or_else(|| Icon::new(IconName::Sparkle).size(IconSize::Nav).color(c.icon).into_any_element());
-                let view = cx.entity().downgrade();
-                let model_menu = PopoverMenu::view("market-model-menu", picker("market-model", Some(leading), picked, None), move |window, cx| {
-                    view.update(cx, |this, cx| this.agent_model_picker(window, cx)).ok().flatten().expect("an agent's sheet with its models opens its picker")
-                })
-                .with_handle(self.model_menu.clone())
-                .fill();
-                body.push(div().flex().flex_col().gap(space::S1).child(self.label(labels.model.clone().unwrap_or_default(), cx)).child(model_menu).into_any_element());
-                // Needed apps: connected, or what's still to do.
-                if !details.item.apps.is_empty() {
-                    let mut rows = Vec::new();
-                    for app in &details.item.apps {
-                        let item = self.app_item(app).cloned().unwrap_or_else(|| MarketItem { id: app.clone(), title: app.clone(), ..MarketItem::default() });
-                        let tile = self.tile(Section::Apps, &item, 28., cx);
-                        let missing = options.missing.iter().find(|each| &each.id == app).cloned();
-                        let trailing: AnyElement = match missing {
-                            Some(missing) => {
-                                let app = app.clone();
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::S2)
-                                    .child(self.status(&kuvo_box::marketplace::Status { words: missing.words.clone(), tone: "warning".into() }, cx))
-                                    .when(missing.connect, |d| {
-                                        d.child(Button::new(SharedString::from(format!("market-connect-{app}")), "Connect").size(ButtonSize::Small).on_click(cx.listener(move |this, _, window, cx| {
-                                            let back = this.sheet.take().map(Box::new);
-                                            this.open_app(&app, back, window, cx);
-                                        })))
-                                    })
-                                    .into_any_element()
-                            }
-                            None => match &item.status {
-                                Some(status) => self.status(status, cx),
-                                None => div().into_any_element(),
-                            },
-                        };
-                        rows.push(ListRow::new(SharedString::from(format!("market-needs-{app}")), item.title.clone()).spacing(RowSpacing::Dense).start_slot(tile).end_slot(trailing).into_any_element());
-                    }
-                    body.push(div().flex().flex_col().gap(space::S1).child(self.label(labels.apps.clone().unwrap_or_default(), cx)).children(rows).into_any_element());
-                }
-                // Routines: each off until turned on.
-                if !options.routines.is_empty() {
-                    let mut rows = Vec::new();
-                    for routine in &options.routines {
-                        let id = routine.id.clone();
-                        let view = cx.entity().downgrade();
-                        rows.push(
-                            ListRow::new(SharedString::from(format!("market-routine-{id}")), routine.title.clone())
-                                .spacing(RowSpacing::Dense)
-                                .description(routine.note.clone())
-                                .end_slot(Switch::new(SharedString::from(format!("market-routine-switch-{id}")), on.contains(&id)).on_change(move |turned, _, cx| {
-                                    view.update(cx, |this, cx| {
-                                        if let Some(Sheet::Agent(sheet)) = &mut this.sheet {
-                                            if turned {
-                                                sheet.on.insert(id.clone());
-                                            } else {
-                                                sheet.on.remove(&id);
-                                            }
-                                            cx.notify();
-                                        }
-                                    })
-                                    .ok();
-                                }))
-                                .into_any_element(),
-                        );
-                    }
-                    body.push(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(space::S1)
-                            .child(self.label(labels.routines.clone().unwrap_or_default(), cx))
-                            .children(rows)
-                            .when(on.is_empty(), |d| d.children(labels.off.clone().map(|off| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(off))))
-                            .into_any_element(),
-                    );
-                }
-            }
-        }
-        if let Some(skills) = labels.skills.clone() {
-            body.push(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(skills).into_any_element());
-        }
-        let blocked = options.as_ref().ok().and_then(|options| options.blocked.clone());
-        let ready = options.is_ok() && blocked.is_none() && self.sheet_model_set();
-        let add = details.item.actions.first().map(|action| action.title.clone()).unwrap_or_default();
-        buttons.push(Button::new("market-add-agent", add).primary().loading(self.working).disabled(!ready || self.working).on_click(cx.listener(|this, _, window, cx| this.add_agent(window, cx))).into_any_element());
-        Some(self.frame("market-agent-sheet", 600., head, body, buttons, blocked, cx))
-    }
-
-    fn sheet_model_set(&self) -> bool {
-        matches!(&self.sheet, Some(Sheet::Agent(sheet)) if sheet.model.is_some())
-    }
-
     /// A skill's files, one picked, its text shown as it will be installed.
     fn files(&self, files: &[SkillFile], picked: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
@@ -3361,7 +2899,6 @@ impl MarketplaceView {
             Some(Sheet::Add(_)) => self.add_sheet(cx),
             Some(Sheet::App(_)) => self.app_sheet(cx),
             Some(Sheet::Form(_)) => self.form_sheet(cx),
-            Some(Sheet::Agent(_)) => self.agent_sheet(cx),
             Some(Sheet::Preview(_)) => self.preview_sheet(cx),
             Some(Sheet::Skill(_)) => self.skill_sheet(cx),
             Some(Sheet::Update(_)) => self.update_sheet(cx),
@@ -3374,7 +2911,6 @@ impl MarketplaceView {
     /// A shot's state (`market-<state>`): the area, a category, a sheet open.
     pub fn sample(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.section = match slug {
-            s if s.starts_with("market-agent") || s == "market-add-agent" => Section::Agents,
             s if s.starts_with("market-skill") || s == "market-preview" || s == "market-yours" || s == "market-new-skill" => Section::Skills,
             _ => Section::Apps,
         };
@@ -3396,10 +2932,9 @@ impl MarketplaceView {
         match slug {
             slug if slug.starts_with("market-fleet-") => self.sample_fleet(slug, window, cx),
             slug if slug.starts_with("market-5571-") => self.sample_5571(slug, window, cx),
-            "market-connect" => self.open_app("github", None, window, cx),
-            "market-5737-sheet-checking" => self.open_app("atlassian", None, window, cx),
-            "market-connect-oauth" => self.open_app("linear", None, window, cx),
-            "market-add-agent" => self.open_agent("garden-log", window, cx),
+            "market-connect" => self.open_app("github", window, cx),
+            "market-5737-sheet-checking" => self.open_app("atlassian", window, cx),
+            "market-connect-oauth" => self.open_app("linear", window, cx),
             "market-preview" => self.preview_from("https://github.com/acme/agent-skills/tree/main/pr-checklist".into(), window, cx),
             "market-skill-only-here" => self.open_skill("frontend-design", window, cx),
             "market-skill-own-version" => self.open_skill("write-changelog", window, cx),
@@ -3531,39 +3066,6 @@ fn slug(words: &str) -> String {
     words.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")
 }
 
-/// A ready-made bot's face, in its row and its sheet: its own look as the box gives it, else one
-/// steady for its id.
-fn item_look(item: &MarketItem) -> Look {
-    item.look.clone().unwrap_or_else(|| agent_look(&item.id))
-}
-
-/// A face for a bot the box gives no look: steady for its id, from Kuvo's own looks.
-fn agent_look(id: &str) -> Look {
-    const COLORS: [&str; 8] = ["indigo", "coral", "sky", "violet", "mint", "amber", "pink", "lime"];
-    const SHAPES: [&str; 6] = ["squircle", "round", "pebble", "gem", "bloom", "dome"];
-    let sum = id.bytes().fold(7u32, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte as u32));
-    Look { color: COLORS[(sum % 8) as usize].into(), shape: SHAPES[((sum / 8) % 6) as usize].into(), face: "calm".into() }
-}
-
-fn new_request() -> String {
-    let id: String = BoxClient::new_id().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).collect();
-    let mut id = format!("market-{id}");
-    while id.len() < 22 {
-        id.push('0');
-    }
-    id.chars().take(43).collect()
-}
-
-/// A picker's face: what's picked, what's beside it, and the menu's chevron.
-fn picker(key: &'static str, leading: Option<AnyElement>, value: String, trailing: Option<String>) -> AnyElement {
-    kuvo_ui::Dropdown::new(key, value)
-        .full_width()
-        .when_some(leading, |d, leading| d.leading(leading))
-        .when_some(trailing, |d, trailing| d.detail(trailing))
-        .into_any_element()
-}
-
-
 /// What a Marketplace sheet has for a title: words, or (a sheet about one thing) its head.
 pub(crate) enum SheetHead {
     Title(String),
@@ -3585,12 +3087,5 @@ mod tests {
         assert!(is_link("https://github.com/acme/skills/tree/main/pr"));
         assert!(is_link(" github.com/acme/skills"));
         assert!(!is_link("github"));
-    }
-
-    #[test]
-    fn an_add_request_is_as_long_as_the_box_takes() {
-        let id = new_request();
-        assert!((22..=43).contains(&id.len()), "{id}");
-        assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')));
     }
 }

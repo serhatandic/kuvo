@@ -139,8 +139,6 @@ pub enum Go {
     AddAt(Option<String>),
     /// This computer's last setup was wiped, and its Kuvo can be set up again.
     Reinstall,
-    /// Marketplace › Agents (from New Bot).
-    Marketplace,
     /// Back, as the window's Back button (New Bot's Cancel).
     Back,
     /// Marketplace › Integrations with an integration's sheet open, by its id, at one computer's
@@ -274,7 +272,6 @@ impl AreaView {
                         BotsEvent::Deleted(key) => this.pick_after_delete(key, cx),
                         // The list as the box says it now (what a change answered shows meanwhile).
                         BotsEvent::Changed => this.shown(cx),
-                        BotsEvent::Marketplace => cx.emit(Go::Marketplace),
                         BotsEvent::ImportBots(computer) => cx.emit(Go::ImportBots(computer.clone())),
                         BotsEvent::Back => cx.emit(Go::Back),
                     }),
@@ -1411,9 +1408,41 @@ impl AreaView {
         }
     }
 
+    /// The + beside Bots: New Bot, and Bring Your Bots Over where this computer can. (Where it
+    /// can't there's one thing to do, so the press does it.)
+    fn new_bot_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let imports = self.client.imports_bots();
+        let on_page = self.is_selected("new") || self.is_selected(crate::workspace::IMPORT_PAGE);
+        let label = if imports { "Add a Bot" } else { "New Bot" };
+        let button = Button::icon_only("new-bot", kuvo_ui::IconName::Plus, label)
+            .ghost()
+            .size(ButtonSize::Small)
+            .icon_size(kuvo_ui::IconSize::Medium)
+            .selected(on_page)
+            .tooltip(label);
+        let held = self.client.gate().is_held();
+        if held || !imports {
+            return button.disabled(held).on_click(self.row_click("new".into(), cx)).into_any_element();
+        }
+        let view = cx.entity().downgrade();
+        let menu = PopoverMenu::button("new-bot-menu", button, move |_, cx| {
+            let (new, import) = (view.clone(), view.clone());
+            cx.new(|cx| {
+                Menu::new(cx)
+                    .entry(MenuEntry::new("New Bot").icon(kuvo_ui::IconName::Plus).on_select(move |_, cx| {
+                        new.update(cx, |this, cx| this.pick("new".into(), cx)).ok();
+                    }))
+                    .entry(MenuEntry::new("Bring Your Bots Over…").icon(kuvo_ui::IconName::Download).on_select(move |_, cx| {
+                        import.update(cx, |_, cx| cx.emit(Go::ImportBots(None))).ok();
+                    }))
+            })
+        });
+        crate::shot_points::capture("new-bot-menu".into(), div().child(menu)).into_any_element()
+    }
+
     fn bots_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
-        // The area's name, with New Bot beside it.
+        // The area's name, with the ways to get a bot beside it.
         let header = div()
             .flex()
             .items_center()
@@ -1423,7 +1452,7 @@ impl AreaView {
             .pr(space::S1)
             .mb(space::S1)
             .child(div().text_role(TextRole::PaneTitle).text_color(c.text).child("Bots"))
-            .child(Button::icon_only("new-bot", kuvo_ui::IconName::Plus, "New Bot").ghost().size(ButtonSize::Small).icon_size(kuvo_ui::IconSize::Medium).selected(self.is_selected("new")).tooltip("New Bot").disabled(self.client.gate().is_held()).on_click(self.row_click("new".into(), cx)))
+            .child(self.new_bot_button(cx))
             .into_any_element();
         let bots = match &self.bots {
             Reading::NotYet => return vec![header, loading("bots-loading", "Loading bots…")],

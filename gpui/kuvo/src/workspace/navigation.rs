@@ -372,7 +372,7 @@ impl Workspace {
         &self.marketplace
     }
 
-    /// The Marketplace, at one of its areas (New Bot's "ready-made agents").
+    /// The Marketplace, at one of its areas.
     pub fn show_marketplace(&mut self, section: crate::marketplace::Section, window: &mut Window, cx: &mut Context<Self>) {
         self.marketplace.update(cx, |view, cx| view.show_section(section, cx));
         self.show_area(Area::Marketplace, window, cx);

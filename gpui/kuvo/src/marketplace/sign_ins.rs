@@ -258,7 +258,7 @@ impl MarketplaceView {
     /// The row's button, or its dots: the integration's sheet, with what's missing ticked (one
     /// computer: its sign-in starts).
     pub(super) fn open_missing(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_app(id, None, window, cx);
+        self.open_app(id, window, cx);
         if let Some(state) = self.checklist_mut() {
             state.begin = Begin::Pick;
         }
@@ -463,7 +463,7 @@ impl MarketplaceView {
             "11-rename" => ("cloudflare", false, Begin::Rename, None),
             _ => return,
         };
-        self.open_app(app, None, window, cx);
+        self.open_app(app, window, cx);
         if let Some(state) = self.checklist_mut() {
             state.just_added = just_added;
             state.begin = begin;
@@ -889,14 +889,14 @@ impl MarketplaceView {
     }
 
     /// A sign-in finished from the address pasted here: where it goes on from.
-    pub(super) fn finished_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finished_here(&mut self, cx: &mut Context<Self>) {
         self.clear_callback(cx);
         if self.checklist_state().is_some_and(|state| state.all.is_some()) {
             // (The run asks the box what's next.)
             self.reread_app(cx);
             return;
         }
-        self.connected(window, cx);
+        self.connected(cx);
     }
 
     // ---- Rename and remove ----

@@ -595,27 +595,6 @@ impl Workspace {
         }).detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         let marketplace = cx.new(|cx| crate::marketplace::MarketplaceView::new(client.clone(), live, window, cx));
-        use crate::marketplace::BotStart;
-        cx.subscribe_in(&marketplace, window, |this: &mut Self, _, start: &BotStart, window, cx| {
-            match start {
-                BotStart::New => {
-                    if let Some(view) = this.area_view(Area::Bots).cloned() {
-                        this.restoring.bot = None;
-                        this.in_bot_chat = false;
-                        view.update(cx, |view, cx| view.select(Some("new".into()), cx));
-                        this.show_area(Area::Bots, window, cx);
-                    }
-                }
-                BotStart::Import => this.import_bots(None, None, cx),
-            }
-        }).detach();
-        // An agent added here: on to its bot's conversation, as New Bot goes.
-        cx.subscribe_in(&marketplace, window, |this: &mut Self, _, made: &crate::marketplace::BotMade, window, cx| {
-            if let Some(bots) = this.area_view(Area::Bots).cloned() {
-                bots.update(cx, |view, cx| view.read_list(cx));
-            }
-            this.open_bot_chat(&made.bot, &made.session, None, window, cx);
-        }).detach();
         cx.observe(&marketplace, |_, _, cx| cx.notify()).detach();
         let mut area_subscriptions: Vec<Subscription> = areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &Picked, window, cx| this.area_picked(&view, window, cx))).collect();
         // (The rail's offer and the sidebar's card follow what the setup's account holds as it's read.)
@@ -662,7 +641,6 @@ impl Workspace {
                 }
                 Go::Session(session) => this.open_session_now(session, window, cx),
                 Go::Sessions => this.show_area(Area::Sessions, window, cx),
-                Go::Marketplace => this.show_marketplace(crate::marketplace::Section::Agents, window, cx),
                 Go::ImportBots(computer) => this.import_bots(computer.clone(), None, cx),
                 Go::Back => this.back_from_page(&view, window, cx),
                 Go::Integration(id, computer) => this.open_integration(id, computer.as_deref(), window, cx),

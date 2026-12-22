@@ -680,7 +680,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "model-picker-search-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search_all) },
     Screen { slug: "model-picker-row-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_row_hover) },
     Screen { slug: "model-picker-permissions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_permissions) },
-    Screen { slug: "market-add-agent-picker", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings-a-models-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(models) },
     Screen { slug: "model-picker-provider", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_provider) },
     Screen { slug: "composer-edited-attachments", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_edited) },
@@ -1616,9 +1615,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-category", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-connect", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-connect-oauth", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-agents", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-agents-fixture", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-add-agent", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-skills", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-yours", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-skill-only-here", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1825,6 +1821,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "calm-bots", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "calm-bots-compact", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "calm-reply", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // The + beside Bots, pressed.
+    Screen { slug: "bots-add-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bots-sidebar-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bots-sessions-unreachable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     // A bot on studio-mini, off for three hours: when it was last seen.
@@ -2021,6 +2019,14 @@ fn sidebar_search_empty(workspace: &mut Workspace, window: &mut Window, cx: &mut
 }
 
 /// Bots' page view.
+/// What a screen has pressed on it before it's taken, by the names `shot_points` keeps.
+fn presses(slug: &str) -> &'static [&'static str] {
+    match slug {
+        "bots-add-menu" => &["new-bot-menu"],
+        _ => &[],
+    }
+}
+
 fn bots_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<BotsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()).expect("Bots")
 }
@@ -6200,7 +6206,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.more_models(24);
                 stand_in.offers_codex();
             },
-            "model-chip" | "market-add-agent-picker" | "settings-a-models-picker" => {
+            "model-chip" | "settings-a-models-picker" => {
                 stand_in.set_starred(vec![("openai", "gpt-6"), ("anthropic", "claude-opus-5-5")]);
                 stand_in.offers_codex();
             },
@@ -6214,7 +6220,7 @@ fn main() -> anyhow::Result<()> {
                 ]),
                 _ => {}
             },
-            "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker" => stand_in.catalog_bots(vec![StandIn::catalog_bot()]),
+            "bot-new-suggestion" | "bot-new-narrow" => stand_in.catalog_bots(vec![StandIn::catalog_bot()]),
             _ if screen.slug.starts_with("settings-agents") => stand_in.show_agents(),
             _ if screen.slug.starts_with("settings-vault") => {
                 use serde_json::json;
@@ -7397,7 +7403,7 @@ fn main() -> anyhow::Result<()> {
                         workspace.library_sample(screen.slug, window, cx);
                     }
                     if screen.slug.starts_with("market-") {
-                        workspace.marketplace_sample(screen.slug.trim_end_matches("-picker"), window, cx);
+                        workspace.marketplace_sample(screen.slug, window, cx);
                     }
                     if let Some(panel) = screen.panel {
                         panel(workspace, window, cx);
@@ -7753,6 +7759,21 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
                 cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
             }
+            // Pressed one after another, each once the one before it is drawn.
+            for pressed in presses(screen.slug) {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(*pressed).copied()).unwrap_or_else(|| panic!("{pressed} is drawn")).center();
+                cx.update_window(any, |_, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
+            }
             // A right-click on the chat "Recipe ideas" (its row under Chats), then Move to Project….
             if screen.slug == "chat-move-to-project" {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
@@ -7843,18 +7864,6 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
             }
             // Read up a little: the way back to the end shows over the composer.
-            // Add Agent's model, picked in the one picker (#975), once its options are read.
-            if screen.slug == "market-add-agent-picker" {
-                cx.update_window(any, |root, window, cx| {
-                    let workspace = root.downcast::<Workspace>().expect("the workspace");
-                    let market = workspace.read(cx).marketplace().clone();
-                    market.update(cx, |market, cx| market.open_agent_model_picker(window, cx));
-                    window.refresh();
-                })?;
-                cx.run_until_parked();
-                cx.update_window(any, |_, window, _| window.refresh())?;
-                cx.run_until_parked();
-            }
             if screen.slug == "floating-composer-group-scrolled" {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
