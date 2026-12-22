@@ -1464,7 +1464,7 @@ fn an_account_has_its_circle_before_its_first_reading_and_after_its_windows_ran_
     let circle = |windows: Vec<Window>, facts: Facts| {
         let m = member("Studio", windows, facts);
         let (_, mut row) = super::super::project(&m.entry, "Studio", "Studio", NOW);
-        row["card"] = card(&m.entry, &row, NOW, 1, 1);
+        row["card"] = card(&m.entry, &row, NOW, 1, 1, &Beside::default());
         rail(&[row])
     };
     let old = || window("five_hour", 300, 0.6, NOW - DAY, Some(NOW - DAY + 60 * MINUTE));
@@ -1479,6 +1479,25 @@ fn an_account_has_its_circle_before_its_first_reading_and_after_its_windows_ran_
     // Answered, with no limits: no plan to draw.
     assert!(circle(vec![], read()).is_empty());
     assert!(circle(vec![], Facts { no_allowance: Some(true), ..Default::default() }).is_empty());
+}
+
+/// The limits other accounts have are drawn, unread, only on an account that has a circle anyway.
+#[test]
+fn another_accounts_limits_give_no_circle() {
+    let known = [window("five_hour", 300, 0.5, NOW, None)];
+    let drawn = |agent: bool, facts: Facts| {
+        let mut m = member("Studio", vec![], facts);
+        if !agent {
+            m.entry.account.account = None;
+        }
+        let (_, mut row) = super::super::project(&m.entry, "Studio", "Studio", NOW);
+        row["card"] = card(&m.entry, &row, NOW, 1, 1, &Beside { known: &known, ..Default::default() });
+        (rail(std::slice::from_ref(&row)).len(), rows_of(&row["card"], "unread").len())
+    };
+    assert_eq!(drawn(true, Facts::default()), (1, 1), "an agent's sign-in, never read");
+    assert_eq!(drawn(false, Facts::default()), (0, 0), "a key, which may have no limits");
+    assert_eq!(drawn(true, Facts { checked: Some(NOW), ..Default::default() }), (0, 0), "answered, with none");
+    assert_eq!(drawn(true, Facts { no_allowance: Some(true), ..Default::default() }), (0, 0), "known to have none");
 }
 
 #[test]

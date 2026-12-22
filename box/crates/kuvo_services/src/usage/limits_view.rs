@@ -1182,8 +1182,9 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
     let ended = row["ended"] == true || problem.is_some_and(|p| p.kind == ProblemKind::Ended);
     let read_at = (newest > 0).then_some(newest).or(last_read)
         .or_else(|| if problem.is_none() { entry.facts.meter_read() } else { entry.facts.values_read });
-    // A limit it's known to have is said to be unread, never left out.
-    if lines.is_empty() && unread.is_empty() && !ended && read_at.is_none() {
+    // A limit it's known to have is said to be unread, never left out. (Another account's limits
+    // are no sign that an API key has any.)
+    if lines.is_empty() && unread.is_empty() && !ended && read_at.is_none() && unanswered(row) {
         unread.extend(beside.known.iter().map(|w| self::unread(&w.id, usage_title(w), "Not read yet", "not read yet")));
     }
     let old = !lines.iter().chain(&credits).any(|line| !line.stale)
@@ -1442,10 +1443,13 @@ pub(super) fn railed(row: &Value) -> bool {
 /// the reading fills it in place and moves nothing.
 pub(super) fn has_place(row: &Value) -> bool {
     let any = |list: &Value| list.as_array().is_some_and(|list| !list.is_empty());
-    let unanswered = row["agent"].is_string()
+    row["ended"] != true && (any(&row["windows"]) || any(&row["card"]["unread"]) || unanswered(row))
+}
+/// An agent's sign-in that hasn't said yet whether it has limits.
+fn unanswered(row: &Value) -> bool {
+    row["agent"].is_string()
         && row["noAllowance"] != true
-        && (row["checked"].is_null() || !row["problem"].is_null());
-    row["ended"] != true && (any(&row["windows"]) || any(&row["card"]["unread"]) || unanswered)
+        && (row["checked"].is_null() || !row["problem"].is_null())
 }
 pub(super) fn rail_key(row: &Value) -> &str {
     row["agent"]
