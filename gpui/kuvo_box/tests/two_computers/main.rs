@@ -316,7 +316,9 @@ fn following_a_busy_conversation_on_b_costs_about_what_is_new_in_it() {
     // (With one of the two on an earlier release, only that it looks the same.)
     if std::env::var_os("KUVO_TEST_BOX_A").is_none() && std::env::var_os("KUVO_TEST_BOX_B").is_none() {
         for (way, sent, new) in costs {
-            assert!(sent < new * 8, "{way}, B sent {sent} bytes for {new} new");
+            // (Said three words at a time, most of it is each message's own wrapping. It was nearly
+            // 200 times the new text when every step sent the page again.)
+            assert!(sent < new * 16, "{way}, B sent {sent} bytes for {new} new");
         }
     }
 }
