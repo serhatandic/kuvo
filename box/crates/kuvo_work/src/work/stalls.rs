@@ -1540,6 +1540,7 @@ mod tests {
             id: id.into(),
             running: true,
             command: "find ~".into(),
+            title: None,
             cwd: "/work".into(),
             exit: None,
             session: session.into(),
