@@ -211,6 +211,36 @@ fn watched(roots: &Roots) -> Watched {
     Watched { paths, folders, has_watches }
 }
 
+/// The wake-ups and watches that wait on this computer (held ones left out), followed as they change.
+pub struct Scheduled {
+    roots: Roots,
+    files: kuvo_os::watch::FileSet,
+}
+
+impl Scheduled {
+    pub fn new(home: &Path) -> Self {
+        Self { roots: Roots::of(home), files: kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default()) }
+    }
+
+    /// How many there are now. What's asked last is what [`Self::changed`] follows.
+    pub fn count(&mut self) -> usize {
+        let Watched { paths, folders, .. } = watched(&self.roots);
+        self.files.retarget(paths, folders);
+        self.roots
+            .folders()
+            .filter(|(_, folder)| folder.join("session").exists() && !folder.join("paused").exists())
+            .map(|(_, folder)| {
+                let wakes = folder::names(&folder.join("wakes"));
+                wakes.iter().filter(|name| folder::WakeName::parse(name).is_some()).count() + folder::names(&folder.join("watches")).len()
+            })
+            .sum()
+    }
+
+    pub async fn changed(&mut self) {
+        self.files.changed().await;
+    }
+}
+
 /// When the resident's next round is due: at the soonest wake-up's time (one overdue goes at
 /// once, unless it was already due at the last round, when it couldn't go: then a minute after
 /// it), and while there are watches, a minute after the last round, or after the resident
@@ -271,6 +301,40 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_800_000_000;
+
+    /// Quit Kuvo says what waits here: each wake-up and watch of a bot or conversation that isn't held.
+    #[tokio::test]
+    async fn scheduled_counts_what_waits_here_and_says_when_it_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = |kind: &str, id: &str, session: bool| {
+            let folder = home.path().join(kind).join(id);
+            for inner in ["wakes", "watches/deploy"] {
+                std::fs::create_dir_all(folder.join(inner)).unwrap();
+            }
+            std::fs::write(folder.join("wakes/1800000000-Wk1-1d@0900"), "Go").unwrap();
+            if session {
+                std::fs::write(folder.join("session"), id).unwrap();
+            }
+            folder
+        };
+        let bot = folder("bots", "bot_scout", true);
+        let own = folder("wakes", "ses_own", true);
+        folder("wakes", "ses_gone", false);
+        let mut scheduled = Scheduled::new(home.path());
+        assert_eq!(scheduled.count(), 4, "a folder without its conversation waits for nothing");
+        std::fs::write(own.join("paused"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while scheduled.count() != 2 {
+                scheduled.changed().await;
+            }
+            std::fs::remove_file(bot.join("wakes/1800000000-Wk1-1d@0900")).unwrap();
+            while scheduled.count() != 1 {
+                scheduled.changed().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
 
     /// What a wake-up round costs in its folders, at 192 of them (#5260): listing what to watch,
     /// binding it (each file and folder looked at), and asking for the same list again.

@@ -87,6 +87,10 @@ After Remove Kuvo, Keep Data it goes on with what was kept: the kept Kuvo is joi
 
 Run again where Kuvo is set up (`kuvo-install again`), it puts Kuvo's files right and starts it where it doesn't answer, and has it look for an update. It never puts its own release over it: the computers of a setup update together.
 
+## Quitting
+
+Quit Kuvo in the tray is [Windows' own](windows-app.md#quitting). The shell keeper does it (`kuvo-start pause`), and Kuvo starts again when the app is opened or the computer restarts. WSL and a rented computer are started and stopped from outside, so they have none.
+
 ## Switching versions
 
 As on Windows, an update needs no script: the computer's updater makes the app's new version ready, switches to it, and goes back if it doesn't open ([how](updates-unstoppable.md#the-installed-app)). On Linux:

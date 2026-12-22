@@ -504,21 +504,18 @@ pub fn register_helper_stop(routes: &mut kuvo_server::Registry, home: Home, mac:
                     format!("Kuvo on this {kind} is stopped only on this {kind}.", kind = kuvo_os::platform::KIND_NAME),
                 ));
             }
-            if !cfg!(target_os = "macos") || !mac {
+            if !crate::box_at_work::stops(home.root(), mac) {
                 return Err(Refusal::new(
                     http::StatusCode::CONFLICT,
-                    "Only Kuvo on a Mac, run by Kuvo Helper, is stopped this way.",
+                    "Kuvo is stopped this way only where its app can start it again.",
                 ));
             }
-            #[cfg(target_os = "macos")]
-            kuvo_keeper::mac_helper::pause(&home).map_err(|error| {
+            kuvo_keeper::pause::pause(&home).map_err(|error| {
                 Refusal::new(
                     http::StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Kuvo on this Mac couldn't be stopped: {error}"),
+                    format!("Kuvo on this {} couldn't be stopped: {error}", kuvo_os::platform::KIND_NAME),
                 )
             })?;
-            #[cfg(not(target_os = "macos"))]
-            let _ = home;
             Ok(RouteReply::json::<202>(stop::Status202 {
                 stopping: Default::default(),
             }))

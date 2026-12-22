@@ -68,6 +68,18 @@ An update needs no setup: the PC's updater makes the app's new version ready, sw
 
 Kuvo takes `App::lock` while it changes which version opens, so a setup or a removal never runs at the same time. A setup run over a prepared update wins: what it installed is what opens, and only a newer release replaces that.
 
+## Quitting
+
+The tray's menu ends with Quit Kuvo, on Linux too (`box_at_work/tray.rs`). It asks first where something on this computer would stop: a session at work, work in the background, or a wake-up that's due later. Then:
+
+1. The app closes as its close button closes it.
+2. Kuvo stops as Stop Kuvo on this Mac does (`kuvo_keeper::pause`, the same as `kuvo/box/stop`): `run/paused` says so, and the keeper stops the agents and the rest, and goes itself.
+3. The rescue job and the sign-in task's minute rounds see the mark and leave Kuvo stopped.
+
+It's over when the app is opened (its installer's `status` says `new` for a computer that was quit, and `new` starts what's there), and at the next sign-in. Windows runs one task for a sign-in and for each minute after it, so there the mark names the sign-in it was made in. On Linux cron's `@reboot` starts it.
+
+A tray icon that's hidden in Settings has no Quit Kuvo. Kuvo in WSL is a computer of its own, which this doesn't stop.
+
 ## Removing
 
 Installed apps runs `Kuvo.exe --uninstall`. That's Remove Kuvo's own sheet, in a window of its own, with the same two choices and the same words, described and carried out by the box:

@@ -58,3 +58,41 @@ fn installing_again_goes_on_with_the_data_that_was_kept() {
         assert_eq!(installed(&user)["result"], "refused");
     }
 }
+
+/// Quit Kuvo leaves it stopped, so opening the app (which runs the installer) starts it: with what it
+/// has, and not as a new one. One that isn't quit is left alone.
+#[test]
+fn opening_the_app_starts_a_kuvo_that_was_quit() {
+    let scratch = tempfile::tempdir().unwrap();
+    let user = scratch.path().canonicalize().unwrap();
+    let user = kuvo_os::platform::windows_conventional_path(&user).unwrap_or(user);
+    let home = kuvo_store::home::Home::new(user.join(".kuvo-code")).unwrap();
+    #[cfg(windows)]
+    kuvo_os::windows::private_home(home.root(), true).unwrap();
+    #[cfg(unix)]
+    kuvo_store::files::create_private_dirs(home.root()).unwrap();
+    kuvo_store::layout::publish(&home).unwrap();
+    for (file, text) in [(if cfg!(windows) { "bin/kuvo-box.exe" } else { "bin/kuvo-start" }, ""), ("agents/sessions/ses_kept/session.json", "{}"), ("run/link.json", "{}")] {
+        fs::create_dir_all(home.root().join(file).parent().unwrap()).unwrap();
+        fs::write(home.root().join(file), text).unwrap();
+    }
+    assert_eq!(installed(&user)["result"], "refused", "it isn't quit");
+    // (What of it is still stopping is waited for.)
+    let stopping = kuvo_os::process::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
+    fs::write(home.run().join("box.pid"), stopping.pid.to_string()).unwrap();
+    fs::write(home.run().join("paused"), "").unwrap();
+    let pid = home.run().join("box.pid");
+    let paused = home.run().join("paused");
+    let ends = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let marked = paused.exists();
+        fs::remove_file(pid).unwrap();
+        marked
+    });
+    let answer = installed(&user);
+    assert!(ends.join().unwrap(), "it stays marked until all of it has stopped");
+    assert_eq!(answer["result"], "done", "{answer}");
+    assert_eq!(answer["verdict"], "machine", "{answer}");
+    assert!(!home.run().join("paused").exists());
+    assert!(home.root().join("agents/sessions/ses_kept/session.json").is_file() && !home.root().join("trash").exists());
+}

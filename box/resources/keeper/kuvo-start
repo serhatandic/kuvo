@@ -597,11 +597,13 @@ start-guard)
   exec sh "$(keeper_path)" start --switch
   ;;
 pause)
-  # A Mac's own box stays stopped until Kuvo Helper next starts.
-  own_mac || { echo "Only a Mac's own Kuvo is stopped until it next starts." >&2; exit 3; }
+  # A Mac's own box stays stopped until Kuvo Helper next starts, a Linux computer's until its app is
+  # opened or the computer restarts. WSL and a sandbox are started and stopped from outside.
+  own_mac || { [ "$(uname -s)" = Linux ] && [ ! -f "$R/wsl-task" ] && [ -z "${KUVO_RENTAL_ID-}" ] && [ ! -f "$R/rental-broker.json" ]; } ||
+    { echo "Kuvo can't be stopped until it next starts on this computer." >&2; exit 3; }
   touch "$R/paused" || exit 1
-  stop_clients && stop_keeper || { echo "Kuvo couldn't finish stopping on this Mac." >&2; exit 1; }
-  echo "Kuvo is stopped on this Mac until it next starts." >&2
+  stop_clients && stop_keeper || { echo "Kuvo couldn't finish stopping on this computer." >&2; exit 1; }
+  echo "Kuvo is stopped on this computer until it next starts." >&2
   ;;
 off)
   # Used by removal and scratch installations: no worker may restart.

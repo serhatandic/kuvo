@@ -181,6 +181,12 @@ pub fn applies(home: &Path, is_mac: bool) -> bool {
     cfg!(target_os = "macos") && kuvo_services::config::is_own_home_mac(home, is_mac)
 }
 
+/// Whether Kuvo is stopped here until it's opened again: on a Mac run by Kuvo Helper, and beside the
+/// installed app on Windows and Linux.
+pub fn stops(home: &Path, is_mac: bool) -> bool {
+    applies(home, is_mac) || tray::installed(home).is_some()
+}
+
 pub fn register(
     routes: &mut Registry,
     home: &Path,

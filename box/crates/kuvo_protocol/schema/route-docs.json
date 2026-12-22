@@ -380,7 +380,7 @@
     },
     "POST kuvo/box/stop": {
       "area": "box",
-      "description": "Stop Kuvo on this Mac until it next starts; only from this Mac's helper or app."
+      "description": "Stop Kuvo on this computer until it's opened again; only from this computer, where its app can start it."
     },
     "POST kuvo/box/serve": {
       "area": "box",

@@ -220,6 +220,22 @@ fn setting_up_is_said_on_this_mac_s_row_in_the_welcome_card(cx: &mut TestAppCont
     assert!(shown(cx, "launch-computer") && shown(cx, "launch-next"));
 }
 
+/// Kuvo was quit from its tray: opening the app starts it, and nothing reads as being set up anew.
+#[gpui::test]
+fn opening_the_app_starts_a_kuvo_that_was_quit(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, installer) = carried(made.path());
+    bundle.says("status", None, 0, &[r#"{"verdict":"machine","verb":"new","status":{}}"#]).says("new", None, 0, &[r#"{"result":"done","verdict":"machine","started":true}"#]);
+    let here = Here::default();
+    let (launch, cx) = open(cx, installer, &here);
+    assert_eq!(verbs(&bundle), ["status", "new"]);
+    assert_eq!(line(&launch, cx), "Starting…");
+    assert!(!shown(cx, "first-run-card") && !shown(cx, "launch-computer") && !shown(cx, "launch-again"));
+    here.answers(&StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
+    wait(cx, Duration::from_millis(500));
+    assert!(opened(&launch, cx));
+}
+
 #[gpui::test]
 fn a_box_that_takes_a_moment_to_start_is_waited_for(cx: &mut TestAppContext) {
     let made = tempfile::tempdir().unwrap();

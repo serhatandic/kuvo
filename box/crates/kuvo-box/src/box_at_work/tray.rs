@@ -3,7 +3,9 @@
 use super::{LocalSessions, visibility::Visibility};
 use super::{Reach, read};
 use futures_util::StreamExt;
-use kuvo_tray::{Mark, Menu, Row, Target};
+use kuvo_installed_app::App;
+use kuvo_tray::{Mark, Menu, Question, Row, Target};
+use kuvo_work::wakes::Scheduled;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -13,6 +15,10 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 const NAMED: usize = 10;
+/// How long the app has to close as Kuvo is quit, before Kuvo stops without it.
+const CLOSES_WITHIN: Duration = Duration::from_secs(10);
+/// How long a stop that was asked for has to end this process, before the tray is back.
+const STOPS_WITHIN: Duration = Duration::from_secs(30);
 
 fn label(text: &str) -> String {
     let mut chars = text.chars().filter(|c| !c.is_control());
@@ -23,9 +29,23 @@ fn label(text: &str) -> String {
     name
 }
 
-fn finish(mark: Mark, tooltip: String, mut rows: Vec<Row>) -> Menu {
+/// Every menu ends with Open Kuvo and Quit Kuvo. `stops`: what quitting stops here, in words; with
+/// nothing, it quits at once.
+fn finish(mark: Mark, tooltip: String, mut rows: Vec<Row>, mut stops: Vec<String>) -> Menu {
     rows.push(Row::Separator);
     rows.push(Row::Entry("Open Kuvo".into(), Target::App));
+    let quit = "Quit Kuvo".to_owned();
+    rows.push(if stops.is_empty() {
+        Row::Entry(quit, Target::Quit)
+    } else {
+        stops.push("Kuvo stops now, and starts again when you open it.".into());
+        let question = Question {
+            title: "Quit Kuvo?".into(),
+            lines: stops,
+            button: "Quit Anyway".into(),
+        };
+        Row::Ask(quit, question, Target::Quit)
+    });
     Menu {
         mark,
         tooltip,
@@ -35,10 +55,37 @@ fn finish(mark: Mark, tooltip: String, mut rows: Vec<Row>) -> Menu {
 
 pub(super) fn reconnecting() -> Menu {
     let line = "Can’t reach Kuvo. Reconnecting…".to_owned();
-    finish(Mark::Offline, line.clone(), vec![Row::Header(line)])
+    finish(
+        Mark::Offline,
+        line.clone(),
+        vec![Row::Header(line)],
+        vec!["Kuvo may be at work.".into()],
+    )
 }
 
-pub(super) fn snapshot(work: &read::Status200, now: u64) -> Menu {
+/// What stops on this computer as Kuvo is quit. The others go on.
+fn stops(work: &read::Status200, scheduled: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    match work.working.as_u64().unwrap_or(0) {
+        0 => {}
+        1 => lines.push("A session is at work on this computer.".into()),
+        n => lines.push(format!("{n} sessions are at work on this computer.")),
+    }
+    match work.background.as_u64().unwrap_or(0) {
+        0 => {}
+        1 => lines.push("A session has work going in the background.".into()),
+        n => lines.push(format!("{n} sessions have work going in the background.")),
+    }
+    match scheduled {
+        0 => {}
+        1 => lines.push("A scheduled wake-up waits until Kuvo is open again.".into()),
+        n => lines.push(format!("{n} scheduled wake-ups wait until Kuvo is open again.")),
+    }
+    lines
+}
+
+/// `scheduled`: the wake-ups and watches that wait on this computer.
+pub(super) fn snapshot(work: &read::Status200, now: u64, scheduled: usize) -> Menu {
     let mut questions = Vec::new();
     let mut tasks = Vec::new();
     let mut other = Vec::new();
@@ -193,20 +240,35 @@ pub(super) fn snapshot(work: &read::Status200, now: u64) -> Menu {
     if working > 0 {
         tooltip.push_str(&format!(" · {working} at work"));
     }
-    finish(mark, tooltip, rows)
+    finish(mark, tooltip, rows, stops(work, scheduled))
 }
 
-fn launcher(home: &Path) -> Option<PathBuf> {
+/// The desktop app of this account, where it's installed: on Windows and Linux, beside its own Kuvo.
+pub(super) fn installed(home: &Path) -> Option<App> {
+    use kuvo_os::platform::Platform;
+    if !matches!(Platform::current(), Platform::Windows | Platform::Linux) {
+        return None;
+    }
     let account = kuvo_os::platform::Account::current().ok()?;
     if home != account.home.join(".kuvo-code") {
         return None;
     }
     #[cfg(windows)]
-    let app = kuvo_installed_app::App::of_this_account().ok()?;
+    let app = App::of_this_account().ok()?;
     #[cfg(unix)]
-    let app = kuvo_installed_app::App::in_home(&account.home);
-    let path = app.launcher();
-    path.is_file().then_some(path)
+    let app = App::in_home(&account.home);
+    app.launcher().is_file().then_some(app)
+}
+
+/// Quit Kuvo: closes the app, then stops Kuvo here as Stop in a Mac's menu bar does. Asked for, not
+/// waited for: the process this runs in is stopped with the rest.
+fn quit(home: &Path) -> std::io::Result<()> {
+    match installed(home).map(|app| app.close(CLOSES_WITHIN)) {
+        Some(Ok(false)) => eprintln!("Kuvo’s window was still open as Kuvo was quit."),
+        Some(Err(error)) => eprintln!("Closing Kuvo’s window as Kuvo is quit: {error}"),
+        Some(Ok(true)) | None => {}
+    }
+    kuvo_keeper::pause::pause(&kuvo_store::home::Home::new(home.to_owned())?)
 }
 
 // The resident job allows launched applications to outlive it. Tokio reaps
@@ -240,11 +302,7 @@ pub(super) fn start(
     menu: Arc<super::Menu>,
     sessions: LocalSessions,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    use kuvo_os::platform::Platform;
-    if !matches!(Platform::current(), Platform::Windows | Platform::Linux) {
-        return None;
-    }
-    Some(attach(launcher(home)?, visibility, menu, sessions))
+    Some(attach(installed(home)?.launcher(), visibility, menu, sessions))
 }
 
 pub(super) fn attach(
@@ -255,6 +313,8 @@ pub(super) fn attach(
 ) -> tokio::task::JoinHandle<()> {
     let (send, snapshots) = watch::channel(None);
     let (open_at, mut requests) = mpsc::channel(8);
+    let (quitting, mut leaves) = watch::channel(false);
+    let home = menu.home.clone();
     let Visibility {
         mut enabled,
         available,
@@ -266,6 +326,9 @@ pub(super) fn attach(
                 if enabled.wait_for(|show| *show).await.is_err() {
                     break;
                 }
+                if leaves.wait_for(|quitting| !*quitting).await.is_err() {
+                    break;
+                }
                 let cancel = CancellationToken::new();
                 let _guard = cancel.clone().drop_guard();
                 let visible = async {
@@ -274,8 +337,20 @@ pub(super) fn attach(
                         if menu.engine.queue_items_ready().is_ok() {
                             let states = menu.clone().follow(sessions.clone(), cancel.clone());
                             tokio::pin!(states);
-                            while let Some(work) = states.next().await {
-                                send.send_replace(Some(snapshot(&work, super::told::now())));
+                            let mut wakes = Scheduled::new(&menu.home);
+                            let mut scheduled = wakes.count();
+                            let mut shown = None;
+                            loop {
+                                tokio::select! {
+                                    work = states.next() => match work {
+                                        Some(work) => shown = Some(work),
+                                        None => break,
+                                    },
+                                    () = wakes.changed() => scheduled = wakes.count(),
+                                }
+                                if let Some(work) = &shown {
+                                    send.send_replace(Some(snapshot(work, super::told::now(), scheduled)));
+                                }
                             }
                             send.send_replace(Some(reconnecting()));
                         }
@@ -285,12 +360,25 @@ pub(super) fn attach(
                 tokio::select! {
                     () = visible => break,
                     result = enabled.changed() => if result.is_err() {break;},
+                    result = leaves.changed() => if result.is_err() {break;},
                 }
                 send.send_replace(None);
             }
         };
         let clicks = async {
             while let Some(target) = requests.recv().await {
+                if target == Target::Quit {
+                    // (The icon goes at once, and is back only where Kuvo didn't stop.)
+                    quitting.send_replace(true);
+                    let home = home.clone();
+                    match tokio::task::spawn_blocking(move || quit(&home)).await {
+                        Ok(Ok(())) => tokio::time::sleep(STOPS_WITHIN).await,
+                        Ok(Err(error)) => eprintln!("Kuvo couldn’t be quit from the tray. {error}"),
+                        Err(error) => eprintln!("Kuvo couldn’t be quit from the tray. {error}"),
+                    }
+                    quitting.send_replace(false);
+                    continue;
+                }
                 let path = path.clone();
                 if let Ok(Err(error)) =
                     tokio::task::spawn_blocking(move || open(&path, target)).await
@@ -320,7 +408,7 @@ mod tests {
               {"key":"away","name":"Workshop","kind":"machine","reach":"away","working":2,"waiting":1,"sessions":[],"asking":[{"id":"ses_old"}],"rings":[]}
             ]
         })).unwrap();
-        let menu = snapshot(&work, 10);
+        let menu = snapshot(&work, 10, 0);
         assert_eq!(menu.mark, Mark::Waiting);
         assert_eq!(
             menu.rows,
@@ -347,13 +435,53 @@ mod tests {
                 Row::Header("Work account · 72% left · Resets at 16:00".into()),
                 Row::Separator,
                 Row::Entry("Open Kuvo".into(), Target::App),
+                Row::Ask(
+                    "Quit Kuvo".into(),
+                    Question {
+                        title: "Quit Kuvo?".into(),
+                        lines: vec![
+                            "A session is at work on this computer.".into(),
+                            "Kuvo stops now, and starts again when you open it.".into(),
+                        ],
+                        button: "Quit Anyway".into(),
+                    },
+                    Target::Quit
+                ),
             ]
         );
         work.computers.as_mut().unwrap()[1].reach = Reach::Away;
-        let menu = snapshot(&work, 12);
+        let menu = snapshot(&work, 12, 0);
         assert_eq!(menu.mark, Mark::Working);
-        assert_eq!(menu.rows.len(), 7);
+        assert_eq!(menu.rows.len(), 8);
         work.waiting.queue = 1.into();
-        assert_eq!(snapshot(&work, 12).mark, Mark::Waiting);
+        assert_eq!(snapshot(&work, 12, 0).mark, Mark::Waiting);
+    }
+
+    /// Only what stops on this computer is asked about, and with nothing here it quits at once.
+    #[test]
+    fn quitting_asks_first_only_while_something_here_would_stop() {
+        let quit = |working: u64, background: u64, scheduled: usize| {
+            let work: read::Status200 = serde_json::from_value(json!({
+                "applies":false,"working":working,"sessions":[],"asking":[],
+                "waiting":{"sessions":0,"bots":0,"queue":0},"background":background,"busy":false,"rings":[],
+                "computers":[
+                  {"key":"local","name":"Laptop","kind":"machine","here":true,"reach":"connected","working":working,"waiting":0,"sessions":[],"asking":[],"rings":[]},
+                  {"key":"other","name":"Studio","kind":"mac","reach":"connected","working":3,"waiting":0,"sessions":[],"asking":[],"rings":[]}
+                ]
+            }))
+            .unwrap();
+            snapshot(&work, 10, scheduled).rows.pop().unwrap()
+        };
+        let asked = |row: Row| match row {
+            Row::Ask(label, question, Target::Quit) if label == "Quit Kuvo" => question.lines,
+            row => panic!("{row:?}"),
+        };
+        assert_eq!(quit(0, 0, 0), Row::Entry("Quit Kuvo".into(), Target::Quit), "work on another computer goes on");
+        assert_eq!(asked(quit(2, 0, 0))[0], "2 sessions are at work on this computer.");
+        assert_eq!(asked(quit(0, 1, 0))[0], "A session has work going in the background.");
+        assert_eq!(asked(quit(0, 0, 1)), ["A scheduled wake-up waits until Kuvo is open again.", "Kuvo stops now, and starts again when you open it."]);
+        assert_eq!(asked(quit(1, 2, 3)).len(), 4);
+        // (What's at work isn't known while Kuvo can't be reached.)
+        assert_eq!(asked(reconnecting().rows.pop().unwrap())[0], "Kuvo may be at work.");
     }
 }

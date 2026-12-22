@@ -356,21 +356,16 @@ fn a_ready_release_stays_selected_and_a_damaged_release_rolls_code_back() {
     Computer::wait_exit(&mut keeper);
 }
 
+/// A computer the shell keeper keeps running, with these releases, the first one selected.
 #[cfg(unix)]
-#[test]
-fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holder() {
-    use std::os::unix::{fs, process::CommandExt};
-
+fn shell_computer(releases: &[(&str, &str)]) -> Computer {
+    use std::os::unix::fs::{self, PermissionsExt as _};
     let mut computer = Computer::new();
     computer.home = computer.scratch.path().join("profile/.kuvo-code");
     Computer::initialize(&computer.home);
     std::fs::create_dir_all(computer.home.join("run")).unwrap();
-    for (target, version) in [
-        (INITIAL, "0.8.0-beta.1"),
-        (GOOD, "0.8.0-beta.2"),
-        (BAD, "0.8.0-beta.3"),
-    ] {
-        computer.stage(target, version, target != BAD);
+    for (target, version) in releases {
+        computer.stage(target, version, *target != BAD);
         let bin = computer.home.join(target);
         std::fs::create_dir(bin.join("opencode-plugins")).unwrap();
         std::fs::write(
@@ -384,7 +379,6 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
             include_str!("../../../resources/keeper/kuvo-setsid"),
         )
         .unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(launch, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(bin.join("kuvo-agents.js"), "// old bridge").unwrap();
         std::fs::write(bin.join("kuvo-link.js"), "// old link").unwrap();
@@ -396,32 +390,81 @@ fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holde
         "#!/bin/sh\nprintf called > \"$KUVO_HOME/run/split-worker\"\n",
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(engine, std::fs::Permissions::from_mode(0o700)).unwrap();
     for file in ["link.needed", "serve.needed", "engine.now"] {
         std::fs::write(computer.home.join("run").join(file), "").unwrap();
     }
-    fs::symlink(INITIAL, computer.home.join("bin")).unwrap();
+    fs::symlink(releases[0].0, computer.home.join("bin")).unwrap();
+    computer
+}
 
-    let command = |verb: &str| {
-        let mut command = Command::new("/bin/sh");
-        command
-            .env_clear()
-            .env("HOME", computer.scratch.path().join("profile"))
-            .env("PATH", "/usr/bin:/bin")
-            .env("KUVO_TEST_RELAY", "ws://127.0.0.1:9")
-            .env("KUVO_TEST_KEEP_ROUND", "1")
-            .stdin(Stdio::null())
-            .arg(computer.home.join("bin/kuvo-start"))
-            .arg(verb);
-        command
-    };
-    struct ShellStop(Command);
-    impl Drop for ShellStop {
-        fn drop(&mut self) {
-            let _ = self.0.status();
-        }
+/// `kuvo-start <verb>` as this computer's account runs it, with nothing of the real one's environment.
+#[cfg(unix)]
+fn shell_command(computer: &Computer, verb: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_clear()
+        .env("HOME", computer.scratch.path().join("profile"))
+        .env("PATH", "/usr/bin:/bin")
+        .env("KUVO_TEST_RELAY", "ws://127.0.0.1:9")
+        .env("KUVO_TEST_KEEP_ROUND", "1")
+        .stdin(Stdio::null())
+        .arg(computer.home.join("bin/kuvo-start"))
+        .arg(verb);
+    command
+}
+
+#[cfg(unix)]
+struct ShellStop(Command);
+
+#[cfg(unix)]
+impl Drop for ShellStop {
+    fn drop(&mut self) {
+        let _ = self.0.status();
     }
+}
+
+/// Quit Kuvo in the tray on Linux: all of it stops and stays so, the rescue job's rounds too, until
+/// Kuvo is opened, which starts it as it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_paused_linux_computer_stays_stopped_until_kuvo_is_opened() {
+    let computer = shell_computer(&[(INITIAL, "0.8.0-beta.1")]);
+    let run = computer.home.join("run");
+    let _off = ShellStop(shell_command(&computer, "off"));
+    assert!(shell_command(&computer, "box").status().unwrap().success());
+    let first = computer.ready(None);
+    let kept = computer.home.join("data/notes");
+    fs::write(&kept, "from before").unwrap();
+
+    // (As the tray and the stop route ask for it, from inside the process that's stopped.)
+    let paused = shell_command(&computer, "pause").output().unwrap();
+    assert!(paused.status.success(), "{paused:?}");
+    until(Duration::from_secs(20), "the resident stops", || (first.state() == ProcessState::Stale).then_some(()));
+    assert!(run.join("paused").exists() && !run.join("box.pid").exists());
+    let rescued = computer.command().args(["keep", "rescue"]).output().unwrap();
+    assert!(rescued.status.success(), "{rescued:?}");
+    thread::sleep(Duration::from_secs(3));
+    assert!(run.join("paused").exists() && !run.join("box.pid").exists(), "nothing starts it meanwhile");
+    assert_eq!(first.state(), ProcessState::Stale);
+
+    assert!(shell_command(&computer, "box").status().unwrap().success());
+    computer.ready(Some(&first));
+    assert!(!run.join("paused").exists());
+    assert_eq!(fs::read_to_string(kept).unwrap(), "from before");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_shell_keeper_confirms_a_rust_switch_and_rolls_back_without_ending_a_holder() {
+    use std::os::unix::{fs::PermissionsExt as _, process::CommandExt};
+
+    let computer = shell_computer(&[
+        (INITIAL, "0.8.0-beta.1"),
+        (GOOD, "0.8.0-beta.2"),
+        (BAD, "0.8.0-beta.3"),
+    ]);
+    let command = |verb: &str| shell_command(&computer, verb);
     // Hold a keeper round after it reads the old link. The updater can complete
     // the whole switch before that round gets to look at run/previous.
     let run = computer.home.join("run");
