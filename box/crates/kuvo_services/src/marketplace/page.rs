@@ -6,9 +6,11 @@ use super::*;
 use super::look::first_sentence;
 use crate::skills::look::plain_title;
 
-/// A Kuvo skill's own mark; any other is drawn as a skill.
+/// A Kuvo skill's own mark; any other is drawn as a skill. (The last ones are no longer offered,
+/// but stay with whoever added them.)
 const MARKS: &[(&str, &str)] = &[
-    ("check-a-handoff", "hand"), ("check-documentation", "file"), ("compare-sources", "library"), ("kuvo-export", "bots"), ("review-changes", "branch"),
+    ("bugfix", "search"), ("every-interaction", "hand"), ("first-principles", "question"), ("kuvo-export", "bots"),
+    ("check-a-handoff", "hand"), ("check-documentation", "file"), ("compare-sources", "library"), ("review-changes", "branch"),
     ("summarize-meeting", "note"), ("triage-bugs", "bolt"), ("triage-inbox", "list"), ("write-release-notes", "compose"),
 ];
 

@@ -172,7 +172,7 @@ mod tests {
                         .description("Writes them from what changed.")
                         .spacing(RowSpacing::Dense)
                         .start_slot(div().debug_selector(move || format!("tile-{ix}")).size(px(32.)))
-                        .end_slot(div().w(px(30.)).h(px(18.)))
+                        .end_slot(div().debug_selector(move || format!("end-{ix}")).w(px(30.)).h(px(18.)))
                 })),
                 List::Failed { again } => d.child(CouldntLoad::new("list-failed", "Couldn’t load your skills.").then("studio-mini didn’t answer.").on_retry(|_, _, _| {}).retrying(again).like_rows(SHAPE())),
             })
@@ -209,12 +209,13 @@ mod tests {
     #[gpui::test]
     fn a_failed_list_is_one_row_like_its_rows_and_stays_while_it_tries_again(cx: &mut TestAppContext) {
         let (list, cx) = open(cx, List::Read);
-        let (row, tile) = (cx.debug_bounds("list-0").unwrap(), cx.debug_bounds("tile-0").unwrap());
+        let (row, tile, end) = (cx.debug_bounds("list-0").unwrap(), cx.debug_bounds("tile-0").unwrap(), cx.debug_bounds("end-0").unwrap());
         turn(&list, List::Failed { again: false }, cx);
         let failed = cx.debug_bounds("list-failed").expect("the failed row");
-        assert_eq!((failed.origin, failed.size.height), (row.origin, row.size.height));
+        assert_eq!(failed, row);
         assert_eq!(cx.debug_bounds("list-failed-mark").expect("its mark"), tile);
         let button = cx.debug_bounds("list-failed-retry").expect("Try Again");
+        assert_eq!(button.right(), end.right(), "at the end, where the rows have their control");
         turn(&list, List::Failed { again: true }, cx);
         assert_eq!(cx.debug_bounds("list-failed"), Some(failed));
         assert_eq!(cx.debug_bounds("list-failed-retry"), Some(button), "it turns in its place");

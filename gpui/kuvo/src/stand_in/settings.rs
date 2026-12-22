@@ -1407,7 +1407,7 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
 /// What the box says of a failed sign-in, as `Vectors/sign-in.json` words the cases used here.
 fn failure(message: Option<&str>) -> String {
     match message {
-        Some(message) if message.contains("access_denied") => "The sign-in was turned down on its page. Try again to sign in.".into(),
+        Some(message) if message.contains("access_denied") => "The sign-in was turned down on its page.".into(),
         Some(message) if !message.trim().is_empty() => message.to_owned(),
         _ => "Signing in didn’t work.".into(),
     }

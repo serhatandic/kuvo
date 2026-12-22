@@ -103,7 +103,7 @@ async fn bundled_catalog_png_logos_catalog_skill_install_and_bot_scope_projectio
     assert_eq!(snapshot.apps.len(), 11);
     assert!(snapshot.apps.iter().any(|a| a.id == "slack" && a.auth == "broker"));
     assert!(snapshot.agents.is_empty());
-    assert_eq!(snapshot.skills.len(), 9);
+    assert_eq!(snapshot.skills.len(), 4);
 
     let (st, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
     assert_eq!(st, 200);
@@ -114,7 +114,7 @@ async fn bundled_catalog_png_logos_catalog_skill_install_and_bot_scope_projectio
     assert_eq!(areas[1]["count"], 0);
     assert_eq!(areas[1]["items"], json!([]));
     assert_eq!(areas[1]["empty"], "No ready-made bots yet.");
-    assert_eq!(areas[2]["count"], 9);
+    assert_eq!(areas[2]["count"], 4);
     let apps = areas[0]["items"].as_array().unwrap();
     assert!(!apps.iter().any(|a| a["id"] == "slack"));
     let gh = apps.iter().find(|a| a["id"] == "github").unwrap();
@@ -124,17 +124,17 @@ async fn bundled_catalog_png_logos_catalog_skill_install_and_bot_scope_projectio
     assert_eq!(logo_st, 200);
     assert_eq!(&logo_bytes[..8], b"\x89PNG\r\n\x1a\n");
 
-    // Install catalog skill review-changes
-    let (d_st, detail) = dispatch_json(&disp, Method::GET, "kuvo/marketplace/skills/review-changes", None).await;
+    // Install catalog skill bugfix
+    let (d_st, detail) = dispatch_json(&disp, Method::GET, "kuvo/marketplace/skills/bugfix", None).await;
     assert_eq!(d_st, 200);
     let avail = &detail["available"];
-    let (add_st, _) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/skills/review-changes/add", Some(json!({
+    let (add_st, _) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/skills/bugfix/add", Some(json!({
         "version": avail["version"],
         "revision": avail["revision"],
     }))).await;
     assert_eq!(add_st, 200);
-    let skill_md = fs::read_to_string(tmp.path().join("box/config/opencode/skills/review-changes/SKILL.md")).unwrap();
-    assert!(skill_md.contains("Report concrete findings"));
+    let skill_md = fs::read_to_string(tmp.path().join("box/config/opencode/skills/bugfix/SKILL.md")).unwrap();
+    assert!(skill_md.contains("A symptom patch makes one report go away"));
 
     // Bot scope projection preserves existing policies and scopes apps + skills
     let bot_ws = tmp.path().join("bot-ws");
@@ -142,12 +142,12 @@ async fn bundled_catalog_png_logos_catalog_skill_install_and_bot_scope_projectio
     fs::write(bot_ws.join("opencode.json"), r#"{"policies":[{"action":"edit","resource":"*","effect":"allow"}]}"#).unwrap();
     let scope = MarketplaceScope {
         agent: "reviewer".into(), version: "1".into(), request: "req_1234567890123456789012".into(),
-        apps: vec!["github".into()], skills: vec!["review-changes".into()],
+        apps: vec!["github".into()], skills: vec!["bugfix".into()],
     };
     let state = Installations {
         format: 1, apps: vec![],
         skills: vec![
-            InstalledSkill { name: "review-changes".into(), files: vec![pack_file("SKILL.md", b"# a")], source: None, origin: "created".into(), version: None },
+            InstalledSkill { name: "bugfix".into(), files: vec![pack_file("SKILL.md", b"# a")], source: None, origin: "created".into(), version: None },
             InstalledSkill { name: "other-skill".into(), files: vec![pack_file("SKILL.md", b"# b")], source: None, origin: "created".into(), version: None },
         ],
         removed_apps: Default::default(),
@@ -160,7 +160,7 @@ async fn bundled_catalog_png_logos_catalog_skill_install_and_bot_scope_projectio
     assert!(pols.iter().any(|p| p["action"] == "mcp.use" && p["resource"] == "marketplace-*" && p["effect"] == "deny"));
     assert!(pols.iter().any(|p| p["action"] == "mcp.use" && p["resource"] == "marketplace-github" && p["effect"] == "allow"));
     assert!(pols.iter().any(|p| p["action"] == "skill.use" && p["resource"] == "other-skill" && p["effect"] == "deny"));
-    assert!(!pols.iter().any(|p| p["action"] == "skill.use" && p["resource"] == "review-changes"));
+    assert!(!pols.iter().any(|p| p["action"] == "skill.use" && p["resource"] == "bugfix"));
 
     skills.stop();
     mp.stop().await;

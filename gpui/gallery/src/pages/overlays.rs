@@ -224,6 +224,15 @@ fn dialogs(cx: &App) -> impl IntoElement {
             cx,
         ))
         .child(labelled(
+            "Couldn’t be read: as tall as what it will hold",
+            Modal::new("ov-unread", "Rename Studio")
+                .child(field("Studio"))
+                .unread(kuvo_ui::CouldntLoad::new("ov-unread-failed", "Couldn’t Read Its Name").quiet())
+                .button(Button::new("ov-unread-close", "Close"))
+                .button(Button::new("ov-unread-again", "Try Again").primary()),
+            cx,
+        ))
+        .child(labelled(
             "Large: a list, with something at the foot’s start",
             Modal::new("ov-folder", "Choose a Folder")
                 .width(ModalWidth::Large)

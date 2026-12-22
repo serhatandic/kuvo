@@ -438,6 +438,12 @@ impl MarketplaceView {
         self.open_app_on(id, computer.map(str::to_owned), window, cx);
     }
 
+    /// A skill's page, from outside the Marketplace.
+    pub fn open_skill_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_skill_editor(cx);
+        self.close_sheet(cx);
+        self.open_skill(id, window, cx);
+    }
 
     /// Reads the page as it's asked for now, in place of any read under way; what's shown stays
     /// until it answers.

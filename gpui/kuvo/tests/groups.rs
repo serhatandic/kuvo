@@ -276,6 +276,21 @@ fn a_reply_that_comes_in_shows_under_its_bots_name(cx: &mut TestAppContext) {
     assert!(!shown(cx, "talking"), "its turn ended");
 }
 
+/// A group chat's reply reads as written round the items it names, as a conversation's does.
+#[gpui::test]
+fn an_item_named_in_bold_in_a_chat_leaves_it_bold(cx: &mut TestAppContext) {
+    const SAID: &str = "**Bot page (#234)** is next.";
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.work_item_fixture("wqi_234", json!({ "owner": "grp_launch", "title": "Dark mode", "status": "todo" }), None);
+    stand_in.work_queue_mention_fixture(SAID, json!([{ "start": 12, "end": 16, "number": 234 }]));
+    stand_in.group_says("grp_launch", "bot_docs", SAID);
+    let (workspace, cx) = open(cx, stand_in);
+    let chat = chat(&workspace, cx, "grp_launch");
+    assert!(shown(cx, "item-chip-234"), "the item's chip");
+    chat.update_in(cx, |chat, window, cx| assert!(chat.select_text("Bot page", "next.", window, cx)));
+    assert_eq!(chat.read_with(cx, |chat, _| chat.selected_text()), "Bot page #234 Dark mode is next.");
+}
+
 #[gpui::test]
 fn a_bot_finishing_its_own_task_says_it_answers_after_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

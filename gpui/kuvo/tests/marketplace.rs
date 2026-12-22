@@ -173,24 +173,24 @@ fn a_setup_with_nothing_opens_on_browse_and_yours_leads_there(cx: &mut TestAppCo
 fn a_skill_added_from_browse_stays_in_its_place_until_the_page_is_left(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, Sample::Fresh);
     click(cx, "rail-marketplace");
-    let was = bounds(cx, "market-item-review-changes").expect("one of Kuvo's skills");
-    click(cx, "market-add-review-changes");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/skills/review-changes/add").len(), 1);
-    assert_eq!(bounds(cx, "market-item-review-changes"), Some(was), "nothing moves");
-    assert!(shown(cx, "market-added-review-changes") && !shown(cx, "market-add-review-changes"));
+    let was = bounds(cx, "market-item-every-interaction").expect("one of Kuvo's skills");
+    click(cx, "market-add-every-interaction");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/marketplace/skills/every-interaction/add").len(), 1);
+    assert_eq!(bounds(cx, "market-item-every-interaction"), Some(was), "nothing moves");
+    assert!(shown(cx, "market-added-every-interaction") && !shown(cx, "market-add-every-interaction"));
     // Try It starts a session with the words typed, and sends nothing.
-    click(cx, "market-try-review-changes");
+    click(cx, "market-try-every-interaction");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Sessions);
     let typed = workspace.read_with(cx, |workspace, cx| workspace.landing().read(cx).field().read(cx).text().to_owned());
-    assert_eq!(typed, "Use Review changes to ");
+    assert_eq!(typed, "Use “Every interaction” to ");
     cx.simulate_input("check this branch");
     let typed = workspace.read_with(cx, |workspace, cx| workspace.landing().read(cx).field().read(cx).text().to_owned());
-    assert_eq!(typed, "Use Review changes to check this branch", "typing goes on after them");
+    assert_eq!(typed, "Use “Every interaction” to check this branch", "typing goes on after them");
     click(cx, "rail-marketplace");
     browse(cx);
-    assert!(!shown(cx, "market-item-review-changes"));
+    assert!(!shown(cx, "market-item-every-interaction"));
     click(cx, "market-tab-yours");
-    assert!(shown(cx, "market-switch-review-changes"));
+    assert!(shown(cx, "market-switch-every-interaction"));
 }
 
 /// The field narrows what's here and what there is, at once; what's nowhere offers an agent.
@@ -388,10 +388,10 @@ fn a_skill_page_says_which_computer_has_which_version(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_skill_with_a_newer_version_shows_update_on_its_row_only(cx: &mut TestAppContext) {
     let (stand_in, _, cx) = open(cx, Sample::InUse);
-    stand_in.marketplace_skill_update("review-changes");
+    stand_in.marketplace_skill_update("bugfix");
     click(cx, "rail-marketplace");
-    let update = bounds(cx, "market-update-review-changes").expect("Update on the row with a newer version");
-    let row = bounds(cx, "market-item-review-changes").expect("its row");
+    let update = bounds(cx, "market-update-bugfix").expect("Update on the row with a newer version");
+    let row = bounds(cx, "market-item-bugfix").expect("its row");
     assert!(update.top() >= row.top() && update.bottom() <= row.bottom(), "Update is on its row");
     for id in ["pr-checklist", "release", "frontend-design"] {
         assert!(!shown(cx, &format!("market-update-{id}")), "{id} has no newer version known");
@@ -401,23 +401,23 @@ fn a_skill_with_a_newer_version_shows_update_on_its_row_only(cx: &mut TestAppCon
 #[gpui::test]
 fn tapping_update_shows_the_changed_files_and_diff_then_updates_a_catalog_skill(cx: &mut TestAppContext) {
     let (stand_in, _, cx) = open(cx, Sample::InUse);
-    stand_in.marketplace_skill_update("review-changes");
+    stand_in.marketplace_skill_update("bugfix");
     click(cx, "rail-marketplace");
-    click(cx, "market-update-review-changes");
-    assert_eq!(stand_in.seen_at("GET", "kuvo/marketplace/skills/review-changes").len(), 1);
+    click(cx, "market-update-bugfix");
+    assert_eq!(stand_in.seen_at("GET", "kuvo/marketplace/skills/bugfix").len(), 1);
     assert!(shown(cx, "market-update-sheet") && !shown(cx, "market-skill-sheet"));
     assert!(shown(cx, "market-update-files"));
     assert!(shown(cx, "market-update-file-SKILL.md") && shown(cx, "market-update-file-examples/new-step.md"));
     assert!(shown(cx, "market-update-diff") && shown(cx, "market-update-diff-lines"));
-    assert!(bodies(&stand_in, "POST", "kuvo/marketplace/skills/review-changes/add").is_empty());
+    assert!(bodies(&stand_in, "POST", "kuvo/marketplace/skills/bugfix/add").is_empty());
 
     click(cx, "market-update-confirm");
     assert_eq!(
-        bodies(&stand_in, "POST", "kuvo/marketplace/skills/review-changes/add"),
-        vec![json!({ "version": "2.0.0", "revision": "rev-update-review-changes", "was": "rev-review-changes" })]
+        bodies(&stand_in, "POST", "kuvo/marketplace/skills/bugfix/add"),
+        vec![json!({ "version": "2.0.0", "revision": "rev-update-bugfix", "was": "rev-bugfix" })]
     );
     assert!(!shown(cx, "market-update-sheet"));
-    assert!(!shown(cx, "market-update-review-changes"), "nothing newer to offer once updated");
+    assert!(!shown(cx, "market-update-bugfix"), "nothing newer to offer once updated");
 }
 
 #[gpui::test]

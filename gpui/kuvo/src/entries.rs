@@ -62,6 +62,8 @@ pub enum Entry {
     /// box names it), standing on their own in the conversation in order with the words and steps
     /// around them.
     Sent { key: String, step: Rc<Step>, part: usize, ends_turn: bool },
+    /// What an agent proposed, as you answered it.
+    Proposed { id: String, record: Box<kuvo_box::asks::ProposalRecord> },
     /// How a turn ended, at its end, where its box words it (stopped, or failed): its `line`, in
     /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
@@ -142,7 +144,7 @@ impl Entry {
             Entry::Working(_) => "working",
             Entry::Count(count) => &count.key,
             Entry::Message(message) => message.id(),
-            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } => id,
+            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } | Entry::Proposed { id, .. } => id,
             Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } => key,
         }
     }
@@ -211,6 +213,13 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     let mut turn = Turn { start: rows.len(), whole: conversation.earlier.is_none(), over: false };
     // (The agent's words that only said it reached its limit: the limit's row opens to them.)
     let mut limit_words: Option<String> = None;
+    // One opened again has a later answer: only the last is its record.
+    let mut answered: HashMap<String, String> = HashMap::new();
+    for message in &conversation.messages {
+        if let Message::User(user) = message && let Some(record) = user.proposal() {
+            answered.insert(record.id, user.id.clone());
+        }
+    }
     for message in std::mem::take(&mut conversation.messages) {
         let revision = conversation.revision(message.id());
         // Idle ends a reply even when neither it nor the next turn's wake draws a row.
@@ -240,6 +249,9 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             turn.close(false, &mut rows, &mut revisions);
         }
         let row = match &message {
+            Message::User(user) if let Some(record) = user.proposal() => {
+                (answered.get(&record.id) == Some(&user.id)).then(|| Entry::Proposed { id: user.id.clone(), record: Box::new(record) })
+            }
             // Keep cards from other sessions and wake-ups. Notes for the agent stay hidden.
             Message::User(user) if user.is_box_note() && !user.is_letter() => None,
             Message::User(_) => Some(Entry::Message(Box::new(message))),
@@ -580,13 +592,15 @@ pub struct Around {
     pub instead: Option<(MarkKind, SharedString)>,
     /// The questions among its sessions' news that wait on it now ([`waiting_asks`]).
     pub asks: Rc<HashSet<Fold>>,
+    /// What's known of its answered proposals; none where they only show.
+    pub records: Option<crate::proposal::Records>,
     pub now: f64,
 }
 
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, now: time::now_ms() }
+        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, now: time::now_ms() }
     }
 }
 
@@ -661,6 +675,16 @@ pub fn render(
         Entry::TurnEnd { actions, .. } if !actions.is_empty() => own,
         Entry::TurnEnd { line, danger, .. } => turn_end(line, *danger, cx),
         Entry::Limit { id, title, account, detail, words, .. } => limit_row(id, title, account.as_deref(), detail.as_deref(), words.as_deref(), open, toggle, cx),
+        // (Open again, it's the card over the composer: its place here is empty.)
+        Entry::Proposed { record, .. } if around.records.as_ref().is_some_and(|records| records.open.contains(&record.id)) => {
+            let selector = format!("entry-{}", entry.key());
+            return div().debug_selector(move || selector).w_full().when(ix == 0, |d| d.pt(space::S6)).into_any_element();
+        }
+        Entry::Proposed { id, record } => {
+            let fold = Fold::Card(id.clone(), 0);
+            let whole = open.contains(&fold);
+            crate::proposal::record(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
+        }
         Entry::Count(count) => turn_count(count, open, toggle, looks, cx),
         Entry::Working(live) => working(live, open, toggle, around),
     };
@@ -917,7 +941,7 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
             _ => parts
                 .iter()
                 .filter_map(|n| match &step.content[*n] {
-                    Content::Text(text) => Some(markdown::units(&labeled(items, text, true), &[*n as u32])),
+                    Content::Text(text) => Some(markdown::block_units(&parsed(items, text), &[*n as u32])),
                     _ => None,
                 })
                 .flatten()
@@ -960,7 +984,7 @@ fn stopped_units(step: &Step, units: &mut Vec<Unit>) {
 }
 
 fn letter_units(letter: &Letter, base: &[u32], opened: bool, items: Option<&Items>) -> Vec<Unit> {
-    let mut units = if opened { markdown::units(&labeled(items, &letter.said, true), base) } else { Vec::new() };
+    let mut units = if opened { markdown::block_units(&parsed(items, &letter.said), base) } else { Vec::new() };
     if let Some(error) = &letter.error {
         units.extend(Notice::units(&[base, &[NOTICE]].concat(), error, ""));
     }
@@ -1043,7 +1067,7 @@ pub fn message_units(message: &Message, open: &HashSet<Fold>, items: Option<&Ite
             let mut units = Vec::new();
             for (n, content) in step.content.iter().enumerate() {
                 match content {
-                    Content::Text(text) if !text.trim().is_empty() => units.extend(markdown::units(&labeled(items, text, true), &[n as u32])),
+                    Content::Text(text) if !text.trim().is_empty() => units.extend(markdown::block_units(&parsed(items, text), &[n as u32])),
                     Content::Tool { .. } if sends(content) => {
                         let card_key = format!("{}:{n}", step.id);
                         for (c_ix, letter) in sent_letters(step, n).iter().enumerate() {
@@ -1220,7 +1244,7 @@ fn said(words: &str, pasted: &[Pasted], label: &dyn Fn(&str) -> String) -> Vec<S
 /// words and each part pasted, in order, a paragraph apart, folded or not (what it quotes isn't
 /// selectable). Folded, what's hidden is still there to select and copy.
 fn said_units(words: &str, pasted: &[Pasted], items: Option<&Items>) -> Vec<Unit> {
-    said(words, pasted, &|text| labeled(items, text, false).into_owned())
+    said(words, pasted, &|text| labeled(items, text).into_owned())
         .into_iter()
         .filter_map(|said| match said {
             Said::Words { text, unit } | Said::Pasted { text, unit, .. } => Some(Unit::new(&[unit], text, Lead::Paragraph)),
@@ -1250,10 +1274,16 @@ fn cut(line: &str, most: usize) -> Cow<'_, str> {
 /// The fold of a message `key` that has nothing pasted (its words folded whole).
 const WHOLE_WORDS: usize = usize::MAX;
 
-/// `text` with the Work Queue items it names as their chips' labels, where they're known
-/// ([`Items::labeled`]).
-fn labeled<'a>(items: Option<&Items>, text: &'a str, markdown: bool) -> Cow<'a, str> {
-    items.map_or(Cow::Borrowed(text), |items| items.labeled(text, markdown))
+/// Plain text `text` with the Work Queue items it names as their chips' labels, where they're
+/// known ([`Items::labeled`]).
+fn labeled<'a>(items: Option<&Items>, text: &'a str) -> Cow<'a, str> {
+    items.map_or(Cow::Borrowed(text), |items| items.labeled(text))
+}
+
+/// Markdown `text` as blocks, with the Work Queue items it names as their chips' labels, where
+/// they're known ([`Items::parsed`]).
+fn parsed(items: Option<&Items>, text: &str) -> Vec<markdown::Block> {
+    items.map_or_else(|| markdown::parse(text), |items| items.parsed(text))
 }
 
 /// Markdown that draws the items it names as their chips.
@@ -1338,7 +1368,7 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
     }
     // Its words, in the order they were written.
     let inline = looks.items.as_ref().map(|items| items.inline());
-    let shown = said(&parts.words, &parts.pasted, &|text| labeled(looks.items.as_deref(), text, false).into_owned());
+    let shown = said(&parts.words, &parts.pasted, &|text| labeled(looks.items.as_deref(), text).into_owned());
     let has_pasted = shown.iter().any(|said| matches!(said, Said::Pasted { .. }));
     let ends_in_box = matches!(shown.last(), Some(Said::Pasted { .. }));
     let blocks: Vec<AnyElement> = shown
@@ -1639,7 +1669,7 @@ fn posted_letter(step: &Step, parts: &[usize]) -> Option<Letter> {
 
 /// Block `n` of a step's words, as Markdown, with the pictures written in it.
 fn words_block(step: &Step, n: usize, text: &str, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks) -> AnyElement {
-    let mut words = with_items(Markdown::new(SharedString::from(format!("{}:{n}", step.id)), &labeled(looks.items.as_deref(), text, true)).selectable(sel(&[n as u32])), looks);
+    let mut words = with_items(Markdown::from_blocks(SharedString::from(format!("{}:{n}", step.id)), parsed(looks.items.as_deref(), text)).selectable(sel(&[n as u32])), looks);
     // (Pictures written in its words, drawn as the conversation reads them.)
     if text.contains("![") {
         words = words.pictures(crate::pictures::words_pictures(&step.id, n, text, MADE.0, looks));
@@ -2260,7 +2290,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
         };
         let said = whole.then(|| {
             let selector = format!("{id}-said");
-            let words = body.take().filter(|_| n == 0).unwrap_or_else(|| with_items(Markdown::new(SharedString::from(format!("{id}-said")), &labeled(looks.items.as_deref(), &letter.said, true)).selectable(sel(&[n as u32])), looks).into_any_element());
+            let words = body.take().filter(|_| n == 0).unwrap_or_else(|| with_items(Markdown::from_blocks(SharedString::from(format!("{id}-said")), parsed(looks.items.as_deref(), &letter.said)).selectable(sel(&[n as u32])), looks).into_any_element());
             div().debug_selector(move || selector).min_w_0().border_l_2().border_color(c.border).pl(SET_IN - px(2.)).child(words)
         });
         // (Its box's words alone say it: "It wasn't delivered.")

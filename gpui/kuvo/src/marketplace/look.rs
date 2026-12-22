@@ -7,7 +7,7 @@ use kuvo_ui::markdown::Markdown;
 use kuvo_ui::small::Checkbox;
 use kuvo_ui::{Card, LoadingRows};
 
-use super::home::{Half, MarketEvent, TILE_LARGE, added, in_columns, row_shape, ruled};
+use super::home::{Half, MarketEvent, TILE_LARGE, added, in_columns, row_shape, ruled, try_words};
 use super::*;
 
 /// A list this long gets a filter of its own.
@@ -368,7 +368,7 @@ impl MarketplaceView {
         let c = cx.theme().colors.clone();
         let tile = self.picture_tile(TILE_LARGE, offer.picture.as_deref(), false, Some("folder"), offer.by.as_deref(), cx);
         let mut actions = Vec::new();
-        let draft = format!("Use {} to ", offer.title);
+        let draft = try_words(&offer.title, true);
         if just {
             actions.push(added("market-found-added".into(), "Added".into(), cx));
             actions.push(Button::new("market-found-try", "Try It").primary().on_click(cx.listener(move |_, _, _, cx| cx.emit(MarketEvent::Draft(draft.clone())))).into_any_element());

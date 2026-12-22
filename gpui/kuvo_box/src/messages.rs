@@ -205,6 +205,12 @@ impl UserMessage {
         serde_json::from_value(wake).ok()
     }
 
+    /// The proposal it answers, as its card was then (`kuvo.proposal`).
+    pub fn proposal(&self) -> Option<crate::asks::ProposalRecord> {
+        let kept = self.metadata.as_ref()?.get("kuvo")?.get("proposal")?.clone();
+        serde_json::from_value(kept).ok()
+    }
+
     /// Whether it's drawn as a card rather than as your words: another agent wrote it, it's the
     /// box's note of a lead's sessions' news, or it's a wake-up.
     pub fn is_letter(&self) -> bool {

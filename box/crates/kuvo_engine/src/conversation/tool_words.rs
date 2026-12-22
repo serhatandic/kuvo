@@ -537,6 +537,15 @@ fn asked_words(name: &str, state: &Value) -> Option<String> {
             |project| format!("Asked to make the project {project}"),
         ));
     }
+    if own(name, "skill_propose") {
+        let input = &state["input"];
+        let named = |field: &str| input[field].as_str().and_then(target_name);
+        return Some(match (named("skill"), named("name")) {
+            (Some(skill), _) => format!("Proposed a change to the skill {skill}"),
+            (None, Some(name)) => format!("Proposed the skill {name}"),
+            _ => "Proposed a skill".to_owned(),
+        });
+    }
     own(name, "use_limit_reset").then(|| "Asked to use a limit reset".to_owned())
 }
 

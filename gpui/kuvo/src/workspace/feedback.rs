@@ -242,15 +242,17 @@ impl Feedback {
         Button::new("feedback-close", "Close").ghost().on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
     }
 
-    fn form(&self, cx: &Context<Self>) -> Modal {
+    /// The sheet with its fields in it, found as `id`.
+    fn fields(&self, id: &'static str, cx: &Context<Self>) -> Modal {
         let c = &cx.theme().colors;
         let draft = self.draft(cx);
-        let valid = draft.valid();
         let sending = self.stage == Stage::Sending;
-        let failed = matches!(self.stage, Stage::Failed(..));
         let label = |text: &'static str| div().text_ui(TypeSize::Small).medium().text_color(c.text).child(text);
         let group = || div().flex().flex_col().gap(space::S1_5).flex_none();
-        let sheet = Self::frame("feedback-form")
+        // (Not known while the draft is read: only the line's room is seen then.)
+        let include = self.details.as_ref().map_or_else(|| "Include Kuvo".to_owned(), |details| format!("Include Kuvo {} and {}", details.version, details.os));
+        let sheet = cx.entity().downgrade();
+        Self::frame(id)
             .child(
                 group()
                     .child(label("Message"))
@@ -284,29 +286,33 @@ impl Feedback {
             .child(
                 group()
                     .pb(space::S2)
-                    .when_some(self.details.as_ref(), |d, details| {
-                        let sheet = cx.entity().downgrade();
-                        d.child(
-                            Checkbox::new("feedback-details", self.include)
-                                .disabled(sending)
-                                .label(format!("Include Kuvo {} and {}", details.version, details.os))
-                                .on_change(move |include, _, cx| {
-                                    sheet
-                                        .update(cx, |this, cx| {
-                                            this.include = include;
-                                            this.changed(cx);
-                                        })
-                                        .ok();
-                                }),
-                        )
-                    })
+                    .child(
+                        Checkbox::new("feedback-details", self.include)
+                            .disabled(sending)
+                            .label(include)
+                            .on_change(move |include, _, cx| {
+                                sheet
+                                    .update(cx, |this, cx| {
+                                        this.include = include;
+                                        this.changed(cx);
+                                    })
+                                    .ok();
+                            }),
+                    )
                     .child(
                         div()
                             .text_ui(TypeSize::Small)
                             .text_color(c.text_muted)
                             .child("No chats, logs or screenshots are attached."),
                     ),
-            );
+            )
+    }
+
+    fn form(&self, cx: &Context<Self>) -> Modal {
+        let valid = self.draft(cx).valid();
+        let sending = self.stage == Stage::Sending;
+        let failed = matches!(self.stage, Stage::Failed(..));
+        let sheet = self.fields("feedback-form", cx);
         let sheet = if let Stage::Failed(state, seconds) = self.stage {
             let reason: String = match state {
                 State::Offline => "You’re offline. Reconnect and try again.".into(),
@@ -384,10 +390,11 @@ impl Render for Feedback {
         }
         let card = match self.stage {
             Stage::Closed | Stage::Loading => {
-                Self::frame("feedback-loading").child(LoadingLabel::new("feedback-read", "Loading draft…")).button(Self::close_button(cx))
+                self.fields("feedback-loading", cx).unread(LoadingLabel::new("feedback-read", "Loading draft…")).button(Self::close_button(cx))
             }
-            Stage::ReadFailed => Self::frame("feedback-unavailable")
-                .child(CouldntLoad::new("feedback-load-error", "Couldn’t read your feedback draft."))
+            Stage::ReadFailed => self
+                .fields("feedback-unavailable", cx)
+                .unread(CouldntLoad::new("feedback-load-error", "Couldn’t Read Your Draft").quiet())
                 .button(Self::close_button(cx))
                 .button(Button::new("feedback-load-error-retry", "Try Again").primary().pill().on_click(cx.listener(|this, _, _, cx| this.load(cx)))),
             Stage::Sent => Modal::new("feedback-sent", "Feedback sent")

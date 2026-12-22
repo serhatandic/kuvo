@@ -220,6 +220,8 @@ struct LiveTurn {
     projection: Projection,
     children: HashMap<String, CursorChild>,
     aborted: Arc<AtomicBool>,
+    /// Kuvo is ending the run because it kept repeating a finished answer.
+    repeating: bool,
     pending_instructions: Option<String>,
     from_seq: u64,
 }
@@ -492,6 +494,7 @@ impl Actor {
             projection,
             children: HashMap::new(),
             aborted: Arc::new(AtomicBool::new(false)),
+            repeating: false,
             pending_instructions: None,
             from_seq: note.from,
         });
@@ -547,7 +550,7 @@ impl Actor {
 
         let approving = permissions == PermissionMode::ApproveAll;
         let (mcp, mut tools_hash) = self.build_mcp_servers().await?;
-        let agents = sink.custom_subagents().await?.cursor();
+        let mut agents = sink.custom_subagents().await?.cursor();
         if !agents.is_empty() {
             tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &agents))?));
         }
@@ -585,7 +588,7 @@ impl Actor {
             return Err(stopped());
         }
 
-        let selection = {
+        let (selection, withdrawn) = {
             let _guard = tokio::select! {
                 guard = self.shared.catalog_refresh.lock() => guard,
                 _ = cancel.cancelled() => return Err(stopped()),
@@ -596,7 +599,15 @@ impl Actor {
                 _ = cancel.cancelled() => return Err(stopped()),
             };
             let cat = self.shared.catalog_result(&credential, raw)?;
-            self.shared.validated_selection(&cat, &model)?
+            // A subagent with a Cursor model of its own runs under the same rules.
+            for agent in agents.values_mut() {
+                if let Some(id) = agent["model"]["id"].as_str().map(str::to_owned)
+                    && let Ok(full) = self.shared.validated_selection(&cat, &ModelRef { provider: model.provider.clone(), id, variant: None })
+                {
+                    agent["model"] = full;
+                }
+            }
+            (self.shared.validated_selection(&cat, &model)?, self.shared.withdrawn_effort(&cat, &model))
         };
         let mut options = self.agent_options(&api_key, &selection, approving, &mcp);
         if let Some(skills) = &skills { options["local"]["dirs"] = json!([skills]); }
@@ -623,6 +634,16 @@ impl Actor {
             emit_batch(&sink, vec![TurnEvent::Notice("Cursor can't stop to ask you before it acts here: it runs what its sandbox allows and declines the rest.".into())], None, Delivery::Live).await;
             let mut state = self.state.clone();
             state.insert("cursorAskNoted".into(), json!(true));
+            sink.save_state(state.clone()).await?;
+            self.state = state;
+        }
+        // Said once for each effort, not at every turn.
+        if let Some(words) = withdrawn
+            && self.state.get("cursorEffortNoted").and_then(Value::as_str) != Some(words.as_str())
+        {
+            emit_batch(&sink, vec![TurnEvent::Notice(words.clone())], None, Delivery::Live).await;
+            let mut state = self.state.clone();
+            state.insert("cursorEffortNoted".into(), json!(words));
             sink.save_state(state.clone()).await?;
             self.state = state;
         }
@@ -654,6 +675,7 @@ impl Actor {
                     projection,
                     children: HashMap::new(),
                     aborted: Arc::new(AtomicBool::new(false)),
+                    repeating: false,
                     pending_instructions,
                     from_seq,
                 });
@@ -945,6 +967,9 @@ impl Actor {
         let live = self.live.as_ref().is_some_and(|live| {
             live.run == run && !live.aborted.load(Ordering::SeqCst)
         });
+        if live && let Some(live) = self.live.as_mut() {
+            live.projection.steered();
+        }
         let rpc = self
             .worker
             .as_ref()
@@ -1053,6 +1078,19 @@ impl Actor {
                 match method.as_str() {
                     "delta" => {
                         let live = self.live.as_mut().expect("live");
+                        if live.repeating {
+                            return;
+                        }
+                        if live.projection.repeats_answer(&params["update"]) {
+                            live.repeating = true;
+                            if let Some(rpc) = self.worker.as_ref().map(|w| w.rpc.clone()) {
+                                let run = live.run;
+                                tokio::spawn(async move {
+                                    let _ = rpc.request("cancel", Some(json!({ "run": run })), Some(Duration::from_secs(10))).await;
+                                });
+                            }
+                            return;
+                        }
                         let events = live.update(&params["update"]).await;
                         let sink = live.sink.clone();
                         emit_batch(&sink, events, Some(sequence), delivery).await;
@@ -1060,7 +1098,12 @@ impl Actor {
                     "ended" => {
                         let mut live = self.live.take().expect("live");
                         let aborted = live.aborted.load(Ordering::SeqCst);
-                        let (mut events, took) = match params.get("error").filter(|v| !v.is_null()) {
+                        let mut result = params["result"].clone();
+                        let answered = live.repeating && !aborted;
+                        if answered {
+                            result["status"] = json!("finished");
+                        }
+                        let (mut events, took) = match params.get("error").filter(|v| !v.is_null() && !answered) {
                             Some(err) => live.projection.finish_error(
                                 err,
                                 aborted,
@@ -1069,7 +1112,7 @@ impl Actor {
                                 now_ms(),
                             ),
                             None => live.projection.finish_result(
-                                &params["result"],
+                                &result,
                                 aborted,
                                 &live.model.id,
                                 now_ms(),
@@ -1288,10 +1331,7 @@ fn failure_to_value(failure: &Failure) -> (Value, bool) {
         ),
         Failure::Refused(err) => {
             let s = SidecarError::from_rpc(&json!({ "message": err.message, "data": err.data }));
-            (
-                json!({ "message": s.message, "code": s.code, "name": s.name, "status": s.status, "auth": s.auth }),
-                false,
-            )
+            (s.details(), false)
         }
     }
 }

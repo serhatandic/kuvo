@@ -28,6 +28,7 @@ pub mod cloud;
 mod contract;
 pub mod first_run;
 pub mod permissions;
+pub mod proposals;
 pub mod pulls;
 pub mod git;
 pub mod groups;
@@ -245,6 +246,9 @@ struct State {
     look_pressed: Option<Value>,
     /// What each conversation waits on you for, as the box words it (`kuvo/sessions/<id>/asks`).
     asks: HashMap<String, Vec<Value>>,
+    /// The answered proposals' cards, for Show Again; and how the next answer to one is turned down.
+    proposals_kept: HashMap<String, Value>,
+    proposal_refused: Option<(u16, String, Option<String>)>,
     /// Each conversation's queue, in the order the box shows it (`kuvo/sessions/<id>/queue`).
     queues: HashMap<String, Vec<Value>>,
     /// Each session's project being put on another computer, as its page carries it (`project`).
@@ -5492,6 +5496,10 @@ impl StandIn {
                 answer(200, json!({}))
             }
             ("POST", ["kuvo", "sessions", session, "asks", ask]) => {
+                let body = request.body.clone().unwrap_or(Value::Null);
+                if let Some((status, said)) = state.proposal_answered(session, ask, &body) {
+                    return answer(status, said);
+                }
                 let Some(asks) = state.asks.get_mut(*session) else { return answer(404, json!({ "message": "There's no such conversation here." })) };
                 let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({ "message": "It isn't waiting any more." })) };
                 asks.remove(at);

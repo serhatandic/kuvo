@@ -460,7 +460,7 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
   assert.deepEqual(listed, { id, name: fixtureAgent.title, computer: key });
   // The skill kept by Studio travels back in the signed shared state before Lab can use it.
   await until(async () => {
-    const skill = await member("GET", "kuvo/marketplace/skills/review-changes", undefined, app);
+    const skill = await member("GET", `kuvo/marketplace/skills/${fixtureAgent.skills[0]}`, undefined, app);
     assert.equal(skill.status, 200, skill.text);
     return skill.json.installed === true;
   }, "Lab did not receive the required skill from Studio.", 30000);

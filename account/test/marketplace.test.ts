@@ -11,8 +11,8 @@ const beta = readFileSync(new URL("../../catalog/index.json", import.meta.url), 
 const valid = JSON.parse(beta);
 const bot = JSON.parse(readFileSync(new URL("../../box/test/fixtures/marketplace/agent.json", import.meta.url), "utf8"));
 const cases = [
-  { name: "the private beta with no ready-made bots", contents: beta, expected: /^ok: format 1, apps 11, agents 0, skills 9, revision 1,/, status: 0 },
-  { name: "a later revision with a bot", contents: JSON.stringify({ ...valid, revision: 2, agents: [bot] }), expected: /agents 1, skills 9, revision 2,/, status: 0 },
+  { name: "the current catalog with no ready-made bots", contents: beta, expected: /^ok: format 1, apps 11, agents 0, skills 4, revision 2,/, status: 0 },
+  { name: "a later revision with a bot", contents: JSON.stringify({ ...valid, revision: 3, agents: [bot] }), expected: /agents 1, skills 4, revision 3,/, status: 0 },
   { name: "an empty catalog", contents: JSON.stringify({ ...valid, apps: [], agents: [], skills: [] }), expected: /no items/, status: 1 },
   { name: "missing skills", contents: JSON.stringify({ ...valid, skills: undefined }), expected: /"skills" must be a list/, status: 1 },
   { name: "duplicate ID", contents: JSON.stringify({ ...valid, apps: [{ id: "app" }, { id: "app" }] }), expected: /apps: "app" appears twice/, status: 1 },

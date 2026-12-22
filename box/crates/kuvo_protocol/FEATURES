@@ -258,6 +258,7 @@ sessions.agents
 sessions.archived-groups
 sessions.asks
 sessions.asks.box
+sessions.asks.proposals
 sessions.chat
 sessions.glance
 sessions.list

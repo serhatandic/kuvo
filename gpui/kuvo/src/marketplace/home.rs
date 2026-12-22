@@ -802,7 +802,7 @@ impl MarketplaceView {
         });
         if kept && !row.needs {
             let words = row.state.clone().filter(|_| service).unwrap_or_else(|| "Added".to_owned());
-            let draft = format!("Use {} to ", row.title);
+            let draft = try_words(&row.title, !service);
             end.push(added(format!("market-added-{id}"), words, cx));
             end.push(
                 Button::new(SharedString::from(format!("market-try-{id}")), "Try It")
@@ -904,6 +904,11 @@ fn written_at_once(was: &str, now: &str) -> usize {
 /// The shape the page's rows have, for the ones still being read and the one that failed.
 pub(super) fn row_shape() -> RowShape {
     RowShape::new(px(TILE)).spacing(RowSpacing::Dense).inset().end(px(64.))
+}
+
+/// How Try It starts a message. (A skill's title can be a sentence of its own.)
+pub(super) fn try_words(title: &str, skill: bool) -> String {
+    if skill { format!("Use “{title}” to ") } else { format!("Use {title} to ") }
 }
 
 /// A check and what came of a press, where the button was.

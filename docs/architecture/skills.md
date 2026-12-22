@@ -139,6 +139,25 @@ The list answer's `page` has the rows as they are drawn: Yours, with what needs 
 Browse. `late` says what of it isn't confirmed; nothing is offered to add until it is. A maker's
 picture is fetched once by the box and served from `makers/:owner`, so no client asks GitHub.
 
+## Proposed in a chat
+
+Every agent has `skill_read` and `skill_propose`. Neither saves. A proposal is a record on the
+conversation's computer (`kuvo_services::proposals`), shown as a card in that conversation. It
+survives a restart, doesn't expire and doesn't hold up the agent. The agent hears the answer as a
+message in the same conversation.
+
+Only the person's answer to the card saves (`POST kuvo/sessions/:id/asks/:ask`). That route refuses
+agents, whatever their approval mode. The save goes through the skill editor's own path, so name
+checks, sharing and older skills behave the same. Changing someone else's skill makes it the
+person's own copy, and its updates stop.
+
+The card is drawn from how the skill is now, never from how it was when proposed. Its `version`
+covers both the proposal and the skill, so an answer to anything older is refused and the card is
+drawn again. Proposing the same skill again in that conversation replaces the open card.
+
+The store knows nothing about skills. Another kind of thing registers its own
+`ProposalKind`: `view` says what would change now, `apply` carries out a yes.
+
 ## Delivery to agents
 
 Only Kuvo's own enabled skills are delivered through vendor-specific

@@ -70,7 +70,7 @@ async fn a_plain_session_is_offered_no_bot_only_tools_and_a_bot_is_offered_them_
     }
     // (A plain session still starts sessions, follows and answers them, and runs long commands in
     // the background.)
-    for tool in ["start_session", "list_sessions", "answer_ask", "list_models", "list_projects", "list_wake_ups", "cancel_wake_up", "send_message", "show_file", "run_in_background", "kuvo_help", "browser_navigate"] {
+    for tool in ["start_session", "list_sessions", "answer_ask", "list_models", "list_projects", "list_wake_ups", "cancel_wake_up", "send_message", "show_file", "run_in_background", "kuvo_help", "browser_navigate", "skill_read", "skill_propose"] {
         assert!(plain_found.iter().any(|name| name == tool), "{tool} not offered to a plain session: {plain_found:?}");
     }
     assert!(plain.iter().any(|name| name == "run_in_background"), "run_in_background not listed for a plain session");

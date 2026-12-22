@@ -809,6 +809,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(text_overflow_open) },
     Screen { slug: "work-item-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "reply-items", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_reply) },
+    // Items named in bold, italic and struck words, in a paragraph and a table.
+    Screen { slug: "reply-items-formatted", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_formatted) },
     // (#5528) A window so narrow an item's chip is wider than the line: a box on each line it's on.
     Screen { slug: "reply-items-narrow", width: 400., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // The same, the pointer on the chip in its words: the item's hover card.
@@ -838,6 +840,23 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "runs-on-open", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(runs_on_open) },
     Screen { slug: "computer-settings", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_settings) },
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // What an agent proposes, a skill, in each state of its card.
+    Screen { slug: "proposal-new", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-new-edited", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-new-narrow", width: 860., height: 700., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-change", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-change-whole", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-since", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-theirs", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-by-hand", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-by-hand-changed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-adding", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-name-taken", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-not-saved", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-added", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-saved", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-not-added", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-setting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What the box asks itself: an item from the vault.
     Screen { slug: "asking-project", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-project-folder", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -5097,6 +5116,32 @@ fn stage_work_item_hover(stand_in: &StandIn) {
     }));
 }
 
+/// A reply naming items inside formatted words: ending and starting bold, italic and struck
+/// stretches, in a paragraph and a table's cells, the words round each chip still formatted.
+fn stage_reply_formatted(stand_in: &StandIn) {
+    use serde_json::json;
+    let reply = "**Next: the bot page (#607)**\n\nThen **the sidebar arrow #811**, *#481 comes after* and ~~the old switch #613~~.\n\n\
+        | Item | What's wrong |\n|---|---|\n\
+        | **Work Queue CPU (#615)** | It keeps a core busy while nothing changes. |\n\
+        | **Bot page #607** | Its settings open empty the first time. |\n\
+        | **Sidebar arrow (#811)** | It points the wrong way once opened. |\n\
+        | **Failed steps** | They don't say why they failed. |";
+    // (Items the stand-in has, renumbered.)
+    for (id, number, title, status) in [("wqi_234", 607, "Rebuild the bot page", "in-progress"), ("wqi_235", 811, "Fix the sidebar arrow", "todo"), ("wqi_236", 481, "Suggest the next message", "todo"), ("wqi_237", 613, "Switch browsers", "canceled"), ("wqi_238", 615, "Work Queue CPU", "in-progress")] {
+        stand_in.work_item_fixture(id, json!({ "owner": "ses_dark", "number": number, "title": title, "status": status }), None);
+    }
+    let mentions: Vec<_> = reply.match_indices('#').map(|(start, _)| {
+        let number: u64 = reply[start + 1..start + 4].parse().expect("a three-figure item");
+        json!({ "start": start, "end": start + 4, "number": number })
+    }).collect();
+    stand_in.work_queue_mention_fixture(reply, json!(mentions));
+    stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_rf_u1", "time": { "created": NOW - 60_000.0 }, "text": "What's left?" }));
+    stand_in.add_message("ses_dark", json!({
+        "type": "assistant", "id": "msg_rf_a1", "time": { "created": NOW - 50_000.0, "completed": NOW - 30_000.0 },
+        "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": reply }]
+    }));
+}
+
 /// A reply naming Work Queue items: in its words (a chip where it's written) and in a Work Queue
 /// step's row, its words in two parts around what it did, the pointer on its first part (its one
 /// time, Copy and Quote at its end).
@@ -5136,6 +5181,13 @@ fn stage_reply_items(stand_in: &StandIn) {
 fn hover_reply(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
         view.update(cx, |view, cx| view.hover_row("msg_ri_a1", cx));
+    }
+}
+
+/// The pointer on that reply: its time, Copy and Quote at its end.
+fn hover_formatted(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.hover_row("msg_rf_a1", cx));
     }
 }
 
@@ -6424,6 +6476,17 @@ fn main() -> anyhow::Result<()> {
             },
             "feedback-unread" => stand_in.feedback_unread(true),
             "asking-project" | "asking-project-folder" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::project_ask(screen.slug == "asking-project-folder")]),
+            _ if screen.slug.starts_with("proposal-") => {
+                use kuvo::stand_in::proposals::Proposal;
+                stand_in.proposing("ses_dark", match screen.slug.trim_start_matches("proposal-") {
+                    "change" | "change-whole" | "saved" => Proposal::Change,
+                    "since" => Proposal::Since,
+                    "theirs" => Proposal::Theirs,
+                    "by-hand" | "by-hand-changed" => Proposal::ByHand,
+                    "setting" => Proposal::Setting,
+                    _ => Proposal::New,
+                }, NOW);
+            },
             "asking-vault" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]),
             _ => if let Some(has_key) = match screen.slug { "asking-vault-key" => Some(true), "asking-vault-no-key" => Some(false), _ => None } {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(has_key)]);
@@ -7325,6 +7388,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_q_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
             },
             "reply-items" | "reply-items-hover" | "reply-items-narrow" => stage_reply_items(&stand_in),
+            "reply-items-formatted" => stage_reply_formatted(&stand_in),
             // A message sent whose delivery its box couldn't confirm (#5347).
             "send-unconfirmed-full" => {
                 use serde_json::json;
@@ -7447,6 +7511,37 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            if let Some(state) = screen.slug.strip_prefix("proposal-") {
+                match state {
+                    "name-taken" => agents.refuse_proposal(409, "You already have a skill called Release checklist. Give this one another name.", Some("name")),
+                    "not-saved" => agents.refuse_proposal(503, "The main computer couldn’t be reached, so nothing was saved. What you changed is still here.", None),
+                    _ => {}
+                }
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let view = workspace.read(cx).conversation().expect("the chat").clone();
+                    let card = view.read(cx).asks().clone();
+                    card.update(cx, |card, cx| {
+                        let write = |card: &kuvo::ask_card::AskCard, key: &str, from: &str, to: &str, cx: &mut Context<kuvo::ask_card::AskCard>| {
+                            let field = card.proposed_field(key).expect("its field");
+                            field.update(cx, |field, cx| field.set_text(field.text().replace(from, to), cx));
+                        };
+                        match state {
+                            "new-edited" => write(card, "description", ", or says one is ready to go out.", ".", cx),
+                            "change-whole" => card.edit_proposal(cx),
+                            "by-hand-changed" => write(card, "instructions", "more than 5%", "more than 2%", cx),
+                            "name-taken" | "not-saved" | "added" | "saved" => card.accept_proposal(cx),
+                            "not-added" => card.turn_down_proposal(cx),
+                            _ => {}
+                        }
+                    });
+                })?;
+                cx.run_until_parked();
+                if matches!(state, "added" | "saved" | "not-added") {
+                    cx.update_window(any, |root, window, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| workspace.open_read_at_once("ses_dark", window, cx)))?;
+                    cx.run_until_parked();
+                }
+            }
             // Started again after it was read: what it said before is kept, as last checked.
             if screen.slug == "queue-starting" {
                 agents.starting(true);
@@ -8117,6 +8212,15 @@ fn main() -> anyhow::Result<()> {
                 cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
+            }
+            // (While its answer is on its way: nothing runs between this and the picture.)
+            if screen.slug == "proposal-adding" {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let card = workspace.read(cx).conversation().expect("the chat").read(cx).asks().clone();
+                    card.update(cx, |card, cx| card.accept_proposal(cx));
+                    window.refresh();
+                })?;
             }
             let image = cx.capture_screenshot(any)?;
             if chrome_frame(screen.slug).is_some() {

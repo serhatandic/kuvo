@@ -742,6 +742,18 @@ A Vault item request or a permission with `posted: true` (a project, a limit res
 working like a posted question: keep the message box usable beside it.
 A permission with `folder: {label, path}` takes a folder with its answer: show a field filled in with
 `path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
+An `other` card with `proposal` (`sessions.asks.proposals`) is something an agent proposes (a skill, a
+setting) for the person to approve: nothing is done until they say yes. It leaves the agent working and
+never expires. Draw `changes` in order, each by its `style`, and `note` and `warning` where given.
+(`reason` is the agent's why, for a client that shows the card away from the conversation, where the
+agent has said it itself.) Answer `{answer:"once", version, edited?}` with the `version` the card said
+and the texts the person changed, by `key`; `{answer:"reject", version}` is not now. A 409 says in
+words what stopped it and the card stays: what it's about changed (the card says how it is now), or
+`field` names the text to put right. Without `accept` only not now is offered. The answer's message in
+the conversation carries the answered card as `metadata.kuvo.proposal` (`{id, kind, title, line?,
+changes, words, open?, again?}`): draw it where that message is. `again` offers to open it again with
+`{answer:"again"}`. A client that doesn't know `proposal` shows the card's title and message, and
+dismissing it means not now.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys

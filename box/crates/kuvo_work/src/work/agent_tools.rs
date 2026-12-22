@@ -12,6 +12,7 @@ mod receipts;
 mod group_chats;
 mod sessions;
 mod show;
+mod skills;
 mod start;
 
 use http::StatusCode;
@@ -56,6 +57,8 @@ pub const AGENT_TOOLS: &[&str] = &[
     "show_file",
     "mark_final",
     "show_widget",
+    "skill_read",
+    "skill_propose",
 ];
 
 pub(super) fn said(text: impl Into<String>) -> Said {
@@ -226,6 +229,7 @@ impl Work {
                             | "show_file"
                             | "show_widget"
                             | "mark_final"
+                            | "skill_read"
                     );
                     // Group chats bind retries to the actual native step. The host
                     // commits its receipt atomically with the group chat revision.
@@ -709,6 +713,8 @@ impl Work {
                 }
                 Some(caller) => self.notify_user_tool(caller, args).await,
             },
+            "skill_read" => self.skill_read_tool(args).await,
+            "skill_propose" => self.skill_propose_tool(caller.as_ref(), args).await,
             "list_agents" => self.list_agents_tool(&finder, caller.as_ref(), args).await,
             "send_message" => {
                 self.send_message_tool(Some(&finder), caller.as_ref(), args, operation, source)
