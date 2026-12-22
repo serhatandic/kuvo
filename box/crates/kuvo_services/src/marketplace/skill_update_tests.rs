@@ -37,6 +37,8 @@ struct GitHubState {
     dot_copy: Option<String>,
     extra: Option<String>,
     fail: bool,
+    /// Its limit is reached, and ends then (seconds).
+    limited_until: Option<i64>,
     asked: Vec<String>,
 }
 
@@ -51,6 +53,7 @@ impl GitHub {
             dot_copy: None,
             extra: None,
             fail: false,
+            limited_until: None,
             asked: Vec::new(),
         }));
         let seen = state.clone();
@@ -66,8 +69,10 @@ impl GitHub {
                 let request = String::from_utf8_lossy(&request);
                 let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
                 seen.lock().unwrap().asked.push(path.clone());
-                let (status, body) = answer(&seen, &path);
-                let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
+                let limited = seen.lock().unwrap().limited_until;
+                let (status, body) = if limited.is_some() { ("403 Forbidden", Vec::new()) } else { answer(&seen, &path) };
+                let limit = limited.map(|at| format!("x-ratelimit-remaining: 0\r\nx-ratelimit-reset: {at}\r\n")).unwrap_or_default();
+                let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n{limit}Content-Length: {}\r\n\r\n", body.len());
                 let _ = socket.write_all(head.as_bytes()).await;
                 let _ = socket.write_all(&body).await;
             }
@@ -569,4 +574,38 @@ async fn a_newer_catalog_version_is_marked_and_installs_with_its_checked_revisio
     assert!(details.get("available").is_none(), "{details}");
     let (_, page) = call(&next.dispatcher, Method::GET, "kuvo/marketplace", None).await;
     assert!(!row_update(&page, "review-changes"), "{page}");
+}
+
+#[tokio::test]
+async fn an_update_check_github_is_too_busy_for_says_when_to_check_again() {
+    let github = GitHub::with("---\nname: pr-checklist\ndescription: Checks\n---\nOne\n").await;
+    let boxes = boxes(Some(&github)).await;
+    install_github(&boxes.dispatcher).await;
+    let ends = kuvo_store::now_secs() + 1_440;
+    github.state.lock().unwrap().limited_until = Some(ends);
+    let path = "kuvo/marketplace/skills/pr-checklist/update-preview";
+    let (status, refused) = call(&boxes.dispatcher, Method::POST, path, Some(json!({}))).await;
+    assert_eq!((status, &refused["reason"], &refused["until"]), (503, &json!("githubLimit"), &json!(ends * 1000)), "{refused}");
+    // Once it's over, the same press answers.
+    github.state.lock().unwrap().limited_until = None;
+    let (status, preview) = call(&boxes.dispatcher, Method::POST, path, Some(json!({}))).await;
+    assert_eq!(status, 200, "{preview}");
+}
+
+#[tokio::test]
+async fn checking_for_an_update_says_when_nothing_is_newer() {
+    let skill = "---\nname: pr-checklist\ndescription: Checks\n---\nOne\n";
+    let github = GitHub::with(skill).await;
+    let boxes = boxes(Some(&github)).await;
+    install_github(&boxes.dispatcher).await;
+    let check = || call(&boxes.dispatcher, Method::POST, "kuvo/marketplace/skills/pr-checklist/update-preview", Some(json!({})));
+    let (status, same) = check().await;
+    assert_eq!((status, &same["current"]), (200, &json!(true)), "{same}");
+    // Its repository moved on, the skill didn't: still nothing newer.
+    github.advance(COMMIT_2, skill, None);
+    assert_eq!(check().await.1["current"], json!(true));
+    // It did: a preview to install, and no word of being current.
+    github.advance(COMMIT_2, &skill.replace("One", "Two"), None);
+    let (status, newer) = check().await;
+    assert_eq!((status, newer.get("current")), (200, None), "{newer}");
 }

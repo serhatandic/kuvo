@@ -1052,7 +1052,7 @@ impl Render for FormSheet {
                 .child(div().pt(px(2.)).child(Icon::new(icon).size(IconSize::Nav).color(tone)))
                 .child(div().flex_1().min_w_0().child(words))
         });
-        let modal = kuvo_ui::Modal::new("settings-form")
+        let modal = kuvo_ui::Modal::new("settings-form", self.form.title.clone())
             .bars()
             .w(px(540.))
             .max_h(px(640.))
@@ -1065,7 +1065,6 @@ impl Render for FormSheet {
             }))
             .occlude()
             .title_element(div().debug_selector(|| "settings-form-title".into()).truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.form.title.clone()))
-            .close("settings-form-x", cx.listener(|this, _, _, cx| this.cancel(cx)))
             // What it's for, and who asked for what it adds, under its title.
             .when_some(self.form.line.clone(), |d, line| d.description_element(div().debug_selector(|| "settings-form-line".into()).when(self.access_list(), |d| d.line_clamp(2)).child(line)))
             .when_some(from, |d, from| d.under_title(from))

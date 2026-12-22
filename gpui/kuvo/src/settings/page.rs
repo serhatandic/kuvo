@@ -1227,7 +1227,7 @@ impl Render for SettingsView {
             let at = picker.at;
             let for_form = picker.for_form.clone();
             let path = picker.path.clone();
-            let card = kuvo_ui::Modal::new("settings-folder-picker")
+            let card = kuvo_ui::Modal::new("settings-folder-picker", picker.words.choose.trim_end_matches('…').to_owned())
                 .width(kuvo_ui::ModalWidth::Large)
                 .track_focus(&self.confirm_focus)
                 .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -1237,7 +1237,6 @@ impl Render for SettingsView {
                         cx.notify();
                     }
                 }))
-                .title(picker.words.choose)
                 .description(picker.words.message)
                 .child(
                     div()
@@ -1289,14 +1288,13 @@ impl Render for SettingsView {
                 this.update_details = None;
                 cx.notify();
             };
-            let card = kuvo_ui::Modal::new("update-details")
+            let card = kuvo_ui::Modal::new("update-details", details.title)
                 .width(kuvo_ui::ModalWidth::Large)
                 .max_h(window.viewport_size().height - space::S6 * 2.)
                 .track_focus(&self.confirm_focus)
                 .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape" { close(this, cx); }
                 }))
-                .title(details.title)
                 .child(div().text_ui(TypeSize::Body).child(details.summary))
                 .child(div().id("update-output").max_h(window.viewport_size().height * 0.4).overflow_scroll()
                     .p(space::S3).bg(c.sunken).text_mono(TypeSize::Small).child(details.output.clone()))
@@ -1312,7 +1310,7 @@ impl Render for SettingsView {
                 this.logs = None;
                 cx.notify();
             };
-            let card = kuvo_ui::Modal::new("settings-logs")
+            let card = kuvo_ui::Modal::new("settings-logs", format!("Logs from {}", preview.computer))
                 .bars()
                 .width(kuvo_ui::ModalWidth::Wide)
                 .max_h(window.viewport_size().height - space::S6 * 2.)
@@ -1322,7 +1320,6 @@ impl Render for SettingsView {
                         close(this, cx);
                     }
                 }))
-                .title(format!("Logs from {}", preview.computer))
                 .child(crate::panel::files::text_preview("Kuvo Logs.txt", &preview.text, preview.text.lines().count(), cx))
                 .when_some(preview.save_problem.clone(), |card, error| card.footer_top(div().text_ui(TypeSize::Small).text_color(c.danger).child(error)))
                 .button(Button::new("settings-logs-save", "Save a Copy…").on_click(cx.listener(|this, _, _, cx| this.save_logs(cx))))
@@ -1352,7 +1349,8 @@ impl Render for SettingsView {
                     .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(skipped.why.clone()))
             });
             let count = said.skipped.len();
-            let card = kuvo_ui::Modal::new("settings-why-skipped")
+            let title = if count == 1 { "1 Sign-in Stayed in the Keychain".to_owned() } else { format!("{count} Sign-ins Stayed in the Keychain") };
+            let card = kuvo_ui::Modal::new("settings-why-skipped", title)
                 .width(kuvo_ui::ModalWidth::Large)
                 .track_focus(&self.confirm_focus)
                 .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
@@ -1360,7 +1358,6 @@ impl Render for SettingsView {
                         close(this, cx);
                     }
                 }))
-                .title(if count == 1 { "1 Sign-in Stayed in the Keychain".to_owned() } else { format!("{count} Sign-ins Stayed in the Keychain") })
                 .child(div().id("settings-why-skipped-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(rows))
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing was taken out of the Keychain for these. Add them by hand if you need them."))
                 .button(Button::new("settings-why-skipped-done", "Done").primary().on_click(cx.listener(move |this, _, _, cx| close(this, cx))))

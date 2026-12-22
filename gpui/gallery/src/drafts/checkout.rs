@@ -189,7 +189,8 @@ fn handoff(scene: Scene, cx: &App) -> Modal {
         Expired => ("Checkout expired", "You weren’t charged. Start a new checkout to pay."),
         SignedOut => ("Kuvo can’t confirm payment", "You’re signed out. Sign in to check your plan."),
     };
-    let modal = Modal::new("handoff")
+    let modal = Modal::new("handoff", title)
+        .title_inside()
         .width(ModalWidth::Medium)
         .child(transfer(scene, cx))
         .child(
@@ -234,7 +235,8 @@ fn handoff(scene: Scene, cx: &App) -> Modal {
 
 fn receipt(cx: &App) -> Modal {
     let c = &cx.theme().colors;
-    Modal::new("receipt")
+    Modal::new("receipt", "Finish checkout in your browser")
+        .title_inside()
         .width(ModalWidth::Medium)
         .child(order(cx))
         .child(Divider::horizontal().my(space::S1))

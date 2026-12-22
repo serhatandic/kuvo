@@ -5,6 +5,7 @@ pub mod artifacts;
 pub mod browser;
 pub mod config;
 pub mod git_preferences;
+pub mod github_cli;
 mod config_receipts;
 pub mod files;
 pub mod git;

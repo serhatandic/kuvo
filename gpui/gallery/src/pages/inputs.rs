@@ -344,9 +344,8 @@ fn more_pickers(f: &Fields, cx: &App) -> impl IntoElement {
         labelled(
             "Inline, in a dialog",
             own(
-                Modal::new("in-picker-dialog")
+                Modal::new("in-picker-dialog", "Link Item")
                     .w(px(420.))
-                    .title("Link Item")
                     .close("in-picker-dialog-x", |_, _, _| {})
                     .child(PickerList::new("in-picker-inline").inline().max_height(px(200.)).search(SearchField::new("in-picker-inline-search", &f.picker_inline)).items(inline)),
             ),
@@ -357,12 +356,10 @@ fn more_pickers(f: &Fields, cx: &App) -> impl IntoElement {
 
 fn modal(f: &Fields, cx: &App) -> impl IntoElement {
     let c = &cx.theme().colors;
-    Modal::new("in-modal")
+    Modal::new("in-modal", "New Wake-Up")
         .bars()
         .width(ModalWidth::Large)
-        .title("New Wake-Up")
         .description("A bot wakes at the time you pick and does what you write here.")
-        .close("in-modal-x", |_, _, _| {})
         .child(
             div()
                 .flex()

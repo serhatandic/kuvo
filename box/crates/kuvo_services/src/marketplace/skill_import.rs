@@ -244,6 +244,8 @@ fn walk_skills(
                     SkillFailureReason::TooLarge => ImportState::TooLarge,
                     SkillFailureReason::ContainsLink => ImportState::ContainsLink,
                     SkillFailureReason::Unreadable => ImportState::Unreadable,
+                    // (Of GitHub, never of a folder here.)
+                    SkillFailureReason::GitHubLimit { .. } | SkillFailureReason::GitHubUnreached => return Ok(()),
                 };
                 insert_blocked(root, folder, base.clone(), base.clone(), state, seen);
                 if state == ImportState::TooLarge && let Some(skill) = seen.get_mut(&base) {

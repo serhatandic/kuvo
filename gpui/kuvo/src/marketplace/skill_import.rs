@@ -275,7 +275,22 @@ impl ImportDialog {
         list.into_any_element()
     }
 
-    fn picker(&self, modal: Modal, size: gpui::Size<gpui::Pixels>, computer: &str, cx: &Context<MarketplaceView>) -> Modal {
+    /// The dialog's title, at the step it's at.
+    fn title(&self, computer: &str) -> String {
+        match self.step {
+            Step::Pick => format!("Import skills from {computer}"),
+            Step::Review => "Review skill names".to_owned(),
+            Step::Checking | Step::Empty | Step::Failed => "Import skills".to_owned(),
+            Step::Copying => "Adding skills to Kuvo".to_owned(),
+            Step::Receipt => match self.copied.len() {
+                0 if !self.not_copied.is_empty() => "No skills were added".to_owned(),
+                1 => "1 skill added to Kuvo".to_owned(),
+                n => format!("{n} skills added to Kuvo"),
+            },
+        }
+    }
+
+    fn picker(&self, modal: Modal, size: gpui::Size<gpui::Pixels>, cx: &Context<MarketplaceView>) -> Modal {
         let review = self.step == Step::Review;
         let ask = !review && !self.conflicts().is_empty();
         let count = self.picked_count();
@@ -303,9 +318,8 @@ impl ImportDialog {
                 }
             },
         ));
-        let (title, description, body) = if review {
+        let (description, body) = if review {
             (
-                "Review skill names".to_owned(),
                 div()
                     .flex()
                     .flex_col()
@@ -320,7 +334,6 @@ impl ImportDialog {
             )
         } else {
             (
-                format!("Import skills from {computer}"),
                 div()
                     .flex()
                     .flex_col()
@@ -346,7 +359,6 @@ impl ImportDialog {
             close_button("Cancel", cx)
         };
         modal
-            .title(title)
             .description_element(description)
             .when(!review, |m| m.w((ModalWidth::Wide.pixels() + space::S10 * 4.).min(size.width)))
             .child(body)
@@ -573,11 +585,12 @@ impl MarketplaceView {
         let padding = space::S6 * 2.;
         let size = gpui::size(viewport.width - padding, viewport.height - padding);
         let busy = dialog.step == Step::Copying;
-        let modal = Modal::new("import-skills")
+        let modal = Modal::new("import-skills", dialog.title(&computer))
             .bars()
             .width(ModalWidth::Wide)
             .max_h((space::S10 * 17.).min(size.height))
             .track_focus(&self.sheet_focus)
+            .close_beside_buttons()
             .close("import-close", cx.listener(|view: &mut MarketplaceView, _, _, cx| view.dismiss_import(cx)))
             .close_off(busy)
             .on_key_down(cx.listener(move |view: &mut MarketplaceView, event: &KeyDownEvent, _, cx| {
@@ -586,9 +599,8 @@ impl MarketplaceView {
                 }
             }));
         let modal = match dialog.step {
-            Step::Pick | Step::Review => dialog.picker(modal, size, &computer, cx),
+            Step::Pick | Step::Review => dialog.picker(modal, size, cx),
             Step::Checking => modal
-                .title("Import skills")
                 .child(
                     div()
                         .debug_selector(|| "import-step-checking".into())
@@ -596,7 +608,6 @@ impl MarketplaceView {
                 )
                 .button(close_button("Cancel", cx)),
             Step::Empty => modal
-                .title("Import skills")
                 .child(
                     div()
                         .debug_selector(|| "import-step-empty".into())
@@ -609,7 +620,6 @@ impl MarketplaceView {
                     .clone()
                     .unwrap_or_else(|| format!("Kuvo couldn’t read the skills folders on {computer}."));
                 modal
-                    .title("Import skills")
                     .child(
                         div().debug_selector(|| "import-step-failed".into()).child(
                             kuvo_ui::CouldntLoad::new("import-failed", why)
@@ -621,29 +631,20 @@ impl MarketplaceView {
             Step::Copying => {
                 let count = dialog.ordered_picks().into_iter().filter(|pick| pick.choice.as_deref() != Some("skip")).count();
                 let words = if count == 1 { "Copying 1 skill…".to_owned() } else { format!("Copying {count} skills…") };
-                modal.title("Adding skills to Kuvo").child(
+                modal.child(
                     div()
                         .debug_selector(|| "import-step-copying".into())
                         .child(kuvo_ui::Empty::new("import-copying", words).whole().busy(true)),
                 )
             }
             Step::Receipt => {
-                let n = dialog.copied.len();
                 let failed = !dialog.not_copied.is_empty();
-                let title = if failed && n == 0 {
-                    "No skills were added".to_owned()
-                } else if n == 1 {
-                    "1 skill added to Kuvo".to_owned()
-                } else {
-                    format!("{n} skills added to Kuvo")
-                };
                 let description = if failed {
                     "The skills already added stay in Kuvo. The originals are unchanged."
                 } else {
                     "All agents can use these copies. The originals are unchanged."
                 };
                 modal
-                    .title(title)
                     .description(description)
                     .child(
                         div()

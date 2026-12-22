@@ -1165,10 +1165,10 @@ impl SkillEditorView {
         let title = if renaming { editor.word("renameFile") } else { editor.word("newFile") };
         let go = if renaming { editor.word("renameFile") } else { editor.word("addFile") }.trim_end_matches('…').to_owned();
         let empty = sheet.field.read(cx).text().trim().is_empty();
-        let card = kuvo_ui::Modal::new("skill-editor-name-sheet")
+        let card = kuvo_ui::Modal::new("skill-editor-name-sheet", title.trim_end_matches('…').to_owned())
             .bars()
             .width(kuvo_ui::ModalWidth::Medium)
-            .title(title.trim_end_matches('…').to_owned())
+            .close_beside_buttons()
             .close("skill-editor-name-x", cx.listener(|this, _, _, cx| {
                 this.name_sheet = None;
                 cx.notify();

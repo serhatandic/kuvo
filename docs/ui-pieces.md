@@ -14,14 +14,14 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 ## Buttons, fields and choices
 
 - `caption` provides the title bar’s app menu button and the Windows and Linux window controls.
-- `Button`: every pressable button, with its label, icon, shortcut, style (primary, ghost, destructive…) and size; `Button::opens` for one that opens a page; `Button::keeps_focus` for a tool over something being written, so a press leaves the typing where it was; `Button::hanging` for a quiet Back under words, its chevron in line with their edge.
+- `Button`: every pressable button, with its label, icon, shortcut, style (primary, ghost, destructive…) and size; `Button::opens` for one that opens a page; `Button::keeps_focus` for a tool over something being written, so a press leaves the typing where it was; `Button::hanging` for a quiet Back under words, its chevron in line with their edge. `Button::in_place` with `loading` turns where its words were and keeps its width, for a button beside a field or at a row's end.
 - `Segmented`, `Segment`: a few choices side by side, one raised.
 - `Switch`: a setting that applies at once.
 - `Stepper`: a small whole number picked with − and + between a least and a most (how many computers to buy). `.large()` beside a large button.
 - `Checkbox`: a choice confirmed later (a form, things to include).
 - `OptionCard`, `option_list`, `radio`: choices on cards or in rows, one picked.
 - `Dropdown`: a field that opens a list to pick one value.
-- `TextInput` puts a frame around a `TextField`. `TextField::grouped(4)` holds a code in capitals and groups (XXXX-XXXX-XXXX) as it's typed or pasted.
+- `TextInput` puts a frame around a `TextField`; `.line(AnswerLine)` keeps a line under it for its hint, its wait and what went wrong. `TextField::grouped(4)` holds a code in capitals and groups (XXXX-XXXX-XXXX) as it's typed or pasted.
 - Use `TextField::multi_line(min, max).markdown()` for Markdown prose. Preview and Write keep the same draft, selection and undo history. Set `submits_on_enter(false)` where Return adds a line. Keep commands, secrets and other literal values plain.
 - `SearchField`: a field that searches, with its glass and clear button.
 - `UnderlineTabs`, `Tab`: a page's tabs on a rule.
@@ -50,7 +50,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `PopoverMenu`, `Menu`, `MenuEntry`: a menu from a button; `ContextMenuArea` from a right-click.
 - `HoverCard`, `HoverPopover`: richer than a tooltip, after the pointer rests.
 - `Tooltip`: a short label after the pointer rests.
-- `Modal`: a dialog's frame (title, body that scrolls, buttons).
+- `Modal`: a dialog's frame (title, body that scrolls, buttons). It takes its title as it's made, so a dialog is named while it's still reading and when it couldn't be read. Give it what it will hold and `.unread(LoadingLabel or CouldntLoad)` meanwhile: it has its height from the start. With buttons, its Cancel (Close, Done) is the one way to close it; only a dialog without any has an ×. Escape and a click outside are the asker's.
 - `ConfirmDialog`: a question before something goes ahead; `InlineConfirm` asks it in place in a narrow panel.
 
 ## Marks and small pieces
@@ -88,8 +88,11 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## States
 
-- `LoadingLabel`: quiet progress for something being read.
-- `CouldntLoad`: what couldn't be read, why, and Try Again.
+- `LoadingRows`: a list being read, as its rows' still shapes. Give it the list's `RowShape` (tile, lines, spacing, the control at the end) and as many as it had last time; the real rows take their places and nothing moves.
+- `LoadingLabel`: quiet progress for anything else being read.
+- `CouldntLoad`: what couldn't be read, why, and Try Again. In a list's place use `.like_rows(shape)` with the same `RowShape`: one row like the list's own, its button turning in its place. Leave out Try Again only where it goes on by itself, and say so.
+- `PageLine`: the line under a page's title, always there: what the page is for, or in the same place what's late (`.late`), with Try Again only where trying now could help.
+- `AnswerLine`: what came of a press, said where it was made: under a field (`TextInput::line`), under a search in a page (on its own), or over a dialog's buttons (`Modal::footer_top`). It keeps its height with nothing to say. `Wrong` only where what was typed has to change; a limit or a dropped connection is `Waiting` or `Failed`.
 - `Notice`, `NoticeSlot`: a notice in a page or over a conversation's composer. In the bell, use `Notice::listed` with `.at` for time and `.mark` for a coding agent’s icon; `.wraps` where its line says why something failed, so it’s never cut.
 
 ## Content

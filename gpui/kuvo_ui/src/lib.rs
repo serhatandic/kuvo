@@ -4,6 +4,7 @@
 //! no product logic: the box decides, these draw.
 
 pub mod anchor;
+pub mod answer;
 pub mod backdrop;
 pub mod bot;
 pub mod button;
@@ -21,12 +22,14 @@ pub mod input;
 pub mod keys;
 pub mod links;
 pub mod limits;
+pub mod loading_rows;
 pub mod marks;
 pub mod markdown;
 pub mod menu;
 pub mod motion;
 pub mod notice;
 pub mod option_card;
+pub mod page_line;
 #[cfg(test)]
 mod motion_tests;
 pub mod output;
@@ -49,7 +52,10 @@ pub mod viewer;
 pub mod working_line;
 #[cfg(test)]
 mod titles;
+#[cfg(test)]
+mod dialog_titles;
 
+pub use answer::{AnswerKind, AnswerLine};
 pub use dialog::{ConfirmDialog, InlineConfirm, Modal, ModalWidth};
 pub use dropdown::{Dropdown, DropdownStyle};
 pub use picker::{PickerItem, PickerList};
@@ -66,6 +72,8 @@ pub use notice::{Notice, NoticeSlot, Said, Tone};
 pub use segmented::{Segment, Segmented, SegmentedSize};
 pub use row::{ColumnAlign, ColumnRowHeight, ListRow, NavRow, column, column_row, column_row_of, pressable_column_row, pressable_column_row_of, selectable_column_row, selectable_column_row_of, RowSpacing, SectionHeader, TextRow, TextRowMode};
 pub use marks::{Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, FadeEdge, Meter, OpensMark, ScrollFade, StatusDot, StatusKind, StatusMark, status_dot};
+pub use loading_rows::{LoadingRows, RowShape};
+pub use page_line::PageLine;
 pub use keys::{KeyCap, Keystrokes};
 pub use file_card::FileCard;
 pub use viewer::ViewerPill;
