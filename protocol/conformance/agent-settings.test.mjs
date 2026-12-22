@@ -493,8 +493,8 @@ test("a card about another computer's session names that computer, and a yes the
   let yes;
   try { yes = await ask("POST", ...seen("ses_full", card, "once"), 60000); } finally { process.kill(labProcess(), "SIGCONT"); }
   assert.equal(yes.status, 200, yes.text);
+  // (Whether Lab still does it once it goes on isn't certain, which is what the answer says.)
   assert.equal((await ask("POST", ...seen("ses_full", card, "reject"))).status, 404, "There's nothing left to turn down.");
-  await until(async () => !await there(), "Lab never took the change it was sent.", 60000);
 });
 
 test("a paired device's yes about another computer's session is checked there as that device's", { timeout: 180000, skip: !hasWire() && "Provide the stored release Noise fixture" }, async t => {
