@@ -636,8 +636,8 @@ test('a Codex reset is offered without spending, journaled before the maker, and
   };
   const read=await refresh();
   const row=read.id;
-  assert.deepEqual(unsaid(read.card.resets.words),[{text:'2 resets left',tone:'muted'},{text:' · ',tone:'faint'},{text:'next expires ',at:(reset+3600)*1000,as:'date',tone:'muted'}]);
-  assert.equal(read.card.resets.action,'Use a reset');
+  assert.deepEqual(unsaid(read.card.resets.words),[{text:'2 resets left',tone:'muted'},{text:', next expires ',at:(reset+3600)*1000,as:'date',tone:'muted'}]);
+  assert.equal(read.card.resets.action,'Use a Reset');
   assert.equal(read.card.resets.confirm.message,'Codex’s usage limits start over now.');
   const post=body=>request(listener,'POST',base+'/reset',body);
   const offer=await post({row});

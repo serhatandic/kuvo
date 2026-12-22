@@ -342,7 +342,7 @@ fn an_unread_duplicate_cannot_hide_a_failed_sign_in() {
         assert_eq!(usage(&m, NOW)["status"]["words"], words);
         let (_, mut row) = super::super::project(&m.entry, "studio", "Studio", NOW);
         row["usage"] = usage(&m, NOW);
-        assert_eq!(card(&m.entry, &row, NOW, 1, 1)["note"], words);
+        assert_eq!(card(&m.entry, &row, NOW, 1, 1, &Beside::default())["note"], words);
     }
 }
 
@@ -592,7 +592,7 @@ pub(super) fn known_service_and_window_names_are_projected_by_the_resident() {
         assert_eq!(row["service"], json!(m.entry.account.service));
         assert!(pin_allowed(&row));
         assert_eq!(row["windows"][0]["title"], window_name);
-        let card = card(&m.entry, &row, NOW, 1, 1);
+        let card = card(&m.entry, &row, NOW, 1, 1, &Beside::default());
         let card_name = if native { row["shortName"].as_str().unwrap().to_owned() } else { format!("{name} 1") };
         assert_eq!(card["name"], card_name);
     }
@@ -833,7 +833,7 @@ fn menu_rings_reuse_the_card_for_here_and_peer_accounts() {
         let (_, mut row) = super::super::project(&m.entry, key, name, NOW);
         row["boxes"][0]["here"] = json!(here);
         row["usage"] = usage(&m, NOW);
-        row["card"] = card(&m.entry, &row, NOW, 1, 1);
+        row["card"] = card(&m.entry, &row, NOW, 1, 1, &Beside::default());
         rows.push(row);
     }
     menu.publish(&rows, NOW);
@@ -878,7 +878,7 @@ fn menu_does_not_borrow_another_windows_reset() {
     );
     let (_, mut row) = super::super::project(&m.entry, "studio", "Studio", NOW);
     row["usage"] = usage(&m, NOW);
-    row["card"] = card(&m.entry, &row, NOW, 1, 1);
+    row["card"] = card(&m.entry, &row, NOW, 1, 1, &Beside::default());
     let menu = crate::limits_menu::MenuLimits::default();
     menu.publish(&[row], NOW);
     let rows = menu.rings();
@@ -909,7 +909,7 @@ fn card_of(m: &Member, boxes: Value) -> Value {
     if !m.entry.trails.is_empty() {
         row["usage"] = usage(m, NOW);
     }
-    card(&m.entry, &row, NOW, 1, 1)
+    card(&m.entry, &row, NOW, 1, 1, &Beside::default())
 }
 
 #[test]
@@ -1100,7 +1100,7 @@ fn a_rows_tooltip_names_its_computers_and_window_and_a_signed_out_account_offers
         },
     );
     let card = card_of(&signed_out, boxes);
-    assert_eq!(card["action"], json!({"id":"sign-in","label":"Sign In"}));
+    assert_eq!(card["action"], json!({"id":"sign-in","label":"Sign In","words":"Signed out"}));
     assert_eq!(
         card["tip"][2]["text"],
         "Sign-in expired. Sign in again under Accounts."
@@ -1281,7 +1281,7 @@ fn max_account(
     let (_, mut row) = super::super::project(&m.entry, login, login, NOW);
     row["id"] = json!(login);
     row["usage"] = usage(&m, NOW);
-    row["card"] = card(&m.entry, &row, NOW, 2, 1);
+    row["card"] = card(&m.entry, &row, NOW, 2, 1, &Beside::default());
     row
 }
 
@@ -1376,7 +1376,7 @@ fn a_started_over_five_hour_window_leaves_the_ring_on_its_current_week() {
     );
     let (_, mut row) = super::super::project(&m.entry, "fixture", "Studio", NOW);
     row["usage"] = usage(&m, NOW);
-    row["card"] = card(&m.entry, &row, NOW, 1, 1);
+    row["card"] = card(&m.entry, &row, NOW, 1, 1, &Beside::default());
     assert_eq!(row["card"]["tone"], "calm");
     assert_eq!(row["card"]["line"], "seven_day");
     assert_eq!((row["card"]["left"].as_f64().unwrap() * 100.).round(), 57.);
@@ -1427,7 +1427,7 @@ fn a_pin_keeps_an_unread_or_stale_account_on_the_rail_without_guessing_its_room(
     let m = member("Serhat", vec![], Facts::default());
     let (_, mut unread) = super::super::project(&m.entry, "Serhat", "Serhat", NOW);
     unread["id"] = json!("Serhat");
-    unread["card"] = card(&m.entry, &unread, NOW, 2, 1);
+    unread["card"] = card(&m.entry, &unread, NOW, 2, 1, &Beside::default());
     let pins = serde_json::Map::from_iter([("claude".into(), json!("Serhat"))]);
     for unknown in [stale, unread] {
         assert!(pin_allowed(&unknown));
@@ -1482,7 +1482,7 @@ fn one_account_offers_no_account_to_pick() {
 fn reading_card(m: &Member, at: u64) -> Value {
     let (_, mut row) = super::super::project(&m.entry, "fixture", "Studio", at);
     row["usage"] = usage(m, at);
-    card(&m.entry, &row, at, 1, 1)
+    card(&m.entry, &row, at, 1, 1, &Beside::default())
 }
 
 #[test]
@@ -1560,4 +1560,187 @@ fn a_limit_older_than_its_window_is_a_line_that_says_it_started_over() {
     assert!(card["note"].is_null(), "its line says it: {card}");
     // (The month's reset, as every window's: how long until then.)
     assert_eq!(card["lines"][0]["resets"]["as"], "in");
+}
+
+/// What `words` say, whole, without the times a client writes in: "resets in {in}".
+fn said(words: &Value) -> String {
+    words.as_array().into_iter().flatten()
+        .map(|word| format!("{}{}", word["text"].as_str().unwrap_or_default(), word["as"].as_str().map_or(String::new(), |format| format!("{{{format}}}"))))
+        .collect()
+}
+/// A card drawn from `m` alone, beside what the rest of the account's setup says.
+fn beside_card(m: &Member, beside: &Beside) -> Value {
+    let (_, mut row) = super::super::project(&m.entry, "studio", "Studio", NOW);
+    row["usage"] = usage(m, NOW);
+    card(&m.entry, &row, NOW, 1, 1, beside)
+}
+/// Each line as its row says it: name and words.
+fn rows_of(card: &Value, part: &str) -> Vec<(String, String)> {
+    card[part].as_array().into_iter().flatten().map(|line| (line["name"].as_str().unwrap_or_default().to_owned(), said(&line["says"]))).collect()
+}
+fn pairs(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+    rows.iter().map(|(name, words)| ((*name).to_owned(), (*words).to_owned())).collect()
+}
+
+/// #6550: a limit is named once, in words, by the computer: the clients draw it as it is.
+#[test]
+fn a_limits_row_has_its_whole_name_and_when_it_resets() {
+    let mut fable = window("seven_day_fable", 10080, 0.1, NOW, Some(NOW + DAY));
+    fable.model = Some("Fable".into());
+    let mut pool = window("3p-5h", 300, 0.1, NOW, Some(NOW + MINUTE));
+    pool.name = Some("Claude and GPT · 5-hour".into());
+    let card = beside_card(&member("Studio", vec![
+        window("five_hour", 300, 0.5, NOW, Some(NOW + 60 * MINUTE)),
+        window("seven_day", 10080, 0.4, NOW, Some(NOW + DAY)),
+        window("monthly", 43200, 0.3, NOW, None),
+        pool, fable,
+    ], Facts { checked: Some(NOW), ..Default::default() }), &Beside::default());
+    assert_eq!(rows_of(&card, "lines"), pairs(&[
+        ("5 hours", "resets in {in}"), ("Week", "resets in {in}"), ("Month", ""),
+        ("Claude and GPT · 5 hours", "resets in {in}"), ("Fable · Week", "resets in {in}"),
+    ]));
+    assert_eq!(card["lines"][0]["title"], "5-hour", "released apps keep the title they know");
+}
+
+/// One age for the card. Only a limit read before the newest says its own.
+#[test]
+fn a_card_has_one_age_and_an_older_limit_its_own() {
+    let limits = |week_read: u64| member("Studio", vec![
+        window("five_hour", 300, 0.5, NOW - MINUTE, Some(NOW + 60 * MINUTE)),
+        window("seven_day", 10080, 0.4, week_read, Some(NOW + DAY)),
+    ], Facts { checked: Some(NOW - MINUTE), ..Default::default() });
+    let same = beside_card(&limits(NOW - MINUTE), &Beside::default());
+    assert_eq!(said(&same["foot"]["words"]), "Updated {ago}");
+    assert_eq!(same["foot"]["words"][0]["at"], json!(NOW - MINUTE));
+    assert!(same["foot"].get("old").is_none() && same["foot"].get("warn").is_none());
+    assert_eq!(rows_of(&same, "lines")[1].1, "resets in {in}");
+    let older = beside_card(&limits(NOW - 40 * MINUTE), &Beside::default());
+    assert_eq!(rows_of(&older, "lines"), pairs(&[("5 hours", "resets in {in}"), ("Week", "resets in {in}, read {ago}")]));
+    assert!(older["foot"].get("old").is_none(), "one of them is current");
+}
+
+/// The foot says why a card is old, or that the last try failed; its rows stay as last read.
+#[test]
+fn an_old_cards_foot_says_why() {
+    let read = NOW - 60 * MINUTE;
+    let old = |service: Provider, problem: Option<Problem>| {
+        let mut m = member("Studio", vec![window("five_hour", 300, 0.5, read, Some(NOW + 60 * MINUTE))], Facts { checked: Some(NOW), problem, ..Default::default() });
+        m.entry.account.provider = service.name().into();
+        m.entry.account.service = service;
+        m.entry.refusals = 2;
+        beside_card(&m, &Beside::default())
+    };
+    let quiet = old(Provider::Antigravity, Some(Problem::failed(ProblemReason::NoSource, "Antigravity’s usage is read only while it runs")));
+    assert_eq!(said(&quiet["foot"]["words"]), "Updated {ago}, when it last ran");
+    assert_eq!(quiet["foot"]["old"], true);
+    assert!(quiet.get("note").is_none() && quiet.get("about").is_none(), "said once, at the foot");
+    let failed = old(Provider::Claude, Some(Problem::failed(ProblemReason::Connection, "Couldn’t connect")));
+    assert_eq!(said(&failed["foot"]["words"]), "Couldn’t read, last updated {ago}");
+    assert_eq!((&failed["foot"]["warn"], &failed["foot"]["words"][0]["at"]), (&json!(true), &json!(read)));
+    assert!(failed["foot"]["why"].is_string() && failed.get("about").is_none(), "why, once");
+    assert_eq!(rows_of(&failed, "lines"), pairs(&[("5 hours", "resets in {in}")]));
+    let plain = old(Provider::Claude, None);
+    assert_eq!((said(&plain["foot"]["words"]), &plain["foot"]["old"]), ("Updated {ago}".to_owned(), &json!(true)));
+}
+
+/// An account that hasn't been read has the limits its agent's accounts have, with no figure.
+#[test]
+fn limits_never_read_are_rows_without_a_figure() {
+    let known = [window("five_hour", 300, 0.5, NOW, None), window("seven_day", 10080, 0.4, NOW, None)];
+    let m = member("Studio", vec![], Facts::default());
+    let card = beside_card(&m, &Beside { known: &known, ..Default::default() });
+    assert_eq!(card["lines"], json!([]), "released apps would draw one as 0%");
+    assert_eq!(rows_of(&card, "unread"), pairs(&[("5 hours", "not read yet"), ("Week", "not read yet")]));
+    assert!(card["unread"].as_array().unwrap().iter().all(|line| line["unread"] == true && line.get("pause").is_none()));
+    assert_eq!(said(&card["foot"]["words"]), "Read when a session first runs");
+    assert!(beside_card(&m, &Beside::default()).get("unread").is_none(), "none is made up");
+    // One that started over since it was read has no figure either.
+    let over = beside_card(&member("Studio", vec![window("five_hour", 300, 0.5, NOW - 60 * MINUTE, Some(NOW - MINUTE))], Facts::default()), &Beside { pauses: [(300, 80), (10080, 0)], ..Default::default() });
+    assert_eq!(rows_of(&over, "lines"), pairs(&[("5 hours", "reset since last read")]));
+    assert!(over["lines"][0]["unread"] == true && over["lines"][0].get("pause").is_none());
+}
+
+/// The computer says which limits take a pause, what it's set to, and whether it holds turns now.
+#[test]
+fn a_pause_is_said_on_the_limit_it_holds() {
+    let mut fable = window("seven_day_fable", 10080, 0.1, NOW, Some(NOW + DAY));
+    fable.model = Some("Fable".into());
+    let limits = |used: f64| vec![
+        window("five_hour", 300, used, NOW, Some(NOW + 60 * MINUTE)),
+        window("seven_day", 10080, 0.4, NOW, Some(NOW + DAY)),
+        window("monthly", 43200, 0.4, NOW, None),
+    ];
+    let pauses = [(300, 80), (10080, 0)];
+    let drawn = |used: f64, service: Provider| {
+        let mut windows = limits(used);
+        windows.push(fable.clone());
+        let mut m = member("Studio", windows, Facts { checked: Some(NOW), ..Default::default() });
+        m.entry.account.provider = service.name().into();
+        m.entry.account.service = service;
+        beside_card(&m, &Beside { pauses, ..Default::default() })
+    };
+    let handles = |card: &Value| card["lines"].as_array().unwrap().iter().map(|line| line["pause"]["percent"].as_u64()).collect::<Vec<_>>();
+    let held = drawn(0.8, Provider::Claude);
+    assert_eq!(handles(&held), [Some(80), Some(0), None, None], "the plan's own 5 hours and week; not a month, not a model's week");
+    assert_eq!((&held["lines"][0]["paused"], rows_of(&held, "lines")[0].1.as_str()), (&json!(true), "paused, resets in {in}"));
+    assert!(held["lines"][1].get("paused").is_none(), "none is set on the week");
+    let under = drawn(0.79, Provider::Claude);
+    assert!(under["lines"][0].get("paused").is_none());
+    assert_eq!(rows_of(&under, "lines")[0].1, "resets in {in}");
+    let spent = drawn(1., Provider::Claude);
+    assert!(spent["lines"][0].get("paused").is_none(), "used up says so itself");
+    assert!(handles(&drawn(0.5, Provider::Antigravity)).iter().all(Option::is_none));
+}
+
+/// What's spent of a ceiling is a limit; a balance with none is for Insights.
+#[test]
+fn credits_with_a_ceiling_are_a_row() {
+    let with = |limit: Option<f64>| beside_card(&member("Studio", vec![window("cycle", 43200, 0.34, NOW, Some(NOW + DAY))], Facts {
+        checked: Some(NOW),
+        balance: Some(Balance { left: 7.6, limit, unit: Unit::Usd }),
+        ..Default::default()
+    }), &Beside::default());
+    let card = with(Some(20.));
+    assert_eq!(rows_of(&card, "lines"), pairs(&[("Month", "resets in {in}"), ("Credits", "$12.40 of $20")]));
+    assert_eq!((card["lines"][1]["left"].as_f64().unwrap() * 100.).round(), 38.);
+    assert_eq!(card["line"], "cycle", "the ring stays the plan's");
+    assert_eq!(rows_of(&with(None), "lines").len(), 1);
+}
+
+/// Accounts of one agent are listed by what tells them apart, never by the plan they share.
+#[test]
+fn accounts_are_named_by_what_tells_them_apart() {
+    let row = |id: &str, short: &str, label: Option<&str>, on: &[&str], lines: Value| {
+        let mut row = json!({"id":id, "agent":"claude", "shortName":short, "boxes":on.iter().map(|name| json!({"name":name})).collect::<Vec<_>>(), "card":{"name":"Max", "lines":lines}});
+        if let Some(label) = label { row["label"] = json!(label); }
+        row
+    };
+    let mut rows = vec![
+        row("a", "Max · sam@example.com", None, &["Studio"], json!([{"left":0.6,"tone":"calm"},{"left":0.08,"tone":"warning"}])),
+        row("b", "Max", Some("Work"), &["Studio"], json!([{"left":0.3,"tone":"calm","stale":true}])),
+        row("c", "Max", None, &["Studio", "devbox"], json!([{"left":1.,"tone":"unknown","unread":true}])),
+        row("d", "Max · lee@example.com", None, &["Studio"], json!([])),
+        row("e", "Max · lee@example.com", None, &["devbox"], json!([])),
+    ];
+    rows[3]["card"]["action"] = json!({"id":"sign-in"});
+    tell_apart(&mut rows);
+    let said = rows.iter().map(|row| (row["card"]["who"].as_str().unwrap(), row["card"]["fullest"]["text"].as_str().unwrap(), row["card"]["fullest"]["tone"].as_str())).collect::<Vec<_>>();
+    assert_eq!(said, [
+        ("sam@example.com", "92%", Some("warning")),
+        ("Work", "70%", Some("muted")),
+        ("Studio, devbox", "–", Some("muted")),
+        ("lee@example.com · Studio", "Signed out", Some("warning")),
+        ("lee@example.com · devbox", "–", Some("muted")),
+    ]);
+}
+
+#[test]
+fn a_signed_out_account_says_where() {
+    let m = member("Studio", vec![], Facts { checked: Some(NOW), problem: Some(Problem::new(ProblemKind::Expired, "Sign-in expired")), ..Default::default() });
+    let (_, mut row) = super::super::project(&m.entry, "studio", "Studio", NOW);
+    row["boxes"] = json!([{"name":"Studio"},{"name":"devbox"}]);
+    let action = |on: Vec<&str>| card(&m.entry, &row, NOW, 1, 1, &Beside { signed_out: on, ..Default::default() })["action"].clone();
+    assert_eq!(action(vec!["Studio", "devbox"])["words"], "Signed out on every computer");
+    assert_eq!(action(vec!["devbox"])["words"], "Signed out on devbox");
+    assert_eq!(action(vec![])["label"], "Sign In");
 }

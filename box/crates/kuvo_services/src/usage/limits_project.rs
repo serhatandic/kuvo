@@ -378,26 +378,7 @@ impl Service {
                 if group.entry.account.service == Provider::Codex {
                     recover_empty_codex_week(agreed, &group.members, now);
                 }
-                // COMPAT(2027-03-11): A former version may put the weekly limit in the primary
-                // slot. Distinct semantic windows must never collide in the
-                // compatibility map keyed by the maker's ID.
-                // Goes when all supported peers, clients and rollback releases use the replacement.
-                group.entry.window_order.clear();
-                group.entry.trails.clear();
-                for semantic in &group.order {
-                    let Some(trail) = agreed.get(semantic) else {
-                        continue;
-                    };
-                    let mut trail = trail.clone();
-                    if group.entry.account.service == Provider::Codex {
-                        trail.current.canonicalize_codex_slot();
-                    }
-                    if group.entry.trails.contains_key(&trail.current.id) {
-                        trail.current.id = format!("{}:{}", trail.current.id, semantic);
-                    }
-                    group.entry.window_order.push(trail.current.id.clone());
-                    group.entry.trails.insert(trail.current.id.clone(), trail);
-                }
+                take_trails(&mut group.entry, &group.order, agreed);
             }
         }
         if before != serde_json::to_vec(&book.groups).ok() {
@@ -408,33 +389,44 @@ impl Service {
             .map(|(id, name)| json!({"id":id,"name":name}))
             .collect::<Vec<_>>();
         drop(book);
-        // Go can issue several keys for one subscription. Join only the displayed
-        // accounts, after reconciling each key's readings and entitlement independently.
+        // One OpenCode Go subscription can be signed in to with several keys and through its
+        // website. Join only the displayed accounts, after reconciling each one's readings and
+        // entitlement independently: everything drawn from the rows, the cards, the rail, the menu
+        // bar and the Windows tray, then has it once.
         let ring_pins = self.settings.ring_pins().ok();
         let pinned_go = ring_pins.as_ref().and_then(|(pins, _)| pins.get("opencode")).and_then(Value::as_str);
-        let mut plans = Vec::<Group>::new();
-        let mut go = BTreeMap::new();
-        for mut group in groups {
-            if !group.no_allowance && let Some(snapshot) = go_snapshot(&group.entry, now) {
-                let index = *go.entry(snapshot).or_insert(plans.len());
-                if let Some(plan) = plans.get_mut(index) {
-                    // Prefer a previously pinned key, otherwise the same key on every computer.
-                    let rank = |entry: &Entry| {
-                        let id = entry.account.row("");
-                        (Some(id.as_str()) != pinned_go, id)
-                    };
-                    if rank(&group.entry) < rank(&plan.entry) {
-                        std::mem::swap(&mut plan.entry, &mut group.entry);
-                    }
-                    plan.boxes.extend(group.boxes);
-                    plan.members.extend(group.members);
-                    continue;
-                }
+        let months = groups.iter().enumerate().filter(|(_, group)| !group.no_allowance)
+            .filter_map(|(at, group)| Some(GoMonth { at, resets: go_month(&group.entry)?, key: group.entry.facts.go_api_key }))
+            .collect::<Vec<_>>();
+        let mut groups = groups.into_iter().map(Some).collect::<Vec<_>>();
+        let mut joined = BTreeMap::<String, Vec<String>>::new();
+        for mut plan in one_go_plan(&months, now) {
+            // Prefer a previously pinned sign-in, otherwise the same one on every computer.
+            plan.sort_by_key(|at| {
+                let id = groups[*at].as_ref().map(|group| group.entry.account.row("")).unwrap_or_default();
+                (Some(id.as_str()) != pinned_go, id)
+            });
+            let first = plan.iter().min().copied().unwrap_or_default();
+            let mut members = plan.iter().filter_map(|at| groups[*at].take()).collect::<Vec<_>>();
+            let ids = members.iter().map(|group| group.entry.account.row(&self.key)).collect::<Vec<_>>();
+            joined.extend(ids.iter().map(|id| (id.clone(), ids.clone())));
+            let trails = joined_trails(&Provider::Opencode, members.iter().map(|group| &group.entry.trails), now);
+            let rest = members.split_off(1);
+            let Some(mut lead) = members.pop() else { continue };
+            for other in rest {
+                let (account, named) = (other.entry.account, &mut lead.entry.account);
+                named.label = named.label.take().or(account.label);
+                named.login = named.login.take().or(account.login);
+                lead.order.extend(other.order.into_iter().filter(|key| !lead.order.contains(key)).collect::<Vec<_>>());
+                lead.boxes.extend(other.boxes);
+                lead.members.extend(other.members);
+                lead.reset_members.extend(other.reset_members);
             }
-            plans.push(group);
+            take_trails(&mut lead.entry, &lead.order, &trails);
+            groups[first] = Some(lead);
         }
         let mut row_entries = vec![];
-        for mut group in plans {
+        for mut group in groups.into_iter().flatten() {
             // A newer confirmed absence beats old windows another computer retained.
             if group.no_allowance {
                 continue;
@@ -545,7 +537,10 @@ impl Service {
                 }
             }
             rows.push(row);
-            row_entries.push(group.entry);
+            let signed_out = group.members.iter()
+                .filter(|m| m.entry.facts.problem.as_ref().is_some_and(super::super::plan_facts::Problem::signed_out))
+                .map(|m| m.name.clone()).collect::<BTreeSet<_>>();
+            row_entries.push((group.entry, signed_out));
         }
         view::named(&mut rows);
         // Local account metadata uses the same merged plan as its setup-wide row.
@@ -585,14 +580,34 @@ impl Service {
             *n += 1;
             numbers[i] = *n;
         }
-        for ((row, entry), number) in rows.iter_mut().zip(&row_entries).zip(numbers) {
+        // The limits an agent's accounts have, for one of them that hasn't been read yet.
+        let mut known = BTreeMap::<String, Vec<Window>>::new();
+        for (row, (entry, _)) in rows.iter().zip(&row_entries) {
+            let windows = known.entry(view::rail_key(row).to_owned()).or_default();
+            for window in ordered_trails(entry).into_iter().map(|trail| &trail.current).filter(|window| view::own_limit(window)) {
+                if !windows.iter().any(|other| other.minutes == window.minutes) {
+                    windows.push(window.clone());
+                }
+            }
+        }
+        let caps = self.settings.pause_caps().unwrap_or_default();
+        for ((row, (entry, signed_out)), number) in rows.iter_mut().zip(&row_entries).zip(numbers) {
             let count = siblings.get(view::rail_key(row)).copied().unwrap_or(1);
-            row["card"] = view::card(entry, row, now, count, number);
+            let id = row["id"].as_str().unwrap_or_default().to_owned();
+            let mut caps = caps.clone();
+            caps.join(&id, joined.get(&id).map(Vec::as_slice).unwrap_or_default());
+            let beside = view::Beside {
+                pauses: [300, 10080].map(|minutes| (minutes, caps.percent(&id, &[], minutes).unwrap_or(0))),
+                known: known.get(view::rail_key(row)).map(Vec::as_slice).unwrap_or_default(),
+                signed_out: signed_out.iter().map(String::as_str).collect(),
+            };
+            row["card"] = view::card(entry, row, now, count, number, &beside);
             row["usage"]["title"] = row["title"].clone();
             for notice in notices.iter_mut().filter(|n| row["id"].as_str() == Some(&n.row)) {
                 notice.account_name = row["title"].as_str().unwrap_or_default().to_owned();
             }
         }
+        view::tell_apart(&mut rows);
         notices.retain(|notice| {
             rows.iter()
                 .find(|row| row["id"] == notice.row)
@@ -620,7 +635,9 @@ impl Service {
         for row in &rows {
             // Insights records either a known sign-in or the slot on its originating computer.
             // A row without an identity is itself a slot, so count it just once.
-            let mut ids = BTreeSet::from([row["id"].as_str().unwrap_or_default().to_owned()]);
+            let id = row["id"].as_str().unwrap_or_default();
+            let mut ids = BTreeSet::from([id.to_owned()]);
+            ids.extend(joined.get(id).into_iter().flatten().cloned());
             for slot in row["boxes"].as_array().into_iter().flatten() {
                 if let (Some(key), Some(provider)) = (slot["key"].as_str(), slot["provider"].as_str()) {
                     ids.insert(format!("{key}/{provider}"));
@@ -635,6 +652,7 @@ impl Service {
         drop(usage);
         rail.sort_by_key(|item| std::cmp::Reverse(totals.get(item["key"].as_str().unwrap_or_default()).copied()));
         self.menu.publish(&rows, now);
+        *self.joined.lock().expect("joined sign-ins") = Some(joined);
         let mut data = json!({"accounts":accounts,"rows":rows,"rail":rail,"services":services,"pendingComputers":pending,"refreshPending":self.refreshing.try_lock().is_err(),"refreshFailed":self.cache_error.is_some()||self.refresh_failed.load(std::sync::atomic::Ordering::Relaxed),"notificationAvailability":settings::notification_availability(),"notices":notices,"ownNotices":own_notices});
         let completed = self
             .refresh_completed
@@ -660,22 +678,105 @@ impl Service {
     }
 }
 
-/// A Go response always includes all three windows. A read timestamp differs
-/// across computers, but each usage fraction and reset belongs to the plan.
-fn go_snapshot(entry: &Entry, now: u64) -> Option<[(u64, Option<u64>); 3]> {
-    // Console sign-ins were already grouped by member and workspace, even across token renewals.
-    if !entry.facts.go_api_key || entry.account.service != Provider::Opencode || entry.account.identity.is_none()
-        || entry.account.account.is_some() || entry.trails.len() != 3 || entry.facts.partial
-    {
+/// How far two answers may set one reset apart.
+const GO_JITTER: u64 = 2_000;
+
+/// An OpenCode Go sign-in's month: when it starts over, and whether it's a key's.
+struct GoMonth {
+    at: usize,
+    resets: u64,
+    key: bool,
+}
+
+/// When an OpenCode Go sign-in's month starts over. A subscription's month starts the moment it
+/// was bought, so this names the subscription, whoever asks: what's used, and the week and the 5
+/// hours, only tell how it stood when it was read.
+fn go_month(entry: &Entry) -> Option<u64> {
+    if entry.account.service != Provider::Opencode || entry.account.identity.is_none() || entry.account.account.is_some() {
         return None;
     }
-    let window = |id: &str, minutes| {
-        let w = &entry.trails.get(id)?.current;
-        (w.minutes == Some(minutes) && w.source == super::super::readings::Source::Usage
-            && w.fresh(now) && (w.resets_at.is_some() || (id == "rolling" && w.used == 0.)))
-            .then_some((w.used.to_bits(), w.resets_at))
-    };
-    Some([window("rolling", 300)?, window("weekly", 10080)?, window("monthly", 43200)?])
+    let month = &entry.trails.get("monthly")?.current;
+    (month.minutes == Some(43200) && month.source == super::super::readings::Source::Usage)
+        .then_some(month.resets_at).flatten()
+}
+
+/// Whether two sign-ins' months are one subscription's: the same month, or one read before it
+/// started over and the other after.
+fn same_go_month(a: u64, b: u64, now: u64) -> bool {
+    const DAY: u64 = 24 * 60 * 60_000;
+    let (earlier, apart) = (a.min(b), a.abs_diff(b));
+    apart <= GO_JITTER || earlier <= now && (28..=31).any(|days| apart.abs_diff(days * DAY) <= GO_JITTER)
+}
+
+/// The Go sign-ins that are one subscription, by where each is in the rows' order. Keys of one
+/// month go together, and with them the one other sign-in of it. That one says which member and
+/// workspace it's for, so two are never joined, and a key that could be either's is neither's.
+fn one_go_plan(months: &[GoMonth], now: u64) -> Vec<Vec<usize>> {
+    let mut plans = Vec::<Vec<&GoMonth>>::new();
+    for month in months.iter().filter(|month| month.key) {
+        match plans.iter_mut().find(|plan| plan.iter().any(|other| same_go_month(month.resets, other.resets, now))) {
+            Some(plan) => plan.push(month),
+            None => plans.push(vec![month]),
+        }
+    }
+    let mut taken = BTreeSet::new();
+    for plan in &mut plans {
+        let mut others = months.iter().filter(|other| !other.key && plan.iter().any(|month| same_go_month(month.resets, other.resets, now)));
+        if let (Some(only), None) = (others.next(), others.next())
+            && taken.insert(only.at)
+        {
+            plan.push(only);
+        }
+    }
+    plans.into_iter().filter(|plan| plan.len() > 1).map(|plan| plan.into_iter().map(|month| month.at).collect()).collect()
+}
+
+/// One account's readings from several sign-ins to it, the newest accepted of each limit, by what
+/// it counts (`limit_key`). They're the first one's where they agree.
+pub(super) fn joined_trails<'a>(
+    provider: &Provider,
+    each: impl Iterator<Item = &'a BTreeMap<String, Trail>>,
+    now: u64,
+) -> BTreeMap<String, Trail> {
+    let mut candidates = BTreeMap::<String, Vec<Trail>>::new();
+    for trail in each.flat_map(BTreeMap::values).filter(|trail| trail.valid_kept()) {
+        let same = candidates.entry(trail.current.limit_key()).or_default();
+        let mut trail = trail.clone();
+        // (The same reset, told a moment apart, so a notice of it stays the row's.)
+        if let Some(first) = same.first().and_then(|first| first.current.resets_at)
+            && trail.current.resets_at.is_some_and(|at| at.abs_diff(first) <= GO_JITTER)
+        {
+            trail.current.resets_at = Some(first);
+        }
+        same.push(trail);
+    }
+    let mut agreed = BTreeMap::new();
+    reconcile_account_trails(provider, &mut agreed, &mut candidates, now);
+    agreed
+}
+
+/// Gives an account the readings agreed for it, in `order`, each under its maker's ID.
+fn take_trails(entry: &mut Entry, order: &[String], agreed: &BTreeMap<String, Trail>) {
+    // COMPAT(2027-03-11): A former version may put the weekly limit in the primary
+    // slot. Distinct semantic windows must never collide in the
+    // compatibility map keyed by the maker's ID.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
+    entry.window_order.clear();
+    entry.trails.clear();
+    for semantic in order {
+        let Some(trail) = agreed.get(semantic) else {
+            continue;
+        };
+        let mut trail = trail.clone();
+        if entry.account.service == Provider::Codex {
+            trail.current.canonicalize_codex_slot();
+        }
+        if entry.trails.contains_key(&trail.current.id) {
+            trail.current.id = format!("{}:{}", trail.current.id, semantic);
+        }
+        entry.window_order.push(trail.current.id.clone());
+        entry.trails.insert(trail.current.id.clone(), trail);
+    }
 }
 
 pub(super) fn level(used: f64) -> &'static str {

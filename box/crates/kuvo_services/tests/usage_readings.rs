@@ -499,7 +499,10 @@ async fn a_reading_taken_while_antigravity_ran_stays_current_for_its_thirty_minu
     let card = &old["card"];
     assert_eq!(card["stale"], true, "{card}");
     assert_eq!(card["asOf"][0]["at"], read, "{card}");
-    assert_eq!(card["note"], "Antigravity's usage is read only while it runs.", "{card}");
+    // (Why it's old is said once, with its one age, at the card's foot.)
+    assert_eq!(card["foot"]["words"][0]["at"], read, "{card}");
+    assert_eq!(card["foot"]["words"][1]["text"], ", when it last ran", "{card}");
+    assert!(card.get("note").is_none() && card.get("about").is_none(), "{card}");
     assert!(old["usage"]["meters"].as_array().unwrap().iter().all(|m| m["state"] == "stale"));
 }
 

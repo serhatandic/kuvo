@@ -1493,8 +1493,18 @@ What a client must know that the routes don't say.
   suffixes in row titles. The box decides what a card says, and a client draws it, absent on older
   boxes. Draw the account names and computers in the list and the selected account’s limits
   below it. Older clients use `strip[].line` for a summary on each row. The box groups OpenCode Go
-  API keys when all three current windows report the same usage and reset times. Console
-  sign-ins share a row only for the same member and workspace.
+  API keys when all three current windows report the same usage and reset times, and a key with the
+  one website sign-in whose month resets at the same moment: one subscription, one row, in the
+  menu's list too. Website sign-ins share a row only for the same member and workspace; a key that
+  matches two of them stays on its own. A pause on a joined row holds for each sign-in in it.
+  Draw every line in one way: `name` ("5 hours", "Fable · Week"), `says` beside it (when it resets,
+  "paused", how old it is where that differs from the card) and the share used, a dash where
+  `unread`. `pause` (`minutes`, `percent`, 0 when none is set) is on each limit that takes one, and
+  `paused` on one holding turns now. `card.foot` is the card's one age and why it's old (`words`,
+  `old`; `warn` and `why` when the last read failed), `card.about` a sentence no other part says,
+  `card.action.words` why it offers its action. `card.who` tells an account from its agent's
+  others, `card.fullest` is its fullest limit. An older box sends none of these: use `title`,
+  `resets`, `age`, `updated` and `note`, which stay for older clients.
   The rail item names the account in `ring` and supplies
   its `meter` for the arc. Draw its `window`, `left`, and `tone` until its `freshUntil` when
   supplied (Unix milliseconds). `meter.tone: "unknown"` omits the figure. The box chooses an
