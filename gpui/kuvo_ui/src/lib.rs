@@ -52,6 +52,8 @@ pub mod viewer;
 pub mod working_line;
 #[cfg(test)]
 mod titles;
+#[cfg(test)]
+mod dialog_titles;
 
 pub use answer::{AnswerKind, AnswerLine};
 pub use dialog::{ConfirmDialog, InlineConfirm, Modal, ModalWidth};

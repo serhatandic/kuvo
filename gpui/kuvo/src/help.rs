@@ -94,7 +94,7 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
             }
         }))
         .child(
-            kuvo_ui::Modal::new("whats-new-sheet")
+            kuvo_ui::Modal::new("whats-new-sheet", "What’s New")
                 .bars()
                 .occlude()
                 .w(px(SHEET_WIDTH))
@@ -125,7 +125,6 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
                                 .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child("Highlights in this release")),
                         ),
                 )
-                .close("whats-new-close", cx.listener(|this, _, _, cx| this.close_whats_new(cx)))
                 .children(items)
                 .footer_start(
                     Button::new("whats-new-changelog", "Full Changelog")
