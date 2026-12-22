@@ -522,7 +522,8 @@ impl Service {
             }
         };
         tokio::time::timeout(std::time::Duration::from_secs(8), wait).await
-            .map_err(|_| Refusal::new(StatusCode::CONFLICT, "Sent to your main computer. Kuvo couldn’t confirm the change yet."))?
+            // (`sent`: it's kept to send on, and is made whenever the main computer has it.)
+            .map_err(|_| Refusal::json(StatusCode::CONFLICT, json!({"message":"Sent to your main computer. Kuvo couldn’t confirm the change yet.","sent":true})))?
     }
 
     pub fn codex_fallback(&self) -> (Option<String>, bool) {
