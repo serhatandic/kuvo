@@ -563,7 +563,7 @@ impl Service {
             }
         }
         let mut siblings = BTreeMap::<String, usize>::new();
-        for (row, entry) in rows.iter().zip(&row_entries) {
+        for (row, (entry, _)) in rows.iter().zip(&row_entries) {
             // A second signed-in Codex account still makes the first one's
             // name relevant even if it has not reported a usable limit yet.
             let started_over = row["ended"] != true && !entry.no_allowance() && !entry.trails.is_empty();

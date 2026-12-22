@@ -1463,6 +1463,31 @@ mod notice_and_peer_tests {
         assert_eq!(go.rows(go.at), (alone(&["mini", "pc", "studio"]), 3));
     }
 
+    /// A joined subscription whose limits all started over keeps its circle, empty, and counts as
+    /// one account beside another.
+    #[tokio::test]
+    async fn a_joined_go_row_that_started_over_keeps_one_place() {
+        let go = Go::new().await;
+        let used = [0.2, 0.3, 0.6];
+        go.key_here(used);
+        go.there("pc", SITE, false, go.at, go.month, used);
+        let over = go.month + 60 * MIN;
+        let titles = |data: &serde_json::Value| data["rows"].as_array().unwrap().iter()
+            .map(|row| row["card"]["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let data = go.service.answer(over)["data"].clone();
+        let rail = data["rail"].as_array().unwrap();
+        assert_eq!((rail.len(), rail[0]["rows"].as_array().unwrap().len()), (1, 1), "{rail:?}");
+        assert_eq!(rail[0]["meter"], json!({"tone":"unknown"}), "empty, not full");
+        assert_eq!(titles(&data).iter().filter(|title| title.contains(" · ")).count(), 0, "one account needs no name of its own");
+        // Another subscription, still running: two accounts, each named.
+        go.there("mini", OTHER_SITE, false, over, go.month + 5 * 24 * 60 * MIN, used);
+        let data = go.service.answer(over)["data"].clone();
+        let rail = data["rail"].as_array().unwrap();
+        assert_eq!((rail.len(), rail[0]["rows"].as_array().unwrap().len()), (1, 2), "{rail:?}");
+        let titles = titles(&data);
+        assert!(titles.len() == 2 && titles.iter().all(|title| title.contains(" · ")), "{titles:?}");
+    }
+
     /// The pause set on the joined row holds on each of its computers, whichever sign-in it has.
     #[tokio::test]
     async fn a_pause_on_a_joined_go_row_holds_for_every_sign_in_in_it() {
