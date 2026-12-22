@@ -114,7 +114,7 @@ impl ConversationView {
             cx.stop_propagation();
             cx.notify();
         } else {
-            crate::composer::dock::tab(&self.composer, event, window, cx);
+            crate::composer::dock::tab(&self.composer, std::slice::from_ref(&self.asks), event, window, cx);
         }
     }
 

@@ -965,13 +965,10 @@ impl Render for GroupChatView {
         let (listed, inset) = (self.read && !self.rows.is_empty(), self.list.bottom_inset());
         div()
             .debug_selector(|| "group-chat".into())
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                crate::composer::dock::tab(&this.composer, event, window, cx);
-            }))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let cards: Vec<_> = this.asking.iter().map(|asking| asking.card.clone()).collect();
-                crate::ask_card::Beside::enter(event, &cards, &this.composer, window, cx);
+                crate::composer::dock::tab(&this.composer, &cards, event, window, cx);
             }))
             .size_full()
             .flex()

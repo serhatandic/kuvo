@@ -180,6 +180,7 @@ impl AskCard {
                     body = body.child(
                         AskOption::new(self.named(&other_id(at)), "Something else…")
                             .number((at == current).then_some(n + 1))
+                            .many(asked.multiple)
                             .quiet()
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, window, cx| this.write_own(at, window, cx))),

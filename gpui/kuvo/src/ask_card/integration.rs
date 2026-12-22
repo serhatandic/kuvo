@@ -190,8 +190,8 @@ impl AskCard {
         let mut ready = true;
         let (id, label, displayed_url) = match &ask.request {
             IntegrationRequest::Form { fields } => {
-                // (Rows have their own room at their sides and between them.)
-                let mut rows = div().mx(-kuvo_ui::ask::SIDE).my(-space::S2);
+                // (Rows have their own room between them.)
+                let mut rows = div().my(-space::S2);
                 for (index, (field, control)) in fields.iter().zip(&self.controls).enumerate() {
                     let error = control.value(field, cx).err();
                     ready &= error.is_none();

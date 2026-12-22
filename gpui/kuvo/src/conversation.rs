@@ -3151,9 +3151,6 @@ impl Render for ConversationView {
             .on_key_down(cx.listener(Self::transcript_keys))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if crate::ask_card::Beside::enter(event, std::slice::from_ref(&this.asks), &this.composer, window, cx) {
-                    return;
-                }
                 if event.keystroke.key == "escape" && this.queue_dragging.is_some() && cx.has_active_drag() {
                     cx.stop_active_drag(window);
                     this.cancel_queue_drag(cx);

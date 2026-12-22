@@ -565,7 +565,7 @@ impl RenderOnce for AskOption {
         let (hover, pressed, ring) = (c.hover, c.pressed, c.focus_ring);
         let key = format!("{}-key", self.id);
         let mark = if self.picked {
-            div().size(px(18.)).flex().items_center().justify_center().rounded(radius::SMALL).bg(c.accent)
+            div().size(px(18.)).flex().items_center().justify_center().map(|d| if self.many { d.rounded(radius::SMALL) } else { d.rounded_full() }).bg(c.accent)
                 .child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.text_on_accent)).into_any_element()
         } else if self.many {
             div().size(px(18.)).rounded(radius::SMALL).border_1().border_color(c.border_strong).bg(c.surface).into_any_element()
