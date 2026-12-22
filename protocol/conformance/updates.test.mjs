@@ -3373,7 +3373,10 @@ for (const [what, { group, refuses, moves }] of Object.entries({
   fs.symlinkSync(selected, path.join(home, "bin"));
   const keep = path.join(home, "bin/kuvo-start");
   const tools = path.join(env.HOME, "tools"), asked = path.join(root, "asked"), moved = path.join(root, "moved");
-  write(path.join(tools, "caffeinate"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  // It keeps the Mac awake for as long as the keeper it watches runs.
+  const awake = path.join(root, "awake");
+  write(path.join(tools, "caffeinate"), `#!/bin/sh\necho "$3" >>"${awake}"\nwhile kill -0 "$3" 2>/dev/null; do sleep 0.1; done\n`, { mode: 0o700 });
+  fs.mkdirSync(run, { recursive: true });
   // launchd's stand-in: it runs the job it's given, whose processes are then in a group of its own.
   write(path.join(tools, "run-job.mjs"), `
 import { execFileSync, spawn } from "node:child_process";
@@ -3390,7 +3393,8 @@ esac
 `, { mode: 0o700 });
   const recorded = () => { try { return Number(fs.readFileSync(path.join(run, "box.pid"), "utf8")); } catch { return 0; } };
   const alive = pid => spawnSync("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
-  const keeper = launch("/bin/sh", [keep, "keep"], { ...env, KUVO_TEST_UNINSTALL_TOOLS: tools, KUVO_TEST_KEEP_ROUND: "1", PATH: `${tools}:${env.PATH}` }, home);
+  // As after an update: the keeper goes on as the new release's, its caffeinate running already.
+  const keeper = launch("/bin/sh", ["-c", 'caffeinate -s -w $$ </dev/null >/dev/null 2>&1 & echo $! >"$1"; exec /bin/sh "$2" keep', "sh", path.join(run, "awake.pid"), keep], { ...env, KUVO_TEST_UNINSTALL_TOOLS: tools, KUVO_TEST_KEEP_ROUND: "1", PATH: `${tools}:${env.PATH}` }, home);
   try {
     if (moves) {
       await until(() => recorded() && recorded() !== keeper.child.pid, "launchd's keeper takes over");
@@ -3401,6 +3405,10 @@ esac
       await until(() => recorded() === keeper.child.pid, "the keeper goes on where it is");
       assert.equal(alive(keeper.child.pid), `/bin/sh ${keep} keep`);
     }
+    // Each keeper has one caffeinate of its own, from its start. (The check it starts comes after that.)
+    await until(() => fs.existsSync(path.join(run, "repair.pid")), "the keeper is at its rounds");
+    assert.deepEqual(fs.readFileSync(awake, "utf8").trim().split("\n").map(Number),
+      [keeper.child.pid, ...(moves ? [recorded()] : [])]);
     const did = fs.readFileSync(asked, "utf8").trim().split("\n").map(line => line.split(" ")[0]);
     assert.equal(did.includes("bootstrap"), group === "com.vix.cron");
     assert.equal(fs.existsSync(path.join(run, "keeper-job.plist")), false);

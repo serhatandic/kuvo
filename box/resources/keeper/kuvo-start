@@ -111,11 +111,12 @@ leave_cron() {
   started=$?
   rm -f "$job"
   [ "$started" -eq 0 ] || return 1
-  attempt=0
-  while [ "$attempt" -lt 100 ]; do
+  # (By the clock: on a busy Mac each look takes a while.)
+  deadline=$(($(date +%s) + 10))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
     other=$(cat "$R/box.pid" 2>/dev/null)
     [ "$other" != "$$" ] && keeper_here "$other" && return 0
-    attempt=$((attempt + 1)); sleep 0.1
+    sleep 0.1
   done
   launchd bootout "$domain/$label" 2>/dev/null
   return 1
@@ -419,9 +420,10 @@ keep)
   rm -f "$R/paused" || { echo "Kuvo couldn’t clear the pause mark." >&2; exit 1; }
   echo $$ >"$R/box.pid" || { echo "Kuvo couldn’t record its keeper." >&2; exit 1; }
   echo "Kuvo's keeper is watching this computer." >&2
-  # Keep the computer awake on power while its keeper runs, as before.
+  # Keep the computer awake on power while its keeper runs, as before. (One that watches the keeper
+  # before this one ends with it, so it doesn't count.)
   hold() {
-    if command -v caffeinate >/dev/null 2>&1 && ! is "$(cat "$R/awake.pid" 2>/dev/null)" caffeinate; then
+    if command -v caffeinate >/dev/null 2>&1 && ! is "$(cat "$R/awake.pid" 2>/dev/null)" "caffeinate -s -w $$\$"; then
       caffeinate -s -w $$ </dev/null >/dev/null 2>&1 &
       echo $! >"$R/awake.pid"
     fi
