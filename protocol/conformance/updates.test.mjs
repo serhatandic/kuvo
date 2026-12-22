@@ -3158,10 +3158,14 @@ test("the shell keeper ends a trial whose release to go back to is gone, and kee
 
     // Only damaged: left as it is, for a person or the repair to look at.
     write(path.join(home, "run/previous"), damaged + "\n");
+    // (A Mac's trial has this record too. While it's there, backups and restores wait for the update.)
+    const trial = path.join(home, "run/update-trial");
+    write(trial, `${selected} 1 1000\n`);
     const kept = guard();
     assert.ifError(kept.error);
     assert.equal(kept.status, 0, kept.stdout + kept.stderr);
     assert.equal(fs.readFileSync(path.join(home, "run/previous"), "utf8"), damaged + "\n");
+    assert.equal(fs.existsSync(trial), true);
 
     // Gone: there's nothing to go back to, so the trial ends on the release it's on, and later
     // updates and retiring old releases aren't held by it.
@@ -3171,6 +3175,7 @@ test("the shell keeper ends a trial whose release to go back to is gone, and kee
     assert.equal(ended.status, 0, ended.stdout + ended.stderr);
     assert.match(ended.stderr, /release to go back to is gone/);
     assert.equal(fs.existsSync(path.join(home, "run/previous")), false);
+    assert.equal(fs.existsSync(trial), false);
     assert.equal(fs.readlinkSync(path.join(home, "bin")), selected);
     assert.equal(fs.existsSync(path.join(home, "run/update-cannot")), false);
   } finally {

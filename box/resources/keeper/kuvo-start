@@ -538,7 +538,7 @@ start-guard)
     trap 'exit 1' HUP INT TERM
     if [ "$(cat "$R/box.pid" 2>/dev/null)" = "$keeper" ] && [ "$(previous)" = "$old" ] &&
        [ "$(bin_target)" = "$selected" ] && [ ! -e "$K/${old%/bin}" ]; then
-      rm -f "$R/previous"
+      rm -f "$R/previous" "$R/update-trial"
       echo "The release to go back to is gone ($old). Kuvo stays on $selected." >&2
     fi
     exit 0
