@@ -1188,13 +1188,19 @@ fn decode_body(body: &str, raw_bytes: Option<usize>) -> io::Result<Vec<u8>> {
 fn flowing(flow: &mut Compress, bytes: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len() / 2 + 64);
     let start = flow.total_in();
+    let mut cut = false;
     loop {
         let taken = (flow.total_in() - start) as usize;
         flow.compress_vec(&bytes[taken..], &mut out, FlushCompress::Sync).map_err(io::Error::other)?;
-        if out.len() < out.capacity() {
+        if out.len() == out.capacity() {
+            out.reserve(out.len().max(1024));
+            cut = true;
+        } else if std::mem::take(&mut cut) {
+            // The call after one cut short may only write out what that one had ready, so another
+            // follows it: the event's end never waits for the next event.
+        } else {
             return Ok(out);
         }
-        out.reserve(out.len().max(1024));
     }
 }
 
@@ -1203,16 +1209,19 @@ fn flowed(flow: &mut Decompress, body: &str) -> io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len() * 4 + 256);
     let start = flow.total_in();
     loop {
-        let taken = (flow.total_in() - start) as usize;
-        flow.decompress_vec(&bytes[taken..], &mut out, FlushDecompress::Sync).map_err(io::Error::other)?;
-        if out.len() < out.capacity() {
-            return Ok(out);
-        }
+        let (read, had) = (flow.total_in(), out.len());
+        flow.decompress_vec(&bytes[(read - start) as usize..], &mut out, FlushDecompress::Sync).map_err(io::Error::other)?;
         // (Never more than its reader may have waiting.)
         if out.len() > MAX_BUFFER {
             return Err(io::Error::other("Conversation part is too large."));
         }
-        out.reserve(out.len());
+        if out.len() == out.capacity() {
+            out.reserve(out.len());
+        } else if flow.total_in() == read && out.len() == had {
+            // Over only once nothing more comes with room for it: it unpacks a window at a time,
+            // and may hold the rest of one with all its input read.
+            return Ok(out);
+        }
     }
 }
 

@@ -283,14 +283,31 @@ fn following_a_busy_conversation_on_b_costs_about_what_is_new_in_it() {
             });
         }
         // The turn over, A shows exactly what B has.
-        until("the whole conversation on A, as on B", Duration::from_secs(30), || {
+        until("the turn to be over on both", Duration::from_secs(30), || {
             take(&mut shown);
-            let theirs = on_b.open_conversation(session, 100).ok().filter(|opened| opened.running() == Some(false))?;
-            let mut theirs = theirs.page.data;
-            theirs.reverse();
-            let shown = shown.as_ref().filter(|shown| !shown.running)?;
-            shown.messages.ends_with(&theirs).then_some(())
+            on_b.open_conversation(session, 100).ok().filter(|opened| opened.running() == Some(false))?;
+            shown.as_ref().filter(|shown| !shown.running).map(|_| ())
         });
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            take(&mut shown);
+            let mut theirs = on_b.open_conversation(session, 100).expect("the conversation, on B").page.data;
+            theirs.reverse();
+            // (Your messages' parts are read apart from the page, and kept with what's shown.)
+            let mut ours = shown.as_ref().map(|shown| shown.messages.clone()).unwrap_or_default();
+            for message in &mut ours {
+                if let Message::User(user) = message {
+                    user.read_parts = None;
+                }
+            }
+            if ours.ends_with(&theirs) {
+                break;
+            }
+            let from = ours.len().saturating_sub(theirs.len());
+            let differs = ours[from..].iter().zip(&theirs).find(|(ours, theirs)| ours != theirs);
+            assert!(std::time::Instant::now() < deadline, "A shows {} messages and B has {}; the first apart: {differs:#?}", ours.len(), theirs.len());
+            std::thread::sleep(Duration::from_millis(50));
+        }
         drop(follow);
         let sent = two.carried("B") - before;
         eprintln!("{way}: {sent} bytes for {new} new ({:.1} times)", sent as f64 / new as f64);
