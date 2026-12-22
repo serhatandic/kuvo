@@ -301,6 +301,7 @@ impl Living {
             return;
         }
         self.pending = None;
+        self.motion.worked_long(told.long);
         self.motion.set_state(state);
     }
 
@@ -321,6 +322,8 @@ struct Told {
     /// How long it had been that way as it was told, and when that was.
     held: Duration,
     at: Instant,
+    /// Done, after long work.
+    long: bool,
 }
 
 impl Told {
@@ -437,12 +440,12 @@ impl Faces {
     }
 }
 
-/// What a bot is doing now and for how long already, told as it's heard: a creature on screen plays
+/// What a bot is doing now and for how long already (`long`: done, after long work), told as it's heard: a creature on screen plays
 /// the change at once (its views are asked to draw), one not drawn yet will start in it.
-pub fn tell(id: &str, state: State, held: Duration, cx: &mut App) {
+pub fn tell(id: &str, state: State, held: Duration, long: bool, cx: &mut App) {
     let now = cx.background_executor().now();
     let reduced = cx.reduce_motion();
-    let told = Told { state, held, at: now };
+    let told = Told { state, held, at: now, long };
     let creature = {
         let faces = faces(cx);
         let mut faces = faces.borrow_mut();
@@ -575,7 +578,7 @@ pub fn bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
                     let (creature, told) = {
                         let faces = faces(cx);
                         let mut faces = faces.borrow_mut();
-                        let told = faces.told.get(&id).copied().unwrap_or(Told { state: State::Idle, held: Duration::ZERO, at: now });
+                        let told = faces.told.get(&id).copied().unwrap_or(Told { state: State::Idle, held: Duration::ZERO, at: now, long: false });
                         let creature = faces.creatures.entry(id.clone()).or_insert_with(|| Rc::new(RefCell::new(Creature::new(&id, &look.face))));
                         (creature.clone(), told)
                     };

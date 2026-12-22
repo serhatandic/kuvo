@@ -506,12 +506,12 @@ impl AreaView {
         let Reading::Ready(bots) = &self.bots else { return };
         crate::bot_face::faces(cx).borrow_mut().sandboxes = self.sandbox_bots.clone();
         for bot in &bots.bots {
-            crate::bot_face::tell(&bot.id, self.bot_state(bot), self.held(bot.now.since), cx);
+            crate::bot_face::tell(&bot.id, self.bot_state(bot), self.held(bot.now.since), bot.now.long_work, cx);
         }
         for there in &bots.elsewhere {
             if !bots.bots.iter().any(|bot| bot.id == there.id) {
                 let since = there.now.as_ref().and_then(|now| now.since);
-                crate::bot_face::tell(&there.id, self.elsewhere_state(there), self.held(since), cx);
+                crate::bot_face::tell(&there.id, self.elsewhere_state(there), self.held(since), there.now.as_ref().is_some_and(|now| now.long_work), cx);
             }
         }
         self.tell_seen(cx);

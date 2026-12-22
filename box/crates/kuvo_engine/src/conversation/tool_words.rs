@@ -18,6 +18,25 @@ pub(super) fn own(name: &str, tool: &str) -> bool {
         || ["kuvo_browser_", "mcp__kuvo_browser__"].iter().any(|old| name.strip_prefix(old) == Some(tool))
 }
 
+/// The tool a step runs, by its bare name: Kuvo's own without its server, and the one
+/// `call_tool` runs once its input names it.
+fn bare_tool(name: &str, input: &Value) -> String {
+    let called = kuvo_store::own_tools::called(name, input).map(|(name, _)| name);
+    let name = called.as_deref().unwrap_or(name);
+    kuvo_store::own_tools::tool(name).unwrap_or(name).to_ascii_lowercase()
+}
+
+/// What an agent does as it runs `name`.
+pub(super) fn phase(name: &str, input: &Value) -> super::activity::Phase {
+    catalog::phase(&bare_tool(name, input))
+}
+
+/// Whether a finished step is one of the turn's steps, as its folded line counts them: words sent
+/// elsewhere and files shown to you stand on their own.
+pub(super) fn counts(name: &str, input: &Value) -> bool {
+    !matches!(bare_tool(name, input).as_str(), "send_message" | "start_session" | "answer_ask" | "show_file")
+}
+
 pub(crate) struct ToolWords {
     error_tag: Regex,
     error_prefix: Regex,

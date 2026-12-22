@@ -800,7 +800,7 @@ heard live says the same as `data.stepGroups` (its row's groups) on `session.rea
 `session.tool.failed` in `kuvo/agents/api/event`; an event without it takes its group from the next
 read. A group that may hold steps the box didn't read says `partial`: its key and count are only
 what was read (one too long to follow, and every cut group from an older box).
-`kuvo/sessions/:session/open` says `workingTitle` for a running turn's row. A client draws these;
+`kuvo/sessions/:session/open` says `workingTitle` for a running turn's row. (`activity` says more: “What a turn is doing”.) A client draws these;
 where a box sends none (an older one) or says `partial`, the steps between two blocks of agent
 words form one group, and a group of two or more tool steps folds to a counted line.
 
@@ -954,6 +954,30 @@ that waits on you is never counted as at work. A posted question stays on the co
 ask stream while its turn runs and counts toward `asked` only once the turn ends. A blocking
 request alongside it still counts immediately.
 
+### What a turn is doing
+
+A running conversation says what its turn does now as one `activity: {phase, mark, title,
+elapsed?, steps?, order}`: on `kuvo/sessions/:session/open`, `kuvo/peer-session/.../location` and
+each of `kuvo/agents/api/session/active`, and as `session.activity.updated` (`data.activity`, null
+when it isn't known any more) in `kuvo/agents/api/event`, told only as it changes.
+
+- It comes only from what the agent did: a tool called, words or thinking streamed, a question
+  open. After two minutes with no word from the agent it says that, and nothing about work.
+- The pacing is the box's, so every client shows the same line: what it says stays 1.2 seconds or
+  longer, and a tool shorter than 0.4 seconds is never said. Waiting on you, an end and a failure
+  are said at once. A client draws each as it comes and adds no wait of its own.
+- `title` is the words. `mark` is the drawing that stands for them (`think`, `look`, `make`,
+  `other`, `you`, `none`); one a client doesn't know is drawn as `think`.
+- `elapsed` is how long it has been at it (ms), not a time of day: computers' clocks differ. A
+  client shows it from a minute on. `steps` are those the turn has finished; none where the box
+  didn't hear its start.
+- The higher `order` is the newer: a read never puts back what an event replaced.
+- An older box sends none. The client shows `workingTitle`, as before.
+
+A client alone knows when it can't hear the computer, and says that in the same line. It draws one
+line of one height for a running turn and no row for each step; a finished turn leaves the count
+of its steps, which opens them.
+
 ### What's at work
 
 One rule, the box's (#5601, #5606, #5751): a subagent is at work while its agent keeps it going in
@@ -973,7 +997,8 @@ its older reading.
   (its own conversation's last turn stopped on an error or a limit, not seen and not run since; a
   session it started that failed is no news of the bot's: its own row says it); `done` (a turn
   ended well that you haven't seen);
-  `asleep`; `idle`. Vectors: `box/test/fixtures/bot-states.json`.
+  `asleep`; `idle`. Vectors: `box/test/fixtures/bot-states.json`. `longWork` beside `done`: the
+  work it ended took ten minutes or more, as this box saw it.
 - A bot shows offline while its computer's `reach` is `away`: that's the client's to show. Seen
   (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client.
 

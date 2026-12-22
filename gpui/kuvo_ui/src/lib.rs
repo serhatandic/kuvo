@@ -44,6 +44,7 @@ pub mod tabs;
 pub mod text_field;
 pub mod theme;
 pub mod viewer;
+pub mod working_line;
 #[cfg(test)]
 mod titles;
 
@@ -65,6 +66,7 @@ pub use marks::{Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, FadeEdge, 
 pub use keys::{KeyCap, Keystrokes};
 pub use file_card::FileCard;
 pub use viewer::ViewerPill;
+pub use working_line::{StepCount, Worker, WorkingLine, working_line_height};
 pub use path::{EndKept, PathLine, middle_cut, middle_cut_to_fit};
 pub use picture::{PictureSource, Pictures, picture};
 pub use small::{Chip, ChipTone, LoadingLabel, QuoteChip};

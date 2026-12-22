@@ -1,0 +1,244 @@
+//! A turn's one live line and what's around it, as someone watches an agent work: commands come and
+//! go without moving a thing, the line says what the turn is doing in words, what ended the turn or
+//! waits on the person shows, and a box from before the line still says that it works. Through the
+//! real window, against the stand-in box.
+
+use std::time::Duration;
+
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::conversation::ConversationView;
+use kuvo::entries::Entry;
+use kuvo::stand_in::{Replies, StandIn};
+use kuvo::workspace::Workspace;
+use kuvo_box::follow::ConversationUpdate;
+use kuvo_box::messages::{Message, Run};
+use kuvo_box::{BoxClient, Conversation, Where};
+use kuvo_ui::bot::MarkKind;
+use kuvo_ui::{Appearance, Theme};
+use serde_json::{Value, json};
+
+const NOW: f64 = 1_794_650_000_000.0;
+const SESSION: &str = "ses_dark";
+
+struct Chat {
+    conversation: Conversation,
+    view: Entity<ConversationView>,
+    order: u64,
+}
+
+/// A conversation whose turn has just begun: your message, and the agent's first words.
+fn open(cx: &mut TestAppContext) -> (Chat, &mut VisualTestContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = BoxClient::new(StandIn::at(Replies::Never, NOW));
+    let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1080.), px(900.)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+        workspace.open_read_at_once(SESSION, window, cx);
+    });
+    cx.run_until_parked();
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    let mut conversation = Conversation::new(SESSION, Where::Engine);
+    conversation.working_title = Some("Working…".into());
+    let newest_first: Vec<Message> = serde_json::from_value(json!([
+        { "type": "assistant", "id": "a", "time": { "created": NOW - 1_000.0 }, "content": [{ "type": "text", "text": "I'll look at the settings first." }] },
+        { "type": "user", "id": "u", "time": { "created": NOW - 2_000.0 }, "text": "Tidy the settings page." },
+    ])).unwrap();
+    let run: Run = serde_json::from_value(json!({ "running": true, "turn": "t1" })).unwrap();
+    conversation.catch_up(newest_first, None, &[], Some(run));
+    let mut chat = Chat { conversation, view, order: 0 };
+    chat.show(cx);
+    (chat, cx)
+}
+
+impl Chat {
+    fn show(&mut self, cx: &mut VisualTestContext) {
+        let conversation = self.conversation.clone();
+        self.view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(conversation), cx));
+        cx.run_until_parked();
+    }
+
+    fn hear(&mut self, kind: &str, data: Value, cx: &mut VisualTestContext) {
+        let mut all = json!({ "sessionID": SESSION, "assistantMessageID": "a" });
+        all.as_object_mut().unwrap().extend(data.as_object().unwrap().clone());
+        self.conversation.apply(&json!({ "type": kind, "data": all }));
+        self.show(cx);
+    }
+
+    /// Its box says what the turn is doing.
+    fn doing(&mut self, title: &str, mark: &str, cx: &mut VisualTestContext) {
+        self.order += 1;
+        let activity = json!({ "phase": title, "mark": mark, "title": title, "elapsed": 0, "steps": 0, "order": self.order });
+        self.hear("session.activity.updated", json!({ "activity": activity }), cx);
+    }
+
+    fn command(&mut self, id: &str, cx: &mut VisualTestContext) {
+        self.hear("session.tool.input.started", json!({ "id": id, "name": "shell" }), cx);
+        self.hear("session.tool.called", json!({ "id": id, "input": { "command": "npm test" } }), cx);
+    }
+
+    fn ends(&mut self, id: &str, failed: bool, cx: &mut VisualTestContext) {
+        match failed {
+            false => self.hear("session.tool.success", json!({ "id": id, "content": [{ "type": "text", "text": "ok" }] }), cx),
+            true => self.hear("session.tool.failed", json!({ "id": id, "error": { "type": "tool", "message": "Blocked: sleep 240" } }), cx),
+        }
+    }
+
+    /// What the line says, as the window draws it.
+    fn says(&self, cx: &mut VisualTestContext) -> (MarkKind, String) {
+        self.view.read_with(cx, |view, cx| match (view.working_instead(cx), view.entries().last()) {
+            (Some((mark, words)), _) => (mark, words.to_string()),
+            (None, Some(Entry::Working(live))) => (live.mark, live.title.clone()),
+            _ => panic!("no line"),
+        })
+    }
+
+    fn keys(&self, cx: &mut VisualTestContext) -> Vec<String> {
+        self.view.read_with(cx, |view, _| view.entries().iter().map(|entry| entry.key().to_owned()).collect())
+    }
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+}
+
+fn drawn(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
+    bounds(cx, selector).unwrap_or_else(|| panic!("{selector} is not drawn"))
+}
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let at = drawn(cx, selector);
+    cx.simulate_click(at.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// Where the last words and the line are: with nothing between them or under the line, the same
+/// places say the transcript's height is the same.
+fn places(cx: &mut VisualTestContext) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    (drawn(cx, "entry-a"), drawn(cx, "working-row"))
+}
+
+#[gpui::test]
+fn commands_come_and_go_and_nothing_moves(cx: &mut TestAppContext) {
+    let (mut chat, cx) = open(cx);
+    let still = places(cx);
+    for n in 0..4 {
+        let id = format!("c{n}");
+        // (The line's words may come before the command itself, or after: each its own event.)
+        if n % 2 == 0 {
+            chat.doing("Running a command", "make", cx);
+        }
+        chat.command(&id, cx);
+        assert_eq!(places(cx), still, "a command started");
+        if n % 2 == 1 {
+            chat.doing("Running a command", "make", cx);
+        }
+        chat.ends(&id, n == 2, cx);
+        assert_eq!(places(cx), still, "a command ended");
+        chat.doing("Reasoning", "think", cx);
+        assert_eq!(places(cx), still, "the line said something else");
+    }
+    // Nothing of them in the chat, one that was blocked neither: only the count.
+    for n in 1..=4 {
+        assert!(bounds(cx, &format!("tool-a:{n}")).is_none(), "{n}: a row in the chat");
+    }
+    assert!(bounds(cx, "step-error").is_none());
+    let steps = chat.view.read_with(cx, |view, _| match view.entries().last() {
+        Some(Entry::Working(live)) => live.steps,
+        _ => None,
+    });
+    assert_eq!(steps, Some(4));
+
+    // The count opens them in their place, over the line, and closes to the same height.
+    click(cx, "steps-now");
+    for n in 1..=4 {
+        assert!(drawn(cx, &format!("tool-a:{n}")).bottom() <= drawn(cx, "working-row").top());
+    }
+    click(cx, "steps-now");
+    assert_eq!(places(cx), still);
+
+    // The turn ends: its count is where the line was.
+    chat.hear("session.execution.succeeded", json!({}), cx);
+    assert!(bounds(cx, "working-row").is_none());
+    let count = drawn(cx, "steps-a#1");
+    assert_eq!((count.top(), count.size.height), (still.1.top(), still.1.size.height), "in the line's place");
+    assert_eq!(drawn(cx, "entry-a"), still.0);
+}
+
+#[gpui::test]
+fn a_turn_that_took_no_step_gives_its_room_back_smoothly(cx: &mut TestAppContext) {
+    let (mut chat, cx) = open(cx);
+    chat.hear("session.execution.succeeded", json!({}), cx);
+    assert_eq!(chat.keys(cx), ["u", "a"]);
+    // (Its room closes over a few frames, then nothing asks for more.)
+    let mut tops = vec![drawn(cx, "entry-a").top()];
+    for _ in 0..30 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        tops.push(drawn(cx, "entry-a").top());
+    }
+    let most = tops.windows(2).map(|pair| (pair[1] - pair[0]).abs()).max_by(|a, b| a.partial_cmp(b).unwrap()).unwrap();
+    assert!(most < px(18.), "a jump of {most:?}: {tops:?}");
+    assert_eq!(tops[tops.len() - 1], tops[tops.len() - 5], "still again");
+}
+
+#[gpui::test]
+fn the_line_says_what_its_box_says_and_what_an_older_one_can(cx: &mut TestAppContext) {
+    let (mut chat, cx) = open(cx);
+    // An older box says only that it works; and, with a question open, its app says it waits.
+    assert_eq!(chat.says(cx), (MarkKind::Think, "Working…".into()));
+    let still = places(cx);
+    for (title, mark, kind) in [
+        ("Reasoning", "think", MarkKind::Think),
+        ("Reading", "look", MarkKind::Look),
+        ("Editing", "make", MarkKind::Make),
+        ("Working with a subagent", "other", MarkKind::Other),
+        ("Waiting on you", "you", MarkKind::You),
+        ("No word from the agent for 2 min", "none", MarkKind::Unknown),
+        // (One from a newer box, that this app has no mark for.)
+        ("Dreaming", "dream", MarkKind::Think),
+    ] {
+        chat.doing(title, mark, cx);
+        assert_eq!(chat.says(cx), (kind, title.into()));
+        assert_eq!(places(cx), still, "{title}");
+    }
+}
+
+#[gpui::test]
+fn a_computer_not_heard_says_its_checking_only_once_it_lasts(cx: &mut TestAppContext) {
+    let (mut chat, cx) = open(cx);
+    chat.doing("Editing", "make", cx);
+    chat.view.update(cx, |view, cx| view.take(ConversationUpdate::Failed(kuvo_box::Error::Unreachable("It didn’t answer.".into())), cx));
+    cx.run_until_parked();
+    assert_eq!(chat.says(cx).1, "Editing", "a moment is nothing to say");
+    cx.executor().advance_clock(Duration::from_millis(1_100));
+    cx.run_until_parked();
+    let (mark, words) = chat.says(cx);
+    assert_eq!(mark, MarkKind::Unknown);
+    assert!(words.starts_with("Checking with "), "{words}");
+    // Heard again: what it says is what it's doing.
+    chat.doing("Writing", "make", cx);
+    assert_eq!(chat.says(cx).1, "Writing");
+}
+
+#[gpui::test]
+fn its_words_read_as_one_text_with_nothing_between_them(cx: &mut TestAppContext) {
+    let (mut chat, cx) = open(cx);
+    chat.command("c0", cx);
+    chat.ends("c0", false, cx);
+    chat.hear("session.text.started", json!({ "ordinal": 1 }), cx);
+    chat.hear("session.text.delta", json!({ "ordinal": 1, "delta": "The toggle was reading the old store." }), cx);
+    chat.hear("session.text.ended", json!({ "ordinal": 1, "text": "The toggle was reading the old store." }), cx);
+    let keys = chat.keys(cx);
+    assert_eq!(keys, ["u", "a", "a#1", "a#2", "working"]);
+    let (first, second) = (drawn(cx, "words-a"), drawn(cx, "entry-a#2"));
+    let gap = second.top() - first.bottom();
+    assert!(gap <= px(14.), "a paragraph's space, not a row's: {gap:?}");
+}

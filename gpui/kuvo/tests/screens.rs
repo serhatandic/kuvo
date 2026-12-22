@@ -347,15 +347,15 @@ fn an_earlier_page_that_starts_a_group_keeps_the_readers_place(cx: &mut TestAppC
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(conversation), cx));
     cx.run_until_parked();
     let (keys, items) = view.read_with(cx, |view, _| (view.entries().iter().map(|entry| entry.key().to_owned()).collect::<Vec<_>>(), view.list().item_count()));
-    assert_eq!(keys, ["a", "a#1", "c"]);
-    assert_eq!(items, 3);
+    assert_eq!(keys, ["a", "a#1", "c", "count-a#1"]);
+    assert_eq!(items, 4);
     assert!(!view.read_with(cx, |view, _| view.list().is_following()), "not thrown to the end");
 }
 
-/// One sign of work at a time: while a command runs, its steps line spins and says so, with no
-/// "Working…" spinning under it; between steps, "Working…" is the one.
+/// One sign of work, in one place: a command that starts or ends draws no row of its own and moves
+/// nothing.
 #[gpui::test]
-fn a_running_step_is_the_only_sign_of_work(cx: &mut TestAppContext) {
+fn one_line_says_its_at_work_while_commands_come_and_go(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     open_session(&workspace, "ses_signup", cx);
     let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
@@ -373,11 +373,11 @@ fn a_running_step_is_the_only_sign_of_work(cx: &mut TestAppContext) {
     };
 
     show(json!([shell("c1", "completed"), shell("c2", "running")]), cx);
-    assert!(bounds(cx, "entry-s1").is_some(), "the steps line shows the command at work");
-    assert!(bounds(cx, "entry-working").is_none(), "no second spinner under it");
+    let line = bounds(cx, "working-row").expect("it says it's at work");
+    assert!(bounds(cx, "tool-s1:1").is_none(), "no row for the command");
 
     show(json!([shell("c1", "completed"), shell("c2", "completed")]), cx);
-    assert!(bounds(cx, "entry-working").is_some(), "between steps, Working… says it's at work");
+    assert_eq!(bounds(cx, "working-row"), Some(line), "the same line, where it was");
 }
 
 #[gpui::test]
@@ -386,9 +386,8 @@ fn a_run_streams_into_the_conversation_and_its_end_shows(cx: &mut TestAppContext
     open_session(&workspace, "ses_signup", cx);
     let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
     let client = workspace.read_with(cx, |workspace, _| workspace.client().clone());
-    // At work on a command: its steps line at the end says so, the one sign of work.
-    assert!(bounds(cx, "entry-msg_s5#6").is_some(), "at work: it says so at the end");
-    assert!(bounds(cx, "entry-working").is_none(), "no Working… spinning under the running step");
+    // At work on a command: the one line at the end says so.
+    assert!(bounds(cx, "working-row").is_some(), "at work: it says so at the end");
 
     // Words stream in: the step grows, and the list keeps following it.
     let mut conversation = read_now(&client, "ses_signup").unwrap();
@@ -407,7 +406,7 @@ fn a_run_streams_into_the_conversation_and_its_end_shows(cx: &mut TestAppContext
     assert!(streamed.unwrap().ends_with("checking the lint now. All 14 pass."));
     assert!(view.read_with(cx, |view, _| view.list().is_following()));
     let step = bounds(cx, "entry-msg_s5#5").unwrap();
-    let running = bounds(cx, "entry-msg_s5#6").unwrap();
+    let running = bounds(cx, "working-row").unwrap();
     assert!(step.bottom() <= running.top());
 
     // The run ends: Working goes, and the composer's Send is back.
@@ -1695,10 +1694,10 @@ fn a_tool_step_opens_to_what_it_printed_and_long_output_unfolds(cx: &mut TestApp
     let (workspace, cx) = open(cx, stand_in);
     open_session(&workspace, "ses_signup", cx);
 
-    // What it did between its words is one line until it's opened; a step that failed shows anyway.
-    assert!(bounds(cx, "tool-msg_s5:4").is_none(), "folded in its group");
-    assert!(bounds(cx, "tool-msg_s5:3").is_some(), "the failed check shows outside the fold");
-    let group = bounds(cx, "group-msg_s5").expect("the group's line");
+    // What it did between its words shows nothing until its turn's count opens it, a check that
+    // failed too.
+    assert!(bounds(cx, "tool-msg_s5:4").is_none() && bounds(cx, "tool-msg_s5:3").is_none(), "steps in the chat");
+    let group = bounds(cx, "steps-now").expect("the turn's count");
     cx.simulate_click(group.center(), Modifiers::default());
     cx.run_until_parked();
 
@@ -1725,9 +1724,6 @@ fn a_tool_step_opens_to_what_it_printed_and_long_output_unfolds(cx: &mut TestApp
     cx.simulate_click(edit.center(), Modifiers::default());
     cx.run_until_parked();
     assert!(bounds(cx, "diff-msg_s5:2-0").is_some());
-    let lint = bounds(cx, "group-msg_s5#6").expect("the group under way");
-    cx.simulate_click(lint.center(), Modifiers::default());
-    cx.run_until_parked();
     let running = bounds(cx, "tool-msg_s5:7").expect("the lint running");
     cx.simulate_click(running.center(), Modifiers::default());
     cx.run_until_parked();
@@ -2586,7 +2582,8 @@ fn a_compaction_shows_only_the_working_row_until_it_finishes(cx: &mut TestAppCon
     active.catch_up(vec![running_compaction], None, &[], Some(true));
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(active), cx));
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |view, _| view.entries().to_vec()), [Entry::Working { title: "Summarizing the conversation…".into() }]);
+    let rows = view.read_with(cx, |view, _| view.entries().to_vec());
+    assert!(matches!(rows.as_slice(), [Entry::Working(live)] if live.title == "Summarizing the conversation…"), "{rows:?}");
     assert!(bounds(cx, "entry-working").is_some(), "summarizing row rendered");
 }
 

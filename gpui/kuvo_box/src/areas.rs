@@ -210,6 +210,9 @@ pub struct BotNow {
     /// Since when (ms), as the box saw it change.
     #[serde(default)]
     pub since: Option<f64>,
+    /// Done, after work that took a while, where its box says so.
+    #[serde(default, rename = "longWork")]
+    pub long_work: bool,
 }
 
 /// The one state a box says a bot is in (`bots.now.state`): which it is, by its precedence, is the

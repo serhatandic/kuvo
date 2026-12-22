@@ -8,6 +8,8 @@ use serde_json::Value;
 
 /// How far off a bot's next wake-up is for it to be asleep (ms).
 pub const ASLEEP_AFTER: i64 = 12 * 3_600_000;
+/// How long a bot worked for its finish to be told as long work's (ms).
+pub const LONG_WORK: i64 = 10 * 60_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +63,9 @@ pub struct Now {
     pub counts: Counts,
     pub state: State,
     pub since: i64,
+    /// Done, after work that took a while: what a client makes more of.
+    #[serde(rename = "longWork", skip_serializing_if = "Option::is_none")]
+    pub long_work: Option<bool>,
 }
 
 fn number(value: &Value) -> Option<i64> {
@@ -235,6 +240,14 @@ pub fn turns(rest: Rest, at: i64) -> Option<i64> {
 #[derive(Default)]
 pub struct Told {
     states: HashMap<String, (State, i64)>,
+    work: HashMap<String, Work>,
+}
+
+/// A bot's last stretch of work, as this resident saw it (asking you something is still in it).
+#[derive(Clone, Copy)]
+struct Work {
+    began: i64,
+    ended: Option<i64>,
 }
 
 impl Told {
@@ -248,16 +261,34 @@ impl Told {
             _ => at,
         };
         self.states.insert(id.to_owned(), (state, since));
+        let long_work = self.works(id, state, at).then_some(true);
         Now {
             counts,
             state,
             since,
+            long_work,
         }
+    }
+
+    /// Whether `id`, in `state` at `at`, is done after long work.
+    fn works(&mut self, id: &str, state: State, at: i64) -> bool {
+        let work = self.work.get_mut(id);
+        if matches!(state, State::Working | State::Thinking | State::NeedsYou) {
+            if work.as_ref().is_none_or(|work| work.ended.is_some()) {
+                self.work.insert(id.to_owned(), Work { began: at, ended: None });
+            }
+            return false;
+        }
+        work.is_some_and(|work| {
+            let ended = *work.ended.get_or_insert(at);
+            state == State::Done && ended - work.began >= LONG_WORK
+        })
     }
 
     /// Only these kept (a bot deleted is let go).
     pub fn keep_only(&mut self, ids: &[String]) {
         self.states.retain(|id, _| ids.contains(id));
+        self.work.retain(|id, _| ids.contains(id));
     }
 }
 
@@ -349,6 +380,27 @@ mod tests {
         let mut stopped = json!({"working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": 5});
         at_work_first(&mut stopped);
         assert_eq!(stopped["state"], "blocked");
+    }
+
+    #[test]
+    fn a_finish_says_when_the_work_was_long() {
+        let working = || Counts { working: 1, ..Counts::default() };
+        let asking = || Counts { asking: 1, ..Counts::default() };
+        let done = |at| Counts { unseen: Some(at), ..Counts::default() };
+        let mut told = Told::default();
+        let mut now = |counts, at| told.now_of("bot", counts, Rest::default(), at).long_work;
+        // (What it asks you midway is part of it.)
+        assert_eq!(now(working(), 1_000), None);
+        assert_eq!(now(asking(), 200_000), None);
+        assert_eq!(now(working(), 300_000), None);
+        assert_eq!(now(done(601_000), 601_000), Some(true));
+        assert_eq!(now(done(601_000), 9_000_000), Some(true), "for as long as it's news");
+        assert_eq!(now(Counts::default(), 9_100_000), None);
+        // A short one after it is short.
+        assert_eq!(now(working(), 9_200_000), None);
+        assert_eq!(now(done(9_260_000), 9_260_000), None);
+        // One whose work this resident never saw says nothing of it.
+        assert_eq!(told.now_of("other", done(5), Rest::default(), 900_000).long_work, None);
     }
 
     #[test]

@@ -455,8 +455,17 @@ impl Workspace {
             let bot = bots.bots.iter().find(|bot| bot.session == session)?;
             if area.has_fresh_bots() { bot.wake_chip.clone() } else { bot.wake_scheduled.clone() }
         });
+        let look = self.area_view(Area::Bots).and_then(|area| match area.read(cx).bots() {
+            Reading::Ready(bots) => bots.bots.iter().find(|bot| bot.session == session).map(|bot| bot.look.clone())
+                .or_else(|| bots.elsewhere.iter().find(|bot| bot.session == session).and_then(|bot| bot.look.clone())),
+            _ => None,
+        });
         let computer = self.info.as_ref().map(|info| info.name.clone()).unwrap_or_else(|| self.box_name().into());
-        view.update(cx, |view, cx| view.set_wakes(label, computer, cx));
+        let place = self.computer_named(session, view.read(cx).computer(), cx).unwrap_or_else(|| computer.clone());
+        view.update(cx, |view, cx| {
+            view.set_wakes(label, computer, cx);
+            view.set_worker(look, Some(place), cx);
+        });
     }
 
     pub(super) fn tick_wake_labels(&self, cx: &mut Context<Self>) {

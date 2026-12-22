@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod edit_sent;
 mod find;
@@ -25,7 +25,8 @@ use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, Tone, TypeSize,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, Tone, TypeSize, Worker,
+    bot::{MarkKind, Shape},
     chat_list::{ChatListState, chat_list},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu},
     selection::{self, SelectionState},
@@ -44,6 +45,11 @@ use crate::work_bars::WorkBars;
 const QUEUE_ROW_HEIGHT: f32 = 32.;
 /// How often, at most, a conversation with a command printing is drawn again as it prints.
 pub const PRINTING_EVERY: Duration = Duration::from_millis(100);
+
+/// How long its computer goes unheard before its working line says it's being checked.
+const CHECKING_AFTER: Duration = Duration::from_secs(1);
+/// How long the room a working line left takes to close.
+const SETTLE: Duration = Duration::from_millis(240);
 
 #[derive(Clone)]
 struct QueueDrag {
@@ -229,6 +235,16 @@ pub struct ConversationView {
     /// Whether a run is under way, as its box last said: one of yours its box took waits for the
     /// agent's next step meanwhile.
     running: bool,
+    /// The bot whose conversation it is, by its look (none: a session's, drawn as its model's
+    /// provider), and its computer's name: what its working line is drawn as and names.
+    bot: Option<kuvo_box::areas::Look>,
+    computer_name: Option<String>,
+    /// While its computer can't be heard as a turn runs: the wait before its line says so, then
+    /// that it does.
+    unheard: Option<Task<()>>,
+    checking: bool,
+    /// The room its working line left at the end, closing: since when, once it's drawn so.
+    settling: Option<Option<Instant>>,
     /// Whether a command under way is printing, as its box last said: it's drawn again at most
     /// once every [`PRINTING_EVERY`] meanwhile.
     printing: bool,
@@ -414,6 +430,11 @@ impl ConversationView {
             shown_open: HashMap::new(),
             now: None,
             edit_computer: computer.map(str::to_owned),
+            bot: None,
+            computer_name: None,
+            unheard: None,
+            checking: false,
+            settling: None,
             failed_integrations: HashMap::new(),
             edit_sent: None,
             edit_sent_keys: None,
@@ -664,6 +685,68 @@ impl ConversationView {
     /// Its wake chip, as the box words it.
     pub(crate) fn set_wakes(&mut self, label: Option<String>, computer: String, cx: &mut Context<Self>) {
         self.bars.update(cx, |bars, cx| bars.set_wakes(label, computer, cx));
+    }
+
+    /// Whose conversation it is, for its working line: a bot's look (none: a session's), and the
+    /// name of the computer it runs on.
+    pub(crate) fn set_worker(&mut self, bot: Option<kuvo_box::areas::Look>, computer: Option<String>, cx: &mut Context<Self>) {
+        if self.bot != bot || self.computer_name != computer {
+            (self.bot, self.computer_name) = (bot, computer);
+            self.working_changed(cx);
+        }
+    }
+
+    /// The computer it runs on, by its key, where that isn't the window's own.
+    pub(crate) fn computer(&self) -> Option<&str> {
+        self.edit_computer.as_deref()
+    }
+
+    fn worker(&self, cx: &App) -> Worker {
+        match &self.bot {
+            Some(look) => Worker::Bot { shape: Shape::of(&look.shape), color: look.color.clone().into() },
+            None => Worker::Agent(self.composer.read(cx).model().map(|model| model.provider_id).unwrap_or_default().into()),
+        }
+    }
+
+    /// What its working line says instead of what its turn was last heard doing: nobody can say
+    /// now, or its box (one from before the line) says only that it works.
+    pub fn working_instead(&self, cx: &App) -> Option<(MarkKind, SharedString)> {
+        let Some(Entry::Working(live)) = self.entries.last() else { return None };
+        if let Some(away) = &self.away {
+            return Some((MarkKind::Unknown, format!("{} is offline", away.computer.name).into()));
+        }
+        if self.checking {
+            let words = self.computer_name.as_ref().map_or_else(|| "Checking…".into(), |name| format!("Checking with {name}"));
+            return Some((MarkKind::Unknown, words.into()));
+        }
+        (!live.told && self.asks.read(cx).waits_for_answer()).then(|| (MarkKind::You, "Waiting on you".into()))
+    }
+
+    /// Its working line drawn again.
+    fn working_changed(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.entries.last(), Some(Entry::Working(_))) {
+            self.list.changed(self.entries.len() - 1);
+            cx.notify();
+        }
+    }
+
+    /// Its computer not heard while its turn runs: said once it has lasted, as a moment of it (it's
+    /// opened, or read again) is nothing to say.
+    fn note_unheard(&mut self, cx: &mut Context<Self>) {
+        let unheard = self.running && self.away.is_none() && (self.cached || matches!(self.problem, Some(Problem::Failed(..))));
+        if !unheard {
+            self.unheard = None;
+            self.checking = false;
+        } else if self.unheard.is_none() {
+            self.unheard = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CHECKING_AFTER).await;
+                this.update(cx, |this, cx| {
+                    this.checking = true;
+                    this.working_changed(cx);
+                })
+                .ok();
+            }));
+        }
     }
 
     pub fn composer(&self) -> &Entity<Composer> {
@@ -1192,7 +1275,7 @@ impl ConversationView {
                 }
             }
         }
-        let at = if matches!(rows.last(), Some(Entry::Working { .. })) { rows.len() - 1 } else { rows.len() };
+        let at = if matches!(rows.last(), Some(Entry::Working(_))) { rows.len() - 1 } else { rows.len() };
         let running = self.running;
         let present: HashSet<_> = rows.iter().filter_map(|entry| match entry {
             Entry::Message(message) => Some(message.id()),
@@ -1576,10 +1659,11 @@ impl ConversationView {
         self.asks_failed = asks.unreadable.clone();
         self.asks.update(cx, |card, cx| card.take(asks, cx));
         self.bars.update(cx, |bars, cx| bars.asks_changed(cx));
-        // The step it waits on shows outside its group while it does: the newest group drawn again.
+        // The step it waits on shows while it does: the newest steps drawn again.
         if let Some(ix) = self.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) {
             self.list.changed(ix);
         }
+        self.working_changed(cx);
         cx.notify();
     }
 
@@ -1691,6 +1775,7 @@ impl ConversationView {
                     self.tell_has_queue(cx);
                 }
                 self.running = running;
+                self.note_unheard(cx);
                 let (rows, revisions) = entries::entries(conversation);
                 let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
                 self.show(rows, revisions);
@@ -1746,6 +1831,7 @@ impl ConversationView {
                     None if self.cached => self.problem = Some(Problem::Failed("Couldn’t check for new messages.".into(), None)),
                     None => self.problem = Some(Problem::Failed(error.to_string(), None)),
                 }
+                self.note_unheard(cx);
                 // (Where it runs not found yet: the picker says why, not that it's being found.)
                 if let Some(Problem::Failed(words, _)) = &self.problem {
                     let words = words.clone();
@@ -1833,6 +1919,15 @@ impl ConversationView {
     }
 
     fn show_rows(&mut self, new: Vec<Entry>, revisions: Vec<u64>) {
+        // (An earlier page brought the start of a turn whose steps are open: known by that now.)
+        for entry in &new {
+            if let Entry::Steps { key, turn, .. } = entry && key != turn && self.open.contains(&Fold::Turn(key.clone())) {
+                self.open.insert(Fold::Turn(turn.clone()));
+            }
+        }
+        // Its line goes with nothing in its place (a turn that took no step): its room closes.
+        let went = matches!(self.entries.last(), Some(Entry::Working(_))) && matches!(new.last(), Some(Entry::Words { .. } | Entry::Sent { .. }));
+        self.settling = went.then_some(None);
         let old = std::mem::replace(&mut self.entries, new);
         let old_revisions = std::mem::replace(&mut self.revisions, revisions);
         if let Some(search) = &mut self.search { search.invalidate(); }
@@ -1848,7 +1943,8 @@ impl ConversationView {
         self.list.sync_rows(&old[start..], &self.entries, Entry::key, |before, after| {
             let before = start + before;
             old_revisions[before] != self.revisions[after]
-                || matches!(old[before], Entry::Working { .. } | Entry::Outgoing { .. }) && old[before] != self.entries[after]
+                || matches!(old[before], Entry::Working(_) | Entry::Count(_) | Entry::Outgoing { .. }) && old[before] != self.entries[after]
+                || old[before].layout() != self.entries[after].layout()
         });
     }
 
@@ -2317,23 +2413,31 @@ impl ConversationView {
         if !self.open.remove(&fold) {
             self.open.insert(fold.clone());
         }
-        if let Some(ix) = self.entries.iter().position(|entry| entry.holds(&fold)) {
-            self.list.changed(ix);
-        }
+        self.fold_changed(&fold);
         // (A step opened shows what it brought back for itself.)
         self.find_pictures();
         self.read_pictures(cx);
         cx.notify();
     }
 
-    /// Opens step `n` of `step` (a tool step, to what it printed or changed), and the group it's in.
+    /// The rows `fold` is in, drawn again: a turn's steps are in as many as they're between words.
+    fn fold_changed(&self, fold: &Fold) {
+        for (ix, _) in self.entries.iter().enumerate().filter(|(_, entry)| entry.holds(fold)) {
+            self.list.changed(ix);
+        }
+    }
+
+    /// Opens step `n` of `step` (a tool step, to what it printed or changed), and its turn's steps.
     pub fn open_step(&mut self, step: &str, n: usize, cx: &mut Context<Self>) {
         let fold = Fold::Step(step.to_owned(), n);
         if let Some(ix) = self.entries.iter().position(|entry| entry.holds(&fold)) {
-            if let Entry::Steps { key, .. } = &self.entries[ix] {
-                self.open.insert(Fold::Group(key.clone()));
+            if let Entry::Steps { turn, .. } = &self.entries[ix] {
+                let turn = Fold::Turn(turn.clone());
+                self.open.insert(turn.clone());
+                self.fold_changed(&turn);
+            } else {
+                self.list.changed(ix);
             }
-            self.list.changed(ix);
         }
         self.open.insert(fold);
         self.find_pictures();
@@ -2684,6 +2788,20 @@ pub fn read_now(client: &BoxClient, session: &str) -> kuvo_box::Result<kuvo_box:
     Ok(conversation)
 }
 
+impl ConversationView {
+    /// How much of the room its working line left is still open.
+    fn settled_room(&mut self, cx: &App) -> gpui::Pixels {
+        let Some(since) = &mut self.settling else { return px(0.) };
+        let now = cx.background_executor().now();
+        let through = now.saturating_duration_since(*since.get_or_insert(now)).as_secs_f32() / SETTLE.as_secs_f32();
+        if through >= 1. || cx.reduce_motion() {
+            self.settling = None;
+            return px(0.);
+        }
+        entries::working_room() * (1. - through).powi(3)
+    }
+}
+
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_references.refresh(self.entries.iter().rev().flat_map(Entry::reference_text), &self.session, &self.client, self.live, self.list.clone(), cx);
@@ -2773,6 +2891,8 @@ impl Render for ConversationView {
                     open_session: Rc::new(move |session: &str, window: &mut Window, cx: &mut App| bars.update(cx, |bars, cx| bars.open(session, None, window, cx))),
                     open_group: Rc::new(move |group: &str, window: &mut Window, cx: &mut App| group_bars.update(cx, |bars, cx| bars.open_group(group, window, cx))),
                     parties: true,
+                    worker: this.worker(cx),
+                    instead: this.working_instead(cx),
                     waiting: this.asks.read(cx).waits_for_answer() && this.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) == Some(ix),
                     now: this.now(),
                 };
@@ -2862,11 +2982,11 @@ impl Render for ConversationView {
                     None => row,
                 }
             });
-            let list = if self.running && !matches!(self.entries.last(), Some(Entry::Working { .. })) {
-                list.bottom_space(entries::working_space())
-            } else {
-                list
-            };
+            let left = self.settled_room(cx);
+            if left > px(0.) {
+                window.request_animation_frame();
+            }
+            let list = list.bottom_space(left);
             // One selection over all its messages: drag, double and triple click, shift-click, ⌘A
             // and ⌘C, and a right-click's Copy.
             let list = if find.is_some() { list.top_space(find::inset()) } else { list };

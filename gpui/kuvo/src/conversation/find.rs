@@ -84,10 +84,10 @@ impl ConversationView {
         let Some(ix) = self.entries.iter().position(|entry| entry.key() == spot.unit.row.as_ref()) else { return };
         if find {
             let folds = entries::search_folds(&self.entries[ix], Some(&spot.unit.path));
-            let before = self.open.len();
-            self.open.extend(folds);
-            if before != self.open.len() {
-                self.list.changed(ix);
+            for fold in folds {
+                if self.open.insert(fold.clone()) {
+                    self.fold_changed(&fold);
+                }
             }
             self.selection.activate_match(spot.clone());
         }

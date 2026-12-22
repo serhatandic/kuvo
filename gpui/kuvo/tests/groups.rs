@@ -282,7 +282,7 @@ fn a_bot_finishing_its_own_task_says_it_answers_after_it(cx: &mut TestAppContext
     let (workspace, cx) = open(cx, stand_in.clone());
     let chat = chat(&workspace, cx, "grp_launch");
     let line = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, _| chat.talking_line("Docs Keeper"));
-    assert_eq!(line(cx), "Docs Keeper is working…");
+    assert_eq!(line(cx), "Docs Keeper is working");
     let follow = |cx: &mut VisualTestContext| {
         chat.update(cx, |chat, cx| chat.take(kuvo_box::follow::Followed::Now(BoxClient::new(stand_in.clone()).group_chat("grp_launch").unwrap()), cx));
         cx.run_until_parked();

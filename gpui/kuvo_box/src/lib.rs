@@ -99,7 +99,7 @@ pub use error::{Error, Refusal, Result};
 pub use follow::{ConversationUpdate, Follow, ListUpdate, Timing};
 pub use gate::Gate;
 pub use info::BoxInfo;
-pub use messages::{Conversation, Message, Where};
+pub use messages::{Activity, Conversation, Message, Where};
 pub use sessions::{Listing, Sidebar};
 #[cfg(feature = "stand-in")]
 pub use ssh::SshBox;

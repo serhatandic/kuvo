@@ -87,6 +87,7 @@ timers! {
     WorkAtWorkFollow => "work.at-work-follow",
     WorkKeepAwake => "work.keep-awake",
     WorkAsksFollow => "work.asks-follow",
+    EngineActivity => "engine.activity",
     EngineQueueFollow => "engine.queue-follow",
     EngineQueueLimit => "engine.queue-limit",
     EngineWaitingFollow => "engine.waiting-follow",

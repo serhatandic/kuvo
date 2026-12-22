@@ -1,8 +1,8 @@
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
     ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, EndKept, IconName, IconSize, Meter, PathLine, ScrollFade,
-    QuoteChip, StatusDot, StatusMark, StyledType, Tab, TypeSize, UnderlineTabs,
-    bot::{Manner, Motion, Shape, State, paint_bot, seed_of},
+    QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, TypeSize, UnderlineTabs, Worker, WorkingLine,
+    bot::{Manner, MarkKind, Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, check_mark, count_badge, spinner},
     theme::{radius, space},
@@ -34,6 +34,7 @@ pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>
             section("Chips and badges", chips(cx), cx),
             section("Status dots", dots(cx), cx),
             section("Avatars and faces", avatars(cx), cx),
+            section("The line of an agent at work", working(), cx),
             section("Meters, chevrons and spinners", meters(cx), cx),
             section("Tabs, fades and path lines", tabs(cx), cx),
             section("The opens mark and breadcrumbs, a solid chip, key caps, and steps", opens(cx), cx),
@@ -221,6 +222,32 @@ fn face_in(state: State, id: &'static str, color: &'static str, shape: &'static 
     let pose = Motion::settled_in(seed_of(id), "calm", state, Manner::at(side)).pose(side);
     let shape = Shape::of(shape);
     canvas(|_, _, _| (), move |bounds, _, window, cx| paint_bot(bounds, shape, color, &pose, &cx.theme().colors.art.bot, window)).size(size)
+}
+
+/// The one line under a conversation while its agent works: a bot's body, or its provider's logo,
+/// as each mark; and the count a finished turn leaves in its place.
+fn working() -> impl IntoElement {
+    let bot = || Worker::Bot { shape: Shape::Round, color: "violet".into() };
+    let marks = [
+        (MarkKind::Think, "Reasoning"),
+        (MarkKind::Look, "Reading"),
+        (MarkKind::Make, "Running a command"),
+        (MarkKind::Other, "Working with a subagent"),
+        (MarkKind::You, "Waiting on you"),
+        (MarkKind::Unknown, "No word from the agent for 2 min"),
+    ];
+    let lines = |who: &'static str, worker: Worker| {
+        div().w(px(320.)).flex().flex_col().gap(space::S1).children(marks.into_iter().enumerate().map(move |(n, (mark, words))| {
+            WorkingLine::new((who, n), worker.clone(), mark, words).steps(Some(StepCount::new(("steps-of", n), Some(n + 1), false)))
+        }))
+    };
+    div()
+        .flex()
+        .gap(space::S8)
+        .items_start()
+        .child(lines("bot-at-work", bot()))
+        .child(lines("agent-at-work", Worker::Agent("anthropic".into())))
+        .child(div().flex().flex_col().gap(space::S1).child(StepCount::new("steps-folded", Some(8), false)).child(StepCount::new("steps-open", Some(8), true)).child(StepCount::new("steps-thought", Some(0), false).saying("Thought")))
 }
 
 fn avatars(cx: &App) -> impl IntoElement {

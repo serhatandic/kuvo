@@ -1,8 +1,8 @@
 //! Two ways a conversation said the wrong thing (#5631), as someone reads it: another agent's
 //! message waiting for the agent's next step was drawn as if you wrote it, with no sender; and
-//! failed steps of one kind, one after another, were a row each. Now the first is drawn as every
-//! message from another agent is ("From Mira"), and the second as one row, as its box puts them
-//! together, that opens to each step by a click through the window. Against the stand-in box.
+//! failed steps the agent went on from were rows between its words. Now the first is drawn as every
+//! message from another agent is ("From Mira"), and the second are counted with the turn's steps,
+//! each shown once the count is opened by a click through the window. Against the stand-in box.
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::entries::Entry;
@@ -58,7 +58,7 @@ fn another_agents_message_for_the_next_step_is_drawn_from_it(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn failed_reads_one_after_another_are_one_row_that_opens_to_each(cx: &mut TestAppContext) {
+fn failed_reads_the_agent_went_on_from_are_in_the_turns_count(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let failed = |n: usize| json!({ "type": "tool", "id": format!("t{n}"), "name": "read",
         "state": { "status": "error", "input": { "filePath": format!("/w/file{n}.ts") }, "error": { "type": "tool", "message": "Tool execution failed" } },
@@ -73,10 +73,10 @@ fn failed_reads_one_after_another_are_one_row_that_opens_to_each(cx: &mut TestAp
             "failed": [{ "key": "a1#1", "line": "Read 6 files", "parts": [1, 2, 3, 4, 5, 6] }] }] } },
         "content": content }));
     let (_workspace, cx) = open(cx, stand_in);
-    assert!(bounds(cx, "failed-a1#1").is_some(), "the run is one row");
+    assert!(bounds(cx, "steps-a1#1").is_some(), "the turn's one count");
     let each = |cx: &mut VisualTestContext| (1..=6).filter(|n| bounds(cx, &format!("tool-a1:{n}")).is_some()).count();
-    assert_eq!(each(cx), 0, "no read has a row of its own while the run is closed");
-    let at = bounds(cx, "failed-a1#1").unwrap();
+    assert_eq!(each(cx), 0, "no read has a row between the words");
+    let at = bounds(cx, "steps-a1#1").unwrap();
     cx.simulate_click(at.center(), Modifiers::default());
     cx.run_until_parked();
     assert_eq!(each(cx), 6, "opened, it shows each read");
