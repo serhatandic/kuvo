@@ -9,6 +9,7 @@
 mod folder;
 mod integration;
 mod key;
+mod proposal;
 mod stack;
 mod vault;
 
@@ -179,6 +180,8 @@ pub struct AskCard {
     folder: Option<Entity<TextField>>,
     saved: vault::Saved,
     controls: Vec<integration::Control>,
+    /// What an agent proposes, as the person reads and changes it.
+    proposing: Option<proposal::Proposing>,
     // A press belongs to one presentation, even when a replacement
     // request has the same controls or reuses the ID with a new URL.
     presentation: usize,
@@ -270,6 +273,7 @@ impl AskCard {
             folder: None,
             saved: vault::Saved::default(),
             controls: Vec::new(),
+            proposing: None,
             presentation: 0,
             instead: false,
             whole_command: None,
@@ -318,10 +322,11 @@ impl AskCard {
         let old_offer = self.key_offer();
         let old_folder = self.folder_asked().cloned();
         let previous = self.shown_prefix().map(str::to_owned);
+        let old_proposal = self.proposal().cloned();
         // A group shows only its own turns. Reconcile drafts against the full list first.
         self.prefixes = asks.asks.iter().filter_map(|ask| match ask {
             Ask::Question(q) => Some((q.id.clone(), question_prefix(self.scope.as_deref().unwrap_or_default(), q))),
-            _ => None,
+            ask => Some((ask.id().to_owned(), proposal::prefix(self.scope.as_deref().unwrap_or_default(), ask)?)),
         }).collect();
         // (Nor against one its box says isn't all there is: what's missing may still wait.)
         if let Some(scope) = &self.scope && asks.unreadable.is_none() && !asks.asks.contains(&Ask::Unknown) {
@@ -344,6 +349,8 @@ impl AskCard {
         if !self.can_fold() || self.place.shown() != before.as_deref() { self.expanded = None; }
         if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer || self.folder_asked() != old_folder.as_ref() || self.integration_request() != old_request.as_ref() {
             self.reset(cx);
+        } else {
+            self.proposal_told(old_proposal.as_ref(), cx);
         }
         cx.notify();
     }
@@ -365,6 +372,7 @@ impl AskCard {
             Ask::Question(q) => !q.posted,
             Ask::Vault(vault) => !vault.posted,
             Ask::Permission(permission) => !permission.posted,
+            Ask::Other { posted, .. } => !posted,
             _ => true,
         })
     }
@@ -390,8 +398,7 @@ impl AskCard {
     }
 
     fn shown_prefix(&self) -> Option<&str> {
-        let Ask::Question(question) = self.shown()? else { return None };
-        self.prefixes.get(&question.id).map(String::as_str)
+        self.prefixes.get(self.shown()?.id()).map(String::as_str)
     }
 
     fn saved_prefix(&self) -> Option<&str> {
@@ -418,6 +425,7 @@ impl AskCard {
         self.presentation = self.presentation.wrapping_add(1);
         self.saved = vault::Saved::default();
         self.controls = self.integration_controls(cx);
+        self.proposing = self.proposing(cx);
         self.key = self.key_offer().filter(|_| self.client.local_vault().is_some()).map(|offer| key::KeyFields::new(&offer, cx));
         self.folder = self.folder_field(cx);
         self.quiet_since = Some(cx.background_executor().now());
@@ -475,6 +483,7 @@ impl AskCard {
                 // A late reply must not remove a replacement question's new draft.
                 if this.prefixes.get(&ask) != prefix.as_ref() {
                     this.answering = None;
+                    this.proposal_answering(cx);
                     cx.notify();
                     return;
                 }
@@ -495,6 +504,9 @@ impl AskCard {
                 let said = self.client.answer_failed().unwrap_or_else(|| "The answer didn’t go".into());
                 self.failed = Some(format!("{said}: {error}"));
                 self.failed_for = Some(ask.to_owned());
+                if self.place.shown() == Some(ask) {
+                    self.proposal_refused(&error, cx);
+                }
             }
         }
         cx.notify();
@@ -762,18 +774,19 @@ impl AskCard {
 
     // MARK: Drawing
 
-    fn header(&self, icon: IconName, title: SharedString, dismiss: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Which of several it is, with the way to the others.
+    fn pager(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = cx.theme().colors.clone();
-        let presentation = self.presentation;
         let count = self.place.count();
         let index = self.place.index().unwrap_or(0);
         // A locally shortened list (answered or unsupported asks) has its own positions
         // until the next list arrives.
-        let pager = if self.as_told && self.shown().and_then(Ask::of).is_some() {
+        let words = if self.as_told && self.shown().and_then(Ask::of).is_some() {
             self.shown().and_then(Ask::of).map(str::to_owned)
         } else {
             self.place.words()
-        }.map(|words| {
+        };
+        words.map(|words| {
             div()
                 .flex()
                 .items_center()
@@ -783,7 +796,14 @@ impl AskCard {
                 .child(Button::icon_only("ask-before", IconName::ChevronLeft, "Ask Before").size(ButtonSize::Small).disabled(index == 0).on_click(cx.listener(move |this, _, _, cx| this.show(index.saturating_sub(1), cx))))
                 .child(div().debug_selector({ let pager = self.named("ask-pager"); move || pager }).child(words))
                 .child(div().debug_selector(|| "ask-after".into()).child(Button::icon_only("ask-after", IconName::ChevronRight, "Ask After").size(ButtonSize::Small).disabled(index + 1 >= count).on_click(cx.listener(move |this, _, _, cx| this.show(index + 1, cx)))))
-        });
+                .into_any_element()
+        })
+    }
+
+    fn header(&self, icon: IconName, title: SharedString, dismiss: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let presentation = self.presentation;
+        let pager = self.pager(cx);
         div()
             .w_full()
             .min_w_0()
@@ -1016,6 +1036,10 @@ impl Render for AskCard {
         }
         if self.collapsed() { return self.preview(cx); }
         self.numbers = self.numbered_keys(window);
+        if let Some(card) = self.proposal_card(window, cx) {
+            let selector = self.named("ask-card");
+            return div().id("ask-card").debug_selector(move || selector).key_context("AskCard").track_focus(&self.focus).min_h_0().flex().flex_col().child(card).into_any_element();
+        }
         let theme = cx.theme().clone();
         let c = &theme.colors;
         let parts: Vec<AnyElement> = match self.shown().cloned() {

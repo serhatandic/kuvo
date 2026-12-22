@@ -122,6 +122,11 @@ pub struct OpenVault;
 
 impl gpui::EventEmitter<OpenVault> for ConversationView {}
 
+/// A skill's page, from the record of the card that made it.
+pub struct OpenSkill(pub String);
+
+impl gpui::EventEmitter<OpenSkill> for ConversationView {}
+
 pub struct ConversationView {
     session: String,
     /// Whether its box has answered yet.
@@ -204,6 +209,9 @@ pub struct ConversationView {
     queue_move_pending: Option<QueueMove>,
     queue_dragging: Option<String>,
     queue_drag_motion: u64,
+    /// The proposal turned down that's being opened again, and why one couldn't be.
+    reopening: Option<String>,
+    reopen_failed: Rc<HashMap<String, String>>,
     /// Why what it asks couldn't be read (what was shown stays meanwhile).
     asks_failed: Option<String>,
     /// Whether the card had the composer's place (and the keyboard with it) last it was drawn.
@@ -394,6 +402,8 @@ impl ConversationView {
             queue_move_pending: None,
             queue_dragging: None,
             queue_drag_motion: 0,
+            reopening: None,
+            reopen_failed: Rc::default(),
             asks_failed: None,
             card_took_keys: false,
             focus: cx.focus_handle(),
@@ -1649,6 +1659,10 @@ impl ConversationView {
         // (Some couldn't be read: said over the composer, with those that could still there.)
         self.asks_failed = asks.unreadable.clone();
         self.asks.update(cx, |card, cx| card.take(asks, cx));
+        // What came of a proposal gives its place to its card while that's open again.
+        for (ix, entry) in self.entries.iter().enumerate() {
+            if matches!(entry, Entry::Proposed { .. }) { self.list.changed(ix); }
+        }
         self.bars.update(cx, |bars, cx| bars.asks_changed(cx));
         // The step it waits on shows while it does: the newest steps drawn again.
         if let Some(ix) = self.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) {
@@ -1656,6 +1670,37 @@ impl ConversationView {
         }
         self.working_changed(cx);
         cx.notify();
+    }
+
+    /// A proposal turned down, open again: its card comes with what's asked.
+    fn propose_again(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.reopening.is_some() {
+            return;
+        }
+        self.reopening = Some(id.to_owned());
+        Rc::make_mut(&mut self.reopen_failed).remove(id);
+        self.record_changed(id);
+        let (client, session, id) = (self.client.clone(), self.session.clone(), id.to_owned());
+        self.tasks.retain(|task| !task.is_ready());
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let (session, asked) = (session, id.clone());
+            let result = cx.background_executor().spawn(async move { client.answer_ask(&session, &asked, &kuvo_box::asks::Answer::again()) }).await;
+            this.update(cx, |this, cx| {
+                this.reopening = None;
+                if let Err(error) = result {
+                    Rc::make_mut(&mut this.reopen_failed).insert(id.clone(), error.to_string());
+                }
+                this.record_changed(&id);
+                cx.notify();
+            }).ok();
+        }));
+        cx.notify();
+    }
+
+    fn record_changed(&mut self, id: &str) {
+        if let Some(ix) = self.entries.iter().position(|entry| matches!(entry, Entry::Proposed { record, .. } if record.id == id)) {
+            self.list.changed(ix);
+        }
     }
 
     fn follow_messages(&mut self, cx: &mut Context<Self>) {
@@ -2874,6 +2919,22 @@ impl Render for ConversationView {
                     instead: this.working_instead(cx),
                     waiting: this.asks.read(cx).waits_for_answer() && this.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) == Some(ix),
                     asks: this.waiting_asks.clone(),
+                    records: Some(crate::proposal::Records {
+                        open: Rc::new(this.asks.read(cx).open_proposals()),
+                        opening: this.reopening.clone(),
+                        failed: this.reopen_failed.clone(),
+                        again: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.propose_again(id, cx)).ok(); }
+                        }),
+                        show: Rc::new({
+                            let view = list_view.downgrade();
+                            move |what: &str, _: &mut Window, cx: &mut App| {
+                                let Some(name) = crate::proposal::opens(what).map(str::to_owned) else { return };
+                                view.update(cx, |_, cx| cx.emit(OpenSkill(name))).ok();
+                            }
+                        }),
+                    }),
                     now: this.now(),
                 };
                 let shown = this.row_pictures.get(entry.key()).map(|(_, _, pictures)| pictures.as_slice()).unwrap_or(&[]);

@@ -104,7 +104,7 @@ pub mod words {
 
 /// The box turned this device away: it isn't paired there (any more).
 pub fn unpaired() -> Error {
-    Error::Refused(Refusal { status: 403, message: words::REFUSED.into(), title: None, reason: Some(words::UNPAIRED.into()), older_box: false, action: None })
+    Error::Refused(Refusal { status: 403, message: words::REFUSED.into(), title: None, reason: Some(words::UNPAIRED.into()), field: None, older_box: false, action: None })
 }
 
 /// Whether `error` is a box turning this device away.
@@ -643,7 +643,7 @@ impl LinkClient {
                         let update = reason.as_deref() == Some(words::CLIENT_UPDATE_REQUIRED);
                         let refusal = Refusal { status: if update { 426 } else if readd { 409 } else { 503 }, message, title,
                             reason: Some(if update { words::CLIENT_UPDATE_REQUIRED } else if readd { words::PAIRING_READD } else { words::PAIRING_WAIT }.into()),
-                            older_box: false, action };
+                            field: None, older_box: false, action };
                         self.end(state, &from, Error::Refused(refusal), false);
                     }
                     Some((HandshakeHello { hello, .. }, transport)) if hello.v == 1 => {
@@ -918,7 +918,7 @@ impl SocketOut for LinkSocket {
 fn socket_refusal(status: u16, body: &[u8]) -> Refusal {
     let said = std::str::from_utf8(body).ok().map(str::trim).filter(|text| !text.is_empty() && text.chars().count() <= 300 && !text.contains('\n') && !text.starts_with(['<', '{']));
     match said {
-        Some(text) if status == 502 => Refusal { status, message: text.to_owned(), title: None, reason: None, older_box: false, action: None },
+        Some(text) if status == 502 => Refusal { status, message: text.to_owned(), title: None, reason: None, field: None, older_box: false, action: None },
         _ => Refusal::from_answer(status, body),
     }
 }
