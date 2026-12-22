@@ -108,6 +108,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(refused, &[], "note", r#""string""#)?;
             }
         }
+        if route.route == "POST kuvo/sessions/:id/asks/:ask" {
+            // (Which of a proposal's texts it's about: a name that's taken.)
+            add(route.answers.get_mut(&409).ok_or("The exported answer shape has changed")?, &[], "field", r#""string""#)?;
+        }
         let Some(answer) = route.answers.get_mut(&200) else {
             continue;
         };
@@ -349,6 +353,12 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
             // (A folder to pick with the answer, filled in with the one to offer: sent as `folder`.)
             add(card, &[], "folder", r#"{"object":{"label":"string","path":"string"}}"#)?;
         }
+        if named["object"]["kind"]["literal"] == "other" {
+            // What an agent proposes (a skill, a setting) for the person to approve. A client that
+            // doesn't know `proposal` shows the title and message, and dismissing it says not now.
+            add(card, &[], "posted", r#""bool""#)?;
+            add(card, &[], "proposal", PROPOSAL)?;
+        }
         match named["object"]["kind"]["literal"].as_str() {
             Some("permission" | "vault") => add(card, &[], "keys", r#"{"object":{"return?":"string","escape?":"string"}}"#)?,
             Some("question" | "browser") => {
@@ -362,6 +372,17 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+/// A proposal's card: what changes, as things are now, and the answers it takes. `accept` is
+/// absent where it can't be carried out now (`note` says why). `edit` opens the whole text of a
+/// card that shows only what differs. With `byHand` it shows how things are: `accept` is offered,
+/// and these words said, once the person changes a text. `style` is `title` (the card's own, as a
+/// field), `line`, `text`, `markdown` or `diff` (the lines of `patch`); a client shows one it
+/// doesn't know as text. One that's `same` doesn't change: it's shown only with the whole text.
+const PROPOSAL: &str = r#"{"object":{"kind":"string","version":"string","line?":"string","reason?":"string",
+    "accept?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string",
+    "changes":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",
+        "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool"}}}}}"#;
 
 /// A queue's actions (#5616): each waiting message's, where it's drawn, and the queue's own.
 fn queue_actions(answer: &mut Shape) -> Result<(), Box<dyn Error>> {

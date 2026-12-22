@@ -3,6 +3,7 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use kuvo_protocol::routes::types::{
+    GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemOther as ProposalCard,
     GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermission as PermissionCard,
     GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemBrowser as SignInCard,
     GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVault as VaultCard,
@@ -19,6 +20,7 @@ pub enum ExternalCard {
     Project(PermissionCard),
     Browser(PermissionCard),
     SignIn(SignInCard),
+    Proposal(ProposalCard),
 }
 
 impl ExternalCard {
@@ -26,6 +28,7 @@ impl ExternalCard {
         match self {
             Self::Vault(card) => &card.id,
             Self::SignIn(card) => &card.id,
+            Self::Proposal(card) => &card.id,
             Self::Reset(card) | Self::Project(card) | Self::Browser(card) => &card.id,
         }
     }
@@ -34,6 +37,7 @@ impl ExternalCard {
         match self {
             Self::Vault(card) => &card.session,
             Self::SignIn(card) => &card.session,
+            Self::Proposal(card) => &card.session,
             Self::Reset(card) | Self::Project(card) | Self::Browser(card) => &card.session,
         }
     }
@@ -42,6 +46,7 @@ impl ExternalCard {
         match self {
             Self::Vault(card) => serde_json::json!(card),
             Self::SignIn(card) => serde_json::json!(card),
+            Self::Proposal(card) => serde_json::json!(card),
             Self::Reset(card) | Self::Project(card) | Self::Browser(card) => serde_json::json!(card),
         }
     }
@@ -58,6 +63,8 @@ pub enum ExternalAskKind {
     Reset,
     Project,
     Browser,
+    /// What an agent proposes for the person to approve (a skill, a setting).
+    Proposal,
 }
 
 #[derive(Clone)]
@@ -69,7 +76,7 @@ pub struct ExternalWaiting {
     pub kind: ExternalAskKind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ExternalDecision {
     Once,
     Always,
@@ -85,6 +92,8 @@ pub struct ExternalReply<'a> {
     pub item: Option<&'a str>,
     /// Where new projects go, picked on a project's card.
     pub folder: Option<&'a serde_json::Value>,
+    /// The whole answer, for a proposal: the version it saw and the texts changed.
+    pub given: &'a serde_json::Value,
     pub request: &'a DispatchRequest,
     pub cancel: &'a CancellationToken,
 }
@@ -99,6 +108,10 @@ pub trait ExternalAsks: Send + Sync {
     ) -> AskResult<'a, Vec<ExternalAsk>>;
     fn reply<'a>(&'a self, answer: ExternalReply<'a>) -> AskResult<'a, ()>;
     fn waiting(&self) -> watch::Receiver<Arc<Vec<ExternalWaiting>>>;
+    /// A proposal turned down, open again.
+    fn reopen(&self, _session: &str, _id: &str) -> Result<(), Refusal> {
+        Err(Refusal::new(http::StatusCode::NOT_FOUND, "It isn’t here any more."))
+    }
     /// Why some of what `session` asks here couldn't be read, so `list` isn't all there is; none
     /// where it is.
     fn unreadable<'a>(

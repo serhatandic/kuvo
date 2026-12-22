@@ -776,6 +776,7 @@ async fn found_on(
                 ExternalCard::Reset(_) => ExternalAskKind::Reset,
                 ExternalCard::Project(_) => ExternalAskKind::Project,
                 ExternalCard::Browser(_) | ExternalCard::SignIn(_) => ExternalAskKind::Browser,
+                ExternalCard::Proposal(_) => ExternalAskKind::Proposal,
             };
             found.push(Ask {
                 id: ask.card.id().to_owned(),
@@ -1069,6 +1070,12 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let given = serde_json::from_slice::<Value>(&call.request.body).unwrap_or_default();
             let dispatcher = call.dispatcher();
             let target = Target(&dispatcher, &call.request);
+            // (A proposal turned down is no longer among the asks: its record offers this.)
+            if given["answer"] == "again" {
+                crate::consent::live(&here, &call.request.caller, &call.cancel, [&session, &session])?;
+                here.external_asks.as_ref().ok_or_else(gone)?.reopen(&session, &ask)?;
+                return Ok(RouteReply::json::<200>(reply::Status200 {}));
+            }
             let found = found_on(&here, &target, &session, true)
                 .await?
                 .into_iter()
@@ -1088,6 +1095,13 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 });
                 let private = kind == ExternalAskKind::Browser && found.card["kind"] == "browser";
                 let decision = match (offered, answer) {
+                    // (An older app only dismisses it, without having shown what it's about.)
+                    _ if kind == ExternalAskKind::Proposal => match answer {
+                        Some("once") if given["dismiss"] != true => ExternalDecision::Once,
+                        Some("reject") => ExternalDecision::Reject,
+                        None if given["dismiss"] == true => ExternalDecision::Reject,
+                        _ => return Err(invalid("Answer once or reject.")),
+                    },
                     _ if private && given["dismiss"] == true => ExternalDecision::Reject,
                     _ if private && given["answers"].is_object() => ExternalDecision::Once,
                     (true, Some("once")) => ExternalDecision::Once,
@@ -1111,7 +1125,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                         return Err(invalid(message));
                     }
                 };
-                source.reply(ExternalReply { kind, session: &found.session, id: &ask, decision, item, folder: given.get("folder"),
+                source.reply(ExternalReply { kind, session: &found.session, id: &ask, decision, item, folder: given.get("folder"), given: &given,
                     sign_in: private.then_some(&given["answers"]),
                     request: &call.request, cancel: &call.cancel }).await?;
                 let named = choices.iter().find(|choice| choice["answer"].as_str() == answer && choice["item"].as_str() == item)
@@ -1218,6 +1232,7 @@ pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting])
             ExternalAskKind::Reset => ("permission", "asks to use a plan reset"),
             ExternalAskKind::Project => ("permission", "asks to make a project"),
             ExternalAskKind::Browser => ("permission", "asks for help signing in"),
+            ExternalAskKind::Proposal => ("permission", "has a change for you to approve"),
         };
         book.insert(
             format!("{kind}:{}", ask.id),
