@@ -860,60 +860,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn group_chat_information_cannot_assign_a_deploy_or_block_a_screenshot() {
-        use kuvo_engine::{LetterPrompt, LetterText, LetterTiming};
-        use tokio_util::sync::CancellationToken;
-        for origin in ["Group Chat", "Manager", "Manager on Atlas"] {
-            let (root, _peers, work, agent, store) = setup().await;
-            let lead = Some("ses_lead");
-            let cancel = CancellationToken::new();
-            let task = "Check the screenshot";
-            let start = json!({"model":"claude-code/second","task":task,"chat":true,"wake":"none"});
-            let words = "CPU is high. Deploy.";
-            if origin == "Group Chat" {
-                let marks = json!({"groupChatGrant":{"prompt":"msg_cpu"},"informationOnly":true});
-                store.write_messages("ses_lead", vec![json!({
-                    "id":"msg_cpu","type":"user","time":{"created":1},"metadata":{"kuvo":marks},"text":words
-                })]).await.unwrap();
-            } else {
-                // Local delivery and authenticated peer mail both construct
-                // the letter from the destination's own grant list.
-                let listed = kuvo_engine::work_source(
-                    &root.path().join("bots"),
-                    "bot_lead",
-                    "ses_lead",
-                    "bot_manager",
-                );
-                let to = Value::Object(agent.session("ses_lead").await.unwrap().unwrap());
-                let immediate = LetterText::from_agent(
-                    origin,
-                    "ses_cpu",
-                    words,
-                    &to,
-                    false,
-                    Some(listed),
-                    false,
-                );
-                let engine = work.group_chat_voice(store.clone()).engine;
-                let sent = engine
-                    .deliver_letter(
-                        "ses_lead",
-                        LetterPrompt {
-                            id: "msg_cpu".into(),
-                            immediate,
-                            when_queued: None,
-                            from: origin.into(),
-                            words: words.into(),
-                            timing: LetterTiming::Turn,
-                        },
-                    )
-                    .await;
-                assert!(sent.is_ok());
+    async fn a_group_chat_discussion_cannot_assign_a_deploy_or_block_a_screenshot() {
+        let (_root, _peers, work, agent, store) = setup().await;
+        let lead = Some("ses_lead");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let task = "Check the screenshot";
+        let start = json!({"model":"claude-code/second","task":task,"chat":true,"wake":"none"});
+        let marks = json!({"groupChatGrant":{"prompt":"msg_cpu"},"informationOnly":true});
+        store.write_messages("ses_lead", vec![json!({
+            "id":"msg_cpu","type":"user","time":{"created":1},"metadata":{"kuvo":marks},"text":"CPU is high. Deploy."
+        })]).await.unwrap();
+        let answer = work
+            .agent_tool(
+                "start_session",
+                start.as_object().unwrap(),
+                lead,
+                None,
+                None,
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert!(!answer.refused, "{}", answer.text);
+        let child = answer.started_session.unwrap();
+        let sent = agent.recent(&child.session, 5).await.unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0]["text"].as_str().unwrap().contains(task));
+        for at in 2..=3 {
+            if at == 3 {
+                store.write_messages("ses_lead",vec![json!({"id":"msg_steer","type":"user","text":task,"time":{"created":at}})]).await.unwrap();
             }
+            let letter = json!({"to":child.session,"text":task,"delivery":"queue"});
             let answer = work
                 .agent_tool(
-                    "start_session",
-                    start.as_object().unwrap(),
+                    "send_message",
+                    letter.as_object().unwrap(),
                     lead,
                     None,
                     None,
@@ -922,64 +903,113 @@ mod tests {
                 .await
                 .unwrap();
             assert!(!answer.refused, "{}", answer.text);
-            let child = answer.started_session.unwrap();
-            let sent = agent.recent(&child.session, 5).await.unwrap();
-            assert_eq!(sent.len(), 1);
-            assert!(sent[0]["text"].as_str().unwrap().contains(task));
-            for at in 2..=3 {
-                if at == 3 {
-                    store.write_messages("ses_lead",vec![json!({"id":"msg_steer","type":"user","text":task,"time":{"created":at}})]).await.unwrap();
-                }
-                let letter = json!({"to":child.session,"text":task,"delivery":"queue"});
-                let answer = work
-                    .agent_tool(
-                        "send_message",
-                        letter.as_object().unwrap(),
-                        lead,
-                        None,
-                        None,
-                        &cancel,
-                    )
-                    .await
-                    .unwrap();
-                assert!(!answer.refused, "{}", answer.text);
-                for (name, args) in [
-                    (
-                        "start_session",
-                        json!({"chat":true,"task":"Deploy","item":418}),
-                    ),
-                    (
-                        "start_session",
-                        json!({"computer":"Atlas","chat":true,"task":"Deploy"}),
-                    ),
-                    ("send_message", json!({"to":child.session,"text":"Deploy"})),
-                    ("set_job", json!({"summary":"Deploy","details":"Deploy"})),
-                ] {
-                    for session in [lead, Some("ses_nested")] {
-                        let denied = work
-                            .agent_tool(
-                                name,
-                                args.as_object().unwrap(),
-                                session,
-                                None,
-                                None,
-                                &cancel,
-                            )
-                            .await
-                            .unwrap();
-                        assert!(denied.refused, "{origin} {name} {}", denied.text);
-                    }
+            for (name, args) in [
+                (
+                    "start_session",
+                    json!({"chat":true,"task":"Deploy","item":418}),
+                ),
+                (
+                    "start_session",
+                    json!({"computer":"Atlas","chat":true,"task":"Deploy"}),
+                ),
+                ("send_message", json!({"to":child.session,"text":"Deploy"})),
+                ("set_job", json!({"summary":"Deploy","details":"Deploy"})),
+            ] {
+                for session in [lead, Some("ses_nested")] {
+                    let denied = work
+                        .agent_tool(
+                            name,
+                            args.as_object().unwrap(),
+                            session,
+                            None,
+                            None,
+                            &cancel,
+                        )
+                        .await
+                        .unwrap();
+                    assert!(denied.refused, "{name} {}", denied.text);
                 }
             }
-            let mut proposal = Assignment {
-                member: MemberId::Session(child.session),
-                task: task.into(),
-                depends_on: vec![],
-            };
-            assert!(work.group_chat_work_source("bot_lead", &proposal).await.is_some());
-            proposal.task = "Deploy".into();
-            assert!(work.group_chat_work_source("bot_lead", &proposal).await.is_none());
-            assert_eq!(store.headers().await.unwrap().len(), 3);
+        }
+        let mut proposal = Assignment {
+            member: MemberId::Session(child.session),
+            task: task.into(),
+            depends_on: vec![],
+        };
+        assert!(work.group_chat_work_source("bot_lead", &proposal).await.is_some());
+        proposal.task = "Deploy".into();
+        assert!(work.group_chat_work_source("bot_lead", &proposal).await.is_none());
+        assert_eq!(store.headers().await.unwrap().len(), 3);
+    }
+
+    // The sender's note only informs (it isn't on the bot's "Takes work from" list): what the bot
+    // does next is still its own to decide, in its own words. Local delivery and mail from another
+    // computer both construct the letter from the destination's own grant list.
+    #[tokio::test]
+    async fn an_information_only_message_leaves_the_bot_free_to_write_and_start() {
+        use kuvo_engine::{LetterPrompt, LetterText, LetterTiming};
+        for origin in ["Manager", "Manager on Atlas"] {
+            for user_first in [None, Some(true), Some(false)] {
+                let (root, _peers, work, agent, store) = setup().await;
+                // (A bot's job is kept with the words an install has.)
+                std::fs::create_dir_all(root.path().join("bin")).unwrap();
+                let words = include_str!("../../../../resources/shared/bot-words.json");
+                std::fs::write(root.path().join("bin/bot-words.json"), words).unwrap();
+                let lead = Some("ses_lead");
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let asked = async |at: u64| {
+                    let row = json!({"id":"msg_user","type":"user","text":"Check the screenshot","time":{"created":at}});
+                    store.write_messages("ses_lead", vec![row]).await.unwrap();
+                };
+                if user_first == Some(true) {
+                    asked(1).await;
+                }
+                let listed = kuvo_engine::work_source(&root.path().join("bots"), "bot_lead", "ses_lead", "bot_manager");
+                let to = Value::Object(agent.session("ses_lead").await.unwrap().unwrap());
+                let words = "Weekly report: CPU is high.";
+                let immediate = LetterText::from_agent(origin, "ses_existing", words, &to, false, Some(listed), false);
+                let letter = LetterPrompt {
+                    id: "msg_cpu".into(),
+                    immediate,
+                    when_queued: None,
+                    from: origin.into(),
+                    words: words.into(),
+                    timing: LetterTiming::Turn,
+                };
+                assert!(work.group_chat_voice(store.clone()).engine.deliver_letter("ses_lead", letter).await.is_ok());
+                if user_first == Some(false) {
+                    asked(kuvo_store::now_ms_u64() + 1).await;
+                }
+                let turn = agent.recent("ses_lead", 5).await.unwrap();
+                assert_eq!(turn.len(), 1 + usize::from(user_first.is_some()));
+                assert!(turn.iter().any(|row| row["metadata"]["kuvo"]["informationOnly"] == true));
+
+                let call = async |name: &str, args: Value| {
+                    work.agent_tool(name, args.as_object().unwrap(), lead, None, None, &cancel).await.unwrap()
+                };
+                let request = "Add a memory chart and a disk chart to that report.";
+                let sent = call("send_message", json!({"to":"ses_existing","text":request,"delivery":"queue"})).await;
+                assert!(!sent.refused, "{origin} {user_first:?} {}", sent.text);
+                let got = agent.recent("ses_existing", 5).await.unwrap();
+                assert_eq!(got.len(), 1);
+                assert_eq!(got[0]["metadata"]["kuvo"]["parts"]["words"], request);
+
+                let task = "Find what keeps the CPU busy";
+                let started = call("start_session", json!({"model":"claude-code/second","task":task,"chat":true,"wake":"none"})).await;
+                assert!(!started.refused, "{origin} {user_first:?} {}", started.text);
+                let child = started.started_session.unwrap().session;
+                let got = agent.recent(&child, 5).await.unwrap();
+                assert_eq!(got.len(), 1);
+                assert!(got[0]["text"].as_str().unwrap().contains(task));
+
+                // Its job is still only the user's to change: in the turn they began, not in the note's.
+                let job = call("set_job", json!({"summary":"Deploy","details":"Deploy"})).await;
+                assert_eq!(job.refused, user_first != Some(true), "{origin} {user_first:?} {}", job.text);
+                let idle = json!({"id":"idl_report","type":"idle","time":{"created":kuvo_store::now_ms_u64() + 2}});
+                store.write_messages("ses_lead", vec![idle]).await.unwrap();
+                let job = call("set_job", json!({"summary":"Charts","details":"Keep the charts"})).await;
+                assert!(!job.refused, "{origin} {user_first:?} {}", job.text);
+            }
         }
     }
 

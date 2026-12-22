@@ -36,6 +36,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A signed-in account with a plan has its usage circle in place from the start. It’s empty until its first reading, and the others no longer move when one arrives.
 - On Windows and Linux, Kuvo’s tray menu has **Quit Kuvo**. It closes the app and stops Kuvo on this computer until you open it again, and asks first if something would stop.
 
+- A bot that gets an information-only message from another bot can write back with a request or start a session in the same turn. Before, Kuvo refused nearly everything it tried to hand on, even your own go-ahead if such a message arrived meanwhile. “Takes work from” still decides whose messages a bot takes as work.
 - When a session finishes, the bot that started it now reads the report right away. Before, the report sat in the chat for up to 45 seconds first. Scheduled wake-ups and watches still share a turn.
 - When a bot wants to make a project or use a limit reset, its question now shows in the conversation and in your notifications. The bot keeps working and answering while you decide, also after a restart. If you haven’t picked a folder for new projects yet, you can choose it right there.
 - A bot’s reply in a group chat no longer goes missing when you answer it, or give it a Vault item, while it’s still working.
