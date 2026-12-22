@@ -103,6 +103,7 @@ pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: 
             let (reopen, which) = (records.again.clone(), record.id.clone());
             card = card.end(placed("again", Button::new(SharedString::from(format!("{id}-again")), again.clone()).ghost().size(ButtonSize::Small)
                 .loading(records.opening.as_deref() == Some(record.id.as_str()))
+                .in_place()
                 .on_click(move |_, _, cx| reopen(&which, cx))));
             if let Some(why) = records.failed.get(&record.id) {
                 card = card.said(Some(Tone::Error), why.clone());

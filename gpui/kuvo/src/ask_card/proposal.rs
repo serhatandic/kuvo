@@ -298,7 +298,7 @@ impl AskCard {
             card = card.action(placed("proposal-edit", button("proposal-edit", edit).ghost().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.edit_proposal(cx)))));
         }
         if let Some(reject) = proposal.reject.clone() {
-            card = card.action(placed("proposal-reject", button("proposal-reject", reject).ghost().loading(busy && !proposing.yes).disabled(busy && proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
+            card = card.action(placed("proposal-reject", button("proposal-reject", reject).ghost().loading(busy && !proposing.yes).in_place().disabled(busy && proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
                 if this.presentation == presentation { this.turn_down_proposal(cx); }
             }))));
         }
@@ -306,7 +306,7 @@ impl AskCard {
             let label = if went_wrong && proposing.refused.is_none() { "Try Again".to_owned() } else { accept };
             let yes = button("proposal-accept", label);
             let yes = if proposal.destructive { yes.destructive() } else { yes.primary() };
-            card = card.action(placed("proposal-accept", yes.loading(busy && proposing.yes).disabled(busy && !proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
+            card = card.action(placed("proposal-accept", yes.loading(busy && proposing.yes).in_place().disabled(busy && !proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
                 if this.presentation == presentation { this.accept_proposal(cx); }
             }))));
         }
