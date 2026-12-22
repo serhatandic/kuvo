@@ -163,16 +163,13 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
         }
     });
     let here = bots.clone();
-    routes.register::<make::Spec, _, _>(Access::Any, move |call| {
+    // (No agent makes or deletes a bot by itself, whatever its approval: it proposes that on a
+    // card, `bot_propose` and `bot_delete`. Only the person's own app or paired device comes here.)
+    routes.register::<make::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let bots = here.clone();
         let market = marketplace.clone();
         async move {
             let given = body_of(&call);
-            // A catalog pick can install shared skills, so it requires the same authority
-            // as Add Agent. Making a bot from scratch keeps the released route's access.
-            if given.get("template").is_some_and(|v| !v.is_null()) && !Access::DesktopOrPaired.admits(&call.request.caller) {
-                return Err(Refusal::new(StatusCode::FORBIDDEN, "Add a Marketplace bot from Kuvo Code on your computers or iPhone."));
-            }
             let made = bots.make(given, market.as_deref()).await.map_err(refused)?;
             Ok(RouteReply::json::<201>(typed(made)?))
         }
@@ -207,7 +204,7 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
         }
     });
     let here = bots.clone();
-    routes.register::<delete::Spec, _, _>(Access::Any, move |call| {
+    routes.register::<delete::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let bots = here.clone();
         async move {
             let id = bot_of(&call)?;

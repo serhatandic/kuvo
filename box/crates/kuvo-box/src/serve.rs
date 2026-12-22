@@ -976,6 +976,7 @@ pub async fn run(
     .with_proposals(proposals.clone(), resident_marketplace.service.clone())
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
+    work.propose_bots();
     bots.set_notices(work.notices.clone());
     // (A bot's Vault ask is told as the agents' asks are, and leaves the bell as they do.)
     let _vault_news = work.follow_vault_asks(vault.session_waiting());

@@ -45,7 +45,12 @@ pub enum Tool {
     ListModels,
     ListProjects,
     StopWork,
+    /// A bot of that computer's, for an agent here: planned, made, read or changed.
+    Bots,
 }
+
+/// A computer that takes `Tool::Bots`.
+pub const BOTS_FEATURE: &str = "bots.by-agents";
 
 impl Tool {
     fn name(self) -> &'static str {
@@ -58,6 +63,7 @@ impl Tool {
             Self::ListModels => "list_models",
             Self::ListProjects => "list_projects",
             Self::StopWork => "stop_work",
+            Self::Bots => "bots",
         }
     }
 
@@ -66,6 +72,7 @@ impl Tool {
             Self::StartSession | Self::ListModels | Self::ListProjects | Self::StopWork => {
                 "work.elsewhere.start"
             }
+            Self::Bots => BOTS_FEATURE,
             _ => FEATURE,
         }
     }
@@ -73,14 +80,15 @@ impl Tool {
     pub(crate) fn waits(self) -> bool {
         matches!(
             self,
-            Self::ListSessions | Self::StartSession | Self::ListModels | Self::ListProjects
+            Self::ListSessions | Self::StartSession | Self::ListModels | Self::ListProjects | Self::Bots
         )
     }
 
+    /// Whether its answer goes only to the tool that waits, whole.
     fn is_list(self) -> bool {
         matches!(
             self,
-            Self::ListSessions | Self::ListModels | Self::ListProjects
+            Self::ListSessions | Self::ListModels | Self::ListProjects | Self::Bots
         )
     }
 }
@@ -176,7 +184,7 @@ impl Request {
     fn lifetime(&self) -> Millis {
         match self.tool {
             Tool::ListSessions => 900_000,
-            Tool::StartSession | Tool::ListModels | Tool::ListProjects => 120_000,
+            Tool::StartSession | Tool::ListModels | Tool::ListProjects | Tool::Bots => 120_000,
             _ if self.allows() => DAY,
             _ => 30 * DAY,
         }
@@ -798,7 +806,7 @@ impl Calls {
         if call.request.tool != Tool::ListSessions && now.saturating_sub(call.made) > 31 * DAY {
             return Ok(no("It's too old to deliver.", false));
         }
-        if call.request.tool == Tool::StartSession && now.abs_diff(call.made) > DAY as u64 {
+        if matches!(call.request.tool, Tool::StartSession | Tool::Bots) && now.abs_diff(call.made) > DAY as u64 {
             return Ok(no("It's too old to start now.", false));
         }
         if matches!(
@@ -817,7 +825,7 @@ impl Calls {
         }
         // Completed calls above can always be acknowledged. A new session
         // must cross the same standby fence as one started over HTTP.
-        let _permit = if call.request.tool == Tool::StartSession {
+        let _permit = if matches!(call.request.tool, Tool::StartSession | Tool::Bots) {
             match kuvo_os::rental::try_start() {
                 Ok(permit) => permit,
                 Err(_) => return Ok(no("The rented computer cannot take work right now.", true)),

@@ -149,6 +149,10 @@ impl ExternalAsks for VaultAsks {
         self.proposals.reopen(session, id)
     }
 
+    fn undo<'a>(&'a self, session: &'a str, id: &'a str) -> AskResult<'a, ()> {
+        Box::pin(self.proposals.undo(session, id))
+    }
+
     fn unreadable<'a>(
         &'a self,
         session: &'a str,

@@ -86,6 +86,7 @@ impl RemoteWork for Elsewhere {
                     | Tool::ListModels
                     | Tool::StartSession
                     | Tool::StopWork
+                    | Tool::Bots
             ) {
                 return Ok(Admission::Reject(
                     "That isn't something another computer can do here.".into(),
@@ -95,7 +96,7 @@ impl RemoteWork for Elsewhere {
             let approvals = crate::approval::Approvals::new(&work.home, work.settings.is_mac());
             let open = matches!(
                 tool,
-                Tool::StartSession | Tool::ListModels | Tool::ListProjects
+                Tool::StartSession | Tool::ListModels | Tool::ListProjects | Tool::Bots
             );
             if open && !approvals.other_computers_allowed() {
                 let here = work.own_name();
@@ -169,6 +170,11 @@ impl RemoteWork for Elsewhere {
                     return Ok(Answer::rows(rows));
                 }
                 Tool::StopSession => work.stop_session_tool(&engine, lead, args).await,
+                // (To make one, its own computer has the person's yes on a card there.)
+                Tool::Bots => match work.list.for_agent(args).await {
+                    Ok(done) => super::agent_tools::said(done.to_string()),
+                    Err((_, why)) => super::agent_tools::refused(why),
+                },
                 Tool::ListProjects => work.list_projects_tool(&work.own_name()).await,
                 Tool::ListModels => work.list_models_tool(&work.own_name()).await,
                 Tool::StopWork => {

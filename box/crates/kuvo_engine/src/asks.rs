@@ -1076,6 +1076,12 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 here.external_asks.as_ref().ok_or_else(gone)?.reopen(&session, &ask)?;
                 return Ok(RouteReply::json::<200>(reply::Status200 {}));
             }
+            // (Something an agent did at once: its step offers this.)
+            if given["answer"] == "undo" {
+                crate::consent::live(&here, &call.request.caller, &call.cancel, [&session, &session])?;
+                here.external_asks.as_ref().ok_or_else(gone)?.undo(&session, &ask).await?;
+                return Ok(RouteReply::json::<200>(reply::Status200 {}));
+            }
             let found = found_on(&here, &target, &session, true)
                 .await?
                 .into_iter()

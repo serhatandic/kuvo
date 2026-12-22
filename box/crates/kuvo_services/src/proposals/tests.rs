@@ -39,6 +39,16 @@ impl ProposalKind for Shelf {
             Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), title: None, open: None, told: "Saved.".into() })
         })
     }
+
+    fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
+        Box::pin(async move {
+            if let Some(why) = *self.refuses.lock().unwrap() {
+                return Err(Refusal::new(StatusCode::CONFLICT, why));
+            }
+            *self.note.lock().unwrap() = payload["was"].as_str().unwrap().to_owned();
+            Ok(Done { line: "You undid the note.".into(), words: "Undone.".into(), title: None, open: None, told: "Undone.".into() })
+        })
+    }
 }
 
 struct Desk {
@@ -181,4 +191,30 @@ async fn kept_until_answered() {
     desk.answer(&card, ExternalDecision::Once, saw(&card)).await.unwrap();
     assert_eq!(desk.note(), "Milk");
     assert_eq!(desk.proposals.reopen("ses_a", id).unwrap_err().status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
+    let desk = Desk::new();
+    *desk.shelf.note.lock().unwrap() = "new".into();
+    let changed = desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
+        kind: "note",
+        title: "The note".into(),
+        words: "Changed.".into(),
+        changes: Vec::new(),
+        open: None,
+        payload: json!({ "was": "old" }),
+    }).unwrap();
+    let id = changed["id"].as_str().unwrap();
+    assert_eq!(changed["undo"], "Undo");
+    assert!(desk.cards().await.is_empty(), "nothing waits for an answer");
+    let undo = async |session: &str| desk.proposals.undo(session, id).await.map_err(|refusal| refusal.status());
+
+    assert_eq!(undo("ses_b").await, Err(StatusCode::NOT_FOUND));
+    *desk.shelf.refuses.lock().unwrap() = Some("Changed since.");
+    assert_eq!(undo("ses_a").await, Err(StatusCode::CONFLICT));
+    *desk.shelf.refuses.lock().unwrap() = None;
+    assert_eq!(undo("ses_a").await, Ok(()), "a refusal leaves it to try again");
+    assert_eq!(*desk.shelf.note.lock().unwrap(), "old");
+    assert_eq!(undo("ses_a").await, Err(StatusCode::NOT_FOUND));
 }

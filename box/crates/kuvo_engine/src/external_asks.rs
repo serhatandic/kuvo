@@ -112,6 +112,10 @@ pub trait ExternalAsks: Send + Sync {
     fn reopen(&self, _session: &str, _id: &str) -> Result<(), Refusal> {
         Err(Refusal::new(http::StatusCode::NOT_FOUND, "It isn’t here any more."))
     }
+    /// What an agent did at once, taken back.
+    fn undo<'a>(&'a self, _session: &'a str, _id: &'a str) -> AskResult<'a, ()> {
+        Box::pin(async { Err(Refusal::new(http::StatusCode::NOT_FOUND, "It isn’t here any more.")) })
+    }
     /// Why some of what `session` asks here couldn't be read, so `list` isn't all there is; none
     /// where it is.
     fn unreadable<'a>(

@@ -3,6 +3,7 @@
 //! says back (`{text, isError}`). A conversation runs the sessions it started with them, here and
 //! on your other computers (PROTOCOL.md, "Work"), as a subagent does as its conversation.
 
+mod bots;
 mod calls;
 mod letters;
 mod limits;
@@ -59,6 +60,10 @@ pub const AGENT_TOOLS: &[&str] = &[
     "show_widget",
     "skill_read",
     "skill_propose",
+    "bot_read",
+    "bot_propose",
+    "bot_change",
+    "bot_delete",
 ];
 
 pub(super) fn said(text: impl Into<String>) -> Said {
@@ -230,6 +235,7 @@ impl Work {
                             | "show_widget"
                             | "mark_final"
                             | "skill_read"
+                            | "bot_read"
                     );
                     // Group chats bind retries to the actual native step. The host
                     // commits its receipt atomically with the group chat revision.
@@ -277,7 +283,7 @@ impl Work {
                         ));
                     }
                     let active = match (name, session) {
-                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up", Some(session)) => work.list.engine()
+                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "bot_change", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };
@@ -297,7 +303,7 @@ impl Work {
                         Ok(answer) => {
                             let mut value = json!({ "text": answer.text, "isError": answer.refused });
                             if let Some(source) = source { value["workSource"] = json!(source); }
-                            if matches!(name, "schedule_wake_up" | "cancel_wake_up")
+                            if matches!(name, "schedule_wake_up" | "cancel_wake_up" | "bot_change")
                                 && let Some((row, step)) = active.as_ref().and_then(|tool| tool.call.as_ref())
                             {
                                 value["wakeResult"] = json!(answer.wake);
@@ -715,6 +721,10 @@ impl Work {
             },
             "skill_read" => self.skill_read_tool(args).await,
             "skill_propose" => self.skill_propose_tool(caller.as_ref(), args).await,
+            "bot_read" => self.bot_read_tool(caller.as_ref(), args).await,
+            "bot_propose" => self.bot_propose_tool(caller.as_ref(), args).await,
+            "bot_change" => self.bot_change_tool(caller.as_ref(), args).await,
+            "bot_delete" => self.bot_delete_tool(caller.as_ref(), args).await,
             "list_agents" => self.list_agents_tool(&finder, caller.as_ref(), args).await,
             "send_message" => {
                 self.send_message_tool(Some(&finder), caller.as_ref(), args, operation, source)

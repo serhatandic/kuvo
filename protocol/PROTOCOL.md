@@ -743,7 +743,7 @@ working like a posted question: keep the message box usable beside it.
 A permission with `folder: {label, path}` takes a folder with its answer: show a field filled in with
 `path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
 An `other` card with `proposal` (`sessions.asks.proposals`) is something an agent proposes (a skill, a
-setting) for the person to approve: nothing is done until they say yes. It leaves the agent working and
+setting, a bot) for the person to approve: nothing is done until they say yes. It leaves the agent working and
 never expires. Draw `changes` in order, each by its `style`, and `note` and `warning` where given.
 (`reason` is the agent's why, for a client that shows the card away from the conversation, where the
 agent has said it itself.) Answer `{answer:"once", version, edited?}` with the `version` the card said
@@ -752,8 +752,15 @@ words what stopped it and the card stays: what it's about changed (the card says
 `field` names the text to put right. Without `accept` only not now is offered. The answer's message in
 the conversation carries the answered card as `metadata.kuvo.proposal` (`{id, kind, title, line?,
 changes, words, open?, again?}`): draw it where that message is. `again` offers to open it again with
-`{answer:"again"}`. A client that doesn't know `proposal` shows the card's title and message, and
+`{answer:"again"}`. A `bot` proposal has the bot's `look` (`{color, shape, face}`), and Create may be
+pressed again after a lost answer: it's the same bot. A client that doesn't know `proposal` shows the card's title and message, and
 dismissing it means not now.
+
+What an agent may do at once (changing or pausing a bot: `bots.by-agents`) asks nothing. Its step
+carries `changed`: `{id, kind, title, line?, changes, words, open?, undo}`, drawn like an answered
+card. `undo` offers `{answer:"undo"}` on that `id`, by the same route, for a month. A 409 says why it
+can't be undone (it was changed since) and a 404 that it's undone or gone. The conversation then
+carries an answered card with the same `id`: a step with one offers no Undo.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys

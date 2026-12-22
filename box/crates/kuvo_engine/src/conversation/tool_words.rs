@@ -157,6 +157,8 @@ impl ToolWords {
                     Some(_) => (None, (None, None)),
                     None => (self.legacy_wake_at(name, state), legacy_reply_fields(name, state)),
                 };
+                // What it did at once, with the person's Undo (`{answer: "undo"}` on its ID).
+                let changed = step["id"].as_str().and_then(|id| results.get(id)?.get("changed")).cloned();
                 let is_send = send_step(step);
                 let native_error = matches!(state["status"].as_str(), Some("error" | "failed"));
                 let integration = native_error
@@ -190,6 +192,9 @@ impl ToolWords {
                 }
                 if let Some(reply) = reply {
                     step["sendReply"] = reply;
+                }
+                if let Some(changed) = changed {
+                    step["changed"] = changed;
                 }
                 if let Some(summary) = cancel_summary {
                     step["cancelSummary"] = Value::String(summary);
@@ -536,6 +541,10 @@ fn asked_words(name: &str, state: &Value) -> Option<String> {
             || "Asked to make a project".to_owned(),
             |project| format!("Asked to make the project {project}"),
         ));
+    }
+    if own(name, "bot_propose") {
+        let named = state["input"]["name"].as_str().and_then(target_name);
+        return Some(named.map_or_else(|| "Proposed a bot".to_owned(), |name| format!("Proposed the bot {name}")));
     }
     if own(name, "skill_propose") {
         let input = &state["input"];

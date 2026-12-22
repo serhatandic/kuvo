@@ -1567,6 +1567,18 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    // What agents propose, and how to undo what they changed at once, in run/proposals/: each is
+    // the conversation's own, on its computer, with paths and checks that hold only there.
+    DataDeclaration {
+        kind: "proposals",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Proposals waiting on the person"],
+        shared: None,
+        external: None,
+    },
     DataDeclaration {
         kind: "browserProfile",
         owner: Authority::Fixed(Owner::LocalComputer),
