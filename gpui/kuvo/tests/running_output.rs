@@ -188,6 +188,12 @@ fn a_running_command_stays_closed_and_one_opened_by_hand_stays_open_as_it_prints
     let whole = shown(&view, None, cx).expect("shown");
     assert_eq!((whole.len(), whole[0].as_str()), (202, line(0).as_str()), "all of it, from its first line");
     assert!(bounds(cx, &format!("{well}-earlier")).is_none());
+    let under = drawn(cx, &well).bottom() - drawn(cx, "composer-card").top();
+    view.update(cx, |view, cx| {
+        view.list().scroll_by(under + px(16.));
+        cx.notify();
+    });
+    cx.run_until_parked();
     click(cx, &format!("{well}-fold"));
     assert_eq!(placed(cx, &row, &well), busy, "folded to its end again");
 
@@ -196,6 +202,44 @@ fn a_running_command_stays_closed_and_one_opened_by_hand_stays_open_as_it_prints
     assert!(bounds(cx, &well).is_none());
     prints(&view, &stand_in, turn(false, 210, false), cx);
     assert!(bounds(cx, &well).is_none(), "closed stays closed");
+}
+
+/// Opened at the end of a chat, what a command prints stays in view as it grows; scrolled away
+/// from, it moves nothing.
+#[gpui::test]
+fn an_opened_command_stays_in_view_as_it_prints_until_its_scrolled_away(cx: &mut TestAppContext) {
+    for away in [false, true] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let long = (0..80).map(|n| format!("Paragraph {n} of an earlier answer.")).collect::<Vec<_>>().join("\n\n");
+        stand_in.add_message(SESSION, json!({ "type": "assistant", "id": "msg_before", "time": { "created": NOW - 60_000.0, "completed": NOW - 50_000.0 }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": long }] }));
+        stand_in.add_message(SESSION, json!({ "type": "user", "id": "msg_ask", "time": { "created": NOW - 40_000.0 }, "text": "Run the settings tests again." }));
+        stand_in.add_message(SESSION, turn(false, 3, false));
+        stand_in.set_running(SESSION, true);
+        let (view, cx) = open(cx, stand_in.clone());
+        let n = at(false);
+        let (row, well) = (format!("tool-{TURN}:{n}"), format!("output-{TURN}:{n}"));
+        open_steps(&view, cx);
+        click(cx, &row);
+        if away {
+            view.update(cx, |view, cx| {
+                view.list().scroll_by(px(-200.));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        let (step, composer) = (drawn(cx, &row), drawn(cx, "composer-card").top());
+        assert_eq!(drawn(cx, &well).bottom() > composer, away, "its end is in view, or scrolled away");
+
+        prints(&view, &stand_in, turn(false, 200, false), cx);
+        let printed = drawn(cx, &well);
+        assert!(bounds(cx, &format!("{well}-fold")).is_some(), "it grew");
+        if away {
+            assert_eq!(drawn(cx, &row).origin, step.origin, "nothing moves");
+        } else {
+            assert!(printed.bottom() <= composer, "to its last line: {printed:?} over {composer:?}");
+            assert!(drawn(cx, &row).bottom() <= printed.top(), "under its step");
+        }
+    }
 }
 
 #[gpui::test]
@@ -220,6 +264,7 @@ fn a_finished_command_folds_to_its_end_and_a_search_to_its_start(cx: &mut TestAp
     click(cx, "tool-msg_done:0");
     assert_eq!(shown(&view, None, cx), Some((28..40).map(line).collect()));
     assert!(bounds(cx, "output-msg_done:0-earlier").is_some());
+    click(cx, "tool-msg_done:0");
 
     // A search opens to its first lines.
     click(cx, "tool-msg_grep:0");

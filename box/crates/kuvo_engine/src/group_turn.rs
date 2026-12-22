@@ -124,10 +124,10 @@ pub trait GroupAnswers: Send + Sync {
 }
 
 // A group discussion can propose a split. Only a dispatched task can
-// delegate. Keep informational letters from becoming work via another tool.
-fn restricts_work(row: &Value) -> bool {
+// delegate. An information-only letter is no discussion: it holds nothing back.
+fn discusses(row: &Value) -> bool {
     let marks = &row["metadata"]["kuvo"];
-    row["type"] == "user" && (marks["informationOnly"] == true || marks["groupChatGrant"].is_object()
+    row["type"] == "user" && (marks["groupChatGrant"].is_object()
         || (group_of_row(row).is_some() && marks["groupWork"] != true))
 }
 
@@ -149,6 +149,14 @@ fn from_user(row: &Value) -> bool {
             .iter().all(|field| marks[*field].is_null())
         && marks["parts"]["mail"].is_null()
         && row["text"].as_str().is_some_and(|text| !kuvo_store::message_origin::has_automated_opening(text))
+}
+
+/// The user's answer on a card, passed on as a message (`by`: another agent that answered it).
+fn users_answer(row: &Value) -> bool {
+    let marks = &row["metadata"]["kuvo"];
+    row["type"] == "user"
+        && (marks["questionAnswer"].is_object() && marks["questionAnswer"]["by"].is_null()
+            || marks["note"]["from"] == "Your answer")
 }
 
 impl Engine {
@@ -205,24 +213,21 @@ impl Engine {
         None
     }
 
-    /// When information and instructions share a turn, match the entire
-    /// requested action. A substring, quoted claim or earlier approval of
-    /// another task is insufficient. Group discussions retain their veto.
-    pub async fn delegation(&self, session: &str, words: &str, target: Option<&str>) -> Delegation {
-        self.check_work(session, words, target, false).await
-    }
-
+    /// Whether `session` may start or write `words` now. Only a group discussion holds work back:
+    /// there the whole requested action must match its source. A substring, quoted claim or
+    /// earlier approval of another task is insufficient.
+    ///
     /// A proposal must still be independently supported when dispatch runs,
     /// even when the leader is now idle or on an entirely different turn.
     pub async fn check_work(&self, session: &str, words: &str, target: Option<&str>, proposal: bool) -> Delegation {
         let Some(prompts) = self.turn_prompts(session).await else { return Delegation::Refused };
-        let restricted = prompts.iter().any(restricts_work);
+        let discussion = prompts.iter().any(discusses);
         if prompts.iter().any(|row| group_of_row(row).is_some()) {
-            return if restricted || proposal { Delegation::Refused } else { Delegation::Ordinary };
+            return if discussion || proposal { Delegation::Refused } else { Delegation::Ordinary };
         }
-        // News from our own sessions neither restricts work nor authorizes
-        // an assignment alongside a group chat prompt or informational letter.
-        if !proposal && !restricted {
+        // News from our own sessions and information-only letters neither
+        // hold work back nor count as a source for it.
+        if !proposal && !discussion {
             return Delegation::Ordinary;
         }
         let words = words.trim();
@@ -249,27 +254,13 @@ impl Engine {
         Delegation::NeedsSource
     }
 
-    /// Check all prompts in the bot's active turn, including a message that
-    /// arrived during the turn. If we cannot check it, do not delegate.
-    pub async fn bot_can_delegate(&self, session: &str) -> bool {
-        let Some(source) = self.agent_source() else { return false };
-        let Ok(mut rows) = source.recent(session, READ).await else { return false };
-        loop {
-            for row in &rows {
-                if row["type"] == "idle" {
-                    return true;
-                }
-                if restricts_work(row) {
-                    return false;
-                }
-            }
-            if rows.len() < READ as usize {
-                return true;
-            }
-            let Some(before) = rows.last().and_then(|row| row["id"].as_str()) else { return false };
-            let Ok(Some(earlier)) = source.before(session, before, READ).await else { return false };
-            rows = earlier;
-        }
+    /// Whether this turn may change the bot's job, which only the user can: they wrote something in
+    /// it, whether that began it or arrived during it, or answered a card. Never in a group
+    /// discussion, or when the turn can't be read.
+    pub async fn can_change_job(&self, session: &str) -> bool {
+        self.turn_prompts(session).await.is_some_and(|prompts| {
+            !prompts.iter().any(discusses) && prompts.iter().any(|row| from_user(row) || users_answer(row))
+        })
     }
 
     /// Tells `answers` of each group chat's ask answered here, from now on.
@@ -343,14 +334,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn bot_page_only_authorized_work_can_be_handed_on() {
+    fn only_a_group_discussion_holds_work_back() {
         let discussion = json!({"type":"user","metadata":{"kuvo":{"news":[{"group":"grp_team"}]}}});
-        assert!(super::restricts_work(&discussion));
+        assert!(super::discusses(&discussion));
         let work = json!({"type":"user","metadata":{"kuvo":{"groupCard":"grp_team","groupWork":true}}});
-        assert!(!super::restricts_work(&work));
+        assert!(!super::discusses(&work));
         let to = json!({"metadata":{"kuvo":{"startedBy":"ses_parent"}}});
         for waiting in [false, true] {
-            for (id, chief, listed, restricted) in [
+            for (id, chief, listed, information) in [
                 ("ses_parent", false, false, false),
                 ("ses_lead", false, true, false),
                 ("ses_chief", true, false, false),
@@ -359,7 +350,8 @@ mod tests {
                 let letter = crate::LetterText::from_agent("Lead", id, "Approved work source", &to, chief, Some(listed), waiting);
                 let row = json!({"type":"user","metadata":letter.metadata});
                 assert_eq!(row["metadata"]["kuvo"]["parts"]["mail"]["session"], id);
-                assert_eq!(super::restricts_work(&row), restricted);
+                assert_eq!(row["metadata"]["kuvo"]["informationOnly"], information);
+                assert!(!super::discusses(&row));
             }
         }
     }

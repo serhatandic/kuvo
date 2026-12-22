@@ -6,8 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The steps of a reply, like “12 steps”, now open right above the line you press, and that line stays where it is. They used to open further up, between the paragraphs, and push the line out of view. A quiet line says what the agent wrote before each run of steps. A long turn shows its latest 20 steps first, with **Show 39 earlier steps** above them. You can open them with the keyboard too.
 - Signing in to GitHub Copilot, and to OpenCode’s other providers that use a browser page, works again. It used to stop with “The sign-in’s status couldn’t be read.”, taking the code away, or not start at all when OpenCode had just been opened. The code now stays until you’re signed in, and the sign-in finishes even if you quit the app meanwhile.
-- Open or close the steps under a reply and the line you pressed stays under the pointer. It used to jump out of view when you had scrolled up.
 - Any agent can write a skill for you, or change one, from any chat: just ask. You get a card with its name, when it’s used and its text, or only what changes. Edit it right there, then choose **Add Skill** or **Save**. Nothing is saved before that. **Not Now** leaves a line in the chat with **Show Again**.
 - Cursor answers again on plans that run its models only with fixed settings, like Plus. Kuvo now sends every setting Cursor asks for, with the effort you picked, and offers only the efforts your plan runs. If your plan stops running an effort you picked, the conversation goes on at the model’s default and says so.
 - When Cursor turns a model down, the conversation says so and asks you to pick another. It used to be taken for a used-up limit, and waited for a reset that never came.
@@ -43,6 +43,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - What you hold while a conversation waits at a usage limit stays held after the reset and on another model, until you let it go.
 - An agent can let a session go on that it stopped or whose turn failed, with what waited there in order. What you stopped, paused or held stays until you resume it.
 - When you switch a conversation’s model while it works and the old model then hits its usage limit, it goes on at once on the new one. Before, it could wait for the old one’s reset.
+- A bot that gets an information-only message from another bot can write back with a request or start a session in the same turn. Before, Kuvo refused nearly everything it tried to hand on, even your own go-ahead if such a message arrived meanwhile. “Takes work from” still decides whose messages a bot takes as work.
+- Only you can change a bot’s job: it changes in a turn you wrote something in, never because of another bot’s message, a wake-up, a session’s report or a group chat’s task.
 - When a session finishes, the bot that started it now reads the report right away. Before, the report sat in the chat for up to 45 seconds first. Scheduled wake-ups and watches still share a turn.
 - When a bot wants to make a project or use a limit reset, its question now shows in the conversation and in your notifications. The bot keeps working and answering while you decide, also after a restart. If you haven’t picked a folder for new projects yet, you can choose it right there.
 - A bot’s reply in a group chat no longer goes missing when you answer it, or give it a Vault item, while it’s still working.
