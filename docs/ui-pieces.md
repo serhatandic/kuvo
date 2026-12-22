@@ -92,6 +92,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 ## States
 
 - `LoadingRows`: a list being read, as its rows' still shapes. Give it the list's `RowShape` (tile, lines, spacing, the control at the end) and as many as it had last time; the real rows take their places and nothing moves.
+- `long_list::LongList`: rows in something that scrolls, of any height and in the thousands, drawing only those near what shows. `is_near_end` says when to read on.
 - `LoadingLabel`: quiet progress for anything else being read.
 - `CouldntLoad`: what couldn't be read, why, and Try Again. In a list's place use `.like_rows(shape)` with the same `RowShape`: one row like the list's own, its button turning in its place. Leave out Try Again only where it goes on by itself, and say so.
 - `PageLine`: the line under a page's title, always there: what the page is for, or in the same place what's late (`.late`), with Try Again only where trying now could help.

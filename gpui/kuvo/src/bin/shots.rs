@@ -1805,6 +1805,17 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity-case-wakes-late", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_case_wakes_late) },
     Screen { slug: "activity-case-narrow", width: 720., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
     Screen { slug: "activity-list-sessions", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-older-card", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-older-list", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-older-loading", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-search", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_search) },
+    Screen { slug: "activity-older-none", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_search) },
+    Screen { slug: "subagents-older-rest", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older) },
+    Screen { slug: "subagents-older-loading", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
+    Screen { slug: "subagents-older-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
+    Screen { slug: "subagents-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
     Screen { slug: "activity-list-commands", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_commands) },
     Screen { slug: "activity-list-wake-ups", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_wake_ups) },
     Screen { slug: "activity-list-files", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_files) },
@@ -2197,6 +2208,40 @@ fn activity_case_wakes_late(workspace: &mut Workspace, window: &mut Window, cx: 
 
 fn activity_list_sessions(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::Sessions, window, cx));
+}
+
+thread_local! {
+    /// The screen being drawn, for what differs between those posed by one function.
+    static SHOT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+/// The end of a bot's sessions read so far, of thousands: more being read, or not to be had.
+fn activity_older_end(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| {
+        card.show_list(Section::Sessions, window, cx);
+        if SHOT.with(|shot| shot.get()).ends_with("loading") { card.hold_older(cx); }
+        card.show_end("", cx);
+    });
+}
+
+fn activity_older_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| {
+        card.show_list(Section::Sessions, window, cx);
+        card.show_end(if SHOT.with(|shot| shot.get()).ends_with("none") { "nothing like it" } else { "prices" }, cx);
+    });
+}
+
+fn subagents_older(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_chat(workspace, window, cx);
+    workspace.arrive(kuvo::panel::Arrival::Subagents(None), cx);
+}
+
+fn subagents_older_end(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    subagents_older(workspace, window, cx);
+    let view = workspace.panel().read(cx).subagents();
+    if let Some(view) = view {
+        view.update(cx, |view, cx| view.show_end(SHOT.with(|shot| shot.get()).ends_with("loading"), cx));
+    }
 }
 
 fn activity_list_commands(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -7042,6 +7087,12 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
             },
             _ if screen.slug.starts_with("activity-case-") => kuvo::stand_in::activity_cases::set(&stand_in, &screen.slug["activity-case-".len()..], NOW),
+            _ if screen.slug.starts_with("activity-older-") || screen.slug.starts_with("subagents-older-") => {
+                SHOT.with(|shot| shot.set(screen.slug));
+                kuvo::stand_in::activity_cases::set(&stand_in, "thousands", NOW);
+                stand_in.older_rows_fail(screen.slug.ends_with("failed"));
+                if screen.slug.ends_with("behind") { stand_in.set_lacks(&[kuvo_box::background::PAGES]); }
+            },
             _ if screen.slug.starts_with("activity-list-") || screen.slug.starts_with("activity-point-") => kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW),
             _ if screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW),
             _ if screen.slug.starts_with("activity-many") && !screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW),

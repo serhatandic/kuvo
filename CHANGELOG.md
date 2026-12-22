@@ -34,6 +34,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot’s reply in a group chat no longer goes missing when you answer it, or give it a Vault item, while it’s still working.
 - A question a bot asks in a group chat stays the group’s after the bot’s turn ends, and the group always says once it’s answered.
 - **Activity** says what’s going on in one line each: who is at work and who waits on you, the longest command, the next wake-up, the newest file and picture, and how full the context is. Click a line for the whole list. An open card holds still: nothing moves under your pointer as sessions start and end.
+- Activity counts every session and subagent that finished, not only the latest 60 or 100. Scroll to the end of the list to load older ones, and search looks through all your sessions. This works for a chat on another computer too.
 - Sessions on a computer that can’t be reached stay in Activity as “away”, with when it was last seen, instead of disappearing as if they had finished.
 - The dot on the Activity button turns amber when something waits on you.
 - Cancelling a wake-up from Activity asks first, in its own row. Wake-ups are now only in Activity, no longer above the message box.

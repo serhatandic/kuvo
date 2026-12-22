@@ -753,6 +753,7 @@ impl StandIn {
 
     /// Leaves these out of what its `kuvo/info` says it has: a box behind on them, used as it is.
     pub fn set_lacks(&self, lacks: &[&str]) {
+        self.state().work_bars.counts_listed = lacks.contains(&kuvo_box::background::PAGES);
         self.state().lacks = lacks.iter().map(|name| (*name).to_owned()).collect();
     }
 
@@ -2492,6 +2493,11 @@ impl StandIn {
     /// What the owner will say after a Save or Reset. A refusal has just a message.
     pub fn summary_reply(&self, session: &str, value: &str, reply: Value) {
         self.state().summary_replies.insert((session.to_owned(), value.to_owned()), reply);
+    }
+
+    /// Older rows of Activity's lists can't be read, or can again.
+    pub fn older_rows_fail(&self, fail: bool) {
+        self.state().work_bars.pages_fail = fail;
     }
 
     /// `session`'s subagents that are done, newest first (as `kuvo/work/subagents/<session>` lists
@@ -4628,6 +4634,15 @@ impl StandIn {
         if let ("GET", ["kuvo", "work", "background", session]) = (method, segments.as_slice()) {
             return answer(200, state.background_of(session));
         }
+        if let ("GET", ["kuvo", "work", "background", session, "finished"]) = (method, segments.as_slice()) {
+            if state.work_bars.pages_fail { return answer(503, json!({ "message": "Not now." })); }
+            let now = state.made.unwrap_or_else(now_ms);
+            let mut all = state.bots.conversation_work(session, now).unwrap_or_default().1;
+            let find = query(path, "find").map(decoded).unwrap_or_default();
+            all.retain(|row| row["title"].as_str().unwrap_or_default().to_lowercase().contains(&find));
+            let (finished, more) = work_bars::page(&all, "started", query(path, "before").map(decoded).as_deref(), kuvo_box::background::FINISHED_FIRST);
+            return answer(200, json!({ "finished": finished, "more": more }));
+        }
         let bars = {
             let state = &mut *state;
             state.work_bars.answer(method, route, &body, folder.as_deref(), &mut state.settings.approval)
@@ -4724,6 +4739,7 @@ impl StandIn {
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 features.push("sessions.unread");
+                features.push(kuvo_box::background::PAGES);
                 features.push(kuvo_box::notices::RETAINED);
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);

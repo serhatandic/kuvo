@@ -307,6 +307,16 @@ impl<'a> ListedRow<'a> {
         self.0.work.as_ref()
     }
 
+    /// Its own turn runs; none in a list an earlier Kuvo kept.
+    pub fn turn(&self) -> Option<bool> {
+        self.0.turn
+    }
+
+    /// When it was first seen at work (ms).
+    pub fn work_since(&self) -> Option<u64> {
+        self.0.work_since
+    }
+
     /// The provider or coding agent its model is from, where it has one.
     pub fn provider(&self) -> Option<&'a str> {
         self.0.provider.as_deref()

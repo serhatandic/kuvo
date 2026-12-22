@@ -11,9 +11,9 @@ pub const BOT: (&str, &str) = ("bot_mira", "ses_mira");
 pub const SESSION: &str = "ses_signup";
 
 /// Every case, by name.
-pub const CASES: [&str; 15] = [
+pub const CASES: [&str; 16] = [
     "busy", "one-command", "new", "at-rest", "waiting", "failed", "three", "forty", "long-titles", "two-pictures", "thirty-pictures", "away",
-    "near-limit", "wakes-late", "narrow",
+    "near-limit", "wakes-late", "narrow", "thousands",
 ];
 
 /// Whether `case` is a bot's conversation.
@@ -123,6 +123,7 @@ pub fn set(stand_in: &StandIn, case: &str, now: f64) {
         "at-rest" => commands.clear(),
         "waiting" => rows.push(session(8, "Invoices: one total in every currency", "asking", now - 4. * MINUTE, "claude-code")),
         "three" => finished = 4,
+        "thousands" => finished = 2_134,
         "long-titles" => {
             rows = vec![
                 session(0, "Checkout on small screens: keep the total and the pay button in view while the keyboard is open", "working", now - 12. * MINUTE, "claude-code"),
@@ -163,7 +164,7 @@ pub fn set(stand_in: &StandIn, case: &str, now: f64) {
     let subagents: Vec<Value> = [("Read the payment code", 3., "claude-code"), ("Try the plural rules on real names", 6., "codex-cli")].iter().enumerate()
         .filter(|_| case != "at-rest")
         .map(|(ix, (title, minutes, provider))| json!({ "session": format!("ses_case_sub{ix}"), "title": title, "since": now - minutes * MINUTE, "provider": provider })).collect();
-    let done = 102 - subagents.len();
+    let done = if case == "thousands" { 1_287 } else { 102 - subagents.len() };
     stand_in.set_background(session_id, json!({ "commands": commands, "subagents": subagents, "activity": activity }), &[]);
     stand_in.set_subagents_done(session_id, (0..done).map(|ix| json!({
         "session": format!("ses_case_subdone{ix}"), "title": "Read the shop's tests", "started": now - (ix as f64 + 3.) * HOUR, "ended": now - (ix as f64 + 2.) * HOUR,

@@ -9,14 +9,17 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
 };
+use kuvo_box::background::PAGES;
 use kuvo_box::follow::{Follow, Followed, Timing};
-use kuvo_box::subagents::{Ended, Subagents};
+use kuvo_box::subagents::{DONE_FIRST, Done, Ended, Subagents};
 use kuvo_box::{BoxClient, ConversationUpdate};
 use kuvo_ui::selection::SelectionState;
+use kuvo_ui::popover::ROW_SIDE;
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, NavRow, SectionHeader, StyledType, TypeSize, theme::space};
 
 use crate::dots::Dot;
 use crate::entries::{self, Around, Entry, Fold};
+use crate::older::Older;
 
 use super::{Load, run};
 
@@ -27,11 +30,22 @@ pub enum SubagentsEvent {
     OpenConversation(String),
 }
 
+/// Whether `list`'s box may leave some of those done out of its number (one from before the rest could
+/// be read says only of its latest).
+pub(crate) fn is_cut(list: &Subagents, client: &BoxClient) -> bool {
+    list.done.len() >= DONE_FIRST && !client.advertises(PAGES)
+}
+
 pub struct SubagentsView {
     client: BoxClient,
     live: bool,
     session: String,
     list: Load<Subagents>,
+    /// Those done before the ones its box lists, as far as they've been read.
+    older: Older<Done>,
+    _older: Option<Task<()>>,
+    scroll: gpui::ScrollHandle,
+    done_rows: kuvo_ui::long_list::LongList,
     /// The subagent open in the tab, and its conversation.
     opened: Option<(String, Entity<Transcript>)>,
     on_screen: bool,
@@ -44,7 +58,7 @@ impl EventEmitter<SubagentsEvent> for SubagentsView {}
 
 impl SubagentsView {
     pub fn new(client: BoxClient, live: bool, session: String, cx: &mut Context<Self>) -> SubagentsView {
-        SubagentsView { client, live, session, list: Load::Loading, opened: None, on_screen: false, focus: cx.focus_handle(), _follow: None, _task: None }
+        SubagentsView { client, live, session, list: Load::Loading, older: Older::default(), _older: None, scroll: gpui::ScrollHandle::new(), done_rows: Default::default(), opened: None, on_screen: false, focus: cx.focus_handle(), _follow: None, _task: None }
     }
 
     pub fn list(&self) -> &Load<Subagents> {
@@ -93,10 +107,44 @@ impl SubagentsView {
 
     fn take(&mut self, read: Result<Subagents, String>, cx: &mut Context<Self>) {
         match read {
-            Ok(list) => self.list = Load::Ready(list),
+            Ok(list) => {
+                self.older.heard(self.list.ready().map(|was| was.done.as_slice()).unwrap_or_default(), &list.done);
+                self.list = Load::Ready(list);
+            }
             Err(why) if self.list.ready().is_none() => self.list = Load::Failed(why),
             Err(_) => {}
         }
+        cx.notify();
+    }
+
+    /// Scrolled to the end of the list; `hold`: its older ones being read, held so.
+    #[cfg(feature = "stand-in")]
+    pub fn show_end(&mut self, hold: bool, cx: &mut Context<Self>) {
+        if let Some(list) = self.list.ready().filter(|_| hold) {
+            self.older.begin(&list.done);
+        }
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Whether there are some done that aren't listed yet.
+    fn is_more(&self, list: &Subagents) -> bool {
+        self.client.advertises(PAGES) && self.older.is_more(list.all_done(), list.done.len())
+    }
+
+    /// Reads the next of those done.
+    fn read_older(&mut self, cx: &mut Context<Self>) {
+        let Some(list) = self.list.ready().filter(|list| self.is_more(list) && !self.older.reading) else { return };
+        let (read, before) = self.older.begin(&list.done);
+        let (client, session) = (self.client.clone(), self.session.clone());
+        let task = cx.background_executor().spawn(async move { client.subagents_done(&session, before.as_ref()) });
+        self._older = Some(cx.spawn(async move |this, cx| {
+            let page = task.await;
+            this.update(cx, |this, cx| {
+                this.older.take(read, page.ok().map(|page| (page.done, page.more)));
+                cx.notify();
+            }).ok();
+        }));
         cx.notify();
     }
 
@@ -127,8 +175,9 @@ impl SubagentsView {
         div().debug_selector(move || selector).child(row).into_any_element()
     }
 
-    fn heading(title: &'static str, count: usize) -> AnyElement {
-        SectionHeader::new(SharedString::from(format!("subagents-{title}")), title).count(count.to_string()).into_any_element()
+    fn heading(title: &'static str, count: String) -> AnyElement {
+        let selector = format!("subagents-{title}-{count}");
+        div().debug_selector(move || selector).child(SectionHeader::new(SharedString::from(format!("subagents-{title}")), title).count(count)).into_any_element()
     }
 
     fn listed(&self, list: &Subagents, cx: &mut Context<Self>) -> AnyElement {
@@ -151,10 +200,11 @@ impl SubagentsView {
                 self.row(active.session.clone(), &active.title, trailing, cx)
             })
             .collect();
-        let done: Vec<AnyElement> = list
-            .done
-            .iter()
-            .map(|done| {
+        // (An older one may be at work again since.)
+        let at_work: HashSet<&str> = list.active.iter().map(|active| active.session.as_str()).collect();
+        let ended: Vec<&Done> = self.older.after(&list.done).filter(|done| !at_work.contains(done.session.as_str())).collect();
+        let done = self.done_rows.rows(&self.scroll, ended.len(), |at| {
+                let done = ended[at];
                 let (word, color) = match done.state {
                     Ended::Failed => (Some("Failed"), c.danger),
                     Ended::Stopped => (Some("Stopped"), c.text_faint),
@@ -169,27 +219,38 @@ impl SubagentsView {
                     .children(done.ended_short.clone().map(|ended| div().text_color(c.text_faint).child(ended)))
                     .into_any_element();
                 self.row(done.session.clone(), &done.title, trailing, cx)
-            })
-            .collect();
-        let (active_count, done_count) = (active.len(), done.len());
+        });
+        let (active_count, done_count, cut) = (active.len(), list.all_done(), is_cut(list, &self.client));
         div()
             .id("subagents-list")
             .debug_selector(|| "subagents-list".into())
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .px(space::S3)
             .pb(space::S3)
-            .child(Self::heading("Active", active_count))
+            .child(Self::heading("Active", active_count.to_string()))
             .when(active.is_empty(), |d| d.child(kuvo_ui::Empty::new("subagents-none-active", "No subagents at work now.").dense()))
             .children(active)
-            .when(done_count > 0, |d| d.child(div().mt(space::S3).child(Self::heading("Done", done_count))).children(done))
+            .when(done_count > 0, |d| d.child(div().mt(space::S3).child(Self::heading("Done", format!("{done_count}{}", if cut { "+" } else { "" })))).children(done))
+            .when(self.is_more(list), |d| {
+                let failed = self.older.failed.then_some("Couldn’t load older subagents");
+                d.child(crate::older::foot("subagents", format!("{} of {done_count}", ended.len()), self.older.reading, failed, cx.listener(|this, _, _, cx| this.read_older(cx)), cx))
+            })
+            // COMPAT(2027-03-22): an older box lists only its latest. Goes with the app's other old-box fallbacks.
+            .when(cut, |d| {
+                d.child(div().debug_selector(|| "subagents-cut".into()).px(ROW_SIDE).py(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted)
+                    .child("The latest 100. Older ones show once Kuvo there is updated."))
+            })
             .into_any_element()
     }
 
     fn detail(&self, session: &str, transcript: &Entity<Transcript>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let (title, named) = self.list.ready().and_then(|list| list.find(session)).map(|(title, model)| (title.to_owned(), model.map(str::to_owned))).unwrap_or_default();
+        let (title, named) = self.list.ready().and_then(|list| list.find(session))
+            .or_else(|| self.older.after(&[]).find(|done| done.session == session).map(|done| (done.title.as_str(), done.model.as_deref())))
+            .map(|(title, model)| (title.to_owned(), model.map(str::to_owned))).unwrap_or_default();
         div()
             .size_full()
             .flex()
@@ -231,6 +292,10 @@ impl Focusable for SubagentsView {
 
 impl Render for SubagentsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (Scrolled to the end, more of it shows, unless that just failed.)
+        if self.opened.is_none() && !self.older.failed && kuvo_ui::long_list::is_near_end(&self.scroll) {
+            self.read_older(cx);
+        }
         let body = match (&self.opened, &self.list) {
             (Some((session, transcript)), _) => self.detail(&session.clone(), &transcript.clone(), cx),
             (None, Load::Loading) => kuvo_ui::small::LoadingLabel::new("subagents-loading", "Reading…").fill().into_any_element(),
