@@ -233,6 +233,41 @@ fn memory_starts_on_the_new_bots_first_file_even_after_folding_a_topic(cx: &mut 
 }
 
 #[gpui::test]
+fn the_notes_stay_on_screen_while_one_of_them_is_read_or_saved(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-memory");
+    let first = bounds(cx, "bot-file-MEMORY.md");
+    let held = page.update(cx, |view, _| view.hold_page_read());
+    click(cx, "bot-file-memory/releases.md");
+    // Only the one pressed says it's on its way.
+    assert_eq!(bounds(cx, "bot-file-MEMORY.md"), first);
+    assert!(shown(cx, "bot-file-waiting-memory/releases.md") && !shown(cx, "bot-file-waiting-MEMORY.md"));
+    drop(held);
+    cx.run_until_parked();
+    assert!(shown(cx, "bot-memory-field") && !shown(cx, "bot-file-waiting-memory/releases.md"));
+
+    click(cx, "bot-memory-field");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Ship on Monday.");
+    let field = bounds(cx, "bot-memory-field");
+    let held = page.update(cx, |view, _| view.hold_page_read());
+    click(cx, "bot-memory-save");
+    // Saved: its words stay where they were typed until they're read back.
+    assert_eq!(bounds(cx, "bot-file-MEMORY.md"), first);
+    assert_eq!(bounds(cx, "bot-memory-field"), field);
+    assert!(!shown(cx, "bot-memory-save"));
+    drop(held);
+    cx.run_until_parked();
+    click(cx, "bot-memory-field");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Ship on Tuesday.");
+    click(cx, "bot-memory-save");
+    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").last().unwrap()["memory"]["revision"], "revision-Ship on Monday.");
+}
+
+#[gpui::test]
 fn another_computers_memory_saves_only_the_selected_file(cx: &mut TestAppContext) {
     let local = StandIn::at(Replies::Never, NOW);
     let owner = local.peer_box("key_devbox").unwrap();

@@ -16,7 +16,7 @@ use gpui::{
 use smallvec::SmallVec;
 
 use super::{InlineBlock, TextField};
-use crate::theme::{ActiveTheme, MONO_FONT, TypeSize, UI_FONT};
+use crate::theme::{ActiveTheme, MONO_FONT, TextRole, TypeSize, UI_FONT};
 
 /// The type a field's text is set in: its size (the body's unless told otherwise) and, where it
 /// has one of its own, its weight.
@@ -68,7 +68,15 @@ pub(super) fn dots(text: &str) -> String {
 }
 
 fn row_height(line: &WrappedLine, body: Pixels) -> Pixels {
-    if line.unwrapped_layout.font_size == TypeSize::Title.size() { TypeSize::Title.line_height() } else { body }
+    let size = line.unwrapped_layout.font_size;
+    if size == TypeSize::Title.size() {
+        TypeSize::Title.line_height()
+    } else if size > TypeSize::Body.size() {
+        // (A heading in Markdown.)
+        body.max(TextRole::ReadingTitle.line_height())
+    } else {
+        body
+    }
 }
 
 impl Drop for Layout {
@@ -334,15 +342,15 @@ fn shape_runs(
     };
     let runs = runs_of(text.len(), marked, color, apart, accent, run);
     let line_height = kind.size.line_height();
-    let shape = |text: &str, size: TypeSize, runs: &[TextRun]| {
-        window.text_system().shape_text(SharedString::from(text.to_string()), size.size(), runs, width, None).unwrap_or_default()
+    let shape = |text: &str, size: Pixels, runs: &[TextRun]| {
+        window.text_system().shape_text(SharedString::from(text.to_string()), size, runs, width, None).unwrap_or_default()
     };
     let lines = if let Some(ink) = kind.ink {
         let mut lines = SmallVec::<[WrappedLine; 1]>::new();
         super::markdown::paragraphs(text, runs, ink, kind.size, |line, size, runs| lines.extend(shape(line, size, runs)));
         lines
     } else {
-        shape(text, kind.size, &runs)
+        shape(text, kind.size.size(), &runs)
     };
     let mut starts = Vec::with_capacity(lines.len());
     let mut tops = Vec::with_capacity(lines.len());

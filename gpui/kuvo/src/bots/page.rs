@@ -58,7 +58,7 @@ impl BotsView {
                 .pt(space::S4)
                 .child(crate::computers::joining::status_line("bots-offline", line, true, cx))
                 .into_any_element(),
-            Item::MemoryFile { file, name, first, last, open } => self.memory_file(file, name, first, last, open, cx),
+            Item::MemoryFile { file, name, first, last, open, waiting } => self.memory_file(file, name, (first, last), open, waiting, cx),
             Item::MemoryEditor { last } => self.memory_editor(last, cx),
             Item::Heading(id,title,note)=>self.heading(id,title,note,cx),
             Item::WorkRow(row,first,last)=>self.work_row(row,first,last,cx),

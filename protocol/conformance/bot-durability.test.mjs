@@ -263,6 +263,28 @@ test("bot page memory preserves permissions and line endings when saving",opts,a
   }
 });
 
+test("bot page memory leaves out a note's header and a save puts it back",opts,async t=>{
+  const {here,id,folder}=await bot(t,"memory-header");
+  const file="memory/releases.md", target=path.join(folder,file);
+  const head="---\nname: releases\ndescription: \"When we ship\"\nmetadata:\n  type: project\n---\n\n";
+  const record=await here.start().ready(), route=`kuvo/bots/${id}`;
+  for(const [sent,expected] of [
+    ["Ship on Monday.\n",head+"Ship on Monday.\n"],
+    // An app that read the whole file before its computer was updated sends all of it.
+    [head+"Ship on Tuesday.\n",head+"Ship on Tuesday.\n"],
+    ["",head]
+  ]) for(const ending of ["\n","\r\n"]) {
+    const windows=text=>text.replaceAll("\n",ending);
+    write(target,windows(head+"Ship on Friday.\n"));
+    const page=await request(record,"GET",route+"/page?memoryFile="+encodeURIComponent(file),undefined,headers);
+    const row=page.json.sections.find(s=>s.id==="memory").rows.find(r=>r.title===file);
+    assert.equal(row.detail,windows("Ship on Friday.\n"));
+    const saved=await request(record,"PATCH",route,{memory:{file,revision:row.meta,text:sent}},headers);
+    assert.equal(saved.status,200,saved.text);
+    assert.equal(fs.readFileSync(target,"utf8"),windows(expected));
+  }
+});
+
 test("bot page memory refuses linked files and folders even after opening",opts,async t=>{
   const {here,id,folder}=await bot(t,"linked-memory");
   const other=path.join(here.home,"bots/bot_other");

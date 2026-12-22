@@ -29,6 +29,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When a session finishes, the bot that started it now reads the report right away. Before, the report sat in the chat for up to 45 seconds first. Scheduled wake-ups and watches still share a turn.
 - When a bot wants to make a project or use a limit reset, its question now shows in the conversation and in your notifications. The bot keeps working and answering while you decide, also after a restart. If you haven’t picked a folder for new projects yet, you can choose it right there.
+- In a bot’s memory, the notes stay on screen while one of them opens or saves. The technical lines agents keep at the top of a note are no longer shown, and saving leaves them as they are.
+- Headings in a text field with formatting are the size they have when you read them.
 - A bot’s reply in a group chat no longer goes missing when you answer it, or give it a Vault item, while it’s still working.
 - A question a bot asks in a group chat stays the group’s after the bot’s turn ends, and the group always says once it’s answered.
 - **Activity** says what’s going on in one line each: who is at work and who waits on you, the longest command, the next wake-up, the newest file and picture, and how full the context is. Click a line for the whole list. An open card holds still: nothing moves under your pointer as sessions start and end.

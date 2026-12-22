@@ -187,6 +187,7 @@ impl BotsView {
             revision: draft.revision.clone(),
             text: draft.field.read(cx).text().to_owned(),
         };
+        let saved = edit.text.clone();
         let busy = format!("{id}/memory");
         self.set_busy(&busy, "Saving…");
         self.run_on(
@@ -217,7 +218,14 @@ impl BotsView {
                         draft.forget(&key, cx);
                     }
                     if this.page_key().as_ref() == Some(&key.owner) {
-                        this.overview.memory.loading = true;
+                        // What was saved stays on screen, to read, until its new revision is here.
+                        if let Some((page, _)) = this.overview.cache.get_mut(&key.owner)
+                            && let Some(row) = page.sections.iter_mut().filter(|s| s.id == "memory").flat_map(|s| &mut s.rows).find(|r| r.title == key.file)
+                        {
+                            row.detail = saved;
+                            row.meta.clear();
+                            row.action = Some("open".into());
+                        }
                         this.read_overview(cx);
                     } else {
                         this.overview.cache.remove(&key.owner);

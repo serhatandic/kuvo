@@ -299,11 +299,6 @@ impl BotsView {
                 });
             }
             Tab::Job => items.push(Item::Job),
-            Tab::Memory if self.overview.memory.loading => items.push(Item::Note {
-                key: "memory-loading".into(),
-                words: "Loading memory…".into(),
-                busy: true,
-            }),
             tab => {
                 if let Some(page) = self.snapshot() {
                     for section in &page.sections {
@@ -331,8 +326,10 @@ impl BotsView {
                             }
                             for (i, row) in section.rows.iter().enumerate() {
                                 let last = i + 1 == section.rows.len();
-                                let open = !self.overview.memory.folded && matches!(row.action.as_deref(), Some("edit" | "open"));
-                                items.push(Item::MemoryFile { file: row.title.clone(), name: row.label.clone(), first: i == 0, last: last && !open, open });
+                                let memory = &self.overview.memory;
+                                let waiting = memory.loading && memory.file.as_ref() == Some(&row.title);
+                                let open = !memory.folded && !memory.loading && matches!(row.action.as_deref(), Some("edit" | "open"));
+                                items.push(Item::MemoryFile { file: row.title.clone(), name: row.label.clone(), first: i == 0, last: last && !open, open, waiting });
                                 if open {
                                     items.push(Item::MemoryEditor { last });
                                 }

@@ -5,9 +5,9 @@ impl BotsView {
         &self,
         file: String,
         name: Option<String>,
-        first: bool,
-        last: bool,
+        (first, last): (bool, bool),
         open: bool,
+        waiting: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let saving = self.is_busy("memory");
@@ -34,7 +34,8 @@ impl BotsView {
             && draft.changed(cx)
             && (saving || !draft.field.read(cx).is_read_only())
         {
-            row = row.end_slot(
+            // (No taller than the row's words, so the rows don't move as it comes and goes.)
+            row = row.end_slot(div().h(TypeSize::Body.line_height()).flex().items_center().child(
                 Button::new("bot-memory-save", "Save")
                     .outlined()
                     .size(ButtonSize::Small)
@@ -44,9 +45,14 @@ impl BotsView {
                         cx.stop_propagation();
                         this.save_memory(cx);
                     })),
-            );
+            ));
         }
-        row = row.end_slot(kuvo_ui::Disclosure::new(open));
+        row = if waiting {
+            let id = SharedString::from(format!("bot-file-waiting-{file}"));
+            row.end_slot(kuvo_ui::small::spinner(id, IconSize::Nav, cx.theme().colors.text_faint))
+        } else {
+            row.end_slot(kuvo_ui::Disclosure::new(open))
+        };
         if !saving
             && (!self.read_only()
                 || self.memory_section().is_some_and(|section| {

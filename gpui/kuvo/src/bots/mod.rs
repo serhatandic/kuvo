@@ -170,7 +170,8 @@ enum Item {
     Away(String),
     Heading(String, String, Option<String>),
     Job,
-    MemoryFile { file: String, name: Option<String>, first: bool, last: bool, open: bool },
+    /// `waiting`: pressed, and its words are on their way.
+    MemoryFile { file: String, name: Option<String>, first: bool, last: bool, open: bool, waiting: bool },
     MemoryEditor { last: bool },
     WorkRow(kuvo_box::bots::PageRow, bool, bool),
     Expand(String,String),
