@@ -18,6 +18,7 @@ use kuvo_ui::{
 use crate::area::{Area, Back, Forward};
 use crate::session_menu::{ActivePopover, title_anchored_popover};
 use crate::workspace::Workspace;
+use crate::workspace::update_reads::{HERE_ROW, HereSays};
 
 /// How tall it is.
 pub const HEIGHT: f32 = 44.;
@@ -484,9 +485,9 @@ fn fleet_chip(workspace: &mut Workspace, viewport: gpui::Size<Pixels>, cx: &mut 
     let (mark, how) = match menu.heading.mark {
         Mark::Failed => (Icon::new(IconName::Warning).size(IconSize::Large).color(c.warning).into_any_element(), "warning"),
         Mark::Current => (Icon::new(IconName::Check).size(IconSize::Large).color(c.success).into_any_element(), "check"),
-        Mark::Away => (Icon::new(IconName::Clock).size(IconSize::Large).color(c.icon).into_any_element(), "waiting"),
+        Mark::Away | Mark::Behind | Mark::Checking => (Icon::new(IconName::Clock).size(IconSize::Large).color(c.icon).into_any_element(), "waiting"),
         Mark::Prepared => (Icon::new(IconName::Download).size(IconSize::Large).color(c.icon).into_any_element(), "restart"),
-        _ => (spinner("fleet-chip-spinner", IconSize::Large, c.icon).into_any_element(), "spinner"),
+        Mark::Preparing | Mark::Switching => (spinner("fleet-chip-spinner", IconSize::Large, c.icon).into_any_element(), "spinner"),
     };
     let selector = format!("fleet-chip-phase-{phase:?}");
     let mark = div().debug_selector(move || selector).child(mark).into_any_element();
@@ -531,7 +532,7 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
                 .child(div().flex_1().min_w_0().text_color(if off { c.text_muted } else { c.text }).child(row.name.clone()))
                 .child({
                     let selector = format!("fleet-line-card-{}", row.key);
-                    div().debug_selector(move || selector).flex_none().max_w(space::S10 * 4.).text_ui(TypeSize::Caption).text_color(state_color).child(state)
+                    div().debug_selector(move || selector).flex_none().max_w(space::S10 * 4.75).text_ui(TypeSize::Caption).text_color(state_color).child(state)
                 })
                 // (All its words on resting there, where fewer are shown: its few words, or a long line cut.)
                 .when(!wants_you && (fewer || full.chars().count() > CUT_FROM), |d| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(full.clone()).build(cx)))
@@ -550,6 +551,10 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
                     .on_click(cx.listener(move |this, _, _, cx| this.fleet_retry(&key, cx))),
             )
         });
+        if row.key == HERE_ROW {
+            checklist.extend(menu.here.as_ref().and_then(|here| here_ways(here, busy, cx)));
+            continue;
+        }
         if (wants_you && row.key != "app") || button.is_some() {
             let selector = format!("fleet-why-{}", row.key);
             checklist.push(
@@ -569,7 +574,8 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
             );
         }
     }
-    let picks = kuvo_box::update_menu::changes(&menu.target);
+    // (What's new waits while this computer's own Kuvo is what's said.)
+    let picks = if menu.here.is_some() { &[] } else { kuvo_box::update_menu::changes(&menu.target) };
     let news = (!picks.is_empty()).then(|| {
         div().debug_selector(|| "fleet-card-news".into()).flex_none().flex().flex_col().gap(space::S2).px(ROW_SIDE).py(space::S2)
             .text_ui(TypeSize::Small).text_color(c.text)
@@ -612,9 +618,43 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
         .child(middle)
         .children(workspace.fleet_error().map(|error| div().px(ROW_SIDE).py(space::S1).child(kuvo_ui::Notice::said("fleet-card-error", kuvo_ui::Tone::Error, error.to_owned()))))
         .child(divider())
+        .when(!menu.can_check.is_empty() || workspace.fleet_checking(), |d| {
+            let asking = workspace.fleet_checking();
+            d.child(quiet_row("fleet-card-check", IconName::Refresh, if asking { "Checking…" } else { "Check Now" }, cx).disabled(busy || asking).on_click(cx.listener(|this, _, _, cx| this.fleet_check_now(cx))))
+        })
         .child(quiet_row("fleet-card-open", IconName::Computer, "Open in Settings", cx).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.fleet_open_computers(None, window, cx))))
         .children(changelog.map(|link| quiet_row("fleet-card-changes", IconName::List, "All changes", cx).on_click(move |_, _, cx| kuvo_ui::links::open(&link, kuvo_ui::links::Place::WhatsNew, cx))))
         .into_any_element()
+}
+
+/// Under this computer's row: why its Kuvo couldn't start, and the one way on, at the right.
+fn here_ways(here: &HereSays, busy: bool, cx: &Context<Workspace>) -> Option<AnyElement> {
+    let c = cx.theme().colors.clone();
+    let (why, button) = match here {
+        HereSays::Stands(stands) => (
+            stands.why(),
+            Button::new("fleet-here-start", stands.button()?).primary().on_click(cx.listener(|this, _, window, cx| this.start_this_kuvo(window, cx))),
+        ),
+        HereSays::NoAnswer => (None, Button::new("fleet-here-again", "Try Again").on_click(cx.listener(|this, _, _, cx| this.ask_updates_again(cx)))),
+    };
+    Some(
+        div()
+            .debug_selector(|| "fleet-here-ways".into())
+            .flex()
+            .flex_col()
+            .children(why.map(|why| {
+                div()
+                    .debug_selector(|| "fleet-here-why".into())
+                    .pl(ROW_SIDE + IconSize::Nav.pixels() + space::S2)
+                    .pr(ROW_SIDE)
+                    .pb(space::S2)
+                    .text_ui(TypeSize::Caption)
+                    .text_color(c.text_muted)
+                    .child(why)
+            }))
+            .child(div().flex().justify_end().px(ROW_SIDE).pt(space::S1).pb(space::S2).child(button.size(ButtonSize::Small).disabled(busy)))
+            .into_any_element(),
+    )
 }
 
 /// A computer's state words longer than this may be cut at the row's right.

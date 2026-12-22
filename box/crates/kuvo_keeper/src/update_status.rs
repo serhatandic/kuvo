@@ -79,6 +79,57 @@ pub fn checked(home: &Home) -> Option<i64> {
     by_itself.max(found).max(came_out)
 }
 
+/// What came of this computer's last look for a release.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// It hasn't looked yet.
+    Never,
+    NothingNewer,
+    /// A release newer than the one it runs.
+    Newer,
+    Failed,
+    /// A release it can't take, and why.
+    Blocked(String),
+}
+
+/// What came of the last look, and when it was (Unix milliseconds). A release that was found and
+/// then failed here is told by its own failure (`fleet-cannot.json`, `update-cannot`), not by this.
+pub fn last_look(home: &Home) -> io::Result<(Found, Option<i64>)> {
+    let fields = STATE
+        .read(&home.run().join("update.json"))
+        .map_err(io::Error::other)?
+        .map_or_else(Default::default, |state| state.fields);
+    let last = fields.get("last").unwrap_or(&Value::Null);
+    let word = |name: &str| last[name].as_str();
+    // (A switch and a rollback are written there too: they name the release they went to, and
+    // aren't looks.)
+    let of_a_look = word("to").is_none();
+    let at = fields
+        .get("round")
+        .and_then(Value::as_str)
+        .and_then(|at| at.parse().ok())
+        .max(fields.get("checked").and_then(Value::as_i64))
+        .max(last["at"].as_i64().filter(|_| of_a_look));
+    if at.is_none() {
+        return Ok((Found::Never, None));
+    }
+    let found = match word("result") {
+        Some("failed") if of_a_look && word("version").is_none() => Found::Failed,
+        Some("blocked") => Found::Blocked(word("message").unwrap_or_default().to_owned()),
+        // (An empty feed leaves the version an earlier look found.)
+        Some("current") => Found::NothingNewer,
+        _ => {
+            let latest = fields.get("latest").and_then(Value::as_str).and_then(version_order);
+            if latest > version(home)?.as_deref().and_then(version_order) {
+                Found::Newer
+            } else {
+                Found::NothingNewer
+            }
+        }
+    };
+    Ok((found, at))
+}
+
 pub fn checked_round(home: &Home) -> io::Result<Option<String>> {
     Ok(STATE
         .read(&home.run().join("update.json"))
@@ -706,6 +757,35 @@ mod tests {
 
     fn last(home: &Home) -> Value {
         read(home, Path::new("/nowhere")).unwrap()["last"].clone()
+    }
+
+    #[test]
+    fn the_last_look_says_what_it_found_and_a_switch_is_no_look() {
+        let (_dir, home) = scratch();
+        let release: Release = FROM.parse().unwrap();
+        fs::write(home.root().join(SELECTOR), FROM).unwrap();
+        let running = release.version().to_owned();
+        assert_eq!(last_look(&home).unwrap(), (Found::Never, None));
+
+        // It switched to what it runs, and has looked since: the switch stays its last outcome.
+        note_last(&home, 1_000, Outcome::Updated { from: "0.8.0-beta.0".into(), to: running.clone() }).unwrap();
+        assert_eq!(last_look(&home).unwrap(), (Found::Never, None), "switching isn't looking");
+        note_check(&home, Some(&running), 2_000, Some("2000"), Some(Outcome::Current { version: running.clone() })).unwrap();
+        assert_eq!(last(&home)["result"], "updated");
+        assert_eq!(last_look(&home).unwrap(), (Found::NothingNewer, Some(2_000)));
+
+        note_check(&home, None, 3_000, Some("3000"), Some(Outcome::Failed { version: None, message: "Offline".into() })).unwrap();
+        assert_eq!(last_look(&home).unwrap(), (Found::Failed, Some(3_000)));
+
+        note_check(&home, Some("0.8.0-beta.2"), 4_000, None, Some(Outcome::Waiting { version: "0.8.0-beta.2".into(), message: None })).unwrap();
+        assert_eq!(last_look(&home).unwrap(), (Found::Newer, Some(4_000)));
+
+        note_check(&home, Some("0.8.0-beta.2"), 5_000, None, Some(Outcome::Blocked { message: "Not here yet.".into() })).unwrap();
+        assert_eq!(last_look(&home).unwrap(), (Found::Blocked("Not here yet.".into()), Some(5_000)));
+
+        // An empty feed: nothing newer, whatever an earlier look found.
+        note_check(&home, None, 6_000, None, Some(Outcome::Current { version: running })).unwrap();
+        assert_eq!(last_look(&home).unwrap(), (Found::NothingNewer, Some(6_000)));
     }
 
     #[test]

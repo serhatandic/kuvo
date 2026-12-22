@@ -34,6 +34,8 @@ pub enum Phase {
     Switching,
     Done,
     Off,
+    /// On an older version with nothing under way, or not known yet.
+    Still,
 }
 
 /// A computer's row in the setup's update, in the box's words.
@@ -124,8 +126,9 @@ pub fn status_line(id: &str, line: &Line, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A row's mark: a grey spinner while it gets ready, a blue dot once ready, a blue spinner while it
-/// switches, a green check only when it's up to date, an empty ring while it's off.
+/// A row's mark: a grey spinner while it gets ready, a download mark once ready, a blue spinner while
+/// it switches, a green check only when it's up to date, an empty ring while it's off or nothing is
+/// under way.
 fn mark(id: &str, line: &Line, size: IconSize, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let spin = |color| spinner(SharedString::from(format!("fleet-spin-{id}")), size, color).into_any_element();
@@ -136,15 +139,16 @@ fn mark(id: &str, line: &Line, size: IconSize, cx: &App) -> AnyElement {
         (_, Some(Phase::Ready)) => "ready",
         (_, Some(Phase::Switching)) => "switching",
         (_, Some(Phase::Off) | None) => "off",
+        (_, Some(Phase::Still)) => "still",
         (_, Some(Phase::GettingReady(_))) => "getting-ready",
     });
     let drawn = match (line.tone, line.phase) {
         (Tone::Warning, _) => Icon::new(IconName::Warning).size(size).color(c.warning).into_any_element(),
         (Tone::Blocked, _) => div().pt(px(2.)).child(status_dot(c.border_strong)).into_any_element(),
         (_, Some(Phase::Done)) => Icon::new(IconName::Check).size(size).color(c.success).into_any_element(),
-        (_, Some(Phase::Ready)) => div().pt(px(2.)).child(status_dot(c.accent)).into_any_element(),
+        (_, Some(Phase::Ready)) => Icon::new(IconName::Download).size(size).color(c.icon).into_any_element(),
         (_, Some(Phase::Switching)) => spin(c.accent),
-        (_, Some(Phase::Off) | None) => div().pt(px(2.)).child(ring(c.border_strong)).into_any_element(),
+        (_, Some(Phase::Off | Phase::Still) | None) => div().pt(px(2.)).child(ring(c.border_strong)).into_any_element(),
         (_, Some(Phase::GettingReady(_))) => spin(c.text_muted),
     };
     div().debug_selector(move || selector).flex().items_center().justify_center().child(drawn).into_any_element()

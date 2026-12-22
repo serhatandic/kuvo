@@ -45,6 +45,8 @@ pub struct Home {
     live: bool,
     /// Each computer's workspace, by its key ("" for the nearest box's).
     workspaces: HashMap<String, (Entity<Workspace>, Subscription)>,
+    /// How this computer's own Kuvo stands, where this app can start it.
+    this_kuvo: Option<Entity<crate::this_kuvo::ThisKuvo>>,
     /// Which client each computer's workspace was made with ([`Boxes::client_made`]).
     made: HashMap<String, u64>,
     shown: String,
@@ -167,7 +169,7 @@ impl Home {
                 let _ = home.update(cx, |home, cx| home.notifier.update(cx, |notifier, cx| notifier.clicked(&response.tag, cx)));
             });
         }
-        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, usage_note_due: false, usage_note_words: None, usage_note_list: None, usage_note_drawn: false, usage_note_hovered: false, usage_note_left: Duration::ZERO, _usage_note: None, _usage_clock: None, _usage_waits: None, box_version: None, usage_follows: false, usage_asking: false, usage_settled: false, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None, _asks_updates: None, _follows_updates: None, restart_asks: None };
+        let mut home = Home { boxes: boxes.clone(), live, workspaces: HashMap::new(), this_kuvo: None, made: HashMap::new(), shown: shown.clone(), now: None, notifier, _watch: None, _notifier: opens, in_menu_bar: None, app_checked: None, _menu_bar: None, quit_note: None, focused_before: None, usage_note_due: false, usage_note_words: None, usage_note_list: None, usage_note_drawn: false, usage_note_hovered: false, usage_note_left: Duration::ZERO, _usage_note: None, _usage_clock: None, _usage_waits: None, box_version: None, usage_follows: false, usage_asking: false, usage_settled: false, restoring: None, window_handle: window.window_handle(), _restoring: None, opening: None, _opening: None, _asks_updates: None, _follows_updates: None, restart_asks: None };
         home.make(&shown, first, window, cx);
         // The computer shown last time, where it isn't this one: once the list says it's reached.
         // (Only with no box on this computer: otherwise the window is all of them.)
@@ -632,6 +634,9 @@ impl Home {
             Switch::ShowComputer { key, add_at } => this.show_computer(key, add_at.as_deref(), window, cx),
             Switch::Reinstall => cx.emit(HomeEvent::Reinstall),
         });
+        if let Some(this_kuvo) = self.this_kuvo.clone() {
+            workspace.update(cx, |workspace, cx| workspace.set_this_kuvo(this_kuvo, cx));
+        }
         self.workspaces.insert(slot.to_owned(), (workspace, subscription));
     }
 
@@ -654,6 +659,19 @@ impl Home {
         for (workspace, _) in self.workspaces.values() {
             workspace.update(cx, |workspace, cx| workspace.skip_first_run(cx));
         }
+    }
+
+    /// Hands every workspace how this computer's own Kuvo stands, to say once it stopped.
+    pub fn set_this_kuvo(&mut self, this_kuvo: Entity<crate::this_kuvo::ThisKuvo>, cx: &mut Context<Self>) {
+        for (workspace, _) in self.workspaces.values() {
+            workspace.update(cx, |workspace, cx| workspace.set_this_kuvo(this_kuvo.clone(), cx));
+        }
+        self.this_kuvo = Some(this_kuvo);
+    }
+
+    /// How this computer's own Kuvo stands, where this app looks after it.
+    pub fn this_kuvo(&self) -> Option<&Entity<crate::this_kuvo::ThisKuvo>> {
+        self.this_kuvo.as_ref()
     }
 
     /// Shows the computer with this key: its own box's sessions, bots, queue and settings. False

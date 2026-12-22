@@ -218,6 +218,12 @@ pub trait Transport: Send + Sync {
         false
     }
 
+    /// Whether its server's process runs, where it's on this computer and can be looked up without
+    /// asking it. (Another computer's is taken to: only asking it says.)
+    fn runs(&self) -> bool {
+        true
+    }
+
     /// The local setup reader if this transport belongs to a collection of boxes.
     fn setup_client(&self) -> Option<crate::BoxClient> {
         None

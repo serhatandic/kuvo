@@ -975,6 +975,13 @@ fn install_wipe_offer(
     }
 }
 
+/// A release being put in place or tried: the server is down for a moment, not stopped.
+fn say_switching(reply: &mut serde_json::Value, home: &Home) {
+    if kuvo_keeper::updater::switching(home) {
+        reply["switching"] = true.into();
+    }
+}
+
 fn install_status(
     root: &std::ffi::OsString,
     bundle: Option<&std::ffi::OsString>,
@@ -1091,6 +1098,7 @@ fn install_status(
     }
     let mut reply = serde_json::to_value(judge)?;
     install_wipe_offer(&mut reply, wipe.receipt().or(app_wipe.receipt()));
+    say_switching(&mut reply, &home);
     if reply["verdict"] == "two" {
         reply["message"] = kuvo_move::install::TWO_HOMES_MOVE.into();
     }

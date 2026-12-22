@@ -22,6 +22,7 @@ use kuvo_ui::{
 use super::rows::{AccountLayout, Act, Chip, Control, FlowDrawn, Layout, Leading, Meter, Part, Push, Row, Step, Style, Tone};
 use kuvo_box::settings_pages::{BadgeTone, FlowState};
 use super::{Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
+use crate::this_kuvo::Stands;
 use crate::time;
 
 pub(super) fn opencode_provider_mark(id: &str, selector: String) -> AnyElement {
@@ -59,19 +60,27 @@ impl SettingsView {
             rows.push(div().pt(space::S2).child(SectionHeader::new("settings-computers", "Computers")).into_any_element());
         }
         let here = self.this_box().to_owned();
+        // (Only what the box last said, while it doesn't answer: names, and nothing of how they stand.)
+        let unchecked = self.unchecked(cx);
         // (A sandbox still being made is listed as it's made: its page says how it stands.)
         for computer in computers {
             let key = (!computer.here).then(|| computer.key.clone());
             let is_shown = shown.as_ref() == Some(&key);
             let open = is_shown && !searching;
             let row_bg = open.then(|| c.sidebar.blend(c.selected));
-            let reached = computer.here || computer.reach == "connected" && !computer.is_older();
+            let reached = unchecked.is_some() || computer.here || computer.reach == "connected" && !computer.is_older();
             let name = if computer.here { here.clone() } else { computer.name.clone() };
             let selector = format!("settings-computer-{}", if computer.here { "here" } else { computer.key.as_str() });
             let place = box_key(key.as_deref().unwrap_or_default(), "");
             // (A computer that's fine says nothing here; one that isn't says how it stands, as its
             // box words it, with its mark.)
-            let standing = crate::computers::standing_mark(&computer).filter(|_| self.computers_unread().is_none());
+            let standing = match &unchecked {
+                Some(unchecked) => unchecked.stands.words(false).filter(|_| computer.here).map(|words| {
+                    let mark = if unchecked.stands == Stands::Starting { crate::computers::Mark::Busy } else { crate::computers::Mark::Dot(crate::computers::DotTone::Warning) };
+                    (words.row.to_owned(), mark)
+                }),
+                None => crate::computers::standing_mark(&computer).filter(|_| self.computers_unread().is_none()),
+            };
             let faint = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
             let trailing = standing.map(|(words, mark)| {
                 let words_selector = format!("{selector}-standing");
@@ -112,9 +121,13 @@ impl SettingsView {
             let row = NavRow::new(SharedString::from(selector.clone()), machine.name.clone())
                 .icon(crate::computers::system_icon(&machine))
                 .muted(true)
-                .trailing(div().debug_selector(move || words_selector).text_role(TextRole::Meta).text_color(faint).child(machine.title.clone()))
+                .when(unchecked.is_none(), |row| row.trailing(div().debug_selector(move || words_selector).text_role(TextRole::Meta).text_color(faint).child(machine.title.clone())))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Pick { place: box_key("", super::OVERVIEW), record: true })));
             rows.push(nav(selector, row, false));
+        }
+        if let Some(unchecked) = &unchecked {
+            let line = unchecked.line(self.now.unwrap_or_else(crate::time::now_ms));
+            rows.push(div().px(space::S2).py(space::S1_5).child(CouldntLoad::new("settings-computers-unchecked", line).note()).into_any_element());
         }
         // The others, while they aren't read: said, never drawn as none.
         match self.computers_unread() {
@@ -133,7 +146,7 @@ impl SettingsView {
             cx.emit(Pick { place: yours_key("add"), record: true });
         }));
         rows.push(div().debug_selector(|| "settings-add-machine".into()).pb(space::S0_5).child(add).into_any_element());
-        if let Some(why) = self.sections_problem() {
+        if let Some(why) = self.sections_problem().filter(|_| unchecked.is_none()) {
             let name = self.computer_name();
             rows.push(CouldntLoad::new("settings-sections-problem", format!("{name}’s settings couldn’t be read."))
                 .then(why.to_owned()).dense()

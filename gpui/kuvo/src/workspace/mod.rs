@@ -42,6 +42,7 @@ use crate::session_menu::{
 };
 use crate::sidebar::{FocusSearch, Line};
 use crate::panel::{self, Kind, PanelEvent, Place, SidePanel};
+use crate::this_kuvo::{Stands, ThisKuvo, ThisKuvoEvent, Unchecked};
 use crate::{NewSession, OpenFolder, ShowChanges, ShowFiles, ToggleAppearance, TogglePanel, ToggleSidebar, areas, landing, sidebar, time, title_bar};
 
 mod actions;
@@ -242,6 +243,8 @@ struct UpdateCard {
 struct FleetCard {
     open: bool,
     retrying: Option<String>,
+    /// Check Now is on its way to the computers it asks.
+    checking: bool,
     error: Option<String>,
     _task: Option<Task<()>>,
 }
@@ -498,6 +501,13 @@ pub struct Workspace {
     /// and as Computers opens.
     computers: Reading<Vec<Computer>>,
     computers_reachability: Reachability,
+    /// When the kept list was last known to be what the box says.
+    computers_checked: Option<f64>,
+    /// How this computer's own Kuvo stands, where this app can start it.
+    this_kuvo: Option<Entity<ThisKuvo>>,
+    _this_kuvo: Vec<Subscription>,
+    /// The list, read again until it's current once this computer's Kuvo is back.
+    _computers_again: Option<Task<()>>,
     computers_task: Option<Task<()>>,
     _waiting_follow: Option<Follow<Followed<Waiting>>>,
     _computers_follow: Option<Follow<Followed<kuvo_box::areas::Computers>>>,
@@ -840,6 +850,10 @@ impl Workspace {
             waiting_again: false,
             computers: Reading::NotYet,
             computers_reachability: Reachability::Unanswered,
+            computers_checked: None,
+            this_kuvo: None,
+            _this_kuvo: Vec::new(),
+            _computers_again: None,
             computers_task: None,
             reaching_again: false,
             _waiting_follow: None,

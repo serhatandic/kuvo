@@ -10,6 +10,7 @@ use kuvo::area::Area;
 use kuvo::panel::Kind;
 use kuvo_box::git::Group;
 use kuvo::first_run::FirstRun;
+use kuvo::this_kuvo::Stands;
 use kuvo::stand_in::areas::UsageSample;
 use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::moves::Scenario as MoveScenario;
@@ -8192,7 +8193,9 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // (And #772's: an older machine's page with its one card, waiting with Update Now, failing with
     // Try Again, under way, and offered by the box that lists it; a computer that can't be used,
     // older or out of reach, as the window shows it.)
-    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
+    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
+        "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep",
+        "state-stopped", "state-starting", "state-couldnt-start", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -8245,6 +8248,55 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             } else if let Some(fleet) = slug.strip_prefix("fleet-") {
                 stand_in.fleet_sample(fleet.ends_with("failed"), fleet == "header-done", NOW);
             }
+            // How each computer's update stands, and this Mac's own Kuvo stopped (2026-12-21): one
+            // computer, Studio, behind an app that has the newest.
+            let state = slug.strip_prefix("state-");
+            if let Some(state) = state {
+                let (app, theirs) = ("0.8.0-beta.101", "0.8.0-beta.100");
+                stand_in.fleet_phase(5);
+                let at = |version: &str| serde_json::json!({ "current": version, "target": version, "state": "up-to-date", "canRetry": false, "line": { "words": "Up to date", "brief": "Up to date", "tone": "done", "phase": "done" } });
+                stand_in.fleet_update(
+                    serde_json::json!({ "target": app, "stage": "finished", "phase": "done", "done": 3, "updating": 0, "behind": 1, "failed": 0, "dismissed": false, "failures": [], "shown": false }),
+                    vec![("key_stand_in", at(app)), ("key_devbox", at(app)), ("key_studio", at(theirs)), ("key_old", at(app))],
+                );
+                stand_in.news_for(app);
+                stand_in.share_setup_lists();
+                let studio = stand_in.peer_box("key_studio").expect("studio");
+                let says = |name: &str, value: serde_json::Value| studio.info_says(name, value);
+                let looked = |how: &str| {
+                    studio.info_says("releaseCheck", serde_json::json!(how));
+                    studio.info_says("releaseChecked", serde_json::json!(NOW - 300_000.));
+                };
+                match state {
+                    "downloading" | "getting-ready" | "installing" | "ready" | "found" => {
+                        looked("found");
+                        says("releaseTarget", serde_json::json!(app));
+                        says("releaseStep", serde_json::json!(match state { "downloading" => "getting-ready", "installing" => "switching", step => step }));
+                        if state == "downloading" {
+                            says("releaseFill", serde_json::json!(0.42));
+                        }
+                    }
+                    "nothing-newer" => looked("nothing-newer"),
+                    "checking" => looked("checking"),
+                    "not-checked" => says("releaseCheck", serde_json::json!("never")),
+                    "check-failed" => looked("failed"),
+                    "blocked" => {
+                        looked("blocked");
+                        says("releaseCheckProblem", serde_json::json!("There isn’t room on this computer for the update."));
+                    }
+                    "offline" => stand_in.peer_asleep("key_studio"),
+                    "asleep" => {
+                        use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+                        let sandbox = Sandbox::new("Sandbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z")
+                            .saying(serde_json::json!({ "standby": { "words": "Standby · wakes automatically" } }), serde_json::json!({ "reach": "away", "title": "Available" }));
+                        stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+                    }
+                    _ => {}
+                }
+                let updater = kuvo::updates::stand_in::StandIn::installed(app, Some(NOW));
+                cx.update(|cx| kuvo::updates::Updates::install(std::rc::Rc::new(updater), None, cx));
+            }
+            let mac = stand_in.clone();
             let devbox = stand_in.peer_box("key_devbox").expect("devbox");
             if slug == "bots-background-offline" {
                 devbox.add_bot("bot_scout", "Scout", serde_json::json!({ "color": "mint", "shape": "round", "face": "calm" }));
@@ -8362,6 +8414,34 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     match slug {
                         "fleet-header-updating" | "fleet-header-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
                         _ if slug.starts_with("fleet-phase-") => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
+                        "state-no-answer" => {
+                            mac.set_down(true);
+                            home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx));
+                        }
+                        _ if let Some(state) = state => {
+                            let stands = match state.trim_start_matches("settings-") {
+                                "stopped" => Some(Stands::Stopped),
+                                "starting" => Some(Stands::Starting),
+                                "couldnt-start" => Some(Stands::Failed { why: "This Mac’s disk is full.".into(), download: None }),
+                                _ => None,
+                            };
+                            if let Some(stands) = stands {
+                                if state.starts_with("settings-") {
+                                    home.workspace().clone().update(cx, |workspace, cx| workspace.show_in_computers("this", window, cx));
+                                }
+                                mac.set_stopped(true);
+                                let this_kuvo = kuvo::this_kuvo::ThisKuvo::standing(stands, cx);
+                                home.set_this_kuvo(this_kuvo, cx);
+                            } else {
+                                home.workspace().clone().update(cx, |workspace, cx| {
+                                    workspace.new_session(None, window, cx);
+                                    workspace.landing().clone().update(cx, |landing, cx| landing.pick_computer(Some("key_studio".into()), cx));
+                                });
+                            }
+                            if !state.starts_with("settings-") {
+                                home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx));
+                            }
+                        }
                         "fleet-overview" | "fleet-overview-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_in_computers("this", window, cx)),
                         "fleet-detail-behind" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_more_0", None, window, cx)),
                         "fleet-detail-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer("key_devbox", None, window, cx)),
@@ -8390,7 +8470,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 })?;
                 cx.run_until_parked();
             }
-            if restarts || slug == "quit-note" || slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || slug.starts_with("usage-note") {
+            if restarts || slug == "quit-note" || slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || state.is_some() || slug.starts_with("usage-note") {
                 // (The notifier's card, its entry motion run to its end.)
                 cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
                 cx.run_until_parked();

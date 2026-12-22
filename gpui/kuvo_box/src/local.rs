@@ -247,6 +247,10 @@ impl Transport for LocalServer {
         true
     }
 
+    fn runs(&self) -> bool {
+        self.locate().is_ok()
+    }
+
     fn describe(&self) -> String {
         self.label()
     }

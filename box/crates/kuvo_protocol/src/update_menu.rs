@@ -1,5 +1,5 @@
 //! What an open app can use, independently of the other computers' switches.
-use crate::release_version::order;
+use crate::{display_words::age, release_version::order};
 use serde::Deserialize;
 use std::{
     sync::Arc,
@@ -18,14 +18,69 @@ pub struct Receipt {
     pub release_fill: Option<f32>,
     pub release_problem: Option<String>,
     pub rolled_back_to: Option<String>,
+    /// How its last look for a newer release went (`Looked`); none from an older computer.
+    pub release_check: Option<String>,
+    /// When it last looked (Unix milliseconds).
+    pub release_checked: Option<f64>,
+    /// Why it can't take the release it found.
+    pub release_check_problem: Option<String>,
+}
+
+/// How a computer's last look for a newer release went, as it says it (`releaseCheck`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Looked {
+    /// It's looking now.
+    Checking,
+    Never,
+    NothingNewer,
+    /// It found a newer release and isn't downloading it now.
+    Found,
+    Failed,
+    /// It can't take the release it found.
+    Blocked,
+}
+
+impl Looked {
+    const ALL: [Self; 6] = [Self::Checking, Self::Never, Self::NothingNewer, Self::Found, Self::Failed, Self::Blocked];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Checking => "checking",
+            Self::Never => "never",
+            Self::NothingNewer => "nothing-newer",
+            Self::Found => "found",
+            Self::Failed => "failed",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    /// (One a newer computer names that this app doesn't know reads as none.)
+    fn read(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|looked| looked.word() == word)
+    }
+}
+
+impl Receipt {
+    fn looked(&self) -> Option<Looked> {
+        Looked::read(self.release_check.as_deref()?)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Read {
     Checking,
     Offline,
+    /// On standby: it wakes when it's used.
+    Asleep,
     Timeout,
     Answer(Receipt),
+}
+
+impl Read {
+    /// It's looking for a release right now, so its answer changes in a moment.
+    pub fn looking(&self) -> bool {
+        matches!(self, Self::Answer(answer) if answer.looked() == Some(Looked::Checking))
+    }
 }
 
 /// Each selection, connection or wake starts a new read. Even if the
@@ -55,9 +110,15 @@ impl Request {
     }
 }
 
+/// Only `Preparing` and `Switching` are work under way, drawn with a spinner.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mark {
+    /// The app is asking the computer what it runs.
     Checking,
+    /// On an older version, with nothing under way.
+    Behind,
+    /// It says it's downloading a release or making it ready.
+    Preparing,
     Current,
     Prepared,
     Switching,
@@ -70,6 +131,10 @@ pub struct Status {
     pub mark: Mark,
     pub label: String,
     pub detail: Option<String>,
+    /// The version it runs, where that's confirmed and older.
+    pub runs: Option<String>,
+    /// The release it's getting or has prepared.
+    pub release: Option<String>,
 }
 
 /// The computer's own pack and the pack for its platform in the listed release.
@@ -103,6 +168,8 @@ impl Status {
             mark,
             label: label.into(),
             detail: detail.into(),
+            runs: None,
+            release: None,
         }
     }
     pub fn app(
@@ -130,11 +197,13 @@ impl Status {
         if covers(version, target) {
             Self::new(Mark::Current, short(version), None)
         } else {
-            Self::new(
-                Mark::Checking,
+            let mut status = Self::new(
+                Mark::Behind,
                 short(version),
                 Some(format!("The open app still runs {version}.")),
-            )
+            );
+            status.runs = Some(version.into());
+            status
         }
     }
 }
@@ -156,8 +225,8 @@ impl Read {
     /// Only use the listing's build evidence for the release the resident
     /// just confirmed. An old listing can't confirm startup or override a
     /// newer version, a timeout or an offline result.
-    pub fn status_with_build(&self, name: &str, target: &str, build: Option<ListedBuild<'_>>) -> Status {
-        let status = self.status(name, target);
+    pub fn status_with_build(&self, name: &str, target: &str, build: Option<ListedBuild<'_>>, now: f64) -> Status {
+        let status = self.status(name, target, now);
         if status.mark == Mark::Current
             && let Self::Answer(reply) = self
             && reply.running_release.as_deref() == Some(target)
@@ -188,7 +257,7 @@ impl Read {
 
     /// Only the answering resident can confirm a release. The list may be
     /// several announcements behind, including after a rollback.
-    pub fn status(&self, name: &str, target: &str) -> Status {
+    pub fn status(&self, name: &str, target: &str, now: f64) -> Status {
         use Mark::*;
         let answer = match self {
             Self::Checking => {
@@ -208,6 +277,13 @@ impl Read {
                     Some(format!("Kuvo will check {name} when it reconnects.")),
                 );
             }
+            Self::Asleep => {
+                return Status::new(
+                    Away,
+                    "Asleep",
+                    Some(format!("{name} is asleep. It checks for updates when it wakes.")),
+                );
+            }
             Self::Answer(answer) => answer,
         };
         if let Some(v) = &answer.starting_release {
@@ -225,21 +301,7 @@ impl Read {
             );
         };
         if !covers(version, target) {
-            let status = Status::new(
-                Checking,
-                short(version),
-                Some(format!("{name} still runs {}.", short(version))),
-            );
-            return if answer.release_target.as_deref() == Some(target) {
-                status.progress(
-                    answer.release_step.as_deref(),
-                    answer.release_fill,
-                    answer.release_problem.as_deref(),
-                    answer.rolled_back_to.as_deref().filter(|v| *v == version),
-                )
-            } else {
-                status
-            };
+            return behind(answer, name, version, now);
         }
         let features = answer
             .features
@@ -306,17 +368,35 @@ pub fn heading(target: &str, app: &Status, work: Option<(&str, &Status)>) -> Hea
             computer.detail.clone(),
             Switching,
         ),
+        (_, Preparing) => (
+            format!("Preparing Kuvo {}", computer.release.as_deref().unwrap_or(target)),
+            computer.detail.clone(),
+            Preparing,
+        ),
         (_, Prepared) => (
-            format!("Preparing Kuvo {target}"),
+            format!("Kuvo {} is ready on {name}", computer.release.as_deref().unwrap_or(target)),
             Some(format!(
                 "{name} has prepared the update and is waiting to switch."
             )),
-            Checking,
+            Behind,
         ),
-        _ => (
-            format!("Preparing Kuvo {target}"),
-            computer.detail.clone().or_else(|| app.detail.clone()),
-            Checking,
+        (_, Checking) => ("Checking updates…".into(), computer.detail.clone(), Checking),
+        (_, Behind) => (
+            match &computer.runs {
+                Some(version) => format!("{name} still runs {}", short(version)),
+                None => format!("{name} still runs an older version"),
+            },
+            computer.detail.clone(),
+            Behind,
+        ),
+        // (Only the open app is left.)
+        (_, Current) => (
+            match &app.runs {
+                Some(version) => format!("The open app still runs {}", short(version)),
+                None => "The open app still runs an older version".into(),
+            },
+            Some(format!("Kuvo is up to date on {name}.")),
+            Behind,
         ),
     };
     Heading {
@@ -324,6 +404,62 @@ pub fn heading(target: &str, app: &Status, work: Option<(&str, &Status)>) -> Hea
         detail,
         mark,
     }
+}
+
+/// A computer on an older version than the target. That alone never means it's updating: only a step
+/// it reports itself does. Otherwise its own last look says why it's still there.
+fn behind(answer: &Receipt, name: &str, version: &str, now: f64) -> Status {
+    let still = || {
+        let mut status = Status::new(Mark::Behind, short(version), Some(format!("{name} still runs {}.", short(version))));
+        status.runs = Some(version.into());
+        status
+    };
+    // (Its own feed may be on another release than the app's.)
+    let release = answer.release_target.as_deref().filter(|release| !covers(version, release));
+    if let Some(release) = release {
+        let mut status = still().progress(
+            answer.release_step.as_deref(),
+            answer.release_fill,
+            answer.release_problem.as_deref(),
+            answer.rolled_back_to.as_deref().filter(|back| *back == version),
+        );
+        if status.mark != Mark::Behind {
+            status.release = Some(release.into());
+            return status;
+        }
+    }
+    let when = answer.release_checked.and_then(|at| age(at, now)).map(|age| age.words);
+    let (step, detail) = match answer.looked() {
+        Some(Looked::Checking) => (Some("Checking…".into()), format!("{name} is checking for updates.")),
+        Some(Looked::Never) => (Some("Not checked yet".into()), format!("{name} hasn’t checked for updates yet.")),
+        Some(Looked::NothingNewer) => match when {
+            Some(when) => (Some(format!("Checked {when}")), format!("{name} checked for updates {when} and found nothing newer.")),
+            None => (Some("Nothing newer".into()), format!("{name} checked for updates and found nothing newer.")),
+        },
+        Some(Looked::Failed) => (
+            Some("Check failed".into()),
+            match when {
+                Some(when) => format!("{name} couldn’t check for updates {when}. It tries again by itself."),
+                None => format!("{name} couldn’t check for updates. It tries again by itself."),
+            },
+        ),
+        Some(Looked::Found) => (
+            Some("Not started".into()),
+            format!("{name} found {} and isn’t downloading it yet.", release.map_or("a newer version", short)),
+        ),
+        Some(Looked::Blocked) => (
+            Some("Can’t update yet".into()),
+            answer.release_check_problem.clone().unwrap_or_else(|| format!("{name} can’t take the newer version it found yet.")),
+        ),
+        // An older computer reports its steps but not its checks.
+        None => (None, format!("{name} doesn’t say when it last checked for updates.")),
+    };
+    let mut status = still();
+    if let Some(step) = step {
+        status.label = format!("{} · {step}", status.label);
+    }
+    status.detail = Some(detail);
+    status
 }
 
 /// An announcement is useful for progress, never for proof of a running
@@ -341,7 +477,7 @@ impl Status {
             Some("ready") => (Prepared, "Prepared".into()),
             Some("switching") => (Switching, "Switching…".into()),
             Some("getting-ready") => (
-                Checking,
+                Preparing,
                 match fill {
                     Some(n) if n >= 1. => "Downloaded".into(),
                     Some(n) => format!("Downloading {:.0}%", (n * 100.).floor()),
@@ -401,6 +537,7 @@ mod tests {
 
     const NEXT: &str = "0.8.0-beta.65";
     const OLD: &str = "0.8.0-beta.64";
+    const NOW: f64 = 1_797_882_855_000.;
 
     fn answer(version: &str) -> Receipt {
         let mut features = crate::gate::REQUIRED.to_vec();
@@ -424,7 +561,7 @@ mod tests {
             heading(
                 NEXT,
                 &app,
-                Some(("Studio", &Read::Answer(r).status("Studio", NEXT))),
+                Some(("Studio", &Read::Answer(r).status("Studio", NEXT, NOW))),
             )
             .mark
         };
@@ -432,12 +569,12 @@ mod tests {
         r.release_step = Some("getting-ready".into());
         r.release_fill = Some(1.);
         assert_eq!(
-            Read::Answer(r.clone()).status("Studio", NEXT).label,
+            Read::Answer(r.clone()).status("Studio", NEXT, NOW).label,
             "beta.64 · Downloaded"
         );
         r.release_step = Some("ready".into());
         assert_eq!(
-            Read::Answer(r.clone()).status("Studio", NEXT).mark,
+            Read::Answer(r.clone()).status("Studio", NEXT, NOW).mark,
             Mark::Prepared
         );
         r.starting_release = Some(NEXT.into());
@@ -451,7 +588,7 @@ mod tests {
         newer.release_problem = Some("The new release did not start.".into());
         let selected = Read::Answer(newer);
         assert_eq!(
-            selected.status("Studio", selected.target(NEXT)).mark,
+            selected.status("Studio", selected.target(NEXT), NOW).mark,
             Mark::Failed
         );
         let mut later = answer("0.8.0");
@@ -466,7 +603,7 @@ mod tests {
         back.rolled_back_to = Some(OLD.into());
         assert_eq!(mark(back.clone()), Mark::Failed);
         assert_eq!(
-            Read::Answer(back).status("Studio", NEXT).label,
+            Read::Answer(back).status("Studio", NEXT, NOW).label,
             "Back on beta.64"
         );
     }
@@ -482,7 +619,7 @@ mod tests {
             .accept(&current, success, at + Request::TIMEOUT)
             .unwrap();
         let app = Status::app(NEXT, NEXT, None, None);
-        let status = late.status("Studio", NEXT);
+        let status = late.status("Studio", NEXT, NOW);
         let menu = heading(NEXT, &app, Some(("Studio", &status)));
         assert_eq!(menu.mark, Mark::Away);
         assert_eq!(late, Read::Timeout);
@@ -493,7 +630,7 @@ mod tests {
     fn release_restart_is_independent_of_the_work_computer() {
         let app = Status::app(OLD, NEXT, Some(NEXT), None);
         for state in [Read::Checking, Read::Offline, Read::Timeout] {
-            let work = state.status("Studio", NEXT);
+            let work = state.status("Studio", NEXT, NOW);
             assert_eq!(
                 heading(NEXT, &app, Some(("Studio", &work))).mark,
                 Mark::Prepared
@@ -509,14 +646,120 @@ mod tests {
             (Read::Checking, "Checking Studio…"),
             (Read::Timeout, "Studio didn’t answer. Its version is unknown."),
         ] {
-            assert_eq!(read.status("Studio", NEXT).detail.as_deref(), Some(detail));
+            assert_eq!(read.status("Studio", NEXT, NOW).detail.as_deref(), Some(detail));
         }
         let app = Status::app(OLD, NEXT, Some(NEXT), None);
-        let work = Read::Checking.status("Studio", NEXT);
+        let work = Read::Checking.status("Studio", NEXT, NOW);
         let menu = heading(NEXT, &app, Some(("Studio", &work)));
         assert_eq!(app.label, "beta.64 · Restart needed");
         assert_eq!(menu.title, format!("Restart Kuvo for {NEXT}"));
         assert_eq!(menu.detail, app.detail);
         assert_eq!(menu.detail.as_deref(), Some("Restart now or let Kuvo update next time you open it."));
+    }
+
+    /// The app is on NEXT and Studio on OLD, saying `said` of itself: its row and the title.
+    fn older(said: serde_json::Value) -> (Status, Heading) {
+        let mut answer = json!({"runningRelease":OLD,"serverGeneration":"start-1","features":[]});
+        answer.as_object_mut().unwrap().extend(said.as_object().unwrap().clone());
+        let status = Read::Answer(serde_json::from_value(answer).unwrap()).status("Studio", NEXT, NOW);
+        let title = heading(NEXT, &Status::app(NEXT, NEXT, None, None), Some(("Studio", &status)));
+        (status, title)
+    }
+
+    #[test]
+    fn a_computer_behind_the_app_is_preparing_only_while_it_says_so() {
+        let checked = NOW - 5. * 60_000.;
+        // (What it says, then its mark, its row's words, the title and the line under it.)
+        let still = "Studio still runs beta.64";
+        for (said, mark, label, title, detail) in [
+            // A day on a feed with nothing newer than it runs.
+            (json!({"releaseCheck":"nothing-newer","releaseChecked":checked}), Mark::Behind, "beta.64 · Checked 5m ago", still,
+                "Studio checked for updates 5m ago and found nothing newer."),
+            (json!({"releaseCheck":"never"}), Mark::Behind, "beta.64 · Not checked yet", still, "Studio hasn’t checked for updates yet."),
+            (json!({"releaseCheck":"checking","releaseChecked":checked}), Mark::Behind, "beta.64 · Checking…", still, "Studio is checking for updates."),
+            (json!({"releaseCheck":"failed","releaseChecked":checked}), Mark::Behind, "beta.64 · Check failed", still,
+                "Studio couldn’t check for updates 5m ago. It tries again by itself."),
+            (json!({"releaseCheck":"found","releaseChecked":checked,"releaseTarget":NEXT,"releaseStep":"found"}), Mark::Behind,
+                "beta.64 · Not started", still, "Studio found beta.65 and isn’t downloading it yet."),
+            (json!({"releaseCheck":"blocked","releaseChecked":checked,"releaseCheckProblem":"It takes 0.8.0 first."}), Mark::Behind,
+                "beta.64 · Can’t update yet", still, "It takes 0.8.0 first."),
+            // An older computer, one naming a check this app doesn't know, and one up to date on its own feed.
+            (json!({}), Mark::Behind, "beta.64", still, "Studio doesn’t say when it last checked for updates."),
+            (json!({"releaseCheck":"dreaming"}), Mark::Behind, "beta.64", still, "Studio doesn’t say when it last checked for updates."),
+            (json!({"releaseTarget":OLD,"releaseStep":"off"}), Mark::Behind, "beta.64", still, "Studio doesn’t say when it last checked for updates."),
+            // Really at it, whatever its last look says.
+            (json!({"releaseCheck":"found","releaseChecked":checked,"releaseTarget":NEXT,"releaseStep":"getting-ready"}), Mark::Preparing,
+                "beta.64 · Preparing…", "Preparing Kuvo 0.8.0-beta.65", "Studio still runs beta.64."),
+            (json!({"releaseTarget":NEXT,"releaseStep":"switching"}), Mark::Switching, "beta.64 · Switching…", "Studio is switching versions",
+                "Studio still runs beta.64."),
+            (json!({"releaseTarget":NEXT,"releaseStep":"ready"}), Mark::Prepared, "beta.64 · Prepared", "Kuvo 0.8.0-beta.65 is ready on Studio",
+                "Studio has prepared the update and is waiting to switch."),
+        ] {
+            let (status, heading) = older(said.clone());
+            assert_eq!((status.mark, status.label.as_str()), (mark, label), "{said}");
+            assert_eq!((heading.title.as_str(), heading.detail.as_deref()), (title, Some(detail)), "{said}");
+            assert_eq!(heading.title.starts_with("Preparing"), mark == Mark::Preparing, "{said}");
+            // (A prepared one waits: its title is still, like one that's behind.)
+            assert_eq!(heading.mark, if mark == Mark::Prepared { Mark::Behind } else { mark }, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_failed_update_says_why_whatever_the_last_look_found() {
+        for target in [NEXT, "0.8.0-beta.66"] {
+            let (status, heading) = older(json!({"releaseCheck":"nothing-newer","releaseChecked":NOW,"releaseTarget":target,"releaseProblem":"There isn’t room."}));
+            assert_eq!((status.mark, status.detail.as_deref()), (Mark::Failed, Some("There isn’t room.")), "{target}");
+            assert_eq!(heading.mark, Mark::Failed);
+        }
+    }
+
+    #[test]
+    fn a_computer_on_another_feed_prepares_the_release_it_names() {
+        let app = "0.8.0-beta.100";
+        let mut answer = answer(OLD);
+        answer.release_step = Some("getting-ready".into());
+        let status = Read::Answer(answer).status("Studio", app, NOW);
+        assert_eq!(status.mark, Mark::Preparing);
+        let title = heading(app, &Status::app(app, app, None, None), Some(("Studio", &status))).title;
+        assert_eq!(title, format!("Preparing Kuvo {NEXT}"));
+    }
+
+    #[test]
+    fn a_computer_that_isnt_answering_is_never_preparing() {
+        let app = Status::app(NEXT, NEXT, None, None);
+        for (read, label, title) in [
+            (Read::Asleep, "Asleep", "Waiting for Studio"),
+            (Read::Offline, "Offline", "Waiting for Studio"),
+            (Read::Timeout, "Version unknown", "Waiting for Studio"),
+            (Read::Checking, "Checking…", "Checking updates…"),
+        ] {
+            let status = read.status("Studio", NEXT, NOW);
+            let heading = heading(NEXT, &app, Some(("Studio", &status)));
+            assert_eq!((status.label.as_str(), heading.title.as_str()), (label, title));
+            assert!(!matches!(status.mark, Mark::Preparing | Mark::Switching));
+            assert!(!matches!(heading.mark, Mark::Preparing | Mark::Switching));
+        }
+        // Only the open app is left on the older version.
+        let app = Status::app(OLD, NEXT, None, None);
+        let heading = heading(NEXT, &app, Some(("Studio", &Read::Answer(answer(NEXT)).status("Studio", NEXT, NOW))));
+        assert_eq!((heading.title.as_str(), heading.mark), ("The open app still runs beta.64", Mark::Behind));
+    }
+
+    /// Computers and apps of different versions read each other: one from before `releaseCheck` says
+    /// nothing of its checks, and what a newer one adds doesn't stop the rest from being read.
+    #[test]
+    fn an_answer_from_an_older_or_a_newer_computer_is_read() {
+        let mut said = json!({"runningRelease":OLD,"serverGeneration":"start-1","features":[],"releaseTarget":NEXT,"releaseStep":"getting-ready"});
+        let older: Receipt = serde_json::from_value(said.clone()).unwrap();
+        assert_eq!((&older.release_check, older.release_checked, &older.release_check_problem), (&None, None, &None));
+        said["releaseCheck"] = json!("found");
+        said["releaseChecked"] = json!(1_797_882_855_000_i64);
+        said["releaseStep"] = json!("found");
+        said["addedLater"] = json!({"any":"thing"});
+        let newer: Receipt = serde_json::from_value(said).unwrap();
+        assert_eq!((newer.release_check.as_deref(), newer.release_checked), (Some(Looked::Found.word()), Some(1_797_882_855_000.)));
+        let label = |answer: Receipt| Read::Answer(answer).status("Studio", NEXT, NOW).label;
+        assert_eq!(label(older), "beta.64 · Preparing…");
+        assert_eq!(label(newer), "beta.64 · Not started", "a release it only found isn't one it's preparing");
     }
 }

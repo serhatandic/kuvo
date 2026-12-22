@@ -204,6 +204,41 @@ pub fn progress(home: &Home) -> Option<String> {
     })
 }
 
+/// What the updater is doing at this moment, by its own word. A release it knows of isn't one it's
+/// getting: it can be waiting to try again, held up, or not running at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doing {
+    Nothing,
+    /// Looking for a release, or asked to.
+    Looking,
+    /// Downloading a release or making it ready.
+    Preparing,
+    /// Putting the prepared release in its place.
+    Installing,
+}
+
+pub fn doing(home: &Home) -> Doing {
+    match progress(home).as_deref() {
+        Some(step) if step == Step::Installing.words() => Doing::Installing,
+        Some(step) if step != Step::Checking.words() => Doing::Preparing,
+        Some(_) => Doing::Looking,
+        None if owns_updates(home) && home.run().join(CHECK_NOW).exists() => Doing::Looking,
+        None => Doing::Nothing,
+    }
+}
+
+/// Whether a release is being put in place or tried right now, so its server is meant to be down a
+/// moment. A trial counts for as long as one may last: a release that never came up isn't one.
+pub fn switching(home: &Home) -> bool {
+    let on_trial = || {
+        fleet::trial_release(home).ok().flatten().is_some()
+            && fs::metadata(home.run().join("previous"))
+                .and_then(|previous| previous.modified())
+                .is_ok_and(|begun| begun.elapsed().map_or(true, |lasted| lasted < fleet::keeper_trial_limit()))
+    };
+    doing(home) == Doing::Installing || on_trial()
+}
+
 pub fn busy(home: &Home) -> bool {
     home.run().join(CHECK_NOW).exists() || progress(home).is_some()
 }
@@ -1289,6 +1324,62 @@ mod tests {
         let next = start + Duration::from_secs(120);
         assert!(take_peer_check(&marker, next, &mut after, false));
         assert!(!marker.exists());
+    }
+
+    /// Only an updater that runs is at work: what a stopped one left behind is not.
+    #[test]
+    fn it_is_preparing_only_while_a_live_updater_says_so() {
+        use super::{CHECK_NOW, CHECKING, Doing, Home, Step, doing, step};
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().to_owned()).unwrap();
+        std::fs::create_dir_all(home.run()).unwrap();
+        step(&home, Some(Step::Downloading));
+        assert_eq!(doing(&home), Doing::Nothing, "no updater runs");
+        let this = kuvo_os::process::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
+        std::fs::write(home.run().join("keeper-updater-owner"), serde_json::to_vec(&this).unwrap()).unwrap();
+        for (at, does) in [
+            (Step::Downloading, Doing::Preparing),
+            (Step::DownloadingEngine, Doing::Preparing),
+            (Step::CheckingIt, Doing::Preparing),
+            (Step::Installing, Doing::Installing),
+        ] {
+            step(&home, Some(at));
+            assert_eq!(doing(&home), does, "{at:?}");
+        }
+        step(&home, None);
+        assert_eq!(doing(&home), Doing::Nothing);
+        for marker in [CHECKING, CHECK_NOW] {
+            std::fs::write(home.run().join(marker), b"").unwrap();
+            assert_eq!(doing(&home), Doing::Looking, "{marker}");
+            std::fs::remove_file(home.run().join(marker)).unwrap();
+        }
+    }
+
+    #[test]
+    fn it_is_switching_while_a_release_is_put_in_place_or_on_trial() {
+        use super::{Home, Step, fleet, step, switching};
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().to_owned()).unwrap();
+        std::fs::create_dir_all(home.run()).unwrap();
+        assert!(!switching(&home));
+
+        let this = kuvo_os::process::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
+        std::fs::write(home.run().join("keeper-updater-owner"), serde_json::to_vec(&this).unwrap()).unwrap();
+        step(&home, Some(Step::Downloading));
+        assert!(!switching(&home), "a download leaves the server running");
+        step(&home, Some(Step::Installing));
+        assert!(switching(&home));
+        step(&home, None);
+
+        // On trial: the one before it is kept until it's known to work.
+        let release = |version: &str| format!("versions/{version}-{}/bin", "a".repeat(12));
+        std::fs::write(home.root().join(crate::SELECTOR), release("0.8.0-beta.2")).unwrap();
+        let previous = home.run().join("previous");
+        std::fs::write(&previous, release("0.8.0-beta.1")).unwrap();
+        assert!(switching(&home));
+        let long_ago = std::time::SystemTime::now() - fleet::keeper_trial_limit() * 2;
+        std::fs::File::options().write(true).open(&previous).unwrap().set_modified(long_ago).unwrap();
+        assert!(!switching(&home), "it never came up");
     }
 
     #[test]

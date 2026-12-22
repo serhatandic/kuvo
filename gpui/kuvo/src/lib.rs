@@ -76,6 +76,7 @@ pub mod stale;
 #[cfg(feature = "stand-in")]
 pub mod stand_in;
 pub mod terminal;
+pub mod this_kuvo;
 pub mod time;
 pub mod title_bar;
 pub mod tool_step;

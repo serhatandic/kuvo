@@ -210,6 +210,8 @@ pub struct Answer {
     pub started: Option<bool>,
     /// How a move stands (`kuvo/box/rehome`'s answer).
     pub status: Value,
+    /// A release is being put in place or tried: this computer's Kuvo is down only for a moment.
+    pub switching: bool,
 }
 
 /// A download the box offers where it refused this app's release (an earlier Kuvo Code's Mac
@@ -410,6 +412,7 @@ impl Installer {
                     download: said.get("download").cloned().and_then(|download| serde_json::from_value::<Download>(download).ok()).filter(|download| !download.label.trim().is_empty() && download.url.starts_with("https://")),
                     started: said.get("started").and_then(Value::as_bool),
                     status: said.get("status").cloned().unwrap_or(Value::Null),
+                    switching: said.get("switching").and_then(Value::as_bool).unwrap_or(false),
                 });
             }
         }

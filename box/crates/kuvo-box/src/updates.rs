@@ -413,6 +413,44 @@ impl Status {
     }
 }
 
+/// How far this computer is with the release its own row names next, as `kuvo/info` says it
+/// (`releaseStep`). The row says which release that is; whether it's being worked on now, only the
+/// updater knows.
+pub(crate) fn release_step(state: kuvo_protocol::routes::types::PostKuvoUpdateRetryStatus202ObjectState, doing: updater::Doing) -> &'static str {
+    use kuvo_protocol::routes::types::PostKuvoUpdateRetryStatus202ObjectState as State;
+    use updater::Doing;
+    match (state, doing) {
+        (State::Ready, Doing::Installing) => "switching",
+        (State::Ready, _) => "ready",
+        (State::GettingReady, Doing::Preparing | Doing::Installing) => "getting-ready",
+        (State::GettingReady, _) => "found",
+        (State::Off, _) => "off",
+    }
+}
+
+/// How this computer's last look for a release went, as `kuvo/info` says it (`releaseCheck`,
+/// `releaseChecked`, `releaseCheckProblem`); nothing where its record can't be read.
+pub(crate) fn last_look(home: &Home, doing: updater::Doing) -> (Option<String>, Option<serde_json::Number>, Option<String>) {
+    use kuvo_protocol::update_menu::Looked;
+    use update_status::Found;
+    let (found, at) = match update_status::last_look(home) {
+        Ok(look) => look,
+        Err(error) => {
+            eprintln!("Reading the last update check: {error}");
+            return (None, None, None);
+        }
+    };
+    let (looked, problem) = match found {
+        _ if doing == updater::Doing::Looking => (Looked::Checking, None),
+        Found::Never => (Looked::Never, None),
+        Found::NothingNewer => (Looked::NothingNewer, None),
+        Found::Newer => (Looked::Found, None),
+        Found::Failed => (Looked::Failed, None),
+        Found::Blocked(why) => (Looked::Blocked, Some(why).filter(|why| !why.is_empty())),
+    };
+    (Some(looked.word().into()), at.map(Into::into), problem)
+}
+
 pub fn register_check(
     routes: &mut kuvo_server::Registry,
     home: Home,
@@ -888,6 +926,21 @@ impl StatusPublisher {
 #[cfg(test)]
 mod feed_tests {
     use super::*;
+
+    #[test]
+    fn a_release_it_only_knows_of_is_not_one_its_getting_ready() {
+        use kuvo_protocol::routes::types::PostKuvoUpdateRetryStatus202ObjectState as State;
+        use updater::Doing::*;
+        for (state, doing, says) in [
+            (State::GettingReady, Nothing, "found"),
+            (State::GettingReady, Looking, "found"),
+            (State::GettingReady, Preparing, "getting-ready"),
+            (State::Ready, Nothing, "ready"),
+            (State::Ready, Installing, "switching"),
+        ] {
+            assert_eq!(release_step(state, doing), says, "{state:?}, {doing:?}");
+        }
+    }
 
     #[test]
     fn a_computer_behind_the_newest_version_its_setup_knows_is_told_why_it_cant_update() {

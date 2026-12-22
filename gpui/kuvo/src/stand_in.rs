@@ -117,6 +117,8 @@ struct State {
     older_lists: bool,
     /// What else its `kuvo/info` says, by name (none: as a box before them).
     info_says: serde_json::Map<String, Value>,
+    /// Why it won't look for an update when asked.
+    checks_refused: Option<String>,
     /// What a refused save says beside the change still held (none: as a box before).
     edit_note: Option<String>,
     /// The newest page it carried of each conversation on another computer, by computer and
@@ -159,6 +161,8 @@ struct State {
     stale_unread: HashMap<String, Value>,
     /// It doesn't answer (asleep, off, offline): every request fails.
     down: bool,
+    /// Its process is gone: nothing answers, and this computer says it isn't running.
+    stopped: bool,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
@@ -744,6 +748,11 @@ impl StandIn {
         self.state().info_says.insert(name.to_owned(), value);
     }
 
+    /// It won't look for an update when asked, and says `why`.
+    pub fn refuses_checks(&self, why: &str) {
+        self.state().checks_refused = Some(why.to_owned());
+    }
+
     /// A save it refuses, the message gone to the agent, says `note` beside the change.
     pub fn note_refused_edits(&self, note: &str) {
         self.state().edit_note = Some(note.to_owned());
@@ -805,6 +814,11 @@ impl StandIn {
 
     pub fn leave_job_edits_unanswered(&self, unanswered: bool) {
         self.state().job_edits_unanswered = unanswered;
+    }
+
+    /// Its server's process ends, or runs again.
+    pub fn set_stopped(&self, stopped: bool) {
+        self.state().stopped = stopped;
     }
 
     /// It stops answering (asleep, off, offline), or answers again.
@@ -4691,6 +4705,13 @@ impl StandIn {
             }
             // Update Now on itself (`computers.update.here`): the release waiting for it is being
             // taken.
+            ("POST", ["kuvo", "update"]) if let Some(why) = &state.checks_refused => answer(409, json!({ "message": why })),
+            // (Asked to look for one, with none waiting: it does, and says so of itself until it has.)
+            ("POST", ["kuvo", "update"]) if body["now"] == json!(true) && state.areas.here_update.is_none() && state.running_release.is_some() => {
+                let running = state.running_release.as_ref().map(|release| release["current"].clone());
+                state.info_says.insert("releaseCheck".into(), json!("checking"));
+                answer(202, json!({ "setUp": true, "version": running, "engine": "2.3.0", "latest": running, "last": null, "updating": "checking", "blocked": null }))
+            }
             ("POST", ["kuvo", "update"]) if body["now"] == json!(true) => match state.areas.here_update.as_mut() {
                 Some(update) => {
                     update.state = "updating";
@@ -5846,7 +5867,14 @@ impl SocketOut for Viewer {
 }
 
 impl Transport for StandIn {
+    fn runs(&self) -> bool {
+        !self.state().stopped
+    }
+
     fn send(&self, request: &Request) -> Result<Response> {
+        if self.state().stopped {
+            return Err(kuvo_box::Error::NotRunning("Kuvo on this Mac isn't running.".into()));
+        }
         if self.state().down {
             return Err(kuvo_box::Error::Unreachable("ssh: connect to host 192.168.1.101 port 22: No route to host".into()));
         }

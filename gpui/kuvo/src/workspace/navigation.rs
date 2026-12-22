@@ -269,7 +269,7 @@ impl Workspace {
             }
             self.switching = switching;
             // (Gone with the header, the card doesn't open by itself with the next release.)
-            if self.fleet_header().is_none() && self.fleet_card.retrying.is_none() {
+            if self.fleet_header().is_none() && self.fleet_card.retrying.is_none() && self.kuvo_stands(cx).words(false).is_none() {
                 self.fleet_card = FleetCard::default();
             }
             self.help_for_release(cx);

@@ -178,6 +178,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
             reply["kept"] = json!(kuvo_setup::leaving::kept(home.root()));
         }
         super::install_wipe_offer(&mut reply, wipe.receipt());
+        super::say_switching(&mut reply, &home);
         println!("{reply}");
         return Ok(0);
     }
