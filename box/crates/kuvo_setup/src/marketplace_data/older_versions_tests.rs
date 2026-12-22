@@ -35,9 +35,10 @@ fn from_github(name: &str, files: usize, bytes: usize) -> InstalledSkill {
 #[test]
 fn an_older_computer_takes_the_whole_list_whatever_the_size_of_a_github_skill() {
     let home = tempfile::tempdir().unwrap();
+    // (The large one is just over what they took from GitHub, and fits a list with its files in it.)
     let state = Installations {
         format: 1,
-        skills: vec![from_github("small", 3, 300), from_github("many", 552, 5_520), from_github("large", 5, 4 * 1024 * 1024)],
+        skills: vec![from_github("small", 3, 300), from_github("many", 552, 5_520), from_github("large", 5, 3_980_000)],
         ..Installations::default()
     };
     for list in [json!(state), blobs::store(home.path(), &state).unwrap()] {
