@@ -941,7 +941,7 @@
     },
     "POST kuvo/marketplace/skills/preview": {
       "area": "marketplace",
-      "description": "Reads a skill to install (a folder, a GitHub link, or a repository path) and shows its exact files."
+      "description": "Reads a skill to install (a folder, a GitHub link, or a repository path) and shows its exact files. Where GitHub takes no more requests for a while, it refuses with `reason: \"githubLimit\"` and `until` (milliseconds): say the time in the person’s own clock and ask again then. `reason: \"githubUnreached\"`: GitHub didn’t answer."
     },
     "POST kuvo/marketplace/skills/install": {
       "area": "marketplace",
@@ -973,7 +973,7 @@
     },
     "POST kuvo/marketplace/skills/:id/update-preview": {
       "area": "marketplace",
-      "description": "Previews an installed GitHub skill's update, to install with the previous revision."
+      "description": "Previews an installed GitHub skill's update, to install with the previous revision. `current: true`: nothing is newer. It refuses as `POST kuvo/marketplace/skills/preview` does."
     },
     "PATCH kuvo/marketplace/skills/:id": {
       "area": "marketplace",

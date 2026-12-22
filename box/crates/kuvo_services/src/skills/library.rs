@@ -23,6 +23,7 @@ use url::Url;
 use crate::config::in_test_folder;
 
 use super::{
+    github::{self, Asking, SignIn},
     names::{SkillAbout, decode_uri_component, is_github_folder, is_relative_file, skill_about},
     store::{SKILL_FILE_LIMIT, SKILL_MAX_FILES, SkillFailure, SkillPackage, SkillSource, SkillStore, is_commit_id, is_repo_id, megabytes, named_package, pack_file},
 };
@@ -90,6 +91,8 @@ fn only_skill(skills: Vec<RepositorySkill>) -> Result<Option<RepositorySkill>, S
 /// How many of a skill's files are downloaded at a time.
 const DOWNLOADS: usize = 12;
 
+/// Read where a link was typed, so it says what to type instead.
+const NO_SKILL_HERE: &str = "There’s no SKILL.md at this link. Link to the skill’s own folder.";
 const NOT_A_SOURCE: &str = "Give a GitHub repository or a link to a skill folder or SKILL.md.";
 
 /// What people have at hand for a skill, as `github_skill` takes it: a link (also without
@@ -137,7 +140,7 @@ struct ResolvedGitHub {
 }
 
 pub struct SkillLibrary {
-    api: String, raw: String, client: reqwest::Client,
+    api: String, raw: String, client: reqwest::Client, sign_in: SignIn,
     looked_up: Mutex<HashMap<String, (SkillRepository, Instant)>>,
     abouts: Mutex<HashMap<String, SkillAbout>>,
     about_sem: Arc<Semaphore>,
@@ -145,11 +148,13 @@ pub struct SkillLibrary {
 
 impl SkillLibrary {
     pub(crate) fn for_store(store: &SkillStore) -> Self {
-        let test = in_test_folder(&store.home, &store.account_home)
-            .then(|| std::env::var("KUVO_TEST_GITHUB").ok().filter(|v| !v.is_empty())).flatten();
-        let (api, raw) = test.map_or_else(|| ("https://api.github.com".into(), "https://raw.githubusercontent.com".into()), |b| (b.clone(), b));
+        let in_test = in_test_folder(&store.home, &store.account_home);
+        let test = in_test.then(|| std::env::var("KUVO_TEST_GITHUB").ok().filter(|v| !v.is_empty())).flatten();
+        let (api, raw) = test.map_or_else(|| (github::API.to_owned(), github::RAW.to_owned()), |b| (b.clone(), b));
+        // (A test's box never uses this computer's own sign-in.)
+        let sign_in = if in_test { SignIn::Without } else { SignIn::for_endpoints(&api, &raw) };
         Self {
-            api, raw, client: reqwest::Client::builder().timeout(Duration::from_secs(30)).build().unwrap_or_default(),
+            api, raw, sign_in, client: reqwest::Client::builder().timeout(Duration::from_secs(30)).build().unwrap_or_default(),
             looked_up: Mutex::new(HashMap::new()), abouts: Mutex::new(HashMap::new()), about_sem: Arc::new(Semaphore::new(16)),
         }
     }
@@ -159,18 +164,20 @@ impl SkillLibrary {
         Self { api, raw, ..Self::for_store(store) }
     }
 
+    /// Asks with this GitHub sign-in, as the computer's own is.
+    #[cfg(test)]
+    fn signed_in(self, token: &str) -> Self {
+        Self { sign_in: SignIn::fixed(token), ..self }
+    }
+
     pub fn repositories() -> Vec<SkillRepository> {
         WELL_KNOWN.iter().map(|&(owner, name, title, summary)| SkillRepository {
             id: format!("{owner}/{name}"), owner: owner.into(), name: name.into(), title: title.into(), summary: summary.into(), branch: "main".into(),
         }).collect()
     }
 
-    async fn github(&self, url: &str, json_accept: bool) -> Result<reqwest::Response, SkillFailure> {
-        let mut req = self.client.get(url).header("user-agent", "Kuvo Code");
-        if json_accept { req = req.header("accept", "application/vnd.github+json"); }
-        let resp = req.send().await.map_err(|e| SkillFailure::new(502, e.to_string()))?;
-        if matches!(resp.status().as_u16(), 403 | 429) { return Err(SkillFailure::new(503, "GitHub is limiting requests for now. Try again in a while.")); }
-        Ok(resp)
+    async fn github(&self, url: &str, asking: Asking) -> Result<reqwest::Response, SkillFailure> {
+        github::get(&self.client, &self.sign_in, url, asking).await
     }
 
     fn raw_url(&self, repo: &SkillRepository, file: &str) -> String {
@@ -186,7 +193,7 @@ impl SkillLibrary {
         if let Some((repo, at)) = self.looked_up.lock().ok().and_then(|m| m.get(&key).cloned()) && at.elapsed() < Duration::from_secs(900) {
             return Ok(repo);
         }
-        let resp = self.github(&format!("{}/repos/{}/{}", self.api, utf8_percent_encode(owner, SEG), utf8_percent_encode(name, SEG)), true).await?;
+        let resp = self.github(&format!("{}/repos/{}/{}", self.api, utf8_percent_encode(owner, SEG), utf8_percent_encode(name, SEG)), Asking::Api).await?;
         let info: Option<Value> = if resp.status() == StatusCode::OK { Some(github_json(resp, 512 * 1024).await?) } else { None };
         let Some(branch) = info.as_ref().and_then(|v| v.get("default_branch")?.as_str()) else {
             return Err(SkillFailure::new(404, format!("{owner}/{name} wasn’t found on GitHub.")));
@@ -201,7 +208,7 @@ impl SkillLibrary {
 
     /// Every skill the repository holds, copies in dot-folders included.
     pub(crate) async fn skills_in(&self, repo: &SkillRepository) -> Result<(Vec<RepositorySkill>, bool), SkillFailure> {
-        let resp = self.github(&format!("{}/repos/{}/{}/git/trees/{}?recursive=1", self.api, repo.owner, repo.name, utf8_percent_encode(&repo.branch, SEG)), true).await?;
+        let resp = self.github(&format!("{}/repos/{}/{}/git/trees/{}?recursive=1", self.api, repo.owner, repo.name, utf8_percent_encode(&repo.branch, SEG)), Asking::Api).await?;
         if resp.status() != StatusCode::OK { return Err(SkillFailure::new(404, format!("{} wasn’t found on GitHub.", repo.id))); }
         let tree: GitHubTree = github_json(resp, 8 * 1024 * 1024).await?;
         fn dirname(f: &str) -> &str { f.rsplit_once('/').map_or("", |(dir, _)| dir) }
@@ -242,7 +249,7 @@ impl SkillLibrary {
         let _permit = self.about_sem.acquire().await.ok();
         if let Some(hit) = self.abouts.lock().ok().and_then(|m| m.get(&key).cloned()) { return Ok(hit); }
         let file = if folder.is_empty() { "SKILL.md".into() } else { format!("{folder}/SKILL.md") };
-        let resp = self.github(&self.raw_url(repo, &file), false).await?;
+        let resp = self.github(&self.raw_url(repo, &file), Asking::File).await?;
         if resp.status() != StatusCode::OK { return Err(SkillFailure::new(502, format!("{file} couldn’t be read on GitHub. Try again."))); }
         let bytes = limited_bytes(resp, README_BYTES).await?;
         let text = String::from_utf8_lossy(&bytes);
@@ -297,7 +304,7 @@ impl SkillLibrary {
         }
         let (owner, name) = repo_str.split_once('/').unwrap();
         let known = self.repository(owner, name).await?;
-        let resp = self.github(&format!("{}/repos/{}/commits/{}", self.api, known.id, utf8_percent_encode(r#ref.as_deref().unwrap_or(&known.branch), SEG)), true).await?;
+        let resp = self.github(&format!("{}/repos/{}/commits/{}", self.api, known.id, utf8_percent_encode(r#ref.as_deref().unwrap_or(&known.branch), SEG)), Asking::Api).await?;
         let commit = if resp.status().is_success() { github_json::<Value>(resp, 8 * 1024 * 1024).await?.get("sha").and_then(Value::as_str).filter(|s| is_commit_id(s)).map(str::to_owned) } else { None };
         let Some(commit) = commit else { return Err(SkillFailure::new(404, "GitHub could not resolve that version.")); };
         Ok(ResolvedGitHub { repository: repo_str, folder: folder_str, known, commit, r#ref })
@@ -327,7 +334,7 @@ impl SkillLibrary {
             skills.into_iter().filter(inside).max_by_key(|s| s.path.len())
         };
         let Some(entry) = found else {
-            return Err(SkillFailure::new(404, if folder.is_empty() { "There is no SKILL.md in that folder." } else { "That link isn't part of a skill: there's no SKILL.md in its folder or above it." }));
+            return Err(SkillFailure::new(404, if own_folder { "GitHub no longer has this skill in its folder." } else { NO_SKILL_HERE }));
         };
         let folder_str = entry.path.clone();
         let listed = entry.sizes.iter().flatten().copied().fold(0u64, u64::saturating_add);
@@ -347,7 +354,7 @@ impl SkillLibrary {
         let mut downloads = futures_util::stream::iter(entry.files.iter().zip(&entry.sizes).map(|(file, expected)| async move {
             let rel = if folder.is_empty() { file.as_str() } else { &file[folder.len() + 1..] };
             if !is_relative_file(rel) || rel.contains(':') { return Err(SkillFailure::new(422, "The skill has an unsupported path.")); }
-            let resp = this.github(&this.raw_url(pinned, file), false).await?;
+            let resp = this.github(&this.raw_url(pinned, file), Asking::File).await?;
             if resp.status() != StatusCode::OK { return Err(SkillFailure::new(404, format!("{rel} couldn’t be read at that commit."))); }
             let readme = !legacy && rel == "SKILL.md";
             let bytes = match limited_bytes(resp, if readme { README_BYTES } else { SKILL_FILE_LIMIT }).await {

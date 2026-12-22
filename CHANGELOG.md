@@ -64,6 +64,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Marketplace shows search in Bots only when there are ready-made bots to search. Only Skills suggests pasting a link.
 - In Marketplace, a GitHub link to a skill in a folder like `.claude` or `.agent` now adds that skill. A link to a whole repository works too when it has only one skill, however many copies it keeps. If it has several, Kuvo asks for the link to one skill’s folder.
 - Add a Skill in Marketplace also takes `owner/repo`, a GitHub link without `https://`, and a pasted `npx skills add` line with or without `--skill`. Kuvo only reads the line and never runs it.
+- When GitHub limits how much a computer may ask, adding or updating a skill says in how many minutes you can try again. If you’re signed in to GitHub’s command line tool (`gh`) there, Kuvo asks with that sign-in, so the limit is much higher and your private repositories work too.
 - Bring Your Bots Over scrolls past the last bot’s details while the action bar stays in place. Closing it returns you to where you started, including your place in Marketplace.
 - Bots keep calm in lists: they breathe while they work, look up while they think and hop when they need you, for ten minutes at most. Point at one and it wakes up. On a bot’s own page they’re as lively as before, and finishing takes under three seconds instead of almost six.
 - Idle bots no longer jump a little as they blink.

@@ -46,6 +46,8 @@ fn main() -> anyhow::Result<()> {
                 new_gallery(block, false, window, cx)
             })?;
             kuvo_gallery::prepare_shot(&mut cx, window.into(), block)?;
+            // (Loading shapes come late, so that a quick read never shows them.)
+            cx.advance_clock(std::time::Duration::from_millis(250));
             let any = window.into();
             cx.update_window(any, |_, window, _| window.refresh())?;
             cx.run_until_parked();

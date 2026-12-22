@@ -24,18 +24,31 @@ const LINK: &str =
 /// A file of the fixture repository: its path, what GitHub's list says of its size, its real size.
 type Blob = (String, Option<usize>, usize);
 
+/// How GitHub turns a request down: its status, its headers (each ended), its body.
+type Refused = (&'static str, String, &'static str);
+
 struct GitHub {
     origin: String,
     asked: Arc<Mutex<Vec<String>>>,
+    /// The sign-in each request carried.
+    signed: Arc<Mutex<Vec<Option<String>>>>,
     server: tokio::task::JoinHandle<()>,
 }
 
 impl GitHub {
     async fn with(blobs: Vec<Blob>) -> Self {
+        Self::refusing(blobs, |_, _| None).await
+    }
+
+    /// The same, turning down what `refuses` gives a status line, headers and body for: it's
+    /// asked with the path and the sign-in sent.
+    async fn refusing(blobs: Vec<Blob>, refuses: impl Fn(&str, Option<&str>) -> Option<Refused> + Send + 'static) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(Mutex::new(Vec::new()));
         let seen = asked.clone();
+        let signed = Arc::new(Mutex::new(Vec::new()));
+        let signs = signed.clone();
         let server = tokio::spawn(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -50,6 +63,13 @@ impl GitHub {
                     continue;
                 };
                 seen.lock().unwrap().push(path.to_owned());
+                let sign_in = request.lines().find_map(|line| line.split_once(": ").filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))).map(|(_, value)| value.to_owned());
+                signs.lock().unwrap().push(sign_in.clone());
+                if let Some((status, headers, body)) = refuses(path, sign_in.as_deref()) {
+                    let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len());
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    continue;
+                }
                 let body = answer(path, &blobs);
                 let status = if body.is_some() {
                     "200 OK"
@@ -69,6 +89,7 @@ impl GitHub {
         Self {
             origin,
             asked,
+            signed,
             server,
         }
     }
@@ -153,6 +174,11 @@ fn repository(claude_api: &[(&str, Option<usize>, usize)]) -> Vec<Blob> {
 /// Preview and install only on success. Use
 /// only the service and its routes. The resident's workers would look at the runner's own agents.
 async fn preview(github: &GitHub) -> (u16, Value, bool) {
+    preview_signed_in(github, None).await
+}
+
+/// The same on a computer signed in to GitHub with `token`.
+async fn preview_signed_in(github: &GitHub, token: Option<&str>) -> (u16, Value, bool) {
     let tmp = tempfile::tempdir().unwrap();
     let (home, account) = (tmp.path().join("box"), tmp.path().join("home"));
     std::fs::create_dir_all(home.join("box")).unwrap();
@@ -160,10 +186,10 @@ async fn preview(github: &GitHub) -> (u16, Value, bool) {
     std::fs::write(home.join("box/opencode.json"), "{}").unwrap();
     let config = ConfigPaths::for_home(&home, false);
     let skills = Arc::new(SkillStore::for_home(&home, &account));
-    let library = SkillLibrary {
-        api: github.origin.clone(),
-        raw: github.origin.clone(),
-        ..SkillLibrary::for_store(&skills)
+    let library = SkillLibrary::with_endpoints(&skills, github.origin.clone(), github.origin.clone());
+    let library = match token {
+        Some(token) => library.signed_in(token),
+        None => library,
     };
     let vault =
         VaultResident::new_fixture(&home, account.clone(), &account, Some("TestBox".into()));
@@ -549,4 +575,108 @@ async fn a_named_skill_is_found_by_its_own_name_then_by_its_folders() {
     let mut elsewhere = link("/tree/main/skills/taste-copywriting");
     elsewhere["skill"] = json!("print");
     assert_eq!(found(&library, elsewhere, false).await.unwrap_err().0, 404);
+}
+
+const TOKEN: &str = "gho_a-made-up-sign-in";
+
+fn small() -> Vec<Blob> {
+    repository(&[("SKILL.md", Some(2 * 1024), 2 * 1024)])
+}
+
+fn is_limit(answer: &Value) -> bool {
+    answer["reason"] == "githubLimit"
+}
+
+#[tokio::test]
+async fn a_reached_limit_says_when_github_takes_requests_again() {
+    let now = kuvo_store::now_ms();
+    let reset = now / 1000 + 1_440;
+    // Its hourly limit gives the time; one for asking too fast, how long to wait.
+    let hourly = GitHub::refusing(small(), move |_, _| Some(("403 Forbidden", format!("x-ratelimit-remaining: 0\r\nx-ratelimit-reset: {reset}\r\n"), "{}"))).await;
+    let (status, answer, _) = preview(&hourly).await;
+    assert_eq!((status, is_limit(&answer), &answer["until"]), (503, true, &json!(reset * 1000)), "{answer}");
+    let fast = GitHub::refusing(small(), |_, _| Some(("429 Too Many Requests", "retry-after: 90\r\n".into(), ""))).await;
+    let (_, answer, _) = preview(&fast).await;
+    let until = answer["until"].as_i64().unwrap();
+    assert!(is_limit(&answer) && until >= now + 90_000 && until <= kuvo_store::now_ms() + 90_000, "{answer}");
+    // One it gives no time for, or one gone by (a wrong clock), still has a wait ahead.
+    for headers in ["", "x-ratelimit-remaining: 0\r\nx-ratelimit-reset: 1000\r\n"] {
+        let github = GitHub::refusing(small(), move |_, _| Some(("403 Forbidden", headers.into(), r#"{"message":"You have exceeded a secondary rate limit."}"#))).await;
+        let (_, answer, _) = preview(&github).await;
+        assert!(is_limit(&answer) && answer["until"].as_i64().unwrap() > now + 30_000, "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_repository_github_keeps_from_kuvo_is_no_limit() {
+    let github = GitHub::refusing(small(), |_, _| Some(("403 Forbidden", "x-ratelimit-remaining: 41\r\nx-ratelimit-reset: 4102444800\r\n".into(), r#"{"message":"Repository access blocked"}"#))).await;
+    let (status, answer, _) = preview(&github).await;
+    assert_eq!((status, answer.get("reason"), answer.get("until")), (422, None, None), "{answer}");
+}
+
+#[tokio::test]
+async fn github_not_answering_is_told_apart_from_a_wrong_link() {
+    let github = GitHub::with(small()).await;
+    github.server.abort();
+    while tokio::net::TcpStream::connect(github.origin.trim_start_matches("http://")).await.is_ok() {
+        tokio::task::yield_now().await;
+    }
+    let (status, answer, _) = preview(&github).await;
+    assert_eq!((status, &answer["reason"]), (502, &json!("githubUnreached")), "{answer}");
+    // (Nor does it name the address asked.)
+    assert!(!answer.to_string().contains("127.0.0.1"), "{answer}");
+}
+
+#[tokio::test]
+async fn the_computers_github_sign_in_goes_along_to_github() {
+    // Without it the limit is reached; with it there's room.
+    let github = GitHub::refusing(small(), |_, sign_in| sign_in.is_none().then(|| ("403 Forbidden", "retry-after: 60\r\n".into(), ""))).await;
+    let (status, answer, installed) = preview_signed_in(&github, Some(TOKEN)).await;
+    assert_eq!((status, installed), (200, true), "{answer}");
+    let sent = Some(format!("Bearer {TOKEN}"));
+    assert!(github.signed.lock().unwrap().iter().all(|sign_in| *sign_in == sent));
+    assert!(!answer.to_string().contains(TOKEN));
+}
+
+#[tokio::test]
+async fn a_sign_in_github_turns_down_is_left_out() {
+    // One it no longer knows is sent once and never again.
+    let expired = GitHub::refusing(small(), |_, sign_in| sign_in.map(|_| ("401 Unauthorized", String::new(), r#"{"message":"Bad credentials"}"#))).await;
+    let (status, answer, installed) = preview_signed_in(&expired, Some(TOKEN)).await;
+    assert_eq!((status, installed), (200, true), "{answer}");
+    assert_eq!(expired.signed.lock().unwrap().iter().flatten().count(), 1);
+    // One that isn't let at this repository, and a file it isn't shown, are asked for without it.
+    let kept_out = GitHub::refusing(small(), |path, sign_in| {
+        sign_in.map(|_| if path.starts_with("/repos/") { ("403 Forbidden", String::new(), "{}") } else { ("404 Not Found", String::new(), "") })
+    }).await;
+    let (status, answer, installed) = preview_signed_in(&kept_out, Some(TOKEN)).await;
+    assert_eq!((status, installed), (200, true), "{answer}");
+}
+
+#[tokio::test]
+async fn no_refusal_ever_says_the_sign_in() {
+    let refusals: [Refused; 4] = [
+        ("401 Unauthorized", String::new(), "{}"),
+        ("403 Forbidden", String::new(), "{}"),
+        ("429 Too Many Requests", "retry-after: 5\r\n".into(), ""),
+        ("500 Internal Server Error", String::new(), ""),
+    ];
+    for refused in refusals {
+        let github = GitHub::refusing(small(), move |_, _| Some(refused.clone())).await;
+        let (status, answer, _) = preview_signed_in(&github, Some(TOKEN)).await;
+        assert!(status >= 400 && !answer.to_string().contains(TOKEN), "{answer}");
+    }
+}
+
+#[test]
+fn the_computers_sign_in_is_only_for_github_itself() {
+    use super::github::{API, RAW, SignIn};
+    assert!(matches!(SignIn::for_endpoints(API, RAW), SignIn::Computer(_)));
+    for (api, raw) in [("http://127.0.0.1:1", RAW), (API, "https://example.com"), ("http://api.github.com", RAW)] {
+        assert!(matches!(SignIn::for_endpoints(api, raw), SignIn::Without));
+    }
+    // (A test's box is never signed in, whatever it asks.)
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SkillStore::for_home(&tmp.path().join("box"), &tmp.path().join("home"));
+    assert!(matches!(SkillLibrary::for_store(&store).sign_in, SignIn::Without));
 }
