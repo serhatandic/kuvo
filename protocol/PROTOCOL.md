@@ -253,10 +253,11 @@ Client topics are unchanged.
 - **Reading its page again** sends only what changed. Ask with `since=<page>`, the `page` its last
   answer named (`since=` the first time). An answer with `since` leaves out what that page had: in
   `data`, `[from, to]` stands for those rows of it, the last included, and `{of: n, row}` for its
-  row `n` changed, whose `content` may hold `[from, to]` for that row's blocks. One without `since`
-  is whole, and one without `page` is from an earlier release. Boxes ask each other the same way
-  (`sessionFollow`'s `open.since`), and `open.flowing` asks for events on one zlib stream, each
-  part `flowing`. (`kuvo_wire::page` does both ends.)
+  row `n` changed, whose `content` may hold `[from, to]` for that row's blocks; `parts` are only
+  those of the messages it gives whole. One without `since` is whole, and one without `page` is
+  from an earlier release. Boxes ask each other the same way (`sessionFollow`'s `open.since`), and
+  `open.flowing` asks for events on one zlib stream, each part `flowing`. (`kuvo_wire::page` does
+  both ends.)
 - **Its last copy** (`line.kept-conversation`). The nearest box keeps the newest `messages` page it
   carried of each such conversation (64 for each computer, 2 MiB each, inline attachments cut).
   While that computer isn't answering, the same read answers `200` at once with that copy and

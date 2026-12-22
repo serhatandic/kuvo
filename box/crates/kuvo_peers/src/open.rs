@@ -161,7 +161,6 @@ pub(crate) async fn open(
     if !answer["data"].is_array() {
         answer["data"] = json!([]);
     }
-    answer["parts"] = parts(&dispatcher, &answer["data"]).await;
     // What its row says while a turn runs, in the box's words (#5615), where its computer doesn't
     // say what it's doing (`activity`: an older one).
     answer["workingTitle"] = WORKING.into();
@@ -171,6 +170,8 @@ pub(crate) async fn open(
     {
         given.answer(&mut answer, &since);
     }
+    // (Of the messages it gives whole: whoever has the others was told theirs with them.)
+    answer["parts"] = parts(&dispatcher, &answer["data"]).await;
     Reply::json(StatusCode::OK, answer)
 }
 

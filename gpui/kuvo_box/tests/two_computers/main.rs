@@ -297,6 +297,7 @@ fn following_a_busy_conversation_on_b_costs_about_what_is_new_in_it() {
             let mut ours = shown.as_ref().map(|shown| shown.messages.clone()).unwrap_or_default();
             for message in &mut ours {
                 if let Message::User(user) = message {
+                    assert!(user.read_parts.is_some() || !user.text.starts_with("Do part"), "{:?} lost its parts", user.text);
                     user.read_parts = None;
                 }
             }
