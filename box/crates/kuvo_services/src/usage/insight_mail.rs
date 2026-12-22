@@ -1,7 +1,14 @@
 //! Bounded Insight metadata at the authenticated peer-mail edge. Prompts,
 //! replies, and provider credentials are not part of this protocol.
+use base64::{Engine, engine::general_purpose::STANDARD};
+use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Read, Write},
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +39,87 @@ pub enum Mail {
         issues: Vec<String>,
         records: Vec<Record>,
     },
+}
+/// The most a packed page's records may be once unpacked. A sender stops a page at 400,000 bytes.
+const MOST_UNPACKED: u64 = 1 << 20;
+impl Mail {
+    /// The mail as it's sent. A pull says this computer reads packed pages; a page's records go
+    /// packed (compressed, without the keys the reader works out) to a computer that said so. A
+    /// first copy is every record there is, so its size is what a new computer costs the relay.
+    pub fn into_wire(self, packed: bool) -> io::Result<Value> {
+        let pull = matches!(self, Self::Pull { .. });
+        let mut wire = serde_json::to_value(self)?;
+        wire["kind"] = json!("insights");
+        if pull {
+            wire["packed"] = json!(true);
+        } else if packed
+            && let Some(records) = wire["records"].as_array()
+            && !records.is_empty()
+        {
+            let packed = pack(records)?;
+            // (Never both, and never an empty list in its place: a computer that can't read
+            // packed pages must refuse the page, not take it as one with nothing in it.)
+            wire.as_object_mut().expect("page").remove("records");
+            wire["packed"] = json!(packed);
+        }
+        Ok(wire)
+    }
+
+    /// The mail that came, and for a pull whether its sender reads packed pages.
+    pub fn from_wire(mut wire: Value) -> Option<(Self, bool)> {
+        let reads_packed = wire["packed"] == true;
+        if let Some(records) = wire["packed"].as_str().map(unpack) {
+            wire["records"] = Value::Array(records?);
+        }
+        Some((serde_json::from_value(wire).ok()?, reads_packed))
+    }
+}
+/// How a record's key is made from what it says: the word that stands for it in a packed page.
+const MADE: [&str; 3] = ["engine", "kuvo", "native"];
+fn made(how: &str, record: &Value) -> Option<String> {
+    let of = match how {
+        "engine" | "kuvo" => json!([how, record["session"], record["call"]]),
+        "native" => json!([record["provider"], record["nativeSession"], record["call"]]),
+        _ => return None,
+    };
+    Some(hex::encode(Sha256::digest(serde_json::to_vec(&of).ok()?)))
+}
+fn pack(records: &[Value]) -> io::Result<String> {
+    let records = records
+        .iter()
+        .map(|record| {
+            let mut record = record.clone();
+            if let Some(how) = MADE
+                .into_iter()
+                .find(|how| made(how, &record).as_deref() == record["key"].as_str())
+            {
+                record["key"] = json!(how);
+            }
+            record
+        })
+        .collect::<Vec<_>>();
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&serde_json::to_vec(&records)?)?;
+    Ok(STANDARD.encode(encoder.finish()?))
+}
+fn unpack(packed: &str) -> Option<Vec<Value>> {
+    let bytes = STANDARD.decode(packed).ok()?;
+    let mut plain = Vec::new();
+    ZlibDecoder::new(&bytes[..])
+        .take(MOST_UNPACKED + 1)
+        .read_to_end(&mut plain)
+        .ok()?;
+    if plain.len() as u64 > MOST_UNPACKED {
+        return None;
+    }
+    let mut records: Vec<Value> = serde_json::from_slice(&plain).ok()?;
+    for record in &mut records {
+        let key = record["key"].as_str().and_then(|how| made(how, &*record));
+        if let Some(key) = key {
+            record["key"] = json!(key);
+        }
+    }
+    Some(records)
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

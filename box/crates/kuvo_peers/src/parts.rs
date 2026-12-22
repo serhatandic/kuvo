@@ -281,6 +281,9 @@ impl WorkQueueParts {
 pub const PEER_MAIL: &str = "seat";
 const PEER_MAIL_ID: &str = "seatID";
 pub const PEER_MAIL_PART: &str = "seatPart";
+/// In a part: the `kind` of the whole it's part of, for the traffic line. Earlier releases send
+/// none and pass over it.
+pub(crate) const PART_KIND: &str = "kind";
 
 /// Peer mail arriving in parts. Usage/Insights payloads are nondurable. Each assembly is scoped
 /// to the authenticated computer and bounded to the historic 512 KiB usage limit.
@@ -389,6 +392,7 @@ pub fn peer_mails(payload: Value, at: i64, id: Option<&str>) -> Option<Vec<Envel
         return Some(vec![envelope]);
     }
     let parts = split(json.as_bytes())?;
+    let kind = payload.get("kind").filter(|kind| kind.is_string());
     Some(
         parts
             .iter()
@@ -396,6 +400,9 @@ pub fn peer_mails(payload: Value, at: i64, id: Option<&str>) -> Option<Vec<Envel
                 let mut value = serde_json::to_value(part).expect("peer mail part");
                 if let Some(id) = id {
                     value["s"] = id.into();
+                }
+                if let Some(kind) = kind {
+                    value[PART_KIND] = kind.clone();
                 }
                 mail(PEER_MAIL_PART, value)
             })

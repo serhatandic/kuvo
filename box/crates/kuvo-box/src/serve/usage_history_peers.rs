@@ -35,6 +35,8 @@ struct Sent {
     // A legacy receiver ignores check. Give it one offer from the
     // last cursor it acknowledged if it doesn't request a page.
     resume: Option<i64>,
+    // Its last pull said it reads packed pages. A release before them never says so.
+    packed: bool,
 }
 // Lagged leaves the inbox full. An expensive response to that error can
 // itself guarantee another overrun before even one message has been read.
@@ -111,11 +113,10 @@ async fn send(relay: &RelayHandle, host: Host, payload: Value, at: i64) -> bool 
     }
     true
 }
-async fn send_insight(relay: &RelayHandle, host: Host, mail: Mail, at: i64) -> bool {
-    let Ok(mut body) = serde_json::to_value(mail) else {
+async fn send_insight(relay: &RelayHandle, host: Host, mail: Mail, packed: bool, at: i64) -> bool {
+    let Ok(body) = mail.into_wire(packed) else {
         return false;
     };
-    body["kind"] = json!("insights");
     send(relay, host, body, at).await
 }
 async fn snapshot(service: &Service, now: i64) -> Option<Snapshot> {
@@ -135,7 +136,7 @@ async fn ask(
     let Some(Some(cursor)) = blocking(move || service.peer_cursor(&id)).await else {
         return false;
     };
-    send_insight(relay, host, Mail::Pull { cursor, refresh }, at).await
+    send_insight(relay, host, Mail::Pull { cursor, refresh }, false, at).await
 }
 async fn page(
     service: &Service,
@@ -161,7 +162,7 @@ async fn page(
     if matches!(&mail, Mail::Page { more: true, .. }) {
         sent.next_page = at.saturating_add(2_000);
     }
-    sent.awaiting_pull = send_insight(relay, host, mail, at).await && advancing;
+    sent.awaiting_pull = send_insight(relay, host, mail, sent.packed, at).await && advancing;
 }
 
 /// How soon after it was read a change reads this computer's usage again (ms). The TypeScript box
@@ -462,13 +463,14 @@ pub async fn follow(
                             }
                         }
                         Some("insights")=>{
-                            let Ok(mail)=serde_json::from_value::<Mail>(value)else{continue;};
+                            let Some((mail,packed))=Mail::from_wire(value)else{continue;};
                             let now=limits::now() as i64;
                             match mail{
                                 Mail::Pull{cursor,refresh}=>{
                                     // One pending request per authenticated computer.
                                     let entry=told.entry(id.clone()).or_default();
                                     entry.pending = Some(cursor);
+                                    entry.packed = packed;
                                     entry.resume = None;
                                     if refresh{
                                         if now.saturating_sub(entry.read_for)>=60_000{
@@ -480,7 +482,7 @@ pub async fn follow(
                                 mail@Mail::Page{..}=>{
                                     let worker=service.clone();let id_copy=id.clone();
                                     if let Some(Some(cursor))=blocking(move||worker.take_page(&id_copy,mail)).await{
-                                        send_insight(&relay,host,Mail::Pull{cursor,refresh:false},now).await;
+                                        send_insight(&relay,host,Mail::Pull{cursor,refresh:false},false,now).await;
                                         pulled.insert(id,now);
                                     }
                                 }

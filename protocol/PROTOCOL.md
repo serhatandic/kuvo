@@ -1550,7 +1550,10 @@ What a client must know that the routes don't say.
   comes. An answer with `asOf` is the last usable one for that query while it is being refreshed:
   draw its numbers and ask again shortly. A computer still sending its usage does not withhold
   numbers already counted here; `pendingComputers` names the parts still awaited. Peers sync
-  usage records (`insights` mail), and each computer prices them with its own catalog.
+  usage records (`insights` mail), and each computer prices them with its own catalog. A `pull` with
+  `packed: true` may be answered by a page whose `packed` replaces `records`: the same list, zlib
+  then base64, a `key` of `engine`, `kuvo` or `native` standing for the hash the reader makes from
+  the record. A page never has both, so a computer that can't read it refuses it and asks again.
 - **The Work Queue.** Each item lives once, in its owner's queue (a session, bot, group chat or
   `usr_you`). Every item is kept by the setup's main (#5340): every other box keeps a read copy and
   makes each write there, so lists and reads work with the main away; a write made while it's away

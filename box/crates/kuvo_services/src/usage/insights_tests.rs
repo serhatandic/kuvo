@@ -1226,6 +1226,50 @@ fn a_new_computer_does_not_restart_a_streaming_sessions_history_on_the_main() {
     assert!(bytes < 90_000);
 }
 
+/// A page as it goes to a computer that reads packed ones, to one that doesn't, and as one that
+/// doesn't would read a packed page sent to it by mistake.
+#[test]
+fn a_packed_page_brings_the_same_records_and_an_older_computer_never_takes_it_as_empty() {
+    use crate::usage::insight_mail::{Cursor, Mail, Record};
+    let at = kuvo_store::now_ms();
+    let record = |key: Value, call: &str| -> Record {
+        serde_json::from_value(json!({"key":hash(&key),"at":at,"session":"ses_a","call":call,"computer":"worker",
+            "provider":"claude","nativeSession":"thread","title":"A title","tokens":{"input":1,"output":2,
+            "cacheRead":3,"cacheWrite5m":4,"cacheWrite1h":5}})).unwrap()
+    };
+    // The three ways a key is made, and one from a release that made it another way.
+    let records = vec![
+        record(json!(["engine", "ses_a", "one"]), "one"),
+        record(json!(["kuvo", "ses_a", "two"]), "two"),
+        record(json!(["claude", "thread", "three"]), "three"),
+        record(json!(["another way"]), "four"),
+    ];
+    let page = |records: Vec<Record>| Mail::Page {
+        after: 0, next: 4, more: false, epoch: "epoch".into(), reset: false, scanned: Some(at),
+        issues: vec![], records,
+    };
+    let said = |mail: &Mail| serde_json::to_value(mail).unwrap();
+    let plain = page(records.clone()).into_wire(false).unwrap();
+    assert_eq!(plain["records"], said(&page(records.clone()))["records"]);
+    let packed = page(records.clone()).into_wire(true).unwrap();
+    for wire in [plain, packed.clone()] {
+        let (mail, _) = Mail::from_wire(wire).unwrap();
+        assert_eq!(said(&mail), said(&page(records.clone())));
+    }
+    // (As a release before packed pages reads mail.)
+    assert!(serde_json::from_value::<Mail>(packed.clone()).is_err());
+    let mut broken = packed;
+    broken["packed"] = json!("bm90IHBhY2tlZA==");
+    assert!(Mail::from_wire(broken).is_none());
+
+    let pull = || Mail::Pull { cursor: Cursor { after: 7, epoch: Some("epoch".into()) }, refresh: false };
+    let asked = pull().into_wire(false).unwrap();
+    // An earlier release reads this pull as its own, and its own says nothing of packed pages.
+    assert_eq!(said(&serde_json::from_value(asked.clone()).unwrap()), said(&pull()));
+    assert!(Mail::from_wire(asked).unwrap().1);
+    assert!(!Mail::from_wire(said(&pull())).unwrap().1);
+}
+
 /// Each new call of a running turn lands in the managed log. The transcript
 /// records the completed turn later, at which point all its calls are read.
 #[test]
