@@ -332,6 +332,49 @@ fn rust_box_fields_are_in_the_route_contract() {
     }
 }
 
+/// A whole bot is one row, whatever answers with it and however deep: a field added to the list's
+/// alone made a box refuse its own page of a bot, as answers are typed by these shapes.
+#[test]
+fn every_answer_that_carries_a_whole_bot_takes_the_lists_row() {
+    use crate::shape::{Compound, Shape};
+    fn bots<'a>(shape: &'a Shape, found: &mut Vec<&'a Shape>) {
+        let Shape::Compound(compound) = shape else { return };
+        match compound {
+            Compound::Literal(_) => {}
+            Compound::List(child) | Compound::Map(child) => bots(child.shape(), found),
+            Compound::OneOf(kinds) => kinds.iter().for_each(|kind| bots(kind.shape(), found)),
+            Compound::Object(fields) => {
+                if ["look", "jobDetails", "deletes"].iter().all(|name| fields.0.iter().any(|field| field.name == *name)) {
+                    found.push(shape);
+                }
+                fields.0.iter().for_each(|field| bots(field.shape.shape(), found));
+            }
+        }
+    }
+    let mut row = vec![];
+    bots(route("GET", "kuvo/bots").unwrap().answer(200).unwrap(), &mut row);
+    let row = row[0];
+    let mut carriers = BTreeSet::new();
+    let mut differ = BTreeSet::new();
+    for route in routes::ROUTES {
+        for (status, answer) in route.answers {
+            let mut found = vec![];
+            bots(answer, &mut found);
+            for bot in found {
+                let name = format!("{} {} {status}", route.method, route.path);
+                if bot != row {
+                    differ.insert(name.clone());
+                }
+                carriers.insert(name);
+            }
+        }
+    }
+    assert!(differ.is_empty(), "these have a bot's row of their own: {differ:#?}");
+    for carrier in ["GET kuvo/bots/:id/page 200", "POST kuvo/bots 201", "PATCH kuvo/bots/:id 200"] {
+        assert!(carriers.contains(carrier), "{carrier} isn't among {carriers:#?}");
+    }
+}
+
 /// The lists say the words to show for every row, and Chats and Pinned as lists already cut; a
 /// computer before they did is read as it was.
 #[test]
