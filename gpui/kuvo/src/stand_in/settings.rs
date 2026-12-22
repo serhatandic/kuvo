@@ -299,7 +299,15 @@ impl Default for Settings {
             all.insert(format!("agents:{agent}"), ways(json!([{ "type": "oauth", "id": "browser", "label": "Sign in" }, { "type": "key", "label": "API key" }]), json!([]), "Sign in"));
         }
         let region = json!([{ "key": "region", "type": "text", "label": "Region", "default": "us-east-1" }]);
-        all.insert("github-copilot".into(), ways(json!([{ "type": "oauth", "id": "device", "label": "Sign in with GitHub" }]), json!([]), "Sign in with GitHub"));
+        // (As OpenCode describes it: a choice, and a field only one of its answers asks for.)
+        let deployment = json!([
+            { "key": "deploymentType", "type": "string", "title": "Select GitHub deployment type", "required": true, "options": [
+                { "value": "github.com", "label": "GitHub.com", "description": "Public" },
+                { "value": "enterprise", "label": "GitHub Enterprise", "description": "Data residency or self-hosted" } ] },
+            { "key": "enterpriseUrl", "type": "string", "title": "Enter your GitHub Enterprise URL or domain", "placeholder": "company.ghe.com or https://company.ghe.com", "required": true,
+              "when": [{ "key": "deploymentType", "op": "eq", "value": "enterprise" }] },
+        ]);
+        all.insert("github-copilot".into(), ways(json!([{ "type": "oauth", "id": "device", "label": "Sign in with GitHub", "form": deployment }]), json!([]), "Sign in with GitHub"));
         all.insert("openrouter".into(), ways(json!([{ "type": "key", "label": "API key" }]), json!([]), "API key"));
         all.insert("gitlab".into(), ways(json!([{ "type": "oauth", "id": "browser", "label": "Login with GitLab" }]), json!([]), "Sign in with GitLab"));
         all.insert(

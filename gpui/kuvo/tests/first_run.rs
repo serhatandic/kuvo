@@ -358,6 +358,7 @@ fn chatgpt_starts_codex_and_copilot_uses_its_provider(cx: &mut TestAppContext) {
     assert!(shown(cx, "sign-in-open") && shown(cx, "first-run-next"));
     click(cx, "first-run-account-github-copilot-act");
     assert_eq!(stand_in.seen_at("POST", "kuvo/agents/api/integration/opencode-agent/install").len(), 1);
+    click(cx, "sign-in-continue");
     assert!(shown(cx, "sign-in-user-code") && shown(cx, "sign-in-open") && shown(cx, "first-run-next"));
     let starts = stand_in.seen_at("POST", "kuvo/sign-in/start");
     assert_eq!(starts.iter().map(|request| request.path.as_str()).collect::<Vec<_>>(), [
@@ -668,4 +669,36 @@ fn a_sign_in_that_ends_leaves_the_field_another_has_in_use(cx: &mut TestAppConte
     assert_eq!(typed(cx), "half a ");
     cx.simulate_input("code");
     assert_eq!(typed(cx), "half a code");
+}
+
+/// 12-21: GitHub Copilot's form drew a choice and a field only Enterprise needs as two text boxes.
+#[gpui::test]
+fn a_providers_form_offers_its_choices_and_asks_only_what_applies(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    let answers = || stand_in.seen_at("POST", "kuvo/sign-in/start").into_iter().filter_map(|seen| seen.body).map(|body| body["answer"].clone()).collect::<Vec<_>>();
+    click(cx, "first-run-account-github-copilot-act");
+    assert!(shown(cx, "sign-in-field-deploymentType-0") && shown(cx, "sign-in-field-deploymentType-1"));
+    assert!(!shown(cx, "sign-in-field-enterpriseUrl"));
+    // The row keeps its Cancel beside its name, over the form.
+    let form = bounds(cx, "sign-in-field-deploymentType").unwrap();
+    assert!(bounds(cx, "first-run-account-github-copilot-cancel").unwrap().bottom() <= form.top());
+    // The usual one is picked already.
+    click(cx, "sign-in-continue");
+    assert_eq!(answers(), [json!({ "deploymentType": "github.com" })]);
+    click(cx, "first-run-account-github-copilot-cancel");
+    // Enterprise needs its address before it goes on.
+    click(cx, "first-run-account-github-copilot-act");
+    click(cx, "sign-in-field-deploymentType-1");
+    assert!(shown(cx, "sign-in-field-enterpriseUrl"));
+    click(cx, "sign-in-continue");
+    assert_eq!(answers().len(), 1);
+    click(cx, "sign-in-field-enterpriseUrl");
+    cx.simulate_input("company.ghe.com");
+    // Back to the usual one, what was typed isn't sent.
+    click(cx, "sign-in-field-deploymentType-0");
+    assert!(!shown(cx, "sign-in-field-enterpriseUrl"));
+    click(cx, "sign-in-field-deploymentType-1");
+    click(cx, "sign-in-continue");
+    assert_eq!(answers()[1..], [json!({ "deploymentType": "enterprise", "enterpriseUrl": "company.ghe.com" })]);
 }

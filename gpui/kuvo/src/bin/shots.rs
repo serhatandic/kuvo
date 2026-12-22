@@ -3794,7 +3794,7 @@ fn sign_in_browser(w: &mut Workspace, window: &mut Window, cx: &mut Context<Work
 }
 /// A device code to enter on the page.
 fn sign_in_device(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in(w, "github-copilot", window, cx);
+    signing_in(w, "github-copilot", window, cx).update(cx, |sheet, cx| sheet.submit_form(cx));
 }
 /// Claude Code's, which ends on a code to paste back: the field there at once, focused.
 fn sign_in_code(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -5332,7 +5332,8 @@ const FIRST_RUN: &[FirstRunScreen] = &[
     FirstRunScreen { slug: "first-run-installing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| { run.show_installing("agent-claude-code", cx); }, after: nothing_before },
     FirstRunScreen { slug: "first-run-bridge-down", scenario: Scenario::Crowded, size: (1280., 820.), before: |stand_in| stand_in.agents_running(false), then: nothing_then, after: nothing_before },
     // A sign-in in the browser, in place, with the code its page asks for.
-    FirstRunScreen { slug: "first-run-signing-in", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("account-github-copilot", cx); }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-signing-in", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("account-github-copilot", cx); if let Some(sheet) = run.sign_in("account-github-copilot") { sheet.clone().update(cx, |sheet, cx| sheet.submit_form(cx)); } }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-provider-form", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("agent-codex-cli", cx); run.act("account-github-copilot", cx); if let Some(sheet) = run.sign_in("account-github-copilot") { sheet.clone().update(cx, |sheet, cx| sheet.pick_option(0, 1, cx)); } }, after: nothing_before },
     // An account with more than one way in: the box's ways, in place.
     FirstRunScreen { slug: "first-run-signing-in-ways", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("agent-cursor", cx); }, after: nothing_before },
     FirstRunScreen { slug: "first-run-sign-in-failed", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.toggle_more(cx); run.act("account-poe", cx); if let Some(sheet) = run.sign_in("account-poe") { sheet.clone().update(cx, |sheet, cx| sheet.ask_now(cx)); } }, after: nothing_before },

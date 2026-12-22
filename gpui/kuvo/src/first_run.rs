@@ -1242,9 +1242,9 @@ impl FirstRun {
                 }
                 sign_in::Step::Waiting { attempt, .. } if attempt.user_code.is_some() => row
                     .title_extra(spinner("sign-in-waiting", IconSize::Nav, c.icon))
-                    .end_slot(cancel).below(sheet.clone()),
+                    .end_slot(cancel).leads(sheet.clone(), space::S5),
                 // Keep the full controls for pasted returns, keys and method choices.
-                _ => row.end_slot(cancel).below(sheet.clone()),
+                _ => row.end_slot(cancel).leads(sheet.clone(), space::S5),
             };
         }
         if let Some(why) = self.problems.get(&key) {

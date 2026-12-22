@@ -16,7 +16,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::{BoxClient, Error};
-use kuvo_box::accounts::{Attempt, BrowserReturn, Choice, FormField, Method, Side, Status, Ways, said};
+use kuvo_box::accounts::{Attempt, BrowserReturn, Choice, FormField, FormOption, Method, Side, Status, Ways, said};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize,
     button::{Button, ButtonSize},
@@ -58,11 +58,39 @@ pub enum Step {
     Failed(String),
 }
 
+/// The options of a field drawn side by side with their words; more are in a menu.
+const OPTIONS_SHOWN: usize = 5;
+
 /// One field of a way's form, as drawn.
 struct Field {
     spec: FormField,
-    text: Option<Entity<TextField>>,
-    on: bool,
+    given: Given,
+}
+
+/// What it's answered with.
+enum Given {
+    Typed(Entity<TextField>),
+    Switched(bool),
+    /// One of its options, by its place among them.
+    Picked(usize),
+}
+
+impl Field {
+    fn text(&self) -> Option<&Entity<TextField>> {
+        match &self.given {
+            Given::Typed(text) => Some(text),
+            Given::Switched(_) | Given::Picked(_) => None,
+        }
+    }
+
+    /// Its answer now; none while nothing is typed.
+    fn answer(&self, cx: &gpui::App) -> Option<Value> {
+        match &self.given {
+            Given::Typed(text) => Some(text.read(cx).text().trim()).filter(|text| !text.is_empty()).map(Value::from),
+            Given::Switched(on) => Some(Value::Bool(*on)),
+            Given::Picked(ix) => self.spec.options.get(*ix).map(|option| option.value.clone()),
+        }
+    }
 }
 
 pub struct SignIn {
@@ -324,16 +352,28 @@ impl SignIn {
             .filter(|field| !field.hidden)
             .map(|spec| {
                 let default = spec.default.as_ref();
-                let text = (!spec.is_switch()).then(|| {
+                let given = if spec.is_switch() {
+                    Given::Switched(default.and_then(Value::as_bool).unwrap_or(false))
+                } else if !spec.options.is_empty() {
+                    Given::Picked(spec.usual())
+                } else {
                     let start = default.and_then(Value::as_str).unwrap_or_default().to_owned();
                     let placeholder = spec.placeholder.clone().unwrap_or_default();
-                    cx.new(|cx| {
+                    let text = cx.new(|cx| {
                         let mut field = TextField::new(cx).placeholder(placeholder);
                         field.set_text(start, cx);
                         field
+                    });
+                    // Return goes on, as its button does; Escape closes, as anywhere in it.
+                    cx.subscribe(&text, |this: &mut SignIn, _, event: &TextFieldEvent, cx| match event {
+                        TextFieldEvent::Submit(_) => this.submit_form(cx),
+                        TextFieldEvent::Cancel => this.close(cx),
+                        TextFieldEvent::Changed => cx.notify(),
                     })
-                });
-                Field { spec: spec.clone(), text, on: default.and_then(Value::as_bool).unwrap_or(false) }
+                    .detach();
+                    Given::Typed(text)
+                };
+                Field { spec: spec.clone(), given }
             })
             .collect();
         if self.fields.iter().any(|field| !field.spec.drawable()) {
@@ -352,24 +392,46 @@ impl SignIn {
         cx.notify();
     }
 
-    /// What the form says, as the engine takes it.
-    fn answer(&self, cx: &Context<Self>) -> Map<String, Value> {
-        self.fields
-            .iter()
-            .filter_map(|field| {
-                let value = match &field.text {
-                    Some(text) => {
-                        let text = text.read(cx).text().trim().to_owned();
-                        if text.is_empty() {
-                            return None;
-                        }
-                        Value::String(text)
-                    }
-                    None => Value::Bool(field.on),
-                };
-                Some((field.spec.key.clone(), value))
-            })
-            .collect()
+    /// What the form says, as the engine takes it: the fields that are asked, by what's before each.
+    fn answer(&self, cx: &gpui::App) -> Map<String, Value> {
+        self.asked(cx).1
+    }
+
+    /// The fields asked now, by their place in the form, and what they're answered with.
+    fn asked(&self, cx: &gpui::App) -> (Vec<usize>, Map<String, Value>) {
+        let (mut asked, mut answers) = (Vec::new(), Map::new());
+        for (ix, field) in self.fields.iter().enumerate() {
+            if field.spec.applies(&answers) {
+                asked.push(ix);
+                answers.extend(field.answer(cx).map(|value| (field.spec.key.clone(), value)));
+            }
+        }
+        (asked, answers)
+    }
+
+    /// Whether everything the form must have is there.
+    fn answered(&self, cx: &gpui::App) -> bool {
+        let (asked, answers) = self.asked(cx);
+        asked.into_iter().map(|ix| &self.fields[ix].spec).all(|spec| !spec.required || answers.contains_key(&spec.key))
+    }
+
+    /// An option picked. A field it brings with it gets the keyboard.
+    pub fn pick_option(&mut self, field: usize, option: usize, cx: &mut Context<Self>) {
+        let before = self.asked(cx).0;
+        if let Some(field) = self.fields.get_mut(field) {
+            field.given = Given::Picked(option);
+        }
+        self.wants_focus |= matches!(self.step, Step::Form(_)) && self.asked(cx).0.iter().any(|ix| !before.contains(ix));
+        cx.notify();
+    }
+
+    /// Return in one of the form's fields.
+    pub fn submit_form(&mut self, cx: &mut Context<Self>) {
+        match self.step.clone() {
+            Step::Form(method) if self.answered(cx) => self.go(method, cx),
+            Step::Key(_) => self.connect_key(cx),
+            _ => {}
+        }
     }
 
     /// Starts a way that isn't a key: credentials the computer has, or a sign-in in the browser.
@@ -571,7 +633,7 @@ impl SignIn {
     fn connect_key(&mut self, cx: &mut Context<Self>) {
         let Step::Key(_) = &self.step else { return };
         let key = self.key.read(cx).text().trim().to_owned();
-        if key.is_empty() {
+        if key.is_empty() || !self.answered(cx) {
             return;
         }
         let answer = self.answer(cx);
@@ -713,9 +775,11 @@ impl Render for SignIn {
             match &self.step {
                 Step::Key(_) => window.focus(&self.key.focus_handle(cx), cx),
                 Step::Form(_) => {
-                    if let Some(text) = self.fields.iter().find_map(|field| field.text.clone()) {
-                        window.focus(&text.focus_handle(cx), cx);
-                    }
+                    // The first still to type in, else the first.
+                    let typed: Vec<_> = self.asked(cx).0.into_iter().filter_map(|ix| self.fields[ix].text()).collect();
+                    let first = typed.iter().find(|text| text.read(cx).text().is_empty()).or(typed.first());
+                    let focus = first.map_or_else(|| self.focus.clone(), |text| text.focus_handle(cx));
+                    window.focus(&focus, cx);
                 }
                 Step::Waiting { .. } if self.pasting => window.focus(&self.code.focus_handle(cx), cx),
                 Step::Choose if !self.ways.choices.is_empty() => window.focus(&self.search.focus_handle(cx), cx),
@@ -879,20 +943,23 @@ impl SignIn {
 
     fn fields(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
-        self.fields
-            .iter()
-            .enumerate()
-            .map(|(ix, field)| {
+        self.asked(cx)
+            .0
+            .into_iter()
+            .map(|ix| {
+                let field = &self.fields[ix];
                 let name = field.spec.name();
-                let control: AnyElement = match &field.text {
-                    Some(text) => text.clone().into_any_element(),
-                    None => Switch::new(SharedString::from(format!("sign-in-field-{ix}")), field.on)
+                let selector = format!("sign-in-field-{}", field.spec.key);
+                let control: AnyElement = match &field.given {
+                    Given::Typed(text) => text.clone().into_any_element(),
+                    Given::Picked(picked) => self.options(ix, *picked, cx),
+                    Given::Switched(on) => Switch::new(SharedString::from(format!("sign-in-field-{ix}")), *on)
                         .on_change({
                             let this = cx.entity().downgrade();
                             move |on, _, cx| {
                                 this.update(cx, |this, cx| {
                                     if let Some(field) = this.fields.get_mut(ix) {
-                                        field.on = on;
+                                        field.given = Given::Switched(on);
                                     }
                                     cx.notify();
                                 })
@@ -902,6 +969,7 @@ impl SignIn {
                         .into_any_element(),
                 };
                 div()
+                    .debug_selector(move || selector)
                     .flex()
                     .flex_col()
                     .gap(space::S1)
@@ -913,15 +981,57 @@ impl SignIn {
             .collect()
     }
 
+    /// A field's options: a few with their words, all in sight; more in a menu.
+    fn options(&self, field: usize, picked: usize, cx: &Context<Self>) -> AnyElement {
+        let spec = &self.fields[field].spec;
+        let id = format!("sign-in-field-{}", spec.key);
+        let this = cx.entity().downgrade();
+        if spec.options.len() <= OPTIONS_SHOWN {
+            let last = spec.options.len() - 1;
+            let rows = spec.options.iter().enumerate().map(|(ix, option)| {
+                let this = this.clone();
+                kuvo_ui::OptionCard::row(format!("{id}-{ix}"), option.name(), ix == last)
+                    .first(ix == 0)
+                    .compact()
+                    .description(option.description.clone().unwrap_or_default())
+                    .selected(ix == picked)
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.pick_option(field, ix, cx)).ok();
+                    })
+            });
+            return kuvo_ui::option_list(cx).children(rows).into_any_element();
+        }
+        let options = spec.options.clone();
+        let shown = options.get(picked).map(FormOption::name).unwrap_or_default();
+        let trigger = kuvo_ui::Dropdown::new(format!("{id}-menu"), shown).min_width(px(200.));
+        kuvo_ui::menu::PopoverMenu::new(SharedString::from(format!("{id}-popover")), trigger, move |_, cx| {
+            let (options, this) = (options.clone(), this.clone());
+            cx.new(|cx| {
+                options.iter().enumerate().fold(kuvo_ui::menu::Menu::new(cx).width(px(320.)).check_at_end(), |menu, (ix, option)| {
+                    let this = this.clone();
+                    let entry = kuvo_ui::menu::MenuEntry::new(option.name()).checked(ix == picked).on_select(move |_, cx| {
+                        this.update(cx, |this, cx| this.pick_option(field, ix, cx)).ok();
+                    });
+                    menu.entry(match &option.description {
+                        Some(words) => entry.detail(words.clone()),
+                        None => entry,
+                    })
+                })
+            })
+        })
+        .into_any_element()
+    }
+
     fn form(&mut self, method: Method, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = self.fields(cx);
+        let answered = self.answered(cx);
         let several = self.goes_back();
         let picked = method.clone();
         out.push(footer(
             several
                 .then(|| Button::new("sign-in-back", "Back").on_click(cx.listener(|this, _, _, cx| this.back(cx))).into_any_element())
                 .into_iter()
-                .chain([Button::new("sign-in-continue", "Continue").primary().on_click(cx.listener(move |this, _, _, cx| this.go(picked.clone(), cx))).into_any_element()])
+                .chain([Button::new("sign-in-continue", "Continue").primary().disabled(!answered).on_click(cx.listener(move |this, _, _, cx| this.go(picked.clone(), cx))).into_any_element()])
                 .collect(),
         ));
         out
@@ -940,7 +1050,7 @@ impl SignIn {
         ];
         out.extend(self.fields(cx));
         let several = self.goes_back();
-        let empty = self.key.read(cx).text().trim().is_empty();
+        let empty = self.key.read(cx).text().trim().is_empty() || !self.answered(cx);
         out.push(footer(
             several
                 .then(|| Button::new("sign-in-back", "Back").on_click(cx.listener(|this, _, _, cx| this.back(cx))).into_any_element())

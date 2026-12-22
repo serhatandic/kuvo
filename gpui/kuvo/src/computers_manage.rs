@@ -474,6 +474,7 @@ impl ComputersView {
             let selected = picked.as_deref() == Some(candidate.key.as_str());
             let key = candidate.key.clone();
             kuvo_ui::OptionCard::row(format!("sheet-candidate-{}", candidate.key), candidate.name.clone(), ix + 1 >= count)
+                .first(ix == 0)
                 .description(candidate.detail)
                 .selected(selected)
                 .on_click(cx.listener(move |this, _, _, cx| {

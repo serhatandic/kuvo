@@ -85,9 +85,61 @@ pub struct FormField {
     pub default: Option<Value>,
     #[serde(default)]
     pub placeholder: Option<String>,
+    /// The answers to choose from, in the provider's order (none: it's typed).
+    #[serde(default, deserialize_with = "or_default")]
+    pub options: Vec<FormOption>,
+    /// It's asked only while all of these hold (none: always).
+    #[serde(default, deserialize_with = "or_default")]
+    pub when: Vec<FormCondition>,
+}
+
+/// One answer a field offers, in the provider's words.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FormOption {
+    pub value: Value,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+impl FormOption {
+    pub fn name(&self) -> String {
+        self.label.clone().unwrap_or_else(|| self.value.as_str().map_or_else(|| self.value.to_string(), str::to_owned))
+    }
+}
+
+/// What another field's answer must be (`eq`) or not be (`neq`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FormCondition {
+    pub key: String,
+    pub op: String,
+    pub value: Value,
+}
+
+/// What a newer engine says in a shape this app doesn't know is left out, not the whole form.
+fn or_default<'de, D: serde::Deserializer<'de>, T: Default + serde::de::DeserializeOwned>(from: D) -> std::result::Result<T, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(from)?).unwrap_or_default())
 }
 
 impl FormField {
+    /// Whether it's asked, by the answers given so far.
+    pub fn applies(&self, answers: &Map<String, Value>) -> bool {
+        self.when.iter().all(|when| {
+            let met = answers.get(&when.key) == Some(&when.value);
+            match when.op.as_str() {
+                "eq" => met,
+                "neq" => !met,
+                _ => true,
+            }
+        })
+    }
+
+    /// Which of its options is picked at the start: its default, else the first.
+    pub fn usual(&self) -> usize {
+        self.default.as_ref().and_then(|default| self.options.iter().position(|option| option.value == *default)).unwrap_or(0)
+    }
+
     /// Its name, as the engine gives it.
     pub fn name(&self) -> String {
         self.title.clone().or_else(|| self.label.clone()).unwrap_or_else(|| self.key.clone())
@@ -674,6 +726,24 @@ pub fn said(error: &Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub Copilot's own form, as OpenCode gives it, and what a newer engine may say.
+    #[test]
+    fn a_provider_s_choice_starts_on_the_usual_one_and_brings_the_field_that_needs_it() {
+        let read = |field: Value| serde_json::from_value::<FormField>(field).unwrap();
+        let kind = read(json!({"key":"deploymentType","type":"string","title":"Select GitHub deployment type",
+            "options":[{"value":"github.com","label":"GitHub.com","description":"Public"},{"value":"enterprise","label":"GitHub Enterprise"}]}));
+        let address = read(json!({"key":"enterpriseUrl","type":"string","when":[{"key":"deploymentType","op":"eq","value":"enterprise"}]}));
+        assert_eq!((kind.usual(), kind.options[0].name()), (0, "GitHub.com".to_owned()));
+        let answers = |kind: &str| Map::from_iter([("deploymentType".to_owned(), json!(kind))]);
+        assert!(kind.applies(&Map::new()));
+        assert!(!address.applies(&answers("github.com")) && !address.applies(&Map::new()));
+        assert!(address.applies(&answers("enterprise")));
+        // Its own default is the usual one, by value; a shape not known here leaves the field usable.
+        let preset = read(json!({"key":"region","type":"string","default":"eu","options":[{"value":"us"},{"value":"eu"}],"when":{"any":[]}}));
+        assert_eq!((preset.usual(), preset.options[1].name()), (1, "eu".to_owned()));
+        assert!(preset.applies(&Map::new()));
+    }
 
     #[test]
     fn agent_update_poll_only_asks_for_coding_agents_on_both_protocols() {

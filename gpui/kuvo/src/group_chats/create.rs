@@ -165,6 +165,7 @@ impl GroupChats {
                 };
                 let enabled = if lead { c.can_lead } else { c.can_join };
                 let mut row = OptionCard::row(id.clone(), p.name.clone(), i + 1 == choices.len())
+                    .first(i == 0)
                     .selector(id)
                     .leading(face(p, if lead { S8 } else { S6 }, cx))
                     .description(c.reason.clone().unwrap_or(desc))

@@ -296,7 +296,7 @@ fn options(cx: &App) -> impl IntoElement {
             labelled(
                 "Rows in a list",
                 option_list(cx)
-                    .child(OptionCard::row("in-opt-r1", "Mini", false).description("Online · Kuvo 0.8").selected(true).on_click(|_, _, _| {}))
+                    .child(OptionCard::row("in-opt-r1", "Mini", false).first(true).description("Online · Kuvo 0.8").selected(true).on_click(|_, _, _| {}))
                     .child(OptionCard::row("in-opt-r2", "MacBook", false).description("Online · Kuvo 0.8").on_click(|_, _, _| {}))
                     .child(OptionCard::row("in-opt-r3", "Studio", true).description("Away since 9:12").disabled(true)),
                 cx,

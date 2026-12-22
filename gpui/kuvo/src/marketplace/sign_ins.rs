@@ -996,6 +996,7 @@ impl MarketplaceView {
         let radios = action.scopes.iter().enumerate().map(|(ix, choice)| {
             let picked = choice.id.clone();
             kuvo_ui::OptionCard::row(format!("market-remove-scope-{}", choice.id), choice.title.clone(), ix + 1 == count)
+                .first(ix == 0)
                 .selected(choice.id == scope)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(state) = this.checklist_mut() {
