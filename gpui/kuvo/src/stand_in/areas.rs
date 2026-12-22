@@ -48,6 +48,8 @@ pub struct Areas {
     pub meters_fresh_until: Option<f64>,
     /// A box before the rings' `meter` and pins (79e6955c34): its rings drawn from `rows[].rings`.
     pub before_meters: bool,
+    /// A box before a card's rows and foot came whole (`lines[].name`, `foot`).
+    pub before_rows: bool,
     /// How many times the limits were refreshed (`limits/refresh`, a card's ↻).
     pub usage_refreshes: u32,
     /// How many times the app asked for a read on attention (`limits/attention`), answered or not;
@@ -283,6 +285,8 @@ pub enum UsageSample {
     /// Go's 5-hour, week and month; Cursor's month; Antigravity's Gemini 5-hour read 40 minutes ago
     /// beside its current week.
     CardsEveryKind,
+    /// One of a card's states (`usage_rows::CASES`).
+    Case(&'static str),
 }
 
 /// A machine whose Kuvo the stand-in brings up to date (`computers.update`).
@@ -370,6 +374,14 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
                 UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::CardsEveryKind | UsageSample::Landing | UsageSample::LandingOut => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
+                    if !areas.before_rows {
+                        super::usage_rows::said(&mut rows, &mut rail);
+                    }
+                    ringed(&mut rows, &mut rail, areas);
+                    (rows, rail)
+                }
+                UsageSample::Case(case) => {
+                    let (mut rows, mut rail) = super::usage_rows::case(case, now);
                     ringed(&mut rows, &mut rail, areas);
                     (rows, rail)
                 }
@@ -1065,7 +1077,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::CardsEveryKind | UsageSample::Landing | UsageSample::LandingOut => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::CardsEveryKind | UsageSample::Landing | UsageSample::LandingOut | UsageSample::Case(_) => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1228,7 +1240,7 @@ fn say_moments(drawn: &mut Value, time: &str, changes_at: f64) {
 /// and the rail"), worded as the box words them, for the samples that show them.
 /// When each card's newest numbers were read, as the box says it beside its ↻ (`updated`), old
 /// or not (an old line says so itself), and a shared ring's, the newest of its accounts.
-fn updated(rows: &mut [Value], rail: &mut Value) {
+pub(super) fn updated(rows: &mut [Value], rail: &mut Value) {
     for row in rows.iter_mut() {
         let newest = row["windows"].as_array().into_iter().flatten().filter(|window| window["expired"] != true).filter_map(|window| window["read"].as_f64()).max_by(f64::total_cmp);
         if let Some(read) = newest.filter(|_| row["card"].is_object()) {
