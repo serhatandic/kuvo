@@ -80,6 +80,15 @@ enum End {
     Rested,
 }
 
+/// Where in `rows` the part that read `prompt` ends: with its turn, or at another message. Your
+/// answer to what it asked for its group isn't another: the turn goes on with it.
+fn part_end(rows: &[Value], prompt: &Value) -> Option<usize> {
+    rows.iter().position(|row| {
+        row["type"] == "idle"
+            || (row["type"] == "user" && !kuvo_engine::group_turn::answers_turn(row, prompt))
+    })
+}
+
 /// What a bot's turn said for its part: its words, or why it gave none, in plain words.
 fn answer(rows: &[Value], end: End, prompt: &Value) -> io::Result<Said> {
     let mut said = rules::said(rows);
@@ -370,18 +379,17 @@ impl Voices {
             let page = self.source.after(session, &from, PAGE).await?;
             let more = page.len() == PAGE as usize;
             rows.extend(page);
-            if let Some(at) = rows
-                .iter()
-                .position(|row| row["type"] == "idle" || row["type"] == "user")
-            {
-                let end = if rows[at]["type"] == "idle" {
-                    End::Turn(rows[at].clone())
-                } else {
-                    End::CutIn
-                };
+            if rows.iter().any(|row| row["type"] == "idle" || row["type"] == "user") {
                 let marked = self.prompt_before(session, prompt, &rows).await?;
-                rows.truncate(at);
-                return Ok(Some((rows, end, marked)));
+                if let Some(at) = part_end(&rows, &marked) {
+                    let end = if rows[at]["type"] == "idle" {
+                        End::Turn(rows[at].clone())
+                    } else {
+                        End::CutIn
+                    };
+                    rows.truncate(at);
+                    return Ok(Some((rows, end, marked)));
+                }
             }
             if !more {
                 break;
@@ -606,5 +614,38 @@ impl Port for Voices {
     }
     fn posted<'a>(&'a self, bot: &'a str, rows: &'a [String], posted: Posted) -> kuvo_engine::AgentCall<'a, ()> {
         Box::pin(Voices::posted(self, bot, rows, posted))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn your_answer_to_what_a_group_turn_asked_leaves_its_reply_the_groups() {
+        let prompt = json!({"type":"user","id":"msg_1","metadata":{"kuvo":{"news":[{"title":"Team","group":"grp_team"}]}}});
+        let step = json!({"type":"assistant","id":"msg_2","content":[{"type":"tool","name":"kuvo_vault_ask"}]});
+        let given = |marks: Value| json!({"type":"user","id":"msg_3","text":"It was answered.","metadata":{"kuvo":marks}});
+        let reply = json!({"type":"assistant","id":"msg_4","content":[{"type":"text","text":"Deployed to staging."}]});
+        let idle = json!({"type":"idle","id":"msg_5","outcome":"succeeded"});
+        let rows = |marks| vec![step.clone(), given(marks), reply.clone(), idle.clone()];
+
+        // The answer written into the turn, taken or still on its way.
+        for marks in [json!({"groupCard":"grp_team"}), json!({"groupCard":"grp_team","steerPending":true})] {
+            let rows = rows(marks);
+            let at = part_end(&rows, &prompt).unwrap();
+            assert_eq!(at, 3);
+            let said = answer(&rows[..at], End::Turn(rows[at].clone()), &prompt).unwrap();
+            assert_eq!(said.text, "Deployed to staging.");
+        }
+        // Anything else that came in is answered in the bot's own conversation.
+        for marks in [
+            json!({}),
+            json!({"groupCard":"grp_other"}),
+            json!({"groupCard":"grp_team","groupWork":true}),
+            json!({"groupCard":"grp_team","news":[{"group":"grp_team"}]}),
+        ] {
+            assert_eq!(part_end(&rows(marks), &prompt), Some(1));
+        }
     }
 }

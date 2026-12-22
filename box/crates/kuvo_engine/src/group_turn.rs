@@ -58,6 +58,20 @@ fn group_of_row(row: &Value) -> Option<TurnGroup> {
     Some(TurnGroup { id: id.to_owned(), name })
 }
 
+/// Whether `row` is your answer to what the turn that read `prompt` asked for its group (a
+/// question, a Vault item, a project): part of that turn, where any other message is something
+/// else to answer.
+pub fn answers_turn(row: &Value, prompt: &Value) -> bool {
+    let kuvo = &row["metadata"]["kuvo"];
+    if row["type"] == "user" && prompt["id"].is_string() && kuvo["questionAnswer"]["turn"] == prompt["id"] {
+        return true;
+    }
+    // (A group's own message, or work it hands out, begins a turn; it names its group too.)
+    let begins = kuvo["news"].is_array() || kuvo["groupChatGrant"].is_object() || kuvo["groupWork"] == true;
+    row["type"] == "user" && !begins
+        && kuvo["groupCard"].as_str().is_some_and(|id| group_of_row(prompt).is_some_and(|group| group.id == id))
+}
+
 fn group_id(id: &str) -> bool {
     id.strip_prefix("grp_").is_some_and(|tail| {
         !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
@@ -317,5 +331,13 @@ mod tests {
         assert_eq!(of_turn(&[queued, step, own, idle]), None);
         let marked = json!({ "type": "user", "metadata": { "kuvo": { "groupCard": "grp_old" } } });
         assert_eq!(team(&[marked]), Some(("grp_old".into(), None)));
+    }
+
+    #[test]
+    fn an_answer_to_the_turn_s_own_question_is_part_of_it() {
+        let prompt = json!({ "id": "msg_1", "type": "user", "metadata": { "kuvo": { "news": [{ "group": "grp_team" }] } } });
+        let answer = |turn: &str| json!({ "type": "user", "metadata": { "kuvo": { "note": "askAnswer", "questionAnswer": { "turn": turn } } } });
+        assert!(super::answers_turn(&answer("msg_1"), &prompt));
+        assert!(!super::answers_turn(&answer("msg_0"), &prompt));
     }
 }
