@@ -63,6 +63,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - Use `limits::LimitSlider` with `adjustable` for a draggable limit over a measured value. `UsageTrack` is the one line a usage card draws for every limit: its name on one line, then how old an old reading is, the reset time and the reading above the strip; it shows the proposed limit during a drag. Where no limit can be set, pass a plain thin `Meter` as the strip.
 - Use `limits::provider_stack` for the overlapping provider marks on a group of subagents.
 - `ring`: a share as a ring.
+- `WorkingLine`: the one line under a conversation while its agent works, in every kind of chat: a mark (the bot's own body, or the `Worker`'s provider logo), what it's doing in words, how long once that's over a minute, and the turn's `StepCount`. Always one row of one height: change what's in it, never add a row beside it. Its words, and when they may change, are the box's. A finished turn leaves only its `StepCount`, which opens the steps.
 - `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
 - `bot_lines` lays out the name, computer, subtitle and status mark beside a bot face.

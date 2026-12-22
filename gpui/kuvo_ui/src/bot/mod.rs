@@ -5,9 +5,11 @@
 //! as one creature.
 
 pub mod look;
+pub mod mark;
 pub mod motion;
 pub mod paint;
 
 pub use look::{Shape, face_fill};
+pub use mark::{Mark, MarkKind};
 pub use motion::{Glyph, Manner, Motion, Pose, State, seed_of};
 pub use paint::paint_bot;
