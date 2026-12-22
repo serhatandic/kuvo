@@ -18,6 +18,32 @@ pub fn has_automated_opening(text: &str) -> bool {
     AUTOMATED.iter().any(|opening| text.starts_with(opening))
 }
 
+/// Whether a transcript row is the person's own word to the conversation: a message they wrote,
+/// or their answer or approval passed on. Never another agent's letter, work or answer, a wake-up
+/// or a note of the box's.
+pub fn persons_word(row: &serde_json::Value) -> bool {
+    let text = row["text"].as_str().unwrap_or_default();
+    let kuvo = &row["metadata"]["kuvo"];
+    // (`by`: the lead that answered its question card; none where the person did.)
+    if row["type"] != "user"
+        || kuvo["questionAnswer"]["by"].is_string()
+        || kuvo["wake"]["summary"].as_str().is_some_and(|summary| !summary.trim().is_empty())
+        || ["[Wake-up]", "[Message from ", "[Work from "].iter().any(|opening| text.starts_with(opening))
+    {
+        return false;
+    }
+    if text.starts_with("[The user ") || text.starts_with("[Decision changed]") {
+        return true;
+    }
+    let note = &kuvo["note"];
+    if note["line"].is_string()
+        && let Some(from) = note["from"].as_str()
+    {
+        return from == "Your answer";
+    }
+    !note.is_object() && !kuvo["groupChatGrant"].is_object() && !has_automated_opening(text)
+}
+
 /// A proven self-edit has no deadline. Older deferred watches did not
 /// distinguish self-edits from a model verdict, so keep those quiet too.
 pub fn routine_deadline(kuvo: &serde_json::Value) -> Option<u64> {
