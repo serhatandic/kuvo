@@ -336,7 +336,7 @@ impl Render for AddKeySheet {
         }
 
         let title = format!("Add {}", self.key_name);
-        let card = kuvo_ui::Modal::new("add-key-card")
+        let card = kuvo_ui::Modal::new("add-key-card", title)
             .debug_selector(|| "add-key-modal".into())
             .occlude()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -354,7 +354,6 @@ impl Render for AddKeySheet {
                 }
             }))
             .width(kuvo_ui::ModalWidth::Medium)
-            .title(title)
             .title_selector(format!("add-key-title-{}", self.key_name))
             .description_element(desc)
             .child(

@@ -591,7 +591,7 @@ impl BotsView {
             if danger { button.destructive() } else { button.primary() }
         });
         let enter_saves = matches!(sheet, Sheet::Look { .. });
-        let card = kuvo_ui::Modal::new(SharedString::from(format!("bot-sheet-card-{:?}-{subject_id}", std::mem::discriminant(&sheet))))
+        let card = kuvo_ui::Modal::new(SharedString::from(format!("bot-sheet-card-{:?}-{subject_id}", std::mem::discriminant(&sheet))), title)
             .debug_selector(|| "bot-sheet".into())
             .occlude()
             .track_focus(&self.sheet_focus)
@@ -610,7 +610,6 @@ impl BotsView {
             }))
             .w_full()
             .max_h_full()
-            .title(title)
             .title_selector("sheet-title")
             .child(body)
             .children(self.edit_error.clone().map(|error| kuvo_ui::Notice::said("sheet-error", kuvo_ui::Tone::Error, error)))

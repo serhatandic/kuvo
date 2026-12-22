@@ -59,7 +59,7 @@ fn unanswered(error: &kuvo_box::Error) -> bool {
 
 /// What's said when you didn't confirm it was you: nothing was sent.
 pub(crate) fn not_confirmed() -> kuvo_box::Error {
-    kuvo_box::Error::Refused(kuvo_box::Refusal { status: 403, message: "It wasn’t confirmed, so nothing was done.".into(), title: None, reason: None, older_box: false, action: None })
+    kuvo_box::Error::Refused(kuvo_box::Refusal { status: 403, message: "It wasn’t confirmed, so nothing was done.".into(), title: None, reason: None, older_box: false, action: None, until: None })
 }
 use sign_in::SignIn;
 

@@ -2,7 +2,7 @@
 //! One piece each, so every view says them the same way and never draws a blank or a "0" for what
 //! isn't known yet:
 //!
-//! - loading: [`crate::small::LoadingLabel`];
+//! - loading: [`crate::small::LoadingLabel`], or a list's own shapes, [`crate::LoadingRows`];
 //! - couldn't load, with Try Again: [`CouldntLoad`] (here);
 //! - nothing there: [`crate::group::Empty`].
 //!
@@ -23,6 +23,8 @@ use crate::{
     button::{Button, ButtonSize},
     group::Empty,
     icon::{Icon, IconName, IconSize},
+    loading_rows::RowShape,
+    row::ListRow,
     small::spinner,
     theme::{ActiveTheme, StyledType, TypeSize, radius, space},
 };
@@ -57,6 +59,8 @@ enum Form {
     Viewer,
     /// One line in a row of a list whose rows are all one height, as [`Empty::in_row`].
     InRow,
+    /// In a list's place, as one of its rows.
+    Like(RowShape),
 }
 
 /// What couldn't be read, why, and Try Again.
@@ -213,6 +217,14 @@ impl CouldntLoad {
         self
     }
 
+    /// In a list's place, as one row of its shape: its mark where the rows have their tile, its
+    /// words as their title and line, and Try Again at the end, turning in its place. The row
+    /// stays until there's an answer.
+    pub fn like_rows(mut self, shape: RowShape) -> Self {
+        self.form = Form::Like(shape);
+        self
+    }
+
     /// One line in a row of a list whose rows are all one height, as [`Empty::in_row`].
     pub fn in_row(mut self) -> Self {
         self.form = Form::InRow;
@@ -293,6 +305,33 @@ impl RenderOnce for CouldntLoad {
                 .children(self.actions)
                 .into_any_element();
         }
+        if let Form::Like(shape) = self.form {
+            let (words, mark) = (format!("{selector}-words"), format!("{selector}-mark"));
+            // (With nothing to press it goes on by itself: a wait, not a warning.)
+            let (icon, tone) = if self.retry.is_some() { (IconName::Warning, c.warning) } else { (IconName::Clock, c.icon) };
+            let tile = if shape.tile > px(0.) { shape.tile } else { IconSize::Card.pixels() };
+            let row = ListRow::new(self.id, "")
+                .selector(selector.clone())
+                .start_slot(div().debug_selector(move || mark).size(tile).flex().items_center().justify_center().child(Icon::new(self.icon.unwrap_or(icon)).size(IconSize::Card).color(tone)))
+                .body(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap(space::S0_5)
+                        // (As tall as its rows' words, with nothing said under it too.)
+                        .when(shape.lines > 1, |d| d.min_h(TypeSize::Body.line_height() + space::S0_5 + TypeSize::Small.line_height()))
+                        .child(div().debug_selector(move || words).truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.words))
+                        .children(self.then.map(|then| div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(then))),
+                );
+            let row = match self.retry {
+                Some(retry) => row.end_slot(Button::new(SharedString::from(format!("{selector}-retry")), retry.label).size(ButtonSize::Row).in_place().loading(retry.busy).on_click(retry.on_click)),
+                None => row,
+            };
+            let row = self.actions.into_iter().fold(row, ListRow::end_slot);
+            // (Its button stays near its words on a wide page.)
+            return div().w_full().max_w(px(560.)).child(shape.lay(row, 0, 1)).into_any_element();
+        }
         let stacked = matches!(self.form, Form::Whole { .. } | Form::Boxed | Form::Quiet | Form::Tile | Form::Viewer);
         let mut empty = Empty::new(self.id, self.words).selector(selector.clone());
         if let Some(icon) = self.icon {
@@ -318,7 +357,7 @@ impl RenderOnce for CouldntLoad {
             Form::Tile => empty.tile(),
             Form::Viewer => empty.viewer(),
             Form::InRow => empty.in_row(),
-            Form::Row | Form::Bar | Form::Note => empty,
+            Form::Row | Form::Bar | Form::Note | Form::Like(_) => empty,
         }
         .into_any_element()
     }

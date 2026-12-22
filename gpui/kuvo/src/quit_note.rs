@@ -11,6 +11,8 @@ use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{AnyElement, App, InteractiveElement, KeyDownEvent, ParentElement, Styled, Window, div, px};
 use kuvo_ui::{ActiveTheme, Button, Modal, StyledType, TypeSize, theme::{radius, space}};
 
+const KEEPS_WORKING: &str = "Kuvo keeps working";
+
 /// Quit (⌘Q, its menu): through the window's [`crate::Home`] where it's open (which notes the
 /// first Quit first, where it's owed), else at once. Run after the key's dispatch (`cx.defer`):
 /// the window it came through is busy until then.
@@ -79,14 +81,14 @@ pub fn card(focus: &gpui::FocusHandle, cancel: impl Fn(&mut Window, &mut App) + 
         .child(div().w(px(46.)).h(px(6.)).rounded(radius::PILL).bg(c.border_strong))
         .child(div().w(px(30.)).h(px(6.)).rounded(radius::PILL).bg(c.border_strong));
     // (The strip sits over the title: where Kuvo is, then what that means.)
-    let title = div().flex().flex_col().gap(space::S4).child(strip).child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Kuvo keeps working"));
+    let title = div().flex().flex_col().gap(space::S4).child(strip).child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(KEEPS_WORKING));
     crate::overlay::sheet(
         "quit-note-backdrop",
         div()
             .id("quit-note-motion")
             .occlude()
             .child(
-                Modal::new("quit-note")
+                Modal::new("quit-note", KEEPS_WORKING)
                     .w(px(380.))
                     .track_focus(focus)
                     .on_key_down(keys)

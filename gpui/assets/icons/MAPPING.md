@@ -79,6 +79,8 @@ Star is drawn by hand on the 16-unit grid (a five-pointed star, Lucide's stroke 
 
 Chart (the Insights area's icon) is Lucide's chart-line drawn again by hand from 3 to 13 on the 16-unit grid, the size of the rail's other icons; ChartFilled is its filled variant.
 
+Cloud (Sandboxes in the rail) is Lucide's cloud, smaller on the 16-unit grid (10.8 wide, centred), so it looks as large as the rail's other icons.
+
 Bots (the Bots area's icon, a rounded face) is drawn by hand on the 16-unit grid; BotsFilled is its filled variant. The rail draws the area open with a filled icon: message-filled, queue-filled, computer-filled, settings-filled, chart-filled, library-filled and grid-filled are filled variants of message, queue, computer, settings, chart, library and grid.
 
 The pull request marks (pull-request, pull-request-draft, pull-request-closed, merge, changes-requested, checks-failed, checks-running, conflicts) are drawn by hand on the 16-unit grid, in Lucide's stroke and joins (#5481).

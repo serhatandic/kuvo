@@ -13,12 +13,15 @@
 //!
 //! - plain: its title, words, what it holds and its buttons in the card's padding, for a question
 //!   or a short choice;
-//! - with bars ([`Modal::bars`]): a title bar with × to close it, what it holds scrolling under
-//!   it, and a footer bar over a line with a note at its start and its buttons at its end. For a
+//! - with bars ([`Modal::bars`]): a title bar, what it holds scrolling under it, and a footer bar over a line with a note at its start and its buttons at its end. For a
 //!   form or a sheet that can grow taller than the window.
 //!
-//! Its title can have a small mark before it ([`Modal::title_mark`]: the service it signs in to),
-//! and the plain form an × too ([`Modal::close`]). A sheet about one thing (an app, a skill, an
+//! Every dialog has a title, from the moment it opens: [`Modal::new`] takes it, so one that's still
+//! reading or couldn't be read is named too. It has one way to close it: its Cancel (Close, Done)
+//! where it has buttons, else an × beside the title ([`Modal::close`]). What came of pressing one of
+//! its buttons is said over them ([`Modal::footer_top`], with an [`crate::AnswerLine`]).
+//!
+//! Its title can have a small mark before it ([`Modal::title_mark`]: the service it signs in to). A sheet about one thing (an app, a skill, an
 //! agent) has the title bar's large form, its head ([`Modal::head`]): the thing's tile, its name,
 //! what it is and a fainter detail beside it, once, in place of a title over a repeat of it.
 //!
@@ -72,8 +75,8 @@ impl ModalWidth {
 pub struct Modal {
     id: SharedString,
     base: Stateful<Div>,
-    title: Option<AnyElement>,
-    title_text: Option<SharedString>,
+    title: DrawnTitle,
+    title_text: SharedString,
     description: Option<AnyElement>,
     children: Vec<AnyElement>,
     footer: Vec<AnyElement>,
@@ -81,6 +84,7 @@ pub struct Modal {
     bars: bool,
     close: Option<(SharedString, OnClick)>,
     close_off: bool,
+    close_beside: bool,
     header_end: Vec<AnyElement>,
     under_title: Vec<AnyElement>,
     footer_top: Vec<AnyElement>,
@@ -91,17 +95,29 @@ pub struct Modal {
     title_selector: Option<SharedString>,
 }
 
+/// Where a dialog's title is drawn.
+enum DrawnTitle {
+    /// At its top, as words.
+    Words,
+    /// At its top, by the asker.
+    Element(AnyElement),
+    /// In what it holds.
+    Inside,
+}
+
 impl Modal {
-    /// A dialog, found by tests as `id`.
-    pub fn new(id: impl Into<SharedString>) -> Self {
-        let id: SharedString = id.into();
+    /// A dialog, found by tests as `id`, and its title: what it's about, also while that's still
+    /// being read (the pressed row's name, say).
+    pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
+        let (id, title): (SharedString, SharedString) = (id.into(), title.into());
+        debug_assert!(!title.trim().is_empty(), "the dialog {id} has no title");
         let selector = id.to_string();
         let base = div().id(ElementId::Name(id.clone())).debug_selector(move || selector).w(ModalWidth::Small.pixels());
         Self {
             id,
             base,
-            title: None,
-            title_text: None,
+            title: DrawnTitle::Words,
+            title_text: title,
             description: None,
             children: Vec::new(),
             footer: Vec::new(),
@@ -109,6 +125,7 @@ impl Modal {
             bars: false,
             close: None,
             close_off: false,
+            close_beside: false,
             header_end: Vec::new(),
             under_title: Vec::new(),
             footer_top: Vec::new(),
@@ -127,11 +144,18 @@ impl Modal {
         self
     }
 
-    /// × at the title's end (the title bar's, with bars), found by tests as `id`, and what it does
-    /// (Escape is the asker's).
+    /// × at the title's end, found by tests as `id`, and what it does (Escape is the asker's). Only
+    /// for a dialog without buttons: one with any is closed by its Cancel, and never shows it.
     pub fn close(mut self, id: impl Into<SharedString>, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         let close: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = Rc::new(close);
         self.close = Some((id.into(), close));
+        self
+    }
+
+    /// Keeps its × beside its buttons. Only for Marketplace's sheets, until its pages take their
+    /// place: some of them have no other way out (`dialog_titles` lists who may).
+    pub fn close_beside_buttons(mut self) -> Self {
+        self.close_beside = true;
         self
     }
 
@@ -141,7 +165,7 @@ impl Modal {
         self
     }
 
-    /// In the title bar before its ×: another button (Expand), a mark.
+    /// At the title's end: another button (Expand), a mark.
     pub fn header_end(mut self, end: impl IntoElement) -> Self {
         self.header_end.push(end.into_any_element());
         self
@@ -159,7 +183,7 @@ impl Modal {
         self
     }
 
-    /// In the footer bar, over its buttons (what was refused).
+    /// Over its buttons: what was refused, or a held [`crate::AnswerLine`] for what came of them.
     pub fn footer_top(mut self, top: impl IntoElement) -> Self {
         self.footer_top.push(top.into_any_element());
         self
@@ -170,17 +194,15 @@ impl Modal {
         self
     }
 
-    /// Its title, at the top.
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title_text = Some(title.into());
-        self.title = None;
+    /// Its title at the top drawn by the asker (with a mark or a version beside it, say).
+    pub fn title_element(mut self, title: impl IntoElement) -> Self {
+        self.title = DrawnTitle::Element(title.into_any_element());
         self
     }
 
-    /// A title drawn by the asker (with a mark beside it, say).
-    pub fn title_element(mut self, title: impl IntoElement) -> Self {
-        self.title = Some(title.into_any_element());
-        self.title_text = None;
+    /// What it holds draws its title itself, in the middle of it (a checkout's).
+    pub fn title_inside(mut self) -> Self {
+        self.title = DrawnTitle::Inside;
         self
     }
 
@@ -263,12 +285,18 @@ impl RenderOnce for Modal {
         let c = cx.theme().colors.clone();
         let has_footer = !self.footer.is_empty() || self.footer_start.is_some();
         let close_off = self.close_off;
-        let close = self.close.map(|(id, close)| {
+        // (One way to close it: its buttons', where it has any.)
+        let close = self.close.filter(|_| self.footer.is_empty() || self.close_beside).map(|(id, close)| {
             Button::icon_only(ElementId::Name(id), IconName::Close, "Close").ghost().size(ButtonSize::Small).disabled(close_off).on_click(move |event, window, cx| close(event, window, cx))
         });
         // (A head's title a step over a plain one's, as a sidebar's heading is over its rows.)
         let headed = self.head.is_some();
-        let title = self.title_text.map(|text| if headed { div().text_role(TextRole::PaneTitle).child(text) } else { div().text_ui(TypeSize::Body).medium().child(text) }.into_any_element()).or(self.title);
+        let title = match self.title {
+            DrawnTitle::Words if headed => Some(div().text_role(TextRole::PaneTitle).child(self.title_text).into_any_element()),
+            DrawnTitle::Words => Some(div().text_ui(TypeSize::Body).medium().child(self.title_text).into_any_element()),
+            DrawnTitle::Element(title) => Some(title),
+            DrawnTitle::Inside => None,
+        };
         let title = title.map(|title| match self.title_selector {
             Some(selector) => div().debug_selector(move || selector.to_string()).child(title).into_any_element(),
             None => title,
@@ -391,6 +419,7 @@ impl RenderOnce for Modal {
             .children(title)
             .children(description.map(|d| div().text_color(c.text_muted).child(d)))
             .children(self.children)
+            .children(self.footer_top)
             .when(has_footer, |d| {
                 d.child(
                     div()
@@ -510,7 +539,7 @@ impl RenderOnce for ConfirmDialog {
         let (cancel, escape, go) = (self.on_cancel.clone(), self.on_cancel, self.on_confirm);
         let go_button = Button::new(ElementId::Name(self.go_id), self.label);
         let go_button = if self.calm { go_button.primary() } else { go_button.destructive() };
-        Modal::new(self.id)
+        Modal::new(self.id, self.title)
             .width(self.width)
             .when_some(self.focus, |d, focus| d.track_focus(&focus))
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -520,7 +549,6 @@ impl RenderOnce for ConfirmDialog {
                         escape(window, cx);
                     }
             })
-            .title(self.title)
             .children(self.message.map(|m| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(m)))
             .children(self.choice)
             .button(Button::new(ElementId::Name(self.cancel_id), "Cancel").on_click(move |_: &ClickEvent, window, cx| {
@@ -634,5 +662,42 @@ impl RenderOnce for InlineConfirm {
                         }
                     })),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Render, TestAppContext, size};
+
+    use super::*;
+    use crate::theme::{Appearance, Theme};
+
+    struct Dialog {
+        bars: bool,
+        buttons: bool,
+    }
+
+    impl Render for Dialog {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let dialog = Modal::new("dialog", "Send Feedback").close("dialog-x", |_, _, _| {}).title_selector("dialog-title");
+            let dialog = if self.bars { dialog.bars() } else { dialog };
+            div().size_full().child(if self.buttons { dialog.button(Button::new("dialog-cancel", "Cancel")) } else { dialog })
+        }
+    }
+
+    #[gpui::test]
+    fn a_dialog_has_its_title_and_one_way_to_close_it(cx: &mut TestAppContext) {
+        cx.update(|cx| Theme::init(Appearance::Light, cx));
+        let (dialog, cx) = cx.add_window_view(|_, _| Dialog { bars: false, buttons: false });
+        cx.simulate_resize(size(px(700.), px(400.)));
+        for (bars, buttons) in [(false, false), (false, true), (true, false), (true, true)] {
+            dialog.update(cx, |dialog, cx| {
+                *dialog = Dialog { bars, buttons };
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("dialog-title").is_some());
+            assert_eq!((cx.debug_bounds("dialog-x").is_some(), cx.debug_bounds("dialog-cancel").is_some()), (!buttons, buttons), "bars: {bars}");
+        }
     }
 }

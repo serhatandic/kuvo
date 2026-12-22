@@ -141,6 +141,7 @@ pub struct Button {
     square: bool,
     disabled: bool,
     loading: bool,
+    in_place: bool,
     selected: bool,
     full_width: bool,
     hanging: bool,
@@ -194,6 +195,7 @@ impl Button {
             square: false,
             disabled: false,
             loading: false,
+            in_place: false,
             selected: false,
             full_width: false,
             hanging: false,
@@ -337,6 +339,13 @@ impl Button {
     /// Working: a spinner takes the icon's place and presses do nothing until it's done.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+
+    /// While it's working, its spinner turns where its words were and it keeps its width, so
+    /// nothing beside it moves. For a button whose words say nothing new while it works.
+    pub fn in_place(mut self) -> Self {
+        self.in_place = true;
         self
     }
 
@@ -627,7 +636,7 @@ impl RenderOnce for Button {
             .font_weight(if self.quiet || self.regular { crate::theme::REGULAR } else { crate::theme::MEDIUM })
             .text_color(look.text)
             .whitespace_nowrap()
-            .when(self.dot.is_some(), |d| d.relative())
+            .when(self.dot.is_some() || (self.in_place && self.loading), |d| d.relative())
             .when(shrinks, |d| d.flex_shrink_1().min_w_0());
 
         if self.square {
@@ -706,7 +715,9 @@ impl RenderOnce for Button {
         }
 
         let size = self.icon_size;
-        let leading = if self.loading {
+        let in_place = self.loading && self.in_place && self.label.is_some();
+        let turning = in_place.then(|| div().absolute().inset_0().flex().items_center().justify_center().child(crate::small::spinner("loading", size, icon_color)));
+        let leading = if self.loading && !in_place {
             Some(crate::small::spinner("loading", size, icon_color).into_any_element())
         } else if let Some(mark) = self.leading {
             Some(div().flex().flex_none().items_center().child(mark).into_any_element())
@@ -725,8 +736,9 @@ impl RenderOnce for Button {
             .when_some(self.truncate_at, |button, width| button.max_w(width))
             .children(leading)
             .children(self.label.map(|label| {
-                if cut || label_selector.is_some() {
+                if cut || in_place || label_selector.is_some() {
                     div()
+                        .when(in_place, |d| d.opacity(0.))
                         .when_some(label_selector, |d, selector| d.debug_selector(move || selector))
                         .when(cut, |d| d.min_w_0().flex_shrink_1().truncate())
                         .when_some(label_max_w, |d, w| d.max_w(w))
@@ -754,6 +766,7 @@ impl RenderOnce for Button {
                     None => cap,
                 }
             }))
+            .children(turning)
             .children(dot)
     }
 }

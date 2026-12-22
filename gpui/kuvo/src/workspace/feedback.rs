@@ -4,7 +4,7 @@ use kuvo_box::help::{Draft, Environment, State};
 use kuvo_ui::{Button, CouldntLoad, LoadingLabel, Modal, ModalWidth, Notice, TextInput, Tone, small::Checkbox, theme::space};
 
 impl Workspace {
-    pub(crate) fn show_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let client = self.lister.clone().unwrap_or_else(|| self.client.clone());
         let return_to = self.focus.clone();
         let sheet = self
@@ -233,6 +233,15 @@ impl Feedback {
         }));
     }
 
+    /// The sheet's frame: the same while its draft is read, when it couldn't be, and as the form.
+    fn frame(id: &'static str) -> Modal {
+        Modal::new(id, "Send Feedback").bars().width(ModalWidth::Large).description("Your message goes privately to the Kuvo team.")
+    }
+
+    fn close_button(cx: &Context<Self>) -> Button {
+        Button::new("feedback-close", "Close").ghost().on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
+    }
+
     fn form(&self, cx: &Context<Self>) -> Modal {
         let c = &cx.theme().colors;
         let draft = self.draft(cx);
@@ -241,12 +250,7 @@ impl Feedback {
         let failed = matches!(self.stage, Stage::Failed(..));
         let label = |text: &'static str| div().text_ui(TypeSize::Small).medium().text_color(c.text).child(text);
         let group = || div().flex().flex_col().gap(space::S1_5).flex_none();
-        let sheet = Modal::new("feedback-form")
-            .bars()
-            .width(ModalWidth::Large)
-            .title("Send Feedback")
-            .description("Your message goes privately to the Kuvo team.")
-            .close("feedback-x", cx.listener(|this, _, window, cx| this.close(window, cx)))
+        let sheet = Self::frame("feedback-form")
             .child(
                 group()
                     .child(label("Message"))
@@ -345,11 +349,7 @@ impl Feedback {
             sheet
         };
         sheet
-            .button(
-                Button::new("feedback-close", "Close")
-                    .ghost()
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-            )
+            .button(Self::close_button(cx))
             .button(
                 Button::new(
                     if failed { "feedback-retry" } else { "feedback-send" },
@@ -384,17 +384,14 @@ impl Render for Feedback {
         }
         let card = match self.stage {
             Stage::Closed | Stage::Loading => {
-                Modal::new("feedback-loading").child(LoadingLabel::new("feedback-read", "Loading draft…"))
+                Self::frame("feedback-loading").child(LoadingLabel::new("feedback-read", "Loading draft…")).button(Self::close_button(cx))
             }
-            Stage::ReadFailed => Modal::new("feedback-unavailable")
-                .close("feedback-x", cx.listener(|this, _, window, cx| this.close(window, cx)))
-                .child(
-                    CouldntLoad::new("feedback-load-error", "Couldn’t read your feedback draft.")
-                        .on_retry(cx.listener(|this, _, _, cx| this.load(cx))),
-                ),
-            Stage::Sent => Modal::new("feedback-sent")
+            Stage::ReadFailed => Self::frame("feedback-unavailable")
+                .child(CouldntLoad::new("feedback-load-error", "Couldn’t read your feedback draft."))
+                .button(Self::close_button(cx))
+                .button(Button::new("feedback-load-error-retry", "Try Again").primary().pill().on_click(cx.listener(|this, _, _, cx| this.load(cx)))),
+            Stage::Sent => Modal::new("feedback-sent", "Feedback sent")
                 .w(px(274.))
-                .title("Feedback sent")
                 .description("Thanks for helping us improve Kuvo.")
                 .button(
                     Button::new("feedback-done", "Done")
