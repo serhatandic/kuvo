@@ -3349,6 +3349,76 @@ test("the shell keeper ends a trial whose release to go back to is gone, and kee
   }
 });
 
+// macOS keeps all cron starts on a Mac's efficiency cores, and Kuvo's `@reboot` line starts its keeper
+// there, before anyone signs in. So the keeper has launchd start it again, outside cron's group.
+for (const [what, { group, refuses, moves }] of Object.entries({
+  "is started again by launchd": { group: "com.vix.cron", moves: true },
+  "stays where launchd won't start it": { group: "com.vix.cron", refuses: true, moves: false },
+  "stays where cron didn't start it": { group: "run.kuvo.code.machine", moves: false },
+})) test(`a Mac's shell keeper in cron's group: ${what}`, async t => {
+  if (process.platform !== "darwin") return t.skip("Only macOS holds back what cron starts.");
+  const root = fs.realpathSync(scratch());
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedEnv(root);
+  // (A folder's name can hold what XML can't as it is.)
+  env.HOME = path.join(env.HOME, "R&D <home>");
+  const home = path.join(env.HOME, ".kuvo-code"), run = path.join(home, "run");
+  const selected = "versions/0.8.0-123456789abc/bin", bin = path.join(home, selected);
+  for (const file of ["kuvo-start", "kuvo-setsid"]) {
+    write(path.join(bin, file), fs.readFileSync(new URL(`../../box/resources/keeper/${file}`, import.meta.url), "utf8")
+      .replaceAll("@ENGINE@", "2.2.6"), { mode: 0o700 });
+  }
+  write(path.join(bin, "kuvo-box"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  write(path.join(bin, "..", "box.json"), '{"launch":"rust"}');
+  fs.symlinkSync(selected, path.join(home, "bin"));
+  const keep = path.join(home, "bin/kuvo-start");
+  const tools = path.join(env.HOME, "tools"), asked = path.join(root, "asked"), moved = path.join(root, "moved");
+  // It keeps the Mac awake for as long as the keeper it watches runs.
+  const awake = path.join(root, "awake");
+  write(path.join(tools, "caffeinate"), `#!/bin/sh\necho "$3" >>"${awake}"\nwhile kill -0 "$3" 2>/dev/null; do sleep 0.1; done\n`, { mode: 0o700 });
+  fs.mkdirSync(run, { recursive: true });
+  // launchd's stand-in: it runs the job it's given, whose processes are then in a group of its own.
+  write(path.join(tools, "run-job.mjs"), `
+import { execFileSync, spawn } from "node:child_process";
+const job = JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", process.argv[2]], { encoding: "utf8" }));
+if (!job.RunAtLoad || !job.AbandonProcessGroup || job.LimitLoadToSessionType !== "Background") process.exit(5);
+spawn(job.ProgramArguments[0], job.ProgramArguments.slice(1), { cwd: job.WorkingDirectory, env: job.EnvironmentVariables, detached: true, stdio: "ignore" }).unref();
+`);
+  write(path.join(tools, "launchctl"), `#!/bin/sh
+echo "$1 $2" >>"${asked}"
+case "$1" in
+print) if [ -e "${moved}" ]; then echo "name = run.kuvo.code.keeper"; else printf '\t\tname = ${group}\n'; fi ;;
+bootstrap) ${refuses ? "exit 5" : `touch "${moved}"; exec "${process.execPath}" "${path.join(tools, "run-job.mjs")}" "$3"`} ;;
+esac
+`, { mode: 0o700 });
+  const recorded = () => { try { return Number(fs.readFileSync(path.join(run, "box.pid"), "utf8")); } catch { return 0; } };
+  const alive = pid => spawnSync("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+  // As after an update: the keeper goes on as the new release's, its caffeinate running already.
+  const keeper = launch("/bin/sh", ["-c", 'caffeinate -s -w $$ </dev/null >/dev/null 2>&1 & echo $! >"$1"; exec /bin/sh "$2" keep', "sh", path.join(run, "awake.pid"), keep], { ...env, KUVO_TEST_UNINSTALL_TOOLS: tools, KUVO_TEST_KEEP_ROUND: "1", PATH: `${tools}:${env.PATH}` }, home);
+  try {
+    if (moves) {
+      await until(() => recorded() && recorded() !== keeper.child.pid, "launchd's keeper takes over");
+      const next = recorded();
+      await until(() => !alive(keeper.child.pid), "cron's keeper leaves");
+      assert.equal(alive(next), `sh ${keep} keep`);
+    } else {
+      await until(() => recorded() === keeper.child.pid, "the keeper goes on where it is");
+      assert.equal(alive(keeper.child.pid), `/bin/sh ${keep} keep`);
+    }
+    // Each keeper has one caffeinate of its own, from its start. (The check it starts comes after that.)
+    await until(() => fs.existsSync(path.join(run, "repair.pid")), "the keeper is at its rounds");
+    assert.deepEqual(fs.readFileSync(awake, "utf8").trim().split("\n").map(Number),
+      [keeper.child.pid, ...(moves ? [recorded()] : [])]);
+    const did = fs.readFileSync(asked, "utf8").trim().split("\n").map(line => line.split(" ")[0]);
+    assert.equal(did.includes("bootstrap"), group === "com.vix.cron");
+    assert.equal(fs.existsSync(path.join(run, "keeper-job.plist")), false);
+  } finally {
+    const last = recorded();
+    await keeper.stop();
+    if (last && last !== keeper.child.pid && alive(last).includes(keep)) process.kill(last, "SIGTERM");
+  }
+});
+
 function seedReleasedMachine(root, tag, fixture) {
   const account = path.join(root, `${tag}-released-machine`);
   const machineTools = path.join(account, "tools");

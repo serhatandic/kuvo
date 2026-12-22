@@ -84,6 +84,43 @@ launchd() {
   eval "account=~$(id -un)"
   [ "$HOME" -ef "$account" ] && /bin/launchctl "$@"
 }
+# macOS runs what cron starts on the efficiency cores only, with everything that starts in turn. The
+# `@reboot` line's keeper would hold every agent and command there, for as long as the Mac is on.
+in_cron() { [ "$(uname -s)" = Darwin ] && launchd print "pid/$$" 2>/dev/null | grep -q 'name = com\.vix\.cron$'; }
+xml() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+# Has launchd start this keeper anew, in the account's background session: cron's own kind, there before
+# anyone signs in. The job only starts it, then takes itself away. False when no other keeper took over.
+leave_cron() {
+  job="$R/keeper-job.plist"; domain="user/$(id -u)"; label=run.kuvo.code.keeper
+  control=/bin/launchctl; [ -z "${KUVO_TEST_UNINSTALL_TOOLS-}" ] || control="$KUVO_TEST_UNINSTALL_TOOLS/launchctl"
+  (
+    umask 077
+    : >>"$R/keeper.log" && {
+      echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+      echo "<key>Label</key><string>$label</string><key>LimitLoadToSessionType</key><string>Background</string>"
+      echo '<key>RunAtLoad</key><true/><key>AbandonProcessGroup</key><true/><key>EnvironmentVariables</key><dict>'
+      echo "<key>HOME</key><string>$(xml "$HOME")</string><key>PATH</key><string>$(xml "$PATH")</string></dict>"
+      echo '<key>ProgramArguments</key><array>'
+      for word in /bin/sh -c 'cd "$1" && env -i HOME="$HOME" PATH="$PATH" "$2" sh "$3" keep </dev/null >>"$4" 2>&1 & exec "$5" bootout "$6"' \
+        kuvo-start "$K" "$S" "$(keeper_path)" "$R/keeper.log" "$control" "$domain/$label"; do
+        echo "<string>$(xml "$word")</string>"
+      done
+      echo '</array></dict></plist>'
+    } >"$job"
+  ) && launchd bootstrap "$domain" "$job"
+  started=$?
+  rm -f "$job"
+  [ "$started" -eq 0 ] || return 1
+  # (By the clock: on a busy Mac each look takes a while.)
+  deadline=$(($(date +%s) + 10))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    other=$(cat "$R/box.pid" 2>/dev/null)
+    [ "$other" != "$$" ] && keeper_here "$other" && return 0
+    sleep 0.1
+  done
+  launchd bootout "$domain/$label" 2>/dev/null
+  return 1
+}
 # Rust owns its worker environment. Leave the beta's saved launch file on disk,
 # for migration and older readers, but never export it.
 environment() {
@@ -372,15 +409,21 @@ keep)
   if [ -n "${KUVO_MACHINE_HELPER_PID-}" ]; then
     (umask 077; printf '%s %s\n' "$$" "$KUVO_MACHINE_HELPER_PID" >"$R/machine-keeper.$$" && mv -f "$R/machine-keeper.$$" "$R/machine-keeper") || exit 1
   fi
+  # (Also after an update, which this keeper goes on through: what it starts next is out of there.)
+  if [ -z "${KUVO_MACHINE_HELPER_PID-}" ] && in_cron; then
+    if leave_cron; then echo "Kuvo's keeper was started again outside cron." >&2; exit 0; fi
+    echo "Kuvo's keeper stays with cron, which macOS runs slower: launchd didn't start another." >&2
+  fi
   selected=$(bin_target)
   # A keeper starting is Kuvo on this Mac starting again (at login, or as the app opens): a stop
   # until then (`pause`) is over. Publish only once startup has succeeded.
   rm -f "$R/paused" || { echo "Kuvo couldn’t clear the pause mark." >&2; exit 1; }
   echo $$ >"$R/box.pid" || { echo "Kuvo couldn’t record its keeper." >&2; exit 1; }
   echo "Kuvo's keeper is watching this computer." >&2
-  # Keep the computer awake on power while its keeper runs, as before.
+  # Keep the computer awake on power while its keeper runs, as before. (One that watches the keeper
+  # before this one ends with it, so it doesn't count.)
   hold() {
-    if command -v caffeinate >/dev/null 2>&1 && ! is "$(cat "$R/awake.pid" 2>/dev/null)" caffeinate; then
+    if command -v caffeinate >/dev/null 2>&1 && ! is "$(cat "$R/awake.pid" 2>/dev/null)" "caffeinate -s -w $$\$"; then
       caffeinate -s -w $$ </dev/null >/dev/null 2>&1 &
       echo $! >"$R/awake.pid"
     fi
