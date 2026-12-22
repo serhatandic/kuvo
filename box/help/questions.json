@@ -786,7 +786,8 @@
     "path": [
       "Sidebar",
       "Marketplace",
-      "Browse"
+      "Add",
+      "Integration…"
     ],
     "platforms": [
       "mac",

@@ -571,12 +571,15 @@ impl Scanner<'_> {
         let mut platforms = self.platforms.clone();
         let mut keywords = Vec::new();
         if self.source.ends_with("/marketplace/home.rs") && self.function == "label" {
-            // (Browse has the field any link is pasted into, a server's own among them.)
             keywords.extend(if self.nav.market.get("Yours") == Some(&label) {
-                ["apps integrations skills", "connected apps"].map(String::from)
+                ["apps integrations skills", "connected apps"].map(String::from).to_vec()
             } else {
-                ["add apps integrations skills", "mcp server custom tools api key token header"].map(String::from)
+                ["find add apps integrations skills".into()].to_vec()
             });
+        }
+        // (The menu's way to a server's address or command.)
+        if self.source.ends_with("/marketplace/home.rs") && label == "Integration…" {
+            keywords.push("mcp server custom tools api key token header".into());
         }
         // Search words describe an action without changing the literal UI label.
         if label.starts_with("New ") {
