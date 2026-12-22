@@ -552,4 +552,42 @@ mod tests {
         assert_eq!(read_fact(said[0].clone()).and_then(|fact| fact.since), Some(1_700_000_000_000));
         assert_eq!(told(json!("codex-cli")).since, None);
     }
+
+    /// These rows are in three answers, and each takes every field a row can have, at work or
+    /// waiting on a question: one an answer doesn't list fails the whole of it.
+    #[test]
+    fn every_answer_with_activity_rows_takes_all_a_row_says() {
+        use kuvo_protocol::routes::{get_kuvo_work as bot, get_kuvo_work_background_session as one, get_kuvo_work_background_session_events as events};
+        let row = |session: &str, state: State| ActivitySession {
+            session: session.into(),
+            title: "Check the forms".into(),
+            state,
+            computer: Some("Studio".into()),
+            subagent: Some(true),
+            last_seen: None,
+            asking: (state == State::Asking).then(|| Asking { message_id: "msg_question".into() }),
+            provider: Some("claude-code".into()),
+            since: Some(1_700_000_000_000),
+        };
+        let away = ActivitySession { last_seen: Some(1_700_000_100_000), ..row("ses_away", State::Working) };
+        let activity = serde_json::to_value(Activity {
+            working: 1,
+            asking: 1,
+            sessions: vec![row("ses_working", State::Working), row("ses_asking", State::Asking)],
+            last_seen_sessions: vec![away],
+            pending_computers: vec![],
+            away: vec![],
+        })
+        .unwrap();
+        let work = json!({ "bot": "bot_a", "sessions": [], "answered": [], "today": { "started": 0, "working": 1, "tokens": 0 }, "limits": null, "activity": activity });
+        let background = json!({ "commands": [], "subagents": [], "activity": activity });
+        let refused = [
+            ("bot work", serde_json::from_value::<bot::Status200>(work).err()),
+            ("a conversation's", serde_json::from_value::<one::Status200>(background.clone()).err()),
+            ("its events", serde_json::from_value::<events::Status200>(background).err()),
+        ];
+        for (answer, error) in refused {
+            assert!(error.is_none(), "{answer}: {}", error.unwrap());
+        }
+    }
 }

@@ -12,7 +12,8 @@
           "expect": { "status": 200, "whole": true, "json": {
             "wakes": [ { "id": "<string>", "due": "<number>", "note": "Check the build", "every": "1d", "summary": "Check the build", "cancelKey": "Wk1", "dueWords": "<string>", "dueShort": "<string>" } ],
             "watches": [ { "letters": "Wt1", "every": "30m", "check": "curl -s https://example.invalid/status", "note": "When it's up", "summary": "When it's up" } ],
-            "paused": false
+            "paused": false,
+            "line": { "count": 2, "words": [ { "text": "<string>" }, { "text": ", Check the build" } ] }
           } }
         },
         {
@@ -21,7 +22,8 @@
             "session": "ses_plan", "next": "<number>", "nextWords": "<string>", "nextShort": "<string>", "watching": true,
             "wakes": [ { "id": "<string>", "due": "<number>", "note": "Check the build", "every": "1d", "summary": "Check the build", "cancelKey": "Wk1", "dueWords": "<string>", "dueShort": "<string>" } ],
             "watches": [ { "letters": "Wt1", "every": "30m", "check": "curl -s https://example.invalid/status", "note": "When it's up", "summary": "When it's up" } ],
-            "paused": false
+            "paused": false,
+            "line": { "count": 2, "words": [ { "text": "<string>" }, { "text": ", Check the build" } ] }
           } ] } }
         }
       ]
@@ -30,7 +32,7 @@
       "name": "a wake-up added, one that doesn't come back, and one that isn't there cancelled",
       "steps": [
         { "given": { "session": { "id": "ses_plan", "title": "Plan the launch", "directory": "{{work}}" } } },
-        { "send": "POST kuvo/wakes/ses_plan", "body": { "due": "{{now+3600}}", "note": "Morning digest" }, "expect": { "status": 200, "whole": true, "json": { "wakes": [ { "id": "<string>", "due": "<number>", "note": "Morning digest", "summary": "Morning digest", "cancelKey": "<string>", "dueWords": "<string>", "dueShort": "<string>" } ], "watches": [], "paused": false } } },
+        { "send": "POST kuvo/wakes/ses_plan", "body": { "due": "{{now+3600}}", "note": "Morning digest" }, "expect": { "status": 200, "whole": true, "json": { "wakes": [ { "id": "<string>", "due": "<number>", "note": "Morning digest", "summary": "Morning digest", "cancelKey": "<string>", "dueWords": "<string>", "dueShort": "<string>" } ], "watches": [], "paused": false, "line": { "count": 1, "words": [ { "text": "<string>" }, { "text": ", Morning digest" } ] } } } },
         { "send": "POST kuvo/wakes/ses_plan/cancel", "body": { "wake": "nothing" }, "expect": { "status": 404, "whole": true, "json": {} } }
       ]
     },

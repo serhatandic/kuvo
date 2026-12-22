@@ -156,7 +156,7 @@ fn extend_outputs(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-// COMPAT(2027-03-11): Activity is authored by the Rust box. Keep its additive field in the Rust
+// COMPAT(2027-03-11): Activity is authored by the Rust box. Keep its additive fields in the Rust
 // route types until the frozen TypeScript box's exported shapes are retired.
 // Move this declaration into the native schema when the frozen export is retired.
 fn extend_activity(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
@@ -184,6 +184,12 @@ fn extend_activity(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 name: "asking".into(),
                 optional: true,
                 shape: serde_json::from_str(r#"{"object":{"messageID":"string"}}"#)?,
+            });
+            // Since when it's been at work (Unix ms).
+            fields.0.to_mut().push(shape::Field {
+                name: "since".into(),
+                optional: true,
+                shape: serde_json::from_str(r#""number""#)?,
             });
         }
     }
