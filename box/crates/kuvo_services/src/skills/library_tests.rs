@@ -89,7 +89,7 @@ fn answer(path: &str, blobs: &[Blob]) -> Option<Vec<u8>> {
     if path == "/repos/anthropics/skills/commits/main" {
         return Some(json!({ "sha": COMMIT }).to_string().into_bytes());
     }
-    if path == format!("/repos/anthropics/skills/git/trees/{COMMIT}?recursive=1") {
+    if [COMMIT, "main"].iter().any(|at| path == format!("/repos/anthropics/skills/git/trees/{at}?recursive=1")) {
         let tree: Vec<Value> = blobs
             .iter()
             .map(|(path, listed, _)| {
@@ -112,7 +112,10 @@ fn answer(path: &str, blobs: &[Blob]) -> Option<Vec<u8>> {
     let file = path.strip_prefix(&format!("/anthropics/skills/{COMMIT}/"))?;
     let (_, _, size) = blobs.iter().find(|(path, _, _)| path == file)?;
     let mut body = if file.ends_with("SKILL.md") {
-        let name = file.rsplit('/').nth(1)?;
+        let name = match file.rsplit('/').nth(1).unwrap_or("skills") {
+            "taste-skill" => "design-taste-frontend",
+            folder => folder,
+        };
         format!("---\nname: {name}\ndescription: A fixture\n---\n").into_bytes()
     } else {
         Vec::new()
@@ -357,4 +360,197 @@ async fn an_incomplete_or_unsafe_skill_never_stages_a_preview() {
     assert!(body["message"].as_str().unwrap().contains("160 files"));
     assert!(github.downloaded().is_empty());
     assert!(!installed);
+}
+
+/// One skill with a copy for each agent in dot-folders and more outside them, and test fixtures in
+/// dot-folders, one of another skill.
+const COPIES: &[&str] = &[
+    ".agent/skills/impeccable",
+    ".claude/skills/impeccable",
+    "cursor-plugin/skills/impeccable",
+    "plugin/skills/impeccable",
+    "tests/oracle/workspaces/ctx-pin/.claude/skills/audit",
+    "tests/oracle/workspaces/ctx-pin/.claude/skills/impeccable",
+    "workspace/custom-skills/impeccable",
+];
+
+/// A repository with a skill in each folder ("": its root), each with one more file.
+async fn holding(folders: &[&str]) -> (GitHub, Arc<SkillStore>, Arc<SkillLibrary>, tempfile::TempDir) {
+    let blobs = folders
+        .iter()
+        .flat_map(|folder| {
+            let at = if folder.is_empty() { String::new() } else { format!("{folder}/") };
+            [(format!("{at}SKILL.md"), Some(100), 100), (format!("{at}reference/color.md"), Some(20), 20)]
+        })
+        .collect();
+    let github = GitHub::with(blobs).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(SkillStore::for_home(&tmp.path().join("box"), &tmp.path().join("home")));
+    let library = Arc::new(SkillLibrary::with_endpoints(&store, github.origin.clone(), github.origin.clone()));
+    (github, store, library, tmp)
+}
+
+/// The folder a request finds its skill in, or the refusal.
+async fn found(library: &SkillLibrary, given: Value, legacy: bool) -> Result<String, (u16, String)> {
+    match library.github_skill(&given, legacy).await {
+        Ok(skill) => {
+            let mut files: Vec<_> = skill.files.iter().map(|f| f.path.as_str()).collect();
+            files.sort();
+            assert_eq!(files, ["SKILL.md", "reference/color.md"]);
+            Ok(skill.source.unwrap().path)
+        }
+        Err(e) => Err((e.status, e.message)),
+    }
+}
+
+fn link(rest: &str) -> Value {
+    json!({ "link": format!("https://github.com/anthropics/skills{rest}") })
+}
+
+#[tokio::test]
+async fn a_link_into_a_dot_folder_finds_exactly_that_copy() {
+    // Also below a skill at the root, which the link must not fall through to.
+    for folders in [COPIES.to_vec(), [&[""], COPIES].concat()] {
+        let (_github, _store, library, _tmp) = holding(&folders).await;
+        for legacy in [false, true] {
+            for folder in COPIES {
+                for given in [
+                    link(&format!("/tree/main/{folder}")),
+                    link(&format!("/blob/main/{folder}/SKILL.md")),
+                    link(&format!("/blob/main/{folder}/reference/color.md")),
+                    json!({ "repository": "anthropics/skills", "path": folder }),
+                ] {
+                    assert_eq!(found(&library, given.clone(), legacy).await.as_deref(), Ok(*folder), "{given}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_repository_link_finds_its_only_skill_and_always_the_same_copy() {
+    let mut folders = COPIES.to_vec();
+    for _ in 0..2 {
+        let (_github, _store, library, _tmp) = holding(&folders).await;
+        for given in [link(""), link("/tree/main"), json!({ "repository": "anthropics/skills" })] {
+            assert_eq!(found(&library, given, false).await.as_deref(), Ok("plugin/skills/impeccable"));
+        }
+        folders.reverse();
+    }
+    let (_github, _store, library, _tmp) = holding(&["b/notes", "a/notes", "a/longer/notes"]).await;
+    assert_eq!(found(&library, link(""), false).await.as_deref(), Ok("a/notes"));
+    let (_github, _store, library, _tmp) = holding(&["skills/make-interfaces-feel-better"]).await;
+    assert_eq!(found(&library, link(""), false).await.as_deref(), Ok("skills/make-interfaces-feel-better"));
+    let (_github, _store, library, _tmp) = holding(&["", "skills/one", "skills/two"]).await;
+    assert_eq!(found(&library, link(""), false).await.as_deref(), Ok(""), "a skill at the root is the link's own");
+}
+
+#[tokio::test]
+async fn a_repository_link_to_several_skills_or_none_is_refused_before_any_download() {
+    let (github, _store, library, _tmp) = holding(&["skills/one", "skills/two", ".claude/skills/one"]).await;
+    let several = found(&library, link(""), false).await.unwrap_err();
+    assert_eq!(several.0, 422);
+    // Only a README and its like, no SKILL.md at all.
+    let bare = GitHub::with(vec![("README.md".into(), Some(20), 20), ("command.md".into(), Some(20), 20)]).await;
+    let (_other, store, _library, _tmp) = holding(&[]).await;
+    let library = SkillLibrary::with_endpoints(&store, bare.origin.clone(), bare.origin.clone());
+    let none = found(&library, link(""), false).await.unwrap_err();
+    assert_eq!(none.0, 404);
+    assert_ne!(several.1, none.1);
+    assert!(github.downloaded().is_empty() && bare.downloaded().is_empty());
+}
+
+#[tokio::test]
+async fn an_installed_skill_that_is_gone_is_not_updated_to_another_one() {
+    let (github, _store, library, _tmp) = holding(&["", "skills/impeccable"]).await;
+    let saved = json!({ "repository": "anthropics/skills", "path": ".agent/skills/impeccable", "ref": "main" });
+    assert_eq!(found(&library, saved, false).await.unwrap_err().0, 404);
+    let (moved, _store, library, _tmp) = holding(&["skills/impeccable"]).await;
+    let saved = json!({ "repository": "anthropics/skills", "path": "" });
+    assert_eq!(found(&library, saved, false).await.unwrap_err().0, 404);
+    assert!(github.downloaded().is_empty() && moved.downloaded().is_empty());
+}
+
+#[tokio::test]
+async fn a_collection_lists_no_dot_folder_copies_of_what_it_shows() {
+    let (_github, store, library, _tmp) = holding(COPIES).await;
+    let mut routes = Registry::new();
+    register(&mut routes, store, library);
+    let path = "kuvo/skill-library/anthropics/skills";
+    let reply = routes
+        .build(LineTiming::default())
+        .dispatch(
+            DispatchRequest {
+                method: Method::GET,
+                path: path.into(),
+                headers: HeaderMap::new(),
+                body: Default::default(),
+                caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+            },
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(reply.status, 200);
+    let body: Value = serde_json::from_slice(&reply.checked_body("GET", path).await).unwrap();
+    let paths: Vec<_> = body["skills"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap()).collect();
+    assert_eq!(
+        paths,
+        [
+            "cursor-plugin/skills/impeccable",
+            "plugin/skills/impeccable",
+            "tests/oracle/workspaces/ctx-pin/.claude/skills/audit",
+            "workspace/custom-skills/impeccable",
+        ]
+    );
+}
+
+#[test]
+fn what_people_paste_is_read_as_a_link_and_a_name() {
+    let repo = "https://github.com/acme/skills";
+    for (pasted, link, skill) in [
+        ("acme/skills", repo, None),
+        (" github.com/acme/skills ", repo, None),
+        ("github.com/acme/skills/tree/main/a", "https://github.com/acme/skills/tree/main/a", None),
+        ("https://github.com/acme/skills", repo, None),
+        ("npx skills add acme/skills", repo, None),
+        ("npx skills add https://github.com/acme/skills --skill notes", repo, Some("notes")),
+        ("npx -y skills@latest add github.com/acme/skills -g -s \"notes\" -y", repo, Some("notes")),
+        ("npx skills add acme/skills -a claude-code codex --skill=notes", repo, Some("notes")),
+        ("npx skills add --agent codex -s notes acme/skills", repo, Some("notes")),
+    ] {
+        let given = pasted_source(pasted).unwrap_or_else(|e| panic!("{pasted}: {}", e.message));
+        assert_eq!((given["link"].as_str(), given["skill"].as_str()), (Some(link), skill), "{pasted}");
+    }
+    for pasted in [
+        "npx",
+        "npx skills add",
+        "npx skills remove acme/skills",
+        "npx other add acme/skills",
+        "npx skills add acme/skills --skill",
+        "npx skills add acme/skills --skill '*'",
+        "npx skills add acme/skills --skill one two",
+        "npx skills add acme/skills -s one -s two",
+        "npx skills add acme/skills && echo done",
+    ] {
+        assert_eq!(pasted_source(pasted).map_err(|e| e.status), Err(400), "{pasted}");
+    }
+}
+
+#[tokio::test]
+async fn a_named_skill_is_found_by_its_own_name_then_by_its_folders() {
+    let folders = ["skills/taste-copywriting", "skills/taste-skill", "skills/taste-skill/subskills/print", ".claude/skills/audit"];
+    let (_github, _store, library, _tmp) = holding(&folders).await;
+    for (name, path) in [
+        ("design-taste-frontend", "skills/taste-skill"),
+        ("taste-skill", "skills/taste-skill"),
+        ("taste-copywriting", "skills/taste-copywriting"),
+        ("audit", ".claude/skills/audit"),
+    ] {
+        let mut given = link("");
+        given["skill"] = json!(name);
+        assert_eq!(found(&library, given, false).await.as_deref(), Ok(path), "{name}");
+    }
+    let mut elsewhere = link("/tree/main/skills/taste-copywriting");
+    elsewhere["skill"] = json!("print");
+    assert_eq!(found(&library, elsewhere, false).await.unwrap_err().0, 404);
 }
