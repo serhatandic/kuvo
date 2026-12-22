@@ -516,14 +516,21 @@ impl GroupChatView {
     /// Opens or closes a bot's step.
     pub fn toggle(&mut self, fold: Fold, cx: &mut Context<Self>) {
         let step = fold.step().to_owned();
-        let turn = matches!(fold, Fold::Turn(_));
+        let above = matches!(fold, Fold::Turn(_) | Fold::Earlier(_));
+        if matches!(fold, Fold::Step(..) | Fold::Thinking(..) | Fold::Whole(..)) {
+            self.list.hold_above();
+        }
+        if matches!(fold, Fold::Turn(_)) {
+            // (Opened again, it's to the latest of them.)
+            self.open.remove(&Fold::Earlier(step.clone()));
+        }
         if !self.open.remove(&fold) {
             self.open.insert(fold);
         }
         // (A message line in a bot's message is keyed by that message's id and where it is.)
         if let Some(ix) = self.rows.iter().position(|row| row.key() == step || step.strip_prefix(row.key()).is_some_and(|rest| rest.starts_with(':'))) {
-            // (Its steps open above their count, at its end.)
-            if turn {
+            // (Its steps open above their line, at its end.)
+            if above {
                 self.list.hold(ix);
             }
             self.list.changed(ix);
@@ -557,9 +564,15 @@ impl GroupChatView {
         self.rows.iter().map(|row| (SharedString::from(row.key().to_owned()), row_units(row, &self.open, items.as_deref()))).collect()
     }
 
+    /// Brings what the keyboard reaches in its rows into view.
+    fn reach(&self) -> kuvo_ui::chat_list::OnReach {
+        let list = self.list.clone();
+        Rc::new(move |bounds, _| list.show(bounds))
+    }
+
     /// How its rows draw what they show: the Work Queue items they name, as chips.
     fn looks(&self) -> crate::pictures::Looks<'static> {
-        crate::pictures::Looks { items: self.chat_references.items(), ..crate::pictures::Looks::none() }
+        crate::pictures::Looks { items: self.chat_references.items(), reach: Some(self.reach()), ..crate::pictures::Looks::none() }
     }
 
     /// What's selected, as it's copied.
@@ -962,6 +975,9 @@ impl Render for GroupChatView {
         let (listed, inset) = (self.read && !self.rows.is_empty(), self.list.bottom_inset());
         div()
             .debug_selector(|| "group-chat".into())
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                crate::composer::dock::tab(&this.composer, event, window, cx);
+            }))
             .track_focus(&self.focus)
             .size_full()
             .flex()

@@ -113,6 +113,8 @@ impl ConversationView {
             self.reveal_spot(head, false);
             cx.stop_propagation();
             cx.notify();
+        } else {
+            crate::composer::dock::tab(&self.composer, event, window, cx);
         }
     }
 
@@ -140,7 +142,7 @@ impl ConversationView {
             if let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(query)).case_insensitive(true).build() {
                 for (entry, &revision) in self.entries.iter().zip(&self.revisions) {
                     let row = SharedString::from(entry.key().to_owned());
-                    if !search.rows.get(&row).is_some_and(|cached| cached.revision == revision) || matches!(entry, Entry::Outgoing { .. }) {
+                    if !search.rows.get(&row).is_some_and(|cached| cached.revision == revision) || matches!(entry, Entry::Outgoing { .. } | Entry::Working(_)) {
                         let opened = entries::search_folds(entry, None);
                         let text = entries::units(entry, &opened, search.items.as_deref()).into_iter()
                             .map(|unit| (UnitId::new(row.clone(), &unit.path), unit.text)).collect();

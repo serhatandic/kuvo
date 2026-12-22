@@ -2,8 +2,8 @@
 //! by their parts (what you wrote, the keyword it went with, who it's from, files it names); one
 //! another agent wrote, and its sessions' news, as a card from that agent; the agent's words
 //! (Markdown); a turn that didn't finish, said at its end. What it did between its words (tool
-//! steps and thinking) shows nothing there: its turn's one count of them, at its end, opens each in
-//! its place. While it works, one line says what it's doing. What's only for the agent (the box's
+//! steps and thinking) shows nothing there: its turn's one line, at its end, counts them and opens
+//! them right above itself, under the whole reply. While it works, that line says what it's doing. What's only for the agent (the box's
 //! other notes, a switch of mode) shows nothing.
 
 use std::borrow::Cow;
@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, InteractiveElement, Window, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
+    AnyElement, App, ClickEvent, Div, InteractiveElement, Role, Stateful, Window, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use kuvo_box::messages::{Content, Message, News, Step};
@@ -27,8 +27,9 @@ use crate::dots::Dot;
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Notice, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Worker, WorkingLine,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LoadingLabel, Notice, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Worker, WorkingLine,
     bot::MarkKind,
+    chat_list::Reached,
     markdown::{self, Markdown, Selectable},
     output::{self, DiffView, OutputWell, Shape, diff_units, parse_patch, well_units, well_units_shaped},
     selection::{Lead, SelectableText, SelectionState, Unit},
@@ -53,10 +54,10 @@ pub enum Entry {
     /// `joined`: the turn goes on in words after it, so they read as one text.
     Words { key: String, step: Rc<Step>, parts: Vec<usize>, error: bool, ends_turn: bool, joined: bool },
     /// What the agent did between its words, one after another across its steps: tool steps and
-    /// thinking, each by its step and where it is in it. Folded, they take no room: `turn`'s count
-    /// opens them all.
+    /// thinking, each by its step and where it is in it. Only what's for you shows here (files
+    /// shown, pictures made); `turn`'s line opens them all.
     /// `ended_on`: the one of `items` that failed and that the turn ended on, so nothing after it
-    /// says what went wrong: it stays in the chat.
+    /// says what went wrong: it stays in the chat until they're opened.
     Steps { key: String, items: Vec<(Rc<Step>, usize)>, ends_turn: bool, turn: String, joined: bool, ended_on: Option<usize> },
     /// Words this agent sent elsewhere (`send_message`, or a session it started with a task, as its
     /// box names it), standing on their own in the conversation in order with the words and steps
@@ -98,6 +99,136 @@ pub struct TurnCount {
     pub steps: Option<usize>,
     /// The files its steps changed, in the order it first did, each with its lines added and removed.
     pub changed: Vec<(String, usize, usize)>,
+    pub did: TurnSteps,
+}
+
+/// Everything a turn did so far, in order, as its line opens it: the steps its count counts (and
+/// those under way), and its thinking.
+#[derive(Clone, Debug, Default)]
+pub struct TurnSteps {
+    items: Vec<Done>,
+    /// Whether the turn's start is loaded.
+    whole: bool,
+}
+
+/// One thing a turn did: item `n` of `step`. `said`: what the agent wrote right before it, where it
+/// begins a run of steps.
+#[derive(Clone, Debug)]
+struct Done {
+    step: Rc<Step>,
+    n: usize,
+    said: Option<(Rc<Step>, usize)>,
+}
+
+/// (By which they are: what they say changes with their row's revision, and is long to compare.)
+impl PartialEq for TurnSteps {
+    fn eq(&self, other: &Self) -> bool {
+        self.whole == other.whole && self.items.len() == other.items.len() && self.items.iter().zip(&other.items).all(|(a, b)| a.n == b.n && a.step.id == b.step.id && a.said.is_some() == b.said.is_some())
+    }
+}
+
+impl TurnSteps {
+    /// What the turn of `rows` did.
+    fn of(rows: &[Entry], whole: bool) -> TurnSteps {
+        let mut items = Vec::new();
+        let mut said: Option<(Rc<Step>, usize)> = None;
+        for row in rows {
+            match row {
+                Entry::Words { step, parts, .. } if said.is_none() && posted_under(step, parts).is_none() => {
+                    said = parts.first().map(|&n| (step.clone(), n));
+                }
+                Entry::Steps { items: all, .. } => {
+                    let mut said = said.take();
+                    for (step, n) in all.iter().filter(|(step, n)| listed(&step.content[*n])) {
+                        items.push(Done { step: step.clone(), n: *n, said: said.take() });
+                    }
+                }
+                _ => {}
+            }
+        }
+        TurnSteps { items, whole }
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Item `at`, by its step and where it is in it.
+    pub fn get(&self, at: usize) -> Option<(&Step, usize)> {
+        self.items.get(at).map(|done| (&*done.step, done.n))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&Step, usize)> {
+        self.items.iter().map(|done| (&*done.step, done.n))
+    }
+
+    pub fn position(&self, step: &str, n: usize) -> Option<usize> {
+        self.iter().position(|(each, at)| each.id == step && at == n)
+    }
+
+    fn did(&self) -> Vec<Did<'_>> {
+        self.items.iter().enumerate().map(|(at, done)| {
+            let said = done.said.as_ref().and_then(|(step, n)| match &step.content[*n] {
+                Content::Text(text) => Some(text.as_str()),
+                _ => None,
+            });
+            Did { step: &done.step, n: done.n, said, at: at as u32 }
+        }).collect()
+    }
+
+    /// The first of them that shows while they're open (see [`first_shown`]).
+    pub fn first_shown(&self, turn: &str, open: &HashSet<Fold>) -> usize {
+        first_shown(&self.did(), turn, open)
+    }
+
+    /// Whether opening them shows where the turn's start would be, still to be read.
+    pub fn wants_start(&self, turn: &str, open: &HashSet<Fold>) -> bool {
+        !self.whole && open.contains(&Fold::Turn(turn.to_owned())) && self.first_shown(turn, open) == 0
+    }
+}
+
+/// One line of a turn's opened steps: item `n` of `step`, after what the agent `said`, its text
+/// selectable as `at` of its row.
+#[derive(Clone, Copy)]
+struct Did<'a> {
+    step: &'a Step,
+    n: usize,
+    said: Option<&'a str>,
+    at: u32,
+}
+
+impl Did<'_> {
+    fn is_step(&self) -> bool {
+        is_step(&self.step.content[self.n])
+    }
+}
+
+/// How many of a turn's steps show as they're opened: about a screen of them.
+const LATEST: usize = 20;
+
+/// The first of `did` that shows: of all of them once the earlier ones were asked for, of those
+/// since the one the reader's place was kept at, else of the latest.
+fn first_shown(did: &[Did], turn: &str, open: &HashSet<Fold>) -> usize {
+    if open.contains(&Fold::Earlier(turn.to_owned())) {
+        return 0;
+    }
+    let kept = open.iter().filter_map(|fold| match fold {
+        Fold::From(step, n) => did.iter().position(|did| did.step.id == *step && did.n == *n),
+        _ => None,
+    });
+    kept.min().unwrap_or_else(|| latest(did))
+}
+
+fn latest(did: &[Did]) -> usize {
+    let mut steps = did.iter().enumerate().rev().filter(|(_, did)| did.is_step()).map(|(at, _)| at);
+    match (steps.nth(LATEST - 1), steps.next()) {
+        (Some(first), Some(_)) => first,
+        _ => 0,
+    }
 }
 
 /// A run under way, as its one line says it.
@@ -112,6 +243,7 @@ pub struct Live {
     pub steps: Option<usize>,
     /// Whether its computer says what it's doing (an older one doesn't).
     pub told: bool,
+    pub did: TurnSteps,
 }
 
 impl Entry {
@@ -158,12 +290,30 @@ impl Entry {
         }
     }
 
+    /// The turn this row is the line of, and what it opens: a finished turn's count, or the
+    /// working line once there's a step to open.
+    pub fn line(&self) -> Option<(&str, &TurnSteps)> {
+        match self {
+            Entry::Count(count) => Some((&count.turn, &count.did)),
+            Entry::Working(live) if live.steps != Some(0) => live.turn.as_deref().map(|turn| (turn, &live.did)),
+            _ => None,
+        }
+    }
+
+    /// What this row's line has open.
+    fn opened(&self, open: &HashSet<Fold>) -> Option<(&str, &TurnSteps)> {
+        self.line().filter(|(turn, _)| open.contains(&Fold::Turn((*turn).to_owned())))
+    }
+
     /// Whether `fold` is in this row, which is drawn again as it opens or closes.
     pub fn holds(&self, fold: &Fold) -> bool {
         match (self, fold) {
             (Entry::Steps { turn, .. }, Fold::Turn(opened)) => turn == opened,
-            (Entry::Count(count), Fold::Turn(opened)) => count.turn == *opened,
-            (Entry::Working(live), Fold::Turn(opened)) => live.turn.as_ref() == Some(opened),
+            (Entry::Count(_) | Entry::Working(_), fold) => self.line().is_some_and(|(turn, did)| match fold {
+                Fold::Turn(opened) | Fold::Earlier(opened) => turn == opened,
+                Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _) | Fold::From(step, n) => did.position(step, *n).is_some(),
+                _ => false,
+            }),
             (Entry::Message(message), Fold::Turn(opened)) => message.id() == opened.as_str(),
             (_, Fold::Turn(_)) => false,
             (Entry::Steps { items, .. }, Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _)) => items.iter().any(|(each, at)| each.id == *step && at == n),
@@ -292,13 +442,20 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
         return (rows, revisions);
     }
     let (steps, id) = turn.settle(&mut rows);
+    let did = TurnSteps::of(&rows[turn.start..], turn.whole);
+    let revision = steps_revision(&rows[turn.start..], &revisions[turn.start..]);
     let live = match conversation.activity {
-        Some(activity) => Live { title: activity.title, mark: MarkKind::of(&activity.mark), since: activity.since, turn: id, steps: steps.or(activity.steps), told: true },
-        None => Live { title: summarizing.or(conversation.working_title).unwrap_or_else(|| "Working…".into()), mark: MarkKind::Think, since: None, turn: id, steps, told: false },
+        Some(activity) => Live { title: activity.title, mark: MarkKind::of(&activity.mark), since: activity.since, turn: id, steps: steps.or(activity.steps), told: true, did },
+        None => Live { title: summarizing.or(conversation.working_title).unwrap_or_else(|| "Working…".into()), mark: MarkKind::Think, since: None, turn: id, steps, told: false, did },
     };
     rows.push(Entry::Working(live));
-    revisions.push(0);
+    revisions.push(revision);
     (rows, revisions)
+}
+
+/// The revision of what a turn's line opens: its steps'.
+fn steps_revision(rows: &[Entry], revisions: &[u64]) -> u64 {
+    rows.iter().zip(revisions).filter(|(row, _)| matches!(row, Entry::Steps { .. })).map(|(_, revision)| *revision).max().unwrap_or(0)
 }
 
 /// The turn whose rows are being made.
@@ -322,7 +479,8 @@ impl Turn {
         if let Some(turn) = turn {
             let revision = revisions[self.start..].iter().copied().max().unwrap_or(0);
             let changed = changed_files(&rows[self.start..]);
-            let count = TurnCount { key: format!("count-{turn}"), turn, steps, changed };
+            let did = TurnSteps::of(&rows[self.start..], self.whole);
+            let count = TurnCount { key: format!("count-{turn}"), turn, steps, changed, did };
             // (Nothing to open where all it did stands in the conversation already.)
             if count.steps != Some(0) || thought(&rows[self.start..]) {
                 rows.push(Entry::Count(count));
@@ -386,6 +544,11 @@ fn ends(step: &Step) -> bool {
 /// (words sent, a file shown).
 fn is_step(content: &Content) -> bool {
     matches!(content, Content::Tool { name, .. } if !kuvo_box::own_tools::is(name, "show_file") || step_failed(content)) && !sends(content)
+}
+
+/// Whether a turn's opened steps list `content`: a step, or thinking there's something to read of.
+fn listed(content: &Content) -> bool {
+    is_step(content) || thinks(content)
 }
 
 fn under_way(content: &Content) -> bool {
@@ -531,7 +694,9 @@ const MADE: ((f32, f32), (f32, f32)) = ((560., 420.), (300., 200.));
 
 /// What's opened in a conversation, each by its step's id and which of the step's blocks it is:
 /// a thinking block, a tool step showing what it printed or changed, or that output (or one of its
-/// files' changes) shown whole rather than folded; all a turn did, by its first step's row; an
+/// files' changes) shown whole rather than folded; what a turn did, by its first step's row (its
+/// latest steps; `Earlier`: all of them; `From`: those from that one on, kept while the reader is
+/// among them and more come); an
 /// agent's own words of its limit, by its row; a message from another agent, by its id and which of them, shown whole.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Fold {
@@ -539,6 +704,8 @@ pub enum Fold {
     Step(String, usize),
     Whole(String, usize, usize),
     Turn(String),
+    Earlier(String),
+    From(String, usize),
     Group(String),
     Card(String, usize),
     /// Your message's words shown whole: what was pasted in them (its part), or long words without.
@@ -565,8 +732,8 @@ impl Fold {
     /// The step (or row, or message) it's in, whose row is drawn again as it changes.
     pub fn step(&self) -> &str {
         match self {
-            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) => step,
-            Fold::Turn(row) | Fold::Group(row) => row,
+            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) | Fold::From(step, _) => step,
+            Fold::Turn(row) | Fold::Earlier(row) | Fold::Group(row) => row,
         }
     }
 }
@@ -575,7 +742,7 @@ pub type SignIns = Rc<dyn Fn(&str, &str, &App) -> Option<AnyElement>>;
 
 /// What a conversation's rows do beyond opening and closing what's in them: open another of your
 /// conversations (one an agent's message is from), whether it waits on you now (a step under way
-/// then is what it waits on, and shows outside its group), and the clock for formatting times.
+/// then is what it waits on, and shows in the chat), and the clock for formatting times.
 #[derive(Clone)]
 pub struct Around {
     pub sign_ins: Option<SignIns>,
@@ -594,13 +761,24 @@ pub struct Around {
     pub asks: Rc<HashSet<Fold>>,
     /// What's known of its answered proposals; none where they only show.
     pub records: Option<crate::proposal::Records>,
+    pub start: Start,
     pub now: f64,
+}
+
+/// Where the start of a turn is whose first steps aren't loaded.
+#[derive(Clone)]
+pub enum Start {
+    Loading,
+    /// On a computer that can't be reached, in words: read as it's back.
+    Away(SharedString),
+    /// It couldn't be read: why, and to try again.
+    Failed(SharedString, Rc<dyn Fn(&mut App)>),
 }
 
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, now: time::now_ms() }
+        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, start: Start::Loading, now: time::now_ms() }
     }
 }
 
@@ -685,8 +863,16 @@ pub fn render(
             let whole = open.contains(&fold);
             crate::proposal::record(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
         }
-        Entry::Count(count) => turn_count(count, open, toggle, looks, cx),
-        Entry::Working(live) => working(live, open, toggle, around),
+        Entry::Count(count) => {
+            let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
+            let did = entry.opened(open).map(|(turn, did)| opened_steps(turn, &did.did(), did.whole, open, toggle.clone(), around, &sel, looks, cx));
+            over_line(&count.turn, did, turn_count(count, open, toggle, looks, cx), looks)
+        }
+        Entry::Working(live) => {
+            let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
+            let did = entry.opened(open).map(|(turn, did)| opened_steps(turn, &did.did(), did.whole, open, toggle.clone(), around, &sel, looks, cx));
+            over_line(live.turn.as_deref().unwrap_or_default(), did, working(live, open, toggle, around), looks)
+        }
     };
     let gap = if matches!(entry, Entry::Words { joined: true, .. } | Entry::Steps { joined: true, .. }) { PARAGRAPHS } else { space::S5 };
     framed(ix, entry.key(), body, gap, actions)
@@ -947,10 +1133,8 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
                 .flatten()
                 .collect(),
         },
-        Entry::Steps { items, turn, .. } if open.contains(&Fold::Turn(turn.clone())) => {
-            items.iter().enumerate().flat_map(|(at, (step, n))| content_units(step, *n, at as u32, open)).collect()
-        }
-        Entry::Steps { items, ended_on: Some(at), .. } => {
+        Entry::Count(_) | Entry::Working(_) => entry.opened(open).map(|(turn, did)| did_units(turn, &did.did(), did.whole, open)).unwrap_or_default(),
+        Entry::Steps { items, turn, ended_on: Some(at), .. } if !open.contains(&Fold::Turn(turn.clone())) => {
             let (step, n) = &items[*at];
             content_units(step, *n, *at as u32, open)
         }
@@ -975,7 +1159,10 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
 }
 
 // After every block of words, before the row-end sentinel.
-const NOTICE: u32 = u32::MAX - 1;
+const NOTICE: u32 = u32::MAX / 2;
+
+// The steps of a message drawn as one, under all it says: after its words and why it stopped.
+const STEPS: u32 = NOTICE + 1;
 
 fn stopped_units(step: &Step, units: &mut Vec<Unit>) {
     if step.error.is_some() && let Some(stopped) = step.stopped() {
@@ -1020,9 +1207,15 @@ pub fn search_folds(entry: &Entry, path: Option<&[u32]>) -> HashSet<Fold> {
         }
     };
     match entry {
-        Entry::Steps { items, turn, .. } => {
-            for (at, (step, n)) in items.iter().enumerate() { step_part(step, *n, at); }
-            folds.insert(Fold::Turn(turn.clone()));
+        // (Found in what their turn's line opens.)
+        Entry::Steps { turn, .. } => { folds.insert(Fold::Turn(turn.clone())); }
+        Entry::Count(_) | Entry::Working(_) => if let Some((turn, did)) = entry.line() {
+            let did = did.did();
+            for (at, did) in did.iter().enumerate() { step_part(did.step, did.n, at); }
+            folds.insert(Fold::Turn(turn.to_owned()));
+            if path.and_then(|path| path.first()).is_none_or(|&at| (at as usize) < latest(&did)) {
+                folds.insert(Fold::Earlier(turn.to_owned()));
+            }
         }
         Entry::Words { step, parts, .. } if posted_letter(step, parts).is_some() => {
             folds.insert(Fold::Card(row.to_owned(), 0));
@@ -1044,8 +1237,9 @@ pub fn search_folds(entry: &Entry, path: Option<&[u32]>) -> HashSet<Fold> {
                 for i in 0..parts.pasted.len() { folds.insert(Fold::Said(row.to_owned(), i)); }
             }
             Message::Assistant(step) => {
-                for n in 0..step.content.len() { step_part(step, n, n); }
+                for n in 0..step.content.len() { step_part(step, n, if listed(&step.content[n]) { STEPS as usize + n } else { n }); }
                 folds.insert(Fold::Turn(step.id.clone()));
+                folds.insert(Fold::Earlier(step.id.clone()));
             }
             Message::Shell(run) => { folds.insert(Fold::Whole(run.id.clone(), 0, 0)); }
             _ => {}
@@ -1074,15 +1268,28 @@ pub fn message_units(message: &Message, open: &HashSet<Fold>, items: Option<&Ite
                             units.extend(letter_units(letter, &[n as u32, c_ix as u32], letter.opens(open, &card_key, c_ix), items));
                         }
                     }
-                    _ if open.contains(&Fold::Turn(step.id.clone())) => units.extend(content_units(step, n, n as u32, open)),
                     _ => {}
                 }
             }
             stopped_units(step, &mut units);
+            if open.contains(&Fold::Turn(step.id.clone())) {
+                units.extend(did_units(&step.id, &did_in(step), true, open));
+            }
             units
         }
         _ => Vec::new(),
     }
+}
+
+/// The selectable text of a turn's opened steps, as [`opened_steps`] draws them.
+fn did_units(turn: &str, did: &[Did], whole: bool, open: &HashSet<Fold>) -> Vec<Unit> {
+    if only_thought(did, whole) {
+        return did.iter().filter_map(|did| match &did.step.content[did.n] {
+            Content::Reasoning { text, .. } => Some(Unit::new(&[did.at, 0], text.trim(), Lead::Paragraph)),
+            _ => None,
+        }).collect();
+    }
+    did[first_shown(did, turn, open)..].iter().flat_map(|did| content_units(did.step, did.n, did.at, open)).collect()
 }
 
 /// The selectable text of a step's thinking or tool step `n`, opened, drawn at `at`: its thinking
@@ -1557,20 +1764,29 @@ fn pasted_box(ix: usize, part: usize, text: String, lines: usize, whole: bool, u
         .into_any_element()
 }
 
+/// What a step drawn as one message did, as its line opens it.
+fn did_in(step: &Step) -> Vec<Did<'_>> {
+    let mut said = None;
+    let mut did = Vec::new();
+    for (n, content) in step.content.iter().enumerate() {
+        match content {
+            Content::Text(text) if !text.trim().is_empty() => said = said.or(Some(text.as_str())),
+            content if listed(content) => did.push(Did { step, n, said: said.take(), at: STEPS + n as u32 }),
+            Content::Tool { .. } => said = None,
+            _ => {}
+        }
+    }
+    did
+}
+
 /// A whole step drawn as one message (a group chat's): its words as one text, what it sent and
-/// showed among them, and one count of its steps at the end, opening each in its place.
+/// showed among them, and one line at the end that counts its steps and opens them above itself.
 fn agent_step(step: &Step, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
     let fold = Fold::Turn(step.id.clone());
     let opened = open.contains(&fold);
     let mut blocks: Vec<AnyElement> = Vec::new();
     let mut files: Vec<crate::shown_files::ViewModel> = Vec::new();
-    let mut did: Vec<AnyElement> = Vec::new();
-    let flush = |files: &mut Vec<crate::shown_files::ViewModel>, did: &mut Vec<AnyElement>, blocks: &mut Vec<AnyElement>| {
-        if !did.is_empty() {
-            let did = std::mem::take(did);
-            blocks.push(div().min_w_0().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border).flex().flex_col().gap(GAP).children(did).into_any_element());
-        }
+    let flush = |files: &mut Vec<crate::shown_files::ViewModel>, blocks: &mut Vec<AnyElement>| {
         if !files.is_empty() {
             blocks.push(crate::shown_files::render_group(&std::mem::take(files), &looks.file_actions, cx));
         }
@@ -1578,38 +1794,39 @@ fn agent_step(step: &Step, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App)
     for (n, content) in step.content.iter().enumerate() {
         match content {
             Content::Text(text) if !text.trim().is_empty() => {
-                flush(&mut files, &mut did, &mut blocks);
+                flush(&mut files, &mut blocks);
                 blocks.push(words_block(step, n, text, sel, looks));
             }
             Content::Tool { .. } if sends(content) => {
-                flush(&mut files, &mut did, &mut blocks);
+                flush(&mut files, &mut blocks);
                 let card_key = format!("{}:{n}", step.id);
                 let nested_sel = |base: &[u32]| sel(&[&[n as u32][..], base].concat());
                 blocks.push(from_agents(&card_key, &sent_letters(step, n), step.time.created, open, toggle.clone(), &Around::none(), &nested_sel, looks, cx));
             }
             _ => match rendered_shown_file(step, n, looks) {
                 Some(file) => files.push(file.clone()),
-                None if opened => did.extend(content_blocks(step, n, n as u32, open, toggle.clone(), false, &Around::none(), sel, looks, cx)),
                 None => {
                     if let Some(made) = made_pictures(step, n, looks, cx) {
-                        flush(&mut files, &mut did, &mut blocks);
+                        flush(&mut files, &mut blocks);
                         blocks.push(made);
                     }
                 }
             },
         }
     }
-    flush(&mut files, &mut did, &mut blocks);
+    flush(&mut files, &mut blocks);
     if step.error.is_some() {
         blocks.push(callout(step, sel(&[NOTICE])));
     }
-    let steps = step.content.iter().filter(|content| is_step(content)).count();
-    if steps > 0 || step.content.iter().any(thinks) {
+    let did = did_in(step);
+    if !did.is_empty() {
+        let steps = did.iter().filter(|did| did.is_step()).count();
+        let list = opened.then(|| opened_steps(&step.id, &did, true, open, toggle.clone(), &Around::none(), sel, looks, cx));
         let mut count = StepCount::new(SharedString::from(format!("steps-{}", step.id)), Some(steps), opened).on_click(move |_, _, cx| toggle(fold.clone(), cx));
         if steps == 0 {
             count = count.saying("Thought");
         }
-        blocks.push(div().flex().child(count).into_any_element());
+        blocks.push(over_line(&step.id, list, div().flex().child(count).into_any_element(), looks));
     }
     div().w_full().min_w_0().flex().flex_col().gap(PARAGRAPHS).children(blocks).into_any_element()
 }
@@ -1701,7 +1918,8 @@ fn made_pictures(step: &Step, n: usize, looks: &Looks, cx: &App) -> Option<AnyEl
 }
 
 /// A step's thinking or tool step `n`, drawn as item `at` of its row: its line, why it failed and
-/// what it's opened to. `waits`: it's what the conversation waits on you for.
+/// what it's opened to. `waits`: it's what the conversation waits on you for. (A service to sign in
+/// to again and pictures it made aren't here: they stand in the chat.)
 #[allow(clippy::too_many_arguments)]
 fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, waits: bool, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> Vec<AnyElement> {
     let c = &cx.theme().colors;
@@ -1715,23 +1933,11 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             let label = if *done { "Thought" } else { "Thinking" };
             let row = step_row(SharedString::from(format!("think-{key}")), IconName::Sparkle, label.into(), None, false, !*done, false, cx)
                 .trailing(chevron(opened))
-                .into_div(cx)
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.8))
-                .on_click(move |_, _, cx| toggle(fold.clone(), cx));
-            blocks.push(row.into_any_element());
+                .into_div(cx);
+            let row = presses(row, label.into(), Some(opened), move |_, _, cx| toggle(fold.clone(), cx), cx).into_any_element();
+            blocks.push(Reached::new(SharedString::from(format!("reach-{key}")), row, looks.reach.clone()).into_any_element());
             if opened && !text.trim().is_empty() {
-                blocks.push(
-                    div()
-                        .ml(px(7.))
-                        .pl(space::S3)
-                        .border_l_1()
-                        .border_color(c.border_strong)
-                        .text_ui(TypeSize::Small)
-                        .text_color(c.text_muted)
-                        .child(SelectableText::new(SharedString::from(format!("thought-{key}")), text.trim().to_owned()).selectable(Some(sel(&[at]).unit(&[0]))))
-                        .into_any_element(),
-                );
+                blocks.push(div().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border_strong).child(thought_text(&key, text, at, sel, cx)).into_any_element());
             }
         }
         Content::Tool { name, state, title, doing, failure, .. } => {
@@ -1775,6 +1981,10 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             // A Work Queue step's item, as its chip in its row ("Updated [○ #954 Remove slash…]").
             let item = (failure.is_none()).then(|| crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(&step.content[n]))).flatten()
                 .and_then(|number| looks.items.as_ref().and_then(|items| Some((items.row_chip(number, &key, cx)?, number))));
+            let mut said = [Some(&pres.label), pres.target.as_ref()].into_iter().flatten().map(|words| words.as_ref()).collect::<Vec<_>>().join(" ");
+            if failed && failure.is_none() {
+                said.push_str(", failed");
+            }
             let mut row = match item {
                 Some((chip, number)) => {
                     let named = format!("#{number}");
@@ -1807,19 +2017,17 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                         Some(show) => {
                             let selector = format!("tool-changes-{key}");
                             let hover = c.hover;
-                            div()
+                            let changes = div()
                                 .id(SharedString::from(format!("tool-changes-{key}")))
                                 .debug_selector(move || selector)
                                 .px(space::S1)
-                                .rounded(radius::SMALL)
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(hover))
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    show(window, cx);
-                                })
-                                .child(counts(added, removed, cx))
-                                .into_any_element()
+                                .child(counts(added, removed, cx));
+                            let show = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                cx.stop_propagation();
+                                show(window, cx);
+                            };
+                            presses(changes, "Show changes".into(), None, show, cx).into_any_element()
                         }
                         None => counts(added, removed, cx),
                     });
@@ -1830,15 +2038,11 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             if opens {
                 let toggle = toggle.clone();
                 let fold = fold.clone();
-                row = row
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.8))
-                    .on_click(move |_, _, cx| toggle(fold.clone(), cx));
+                row = presses(row, said.into(), Some(opened), move |_, _, cx| toggle(fold.clone(), cx), cx).hover(|s| s.opacity(0.8));
+            } else {
+                row = row.role(Role::ListItem).aria_label(said);
             }
-            blocks.push(row.into_any_element());
-            if failed && let Some(line) = sign_in_line(&step.content[n], &key, around, cx) {
-                blocks.push(line);
-            }
+            blocks.push(Reached::new(SharedString::from(format!("reach-{key}")), row.into_any_element(), looks.reach.clone()).into_any_element());
             if busy && waits {
                 blocks.push(
                     div()
@@ -1878,11 +2082,122 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                     blocks.push(div().ml(UNDER).child(crate::pictures::pictures(&own, MADE.1, MADE.1, looks, cx)).into_any_element());
                 }
             }
-            blocks.extend(made_pictures(step, n, looks, cx));
         }
         _ => {}
     }
     blocks
+}
+
+/// Something in a row that's pressed, by the pointer (which leaves the keyboard where it was) or
+/// the keyboard. `opened`: whether what it opens is.
+fn presses(row: Stateful<Div>, said: SharedString, opened: Option<bool>, press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> Stateful<Div> {
+    let ring = cx.theme().colors.focus_ring;
+    row.role(Role::Button)
+        .aria_label(said)
+        .when_some(opened, |d, opened| d.aria_expanded(opened))
+        .rounded(radius::SMALL)
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(move |s| s.shadow(kuvo_ui::button::focus_ring(ring)))
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(press)
+}
+
+/// What the agent thought, as it's opened.
+fn thought_text(key: &str, text: &str, at: u32, sel: &dyn Fn(&[u32]) -> Selectable, cx: &App) -> AnyElement {
+    div()
+        .text_ui(TypeSize::Small)
+        .text_color(cx.theme().colors.text_muted)
+        .child(SelectableText::new(SharedString::from(format!("thought-{key}")), text.trim().to_owned()).selectable(Some(sel(&[at]).unit(&[0]))))
+        .into_any_element()
+}
+
+/// Whether all of a turn is thinking: its line says "Thought" and opens to it at once.
+fn only_thought(did: &[Did], whole: bool) -> bool {
+    whole && !did.iter().any(Did::is_step)
+}
+
+/// What a turn did, opened right above its line: its latest steps, one a row, with the way to the
+/// earlier ones on top and, before each run of them, one quiet line of what the agent wrote there.
+#[allow(clippy::too_many_arguments)]
+fn opened_steps(turn: &str, did: &[Did], whole: bool, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let thought = only_thought(did, whole);
+    let first = if thought { 0 } else { first_shown(did, turn, open) };
+    let waits_at = around.waiting.then(|| did.iter().rposition(|did| under_way(&did.step.content[did.n]))).flatten();
+    let mut rows: Vec<AnyElement> = Vec::new();
+    if first > 0 {
+        let words = match did[..first].iter().filter(|did| did.is_step()).count() {
+            1 if whole => "Show 1 earlier step".to_owned(),
+            hidden if whole && hidden > 0 => format!("Show {hidden} earlier steps"),
+            _ => "Show earlier steps".to_owned(),
+        };
+        let (toggle, fold) = (toggle.clone(), Fold::Earlier(turn.to_owned()));
+        let show = Button::new(SharedString::from(format!("earlier-steps-{turn}")), words).ghost().quiet().hanging().keeps_focus().size(ButtonSize::Small).on_click(move |event, window, cx| {
+            // (It goes as they show: the keyboard goes on to the step after it.)
+            if event.is_keyboard() {
+                window.focus_next(cx);
+            }
+            toggle(fold.clone(), cx);
+        });
+        rows.push(Reached::new(SharedString::from(format!("reach-earlier-{turn}")), div().flex().child(show).into_any_element(), looks.reach.clone()).into_any_element());
+    } else if !whole {
+        rows.push(match &around.start {
+            Start::Loading => LoadingLabel::new(SharedString::from(format!("loading-steps-{turn}")), "Loading earlier steps…").flush().into_any_element(),
+            Start::Away(words) => TextRow::wrapping(SharedString::from(format!("away-steps-{turn}")), words.clone())
+                .debug_selector(format!("away-steps-{turn}"))
+                .text_color(c.text_muted)
+                .into_any_element(),
+            Start::Failed(why, again) => {
+                let again = again.clone();
+                let failed = CouldntLoad::new(SharedString::from(format!("failed-steps-{turn}")), "Earlier steps couldn’t be read.").then(why.clone()).on_retry(move |_, _, cx| again(cx)).dense();
+                // (Its words where the steps' are.)
+                div().mx(-space::S2).child(failed).into_any_element()
+            }
+        });
+    }
+    for (at, did) in did.iter().enumerate().skip(first) {
+        let key = format!("{}:{}", did.step.id, did.n);
+        if thought {
+            if let Content::Reasoning { text, .. } = &did.step.content[did.n] {
+                rows.push(thought_text(&key, text, did.at, sel, cx));
+            }
+            continue;
+        }
+        if let Some(said) = did.said.map(|said| markdown::plain_text(&cut(said, SAID))).filter(|said| !said.is_empty()) {
+            let line = TextRow::truncated(SharedString::from(format!("said-{key}")), said.clone()).debug_selector(format!("said-{key}")).text_color(c.text_faint).into_div(cx);
+            rows.push(line.when(!rows.is_empty(), |d| d.pt(space::S1)).role(Role::ListItem).aria_label(said).into_any_element());
+        }
+        rows.extend(content_blocks(did.step, did.n, did.at, open, toggle.clone(), waits_at == Some(at), around, sel, looks, cx));
+    }
+    let selector = format!("did-{turn}");
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .role(Role::List)
+        .aria_label(if thought { "Thought" } else { "Steps" })
+        .min_w_0()
+        .ml(px(7.))
+        .pl(space::S3)
+        .border_l_1()
+        .border_color(c.border)
+        .flex()
+        .flex_col()
+        .gap(GAP)
+        .children(rows)
+        .into_any_element()
+}
+
+/// How much of what the agent wrote its one quiet line is made from: more than the widest shows.
+const SAID: usize = 400;
+
+/// A turn's `line`, with what it opened right above it.
+fn over_line(turn: &str, opened: Option<AnyElement>, line: AnyElement, looks: &Looks) -> AnyElement {
+    let line = Reached::new(SharedString::from(format!("reach-line-{turn}")), line, looks.reach.clone()).into_any_element();
+    match opened {
+        Some(opened) => div().w_full().min_w_0().flex().flex_col().gap(GAP).child(opened).child(line).into_any_element(),
+        None => line,
+    }
 }
 
 /// Whether a tool step is under way, and whether it failed, as the engine says.
@@ -1896,13 +2211,11 @@ fn last_running_tool(items: &[(Rc<Step>, usize)]) -> Option<usize> {
     items.iter().rposition(|(step, n)| matches!(&step.content[*n], Content::Tool { state, .. } if call_status(state).0))
 }
 
-/// What the agent did between its words. Folded, only what's for you: what it showed or made, the
-/// step it waits on you for, the failed one its turn ended on (`ended_on`), and a service to sign in
-/// to again; none where there's nothing of it.
-/// `opened`: each step, along a line, in its place under the words it came after.
+/// What the agent did between its words, in the chat: only what's for you. What it showed or made, a
+/// service to sign in to again and, until the turn's steps are `opened` above its line, the step it
+/// waits on you for and the failed one its turn ended on (`ended_on`). None where there's none of it.
 #[allow(clippy::too_many_arguments)]
 fn steps(items: &[(Rc<Step>, usize)], opened: bool, ended_on: Option<usize>, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> Option<AnyElement> {
-    let c = &cx.theme().colors;
     let waits_at = around.waiting.then(|| last_running_tool(items)).flatten();
     let mut files: Vec<crate::shown_files::ViewModel> = Vec::new();
     let mut did: Vec<AnyElement> = Vec::new();
@@ -1917,28 +2230,26 @@ fn steps(items: &[(Rc<Step>, usize)], opened: bool, ended_on: Option<usize>, ope
     for (at, (step, n)) in items.iter().enumerate() {
         if let Some(file) = rendered_shown_file(step, *n, looks) {
             files.push(file.clone());
-        } else if opened || waits_at == Some(at) || ended_on == Some(at) {
-            did.extend(content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), around, sel, looks, cx));
-        } else {
-            let content = &step.content[*n];
-            if step_failed(content) && matches!(content, Content::Tool { integration: Some(id), .. } if signed.insert(id)) {
-                did.extend(sign_in_line(content, &format!("{}:{n}", step.id), around, cx));
-            }
-            did.extend(made_pictures(step, *n, looks, cx));
+            continue;
         }
+        if !opened && (waits_at == Some(at) || ended_on == Some(at)) {
+            did.extend(content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), around, sel, looks, cx));
+        }
+        let content = &step.content[*n];
+        if step_failed(content) && matches!(content, Content::Tool { integration: Some(id), .. } if ended_on == Some(at) || signed.insert(id)) {
+            did.extend(sign_in_line(content, &format!("{}:{n}", step.id), around, cx));
+        }
+        did.extend(made_pictures(step, *n, looks, cx));
     }
     if did.is_empty() && files.is_empty() {
         return None;
     }
-    let did = (!did.is_empty()).then(|| {
-        let did = div().min_w_0().flex().flex_col().gap(GAP).children(did);
-        if opened { did.ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border) } else { did.w_full() }
-    });
+    let did = (!did.is_empty()).then(|| div().w_full().min_w_0().flex().flex_col().gap(GAP).children(did));
     let files = (!files.is_empty()).then(|| crate::shown_files::render_group(&files, &looks.file_actions, cx));
     Some(div().w_full().min_w_0().flex().flex_col().gap(GAP).children(did).children(files).into_any_element())
 }
 
-/// The one row under a finished turn: how many steps it took, which it opens in their places, and
+/// The one line under a finished turn: how many steps it took, which it opens above itself, and
 /// the files it changed, opening its changes.
 fn turn_count(count: &TurnCount, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + 'static, looks: &Looks, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
@@ -1954,6 +2265,7 @@ fn turn_count(count: &TurnCount, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mu
         };
         let (added, removed) = count.changed.iter().fold((0, 0), |(a, r), (_, added, removed)| (a + added, r + removed));
         let selector = format!("changed-{}", count.turn);
+        let said = format!("Changed {what}, {added} added, {removed} removed");
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
@@ -1966,7 +2278,7 @@ fn turn_count(count: &TurnCount, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mu
             .child(div().flex_none().child("Changed"))
             .child(div().min_w_0().truncate().text_color(c.text_muted).child(what))
             .child(counts(added, removed, cx))
-            .when_some(looks.file_actions.show_changes.clone(), |d, show| d.cursor_pointer().hover(|s| s.opacity(0.8)).on_click(move |_, window, cx| show(window, cx)))
+            .when_some(looks.file_actions.show_changes.clone(), |d, show| presses(d, said.into(), None, move |_, window, cx| show(window, cx), cx).hover(|s| s.opacity(0.8)))
     });
     div().h(working_line_height()).w_full().min_w_0().flex().items_center().gap(space::S3).child(steps).children(changed).into_any_element()
 }
@@ -2488,7 +2800,7 @@ fn step_file(name: &str, state: &Value) -> Option<String> {
 /// A file's name in a step, opening it in its own tab in the side panel.
 fn file_link(id: SharedString, name: SharedString, path: String, open: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)>, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let (faint, text) = (c.text_faint, c.text);
+    let (faint, text, ring) = (c.text_faint, c.text, c.focus_ring);
     let selector = id.to_string();
     div()
         .id(id)
@@ -2497,8 +2809,14 @@ fn file_link(id: SharedString, name: SharedString, path: String, open: std::rc::
         .truncate()
         .text_ui(TypeSize::Small)
         .text_color(faint)
+        .rounded(radius::SMALL)
         .cursor_pointer()
+        .role(Role::Link)
+        .aria_label(name.clone())
+        .tab_index(0)
         .hover(move |s| s.text_color(text).underline())
+        .focus_visible(move |s| s.shadow(kuvo_ui::button::focus_ring(ring)))
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             open(&path, window, cx);
@@ -2720,7 +3038,7 @@ pub(crate) fn working_room() -> gpui::Pixels {
 }
 
 /// The one line of a run under way: what it's doing, for how long, and its steps so far, opening
-/// them in their places.
+/// them above it.
 fn working(live: &Live, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + 'static, around: &Around) -> AnyElement {
     let steps = live.turn.clone().filter(|_| live.steps != Some(0)).map(|turn| {
         let fold = Fold::Turn(turn);

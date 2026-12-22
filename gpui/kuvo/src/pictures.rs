@@ -57,6 +57,8 @@ pub struct Looks<'a> {
     pub previews: Option<&'a crate::composer::tiles::Previews>,
     /// The files you sent from here that the row's message came without (still on this computer).
     pub kept: &'a [kuvo_box::attachments::Carried],
+    /// Brings a step into view as the keyboard reaches it.
+    pub reach: Option<kuvo_ui::chat_list::OnReach>,
 }
 
 impl Looks<'static> {
@@ -71,6 +73,7 @@ impl Looks<'static> {
             again: Rc::new(|_, _, _| {}),
             files: &[],
             file_actions: crate::shown_files::Actions::none(),
+            reach: None,
             items: None,
             previews: None,
             kept: &[],
@@ -397,6 +400,7 @@ pub fn words_pictures(step: &str, n: usize, text: &str, most: (f32, f32), looks:
                 items: None,
                 previews: None,
                 kept: &[],
+                reach: None,
             };
             return picture(&found, most.0, most.1, &looks, cx);
         }
