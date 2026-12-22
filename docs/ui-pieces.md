@@ -105,6 +105,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `CodeBlock`: code, highlighted, numbered where asked, scrolling sideways.
 - `OutputWell`: a command's output in a sunken well.
 - `DiffView`: a file's changes. `.prose()` for words rather than code: lines wrap, with no line numbers.
-- `ChatListState`, `chat_list`: a conversation's list of messages, following its end.
+- `ChatListState`, `chat_list`: a conversation's list of messages, following its end. What a line in it opens under itself is drawn in an `Opened` (`ChatListState::open_under`): it comes into view as it opens and grows, until it's scrolled away.
+- `button::line_focus`: how a line of words that's pressed looks with the keyboard on it (an accent edge inside, the hover wash). `focus_ring` is for what has its own fill: it shows through anything else.
 - `SelectableText`, `SelectionArea`: text that can be selected and copied across rows; `selection::name_chip` draws a file's name in sent words as the composer drew it.
 - `backdrop`: the dotted backdrop.

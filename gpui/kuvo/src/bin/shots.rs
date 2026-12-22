@@ -832,7 +832,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "steps-away", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-away-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-keyboard", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-keyboard-row", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-keyboard-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-keyboard-row-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "line-session", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "line-session-long", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "line-bot", width: 1080., height: 720., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
@@ -7788,11 +7790,19 @@ fn main() -> anyhow::Result<()> {
                     // (By its key, from the message box: only the keyboard draws its ring.)
                     cx.update_window(any, |root, window, cx| {
                         let workspace = root.downcast::<Workspace>().expect("the workspace");
-                        turn_steps::write(workspace.read(cx), window, cx);
+                        workspace.update(cx, |workspace, cx| turn_steps::write(workspace, window, cx));
                     })?;
                     cx.run_until_parked();
-                    cx.update_window(any, |_, window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("shift-tab").unwrap(), cx))?;
-                    cx.run_until_parked();
+                    // (Back past the changed files to the steps; then open, and back to the last of them.)
+                    let keys: &[&str] = if screen.slug.starts_with("steps-keyboard-row") { &["shift-tab", "shift-tab", "enter", "shift-tab"] } else { &["shift-tab", "shift-tab"] };
+                    for key in keys {
+                        let keystroke = gpui::Keystroke::parse(key).unwrap();
+                        cx.update_window(any, |_, window, cx| {
+                            window.dispatch_keystroke(keystroke.clone(), cx);
+                            mouse(window, cx, gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
+                        })?;
+                        cx.run_until_parked();
+                    }
                 }
             }
             if screen.slug.starts_with("line-") {

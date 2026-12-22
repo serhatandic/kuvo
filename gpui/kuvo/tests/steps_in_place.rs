@@ -158,10 +158,30 @@ fn the_line_stays_put_at_the_end_of_the_chat(cx: &mut TestAppContext) {
     }
 }
 
+/// The last step, right over its line at the end of the chat: what it printed would open under the
+/// message box, so the chat goes up just as far as shows it.
+#[gpui::test]
+fn what_a_step_at_the_bottom_opens_to_comes_into_view(cx: &mut TestAppContext) {
+    for (messages, last) in [(turn(6, 40), 5), (turn(1, 1), 0), (turn(6, 1), 5)] {
+        let (view, cx) = open(conversation(&messages, false, None), cx);
+        press(at(cx, COUNT).center(), cx);
+        let line = at(cx, COUNT);
+        let (row, output) = (format!("tool-did{last}:0"), format!("output-did{last}:0"));
+        let before = at(cx, &row);
+        press(before.center(), cx);
+        let (now, printed, composer) = (at(cx, &row), at(cx, &output), at(cx, "composer-card").top());
+        assert!(printed.bottom() <= composer && composer - printed.bottom() < px(40.), "all of it, no further: {printed:?} over {composer:?}");
+        assert!(now.top() < before.top() && now.bottom() <= printed.top(), "its step still over it");
+        press(now.center(), cx);
+        assert_eq!((at(cx, &row).origin, at(cx, COUNT).origin), (before.origin, line.origin), "closed, all is as it was");
+        assert!(following(&view, cx));
+    }
+}
+
 #[gpui::test]
 fn a_step_you_open_stays_put_wherever_it_is(cx: &mut TestAppContext) {
     // Further up; at the end of a long chat; in one shorter than the window.
-    for (messages, up) in [(and_then(turn(6, 3)), -300.), (turn(6, 40), 0.), (turn(1, 1), 0.), (turn(6, 1), 0.)] {
+    for (messages, up) in [(and_then(turn(6, 3)), -300.), (turn(12, 40), 0.), (turn(12, 1), 0.)] {
         let (view, cx) = open(conversation(&messages, false, None), cx);
         if up < 0. {
             scroll(&view, up, cx);

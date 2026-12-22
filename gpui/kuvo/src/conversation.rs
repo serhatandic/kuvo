@@ -2493,10 +2493,11 @@ impl ConversationView {
     /// Opens or closes a thinking block or a tool step, or folds an output again.
     pub fn toggle(&mut self, fold: Fold, cx: &mut Context<Self>) {
         // What was pressed stays where it is: a turn's steps open above its line, anything else
-        // under itself.
+        // under itself (and goes up just as far as that needs to show).
         let line = self.entries.iter().position(|entry| entry.line().is_some() && entry.holds(&fold));
         match (&fold, line) {
             (Fold::Turn(_) | Fold::Earlier(_), Some(line)) => self.list.hold(line),
+            (Fold::Step(step, n) | Fold::Thinking(step, n) | Fold::Whole(step, n, _), _) if !self.open.contains(&fold) => self.list.open_under(format!("{step}:{n}")),
             (Fold::Step(..) | Fold::Thinking(..) | Fold::Whole(..), _) => self.list.hold_above(),
             _ => {}
         }
@@ -3083,7 +3084,7 @@ impl Render for ConversationView {
                     retry: retry_file.clone(),
                     show_changes: this.show_changes.clone(),
                 };
-                let looks = Looks { read: &this.pictures, reads: true, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone(), previews: Some(this.composer.read(cx).previews().read(cx)), kept: &kept, reach: Some(reach.clone()) };
+                let looks = Looks { read: &this.pictures, reads: true, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone(), previews: Some(this.composer.read(cx).previews().read(cx)), kept: &kept, reach: Some(reach.clone()), list: Some(this.list.clone()) };
                 let reply = ends.get(ix).copied().flatten();
                 let ends_reply = reply == Some(ix);
                 // Yours being edited: the card in its place, with nothing under it.

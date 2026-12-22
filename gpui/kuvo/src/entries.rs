@@ -29,7 +29,7 @@ use crate::queue::chat_references::Items;
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LoadingLabel, Notice, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Worker, WorkingLine,
     bot::MarkKind,
-    chat_list::Reached,
+    chat_list::{Opened, Reached},
     markdown::{self, Markdown, Selectable},
     output::{self, DiffView, OutputWell, Shape, diff_units, parse_patch, well_units, well_units_shaped},
     selection::{Lead, SelectableText, SelectionState, Unit},
@@ -291,11 +291,11 @@ impl Entry {
     }
 
     /// The turn this row is the line of, and what it opens: a finished turn's count, or the
-    /// working line once there's a step to open.
+    /// working line once there's something to open.
     pub fn line(&self) -> Option<(&str, &TurnSteps)> {
         match self {
             Entry::Count(count) => Some((&count.turn, &count.did)),
-            Entry::Working(live) if live.steps != Some(0) => live.turn.as_deref().map(|turn| (turn, &live.did)),
+            Entry::Working(live) if live.steps != Some(0) || !live.did.is_empty() => live.turn.as_deref().map(|turn| (turn, &live.did)),
             _ => None,
         }
     }
@@ -1937,7 +1937,8 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             let row = presses(row, label.into(), Some(opened), move |_, _, cx| toggle(fold.clone(), cx), cx).into_any_element();
             blocks.push(Reached::new(SharedString::from(format!("reach-{key}")), row, looks.reach.clone()).into_any_element());
             if opened && !text.trim().is_empty() {
-                blocks.push(div().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border_strong).child(thought_text(&key, text, at, sel, cx)).into_any_element());
+                let thought = div().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border_strong).child(thought_text(&key, text, at, sel, cx)).into_any_element();
+                blocks.push(Opened::new(key, thought, looks.list.clone()).into_any_element());
             }
         }
         Content::Tool { name, state, title, doing, failure, .. } => {
@@ -2073,7 +2074,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                             .child(SelectableText::new(SharedString::from(format!("error-{key}")), error).selectable(Some(sel(&[at]).unit(&[1]))))
                             .into_any_element()
                     }));
-                blocks.push(guide.into_any_element());
+                blocks.push(Opened::new(key, guide.into_any_element(), looks.list.clone()).into_any_element());
             }
             if opened && !pictures::is_made(name, state) {
                 let prefix = format!("{}:{n}-", step.id);
@@ -2091,14 +2092,14 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
 /// Something in a row that's pressed, by the pointer (which leaves the keyboard where it was) or
 /// the keyboard. `opened`: whether what it opens is.
 fn presses(row: Stateful<Div>, said: SharedString, opened: Option<bool>, press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> Stateful<Div> {
-    let ring = cx.theme().colors.focus_ring;
+    let (accent, wash) = (cx.theme().colors.accent, cx.theme().colors.hover);
     row.role(Role::Button)
         .aria_label(said)
         .when_some(opened, |d, opened| d.aria_expanded(opened))
         .rounded(radius::SMALL)
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |s| s.shadow(kuvo_ui::button::focus_ring(ring)))
+        .focus_visible(move |s| kuvo_ui::button::line_focus(s, accent, wash))
         .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(press)
 }
@@ -2270,6 +2271,8 @@ fn turn_count(count: &TurnCount, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mu
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .min_w_0()
+            .mx(-space::S1)
+            .px(space::S1)
             .flex()
             .items_center()
             .gap(space::S1)
@@ -2800,12 +2803,14 @@ fn step_file(name: &str, state: &Value) -> Option<String> {
 /// A file's name in a step, opening it in its own tab in the side panel.
 fn file_link(id: SharedString, name: SharedString, path: String, open: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)>, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let (faint, text, ring) = (c.text_faint, c.text, c.focus_ring);
+    let (faint, text, accent, wash) = (c.text_faint, c.text, c.accent, c.hover);
     let selector = id.to_string();
     div()
         .id(id)
         .debug_selector(move || selector)
         .min_w_0()
+        .mx(-space::S1)
+        .px(space::S1)
         .truncate()
         .text_ui(TypeSize::Small)
         .text_color(faint)
@@ -2815,7 +2820,7 @@ fn file_link(id: SharedString, name: SharedString, path: String, open: std::rc::
         .aria_label(name.clone())
         .tab_index(0)
         .hover(move |s| s.text_color(text).underline())
-        .focus_visible(move |s| s.shadow(kuvo_ui::button::focus_ring(ring)))
+        .focus_visible(move |s| kuvo_ui::button::line_focus(s, accent, wash))
         .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();

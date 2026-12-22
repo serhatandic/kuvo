@@ -517,8 +517,10 @@ impl GroupChatView {
     pub fn toggle(&mut self, fold: Fold, cx: &mut Context<Self>) {
         let step = fold.step().to_owned();
         let above = matches!(fold, Fold::Turn(_) | Fold::Earlier(_));
-        if matches!(fold, Fold::Step(..) | Fold::Thinking(..) | Fold::Whole(..)) {
-            self.list.hold_above();
+        match &fold {
+            Fold::Step(step, n) | Fold::Thinking(step, n) | Fold::Whole(step, n, _) if !self.open.contains(&fold) => self.list.open_under(format!("{step}:{n}")),
+            Fold::Step(..) | Fold::Thinking(..) | Fold::Whole(..) => self.list.hold_above(),
+            _ => {}
         }
         if matches!(fold, Fold::Turn(_)) {
             // (Opened again, it's to the latest of them.)
@@ -572,7 +574,7 @@ impl GroupChatView {
 
     /// How its rows draw what they show: the Work Queue items they name, as chips.
     fn looks(&self) -> crate::pictures::Looks<'static> {
-        crate::pictures::Looks { items: self.chat_references.items(), reach: Some(self.reach()), ..crate::pictures::Looks::none() }
+        crate::pictures::Looks { items: self.chat_references.items(), reach: Some(self.reach()), list: Some(self.list.clone()), ..crate::pictures::Looks::none() }
     }
 
     /// What's selected, as it's copied.

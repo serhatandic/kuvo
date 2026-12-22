@@ -2,7 +2,7 @@
 //! step opened, at work, very many, one, only thinking, its start on its way, unreadable or on a
 //! computer that's offline, and reached by the keyboard.
 
-use gpui::{App, Context, Entity, Focusable as _, Window};
+use gpui::{Context, Entity, Focusable as _, Window};
 use kuvo::Workspace;
 use kuvo::conversation::ConversationView;
 use kuvo::entries::{Entry, Fold};
@@ -103,7 +103,7 @@ pub fn stage(slug: &str, now: f64, workspace: &mut Workspace, cx: &mut Context<W
 }
 
 /// The keyboard in the message box.
-pub fn write(workspace: &Workspace, window: &mut Window, cx: &mut App) {
+pub fn write(workspace: &Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = view(workspace) {
         let composer = view.read(cx).composer().clone();
         let focus = composer.read(cx).focus_handle(cx);
@@ -115,7 +115,7 @@ pub fn write(workspace: &Workspace, window: &mut Window, cx: &mut App) {
 pub fn press(slug: &str, nth: usize, workspace: &mut Workspace, cx: &mut Context<Workspace>) -> bool {
     let Some(view) = view(workspace) else { return false };
     match (state(slug), nth) {
-        ("closed" | "keyboard", _) => return false,
+        ("closed" | "keyboard" | "keyboard-row", _) => return false,
         (_, 0) => view.update(cx, |view, cx| {
             let turn = view.entries().iter().find_map(|entry| match entry {
                 Entry::Count(_) | Entry::Working(_) => entry.line().map(|(turn, _)| turn.to_owned()),

@@ -16,7 +16,7 @@ use gpui::{
 use crate::{
     Disclosure,
     bot::{Mark, MarkKind, Shape},
-    button::focus_ring,
+    button::line_focus,
     icon::{provider_mark, provider_mark_color},
     theme::{ActiveTheme, StyledType, TypeSize, radius, scaled, space},
 };
@@ -227,7 +227,7 @@ impl RenderOnce for StepCount {
         let c = &cx.theme().colors;
         let selector = self.id.to_string();
         let words = self.words;
-        let ring = c.focus_ring;
+        let (accent, wash) = (c.accent, c.hover);
         div()
             .id(self.id)
             .debug_selector(move || selector)
@@ -245,10 +245,13 @@ impl RenderOnce for StepCount {
             .child(Disclosure::new(self.open).above())
             .when_some(self.on_click, |d, click| {
                 d.cursor_pointer()
+                    // (Room for the keyboard's edge around the words, which stay in line.)
+                    .mx(-space::S1)
+                    .px(space::S1)
                     .rounded(radius::SMALL)
                     .tab_index(0)
                     .hover(|s| s.opacity(0.8))
-                    .focus_visible(move |s| s.shadow(focus_ring(ring)))
+                    .focus_visible(move |s| line_focus(s, accent, wash))
                     // (A press leaves the keyboard where it was, as `Button::keeps_focus`.)
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |event, window, cx| click(event, window, cx))

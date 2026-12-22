@@ -20,7 +20,7 @@ use std::{cell::{Cell, RefCell}, ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Element, ElementId, FollowMode, GlobalElementId, InspectorElementId, LayoutId, InteractiveElement, IntoElement, ListAlignment,
-    ListState, ParentElement, Pixels, RenderOnce, Styled, Window, canvas, div, list, prelude::FluentBuilder as _, px,
+    ListState, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, list, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -45,6 +45,9 @@ pub struct ChatListState {
     lead: Rc<Cell<Pixels>>,
     /// Whether the next layout is the first since a message was held away from the latest.
     left: Rc<Cell<bool>>,
+    /// What was last opened under its line, by its [`Opened`]'s key, and how high it was as last
+    /// laid out (none until it is).
+    opened: Rc<RefCell<Option<(SharedString, Option<Pixels>)>>>,
     /// The room [`ChatList`] was given over the first message and under the last.
     spaces: Rc<Cell<(Pixels, Pixels)>>,
     /// Measures the messages again when the text size changes, while the list is kept.
@@ -70,7 +73,7 @@ impl ChatListState {
             }
             view.update(cx, |_, cx| cx.notify()).ok();
         });
-        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), held: Rc::default(), lead: Rc::default(), left: Rc::default(), spaces: Rc::default(), _sized: sized }
+        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), _sized: sized }
     }
 
     /// Put inside what floats over the list's bottom, filling it: measures its height as it's laid
@@ -176,6 +179,42 @@ impl ChatListState {
         }
         self.lead.set(above.max(px(0.)));
         self.list.scroll_to(gpui::ListOffset { item_ix: top, offset_in_item: (-above).max(px(0.)) });
+    }
+
+    /// Something is about to open under the line that was pressed, drawn in an [`Opened`] of this
+    /// `key`: the line stays where it is ([`Self::hold_above`]), or goes up just as far as what
+    /// opened needs to show, then and as it grows (a command printing), until it's scrolled away.
+    pub fn open_under(&self, key: impl Into<SharedString>) {
+        self.hold_above();
+        self.opened.replace(Some((key.into(), None)));
+    }
+
+    /// Where what floats over the list begins, in the window.
+    fn shown_bottom(&self) -> Pixels {
+        self.list.viewport_bounds().top() + self.spaces.get().0 + self.shown_height()
+    }
+
+    /// What opened is laid out `height` high: how high it was, if it's new (0) or grew.
+    fn grew(&self, key: &SharedString, height: Pixels) -> Option<Pixels> {
+        let mut opened = self.opened.borrow_mut();
+        let (_, last) = opened.as_mut().filter(|(opened, _)| opened == key)?;
+        let before = last.replace(height).unwrap_or_default();
+        (height > before).then_some(before)
+    }
+
+    /// Scrolls just as far as shows what opened at `bounds`, its line over it still in view; not
+    /// when its end, `before` high, was already scrolled away.
+    fn reveal(&self, bounds: Bounds<Pixels>, before: Pixels) {
+        if before > px(0.) && bounds.top() + before > self.shown_bottom() {
+            return;
+        }
+        let top = self.list.viewport_bounds().top() + self.spaces.get().0;
+        let hidden = bounds.bottom() + space::S2 - self.shown_bottom();
+        let room = bounds.top() - space::S8 - top;
+        let by = hidden.min(room);
+        if by > px(0.) {
+            self.scroll_by(by);
+        }
     }
 
     /// Scrolls just as far as shows `bounds` (in the window) clear of what floats over the list.
@@ -382,6 +421,38 @@ impl Element for Docked {
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut LayoutId, _: &mut (), window: &mut Window, cx: &mut App) {
         self.transcript.paint(window, cx);
         self.composer.paint(window, cx);
+    }
+}
+
+/// What a line in a list's message opened to, right under it: brought into view as it opens and
+/// grows (see [`ChatListState::open_under`]).
+#[derive(IntoElement)]
+pub struct Opened {
+    key: SharedString,
+    child: AnyElement,
+    list: Option<ChatListState>,
+}
+
+impl Opened {
+    pub fn new(key: impl Into<SharedString>, child: AnyElement, list: Option<ChatListState>) -> Self {
+        Self { key: key.into(), child, list }
+    }
+}
+
+impl RenderOnce for Opened {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let key = self.key;
+        let Some(list) = self.list.filter(|list| list.opened.borrow().as_ref().is_some_and(|(opened, _)| *opened == key)) else { return self.child };
+        let shown = canvas(move |bounds, window, cx| {
+            if let Some(before) = list.grew(&key, bounds.size.height) {
+                let window = window.window_handle();
+                cx.defer(move |cx| {
+                    list.reveal(bounds, before);
+                    window.update(cx, |_, window, _| window.refresh()).ok();
+                });
+            }
+        }, |_, _, _, _| {});
+        div().relative().w_full().min_w_0().child(self.child).child(shown.absolute().inset_0()).into_any_element()
     }
 }
 
