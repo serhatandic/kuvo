@@ -1,6 +1,7 @@
 //! Read the local OpenCode catalog and apply the conversation's model rules.
 
 mod cache;
+mod early;
 mod plan;
 pub(crate) mod order;
 #[cfg(test)]

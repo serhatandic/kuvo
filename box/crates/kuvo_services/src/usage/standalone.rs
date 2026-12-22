@@ -83,6 +83,9 @@ fn sign_mark(secret: &str) -> String {
 
 #[derive(Clone)]
 pub struct Readers {
+    /// Kuvo's folder.
+    kuvo: PathBuf,
+    /// The agents' folder in it.
     root: PathBuf,
     personal: PathBuf,
     accounts: Accounts,
@@ -258,6 +261,7 @@ impl Readers {
             .build()
             .ok()?;
         Some(Self {
+            kuvo: home.to_owned(),
             root: home.join("agents"),
             personal: personal.to_owned(),
             accounts: Accounts::for_home(&store),
@@ -627,7 +631,7 @@ impl Readers {
                         // read here even before a first window exists. A paid plan can
                         // appear on the same sign-in after an ended or free reading.
                         // The shared demand schedule above already limits these reads.
-                        match grok_native::read(home.clone(), self.isolated, *api_key).await {
+                        match grok_native::read(self.kuvo.clone(), home.clone(), self.isolated, *api_key).await {
                             Ok(grok_native::Answer::Billing(body)) => grok(&body, at),
                             Ok(grok_native::Answer::Expired) => Err(problem(
                                 ProblemKind::Expired,

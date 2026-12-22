@@ -1516,7 +1516,7 @@ impl SettingsView {
                                 // first on its page, under the page's name.
                                 let own_heading = rows.first().is_some_and(|row| row.layout == rows::Layout::Heading);
                                 let in_card = rows.iter().any(|row| row.layout == rows::Layout::Beside);
-                                let separate_card = rows.first().is_some_and(|row| matches!(row.account_layout, Some(rows::AccountLayout::Program(_) | rows::AccountLayout::Banner)));
+                                let separate_card = rows.first().is_some_and(|row| matches!(row.account_layout, Some(rows::AccountLayout::Program { .. } | rows::AccountLayout::Banner)));
                                 let (label, joins) = match label {
                                     label if !label.is_empty() || !words.is_empty() || own_heading || separate_card || !in_card => (label, false),
                                     _ => match items.last_mut() {

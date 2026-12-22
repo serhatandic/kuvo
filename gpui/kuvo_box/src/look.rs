@@ -99,6 +99,12 @@ impl BoxClient {
         self.get("kuvo/models/look")
     }
 
+    /// `provider`'s early versions there: `on` or `off`, its newest one this once (`get`), or
+    /// `back` to the normal one.
+    pub fn early_versions(&self, provider: &str, what: &str) -> Result<()> {
+        self.done(&Request::post("kuvo/agents/early-versions", json!({ "provider": provider, "do": what })))
+    }
+
     /// Asks the agent `provider`'s models are from (none: every one signed in there) for its
     /// models and its newest version: how the lines stand as it starts.
     pub fn look_for_models(&self, provider: Option<&str>) -> Result<Look> {

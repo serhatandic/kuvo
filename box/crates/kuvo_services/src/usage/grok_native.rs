@@ -80,12 +80,14 @@ pub enum Answer {
     Expired,
     Failed,
 }
-pub async fn read(home: PathBuf, isolated: bool, api_key: bool) -> io::Result<Answer> {
+/// (`kuvo` is Kuvo's own folder, `home` the account's.)
+pub async fn read(kuvo: PathBuf, home: PathBuf, isolated: bool, api_key: bool) -> io::Result<Answer> {
     tokio::task::spawn_blocking(move|| {
         let mut env:Environment=std::env::vars_os().collect();
         let personal=OsAccount::current()?.home_folder(Platform::current(),&env)?;
         let extras=if isolated{vec![]}else{vec![personal.join(".grok/bin"),personal.join(".local/bin"),PathBuf::from("/opt/homebrew/bin"),PathBuf::from("/usr/local/bin")]};
         let executable=which(OsStr::new("grok"),&env,&extras).ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"Grok's CLI isn't installed here."))?;
+        let executable=kuvo_agents::program_updates::in_use(&kuvo,"grok",executable,&env);
         env.retain(|name,_|!name.eq_ignore_ascii_case("GROK_HOME"));
         env.insert("GROK_HOME".into(),home.as_os_str().to_owned());
         env.insert("GROK_DISABLE_AUTOUPDATER".into(),"1".into());

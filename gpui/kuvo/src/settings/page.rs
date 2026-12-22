@@ -178,7 +178,7 @@ impl SettingsView {
             // Every group's heading (a group never draws without one: `mod.rs`).
             Item::Group { label, words } => ListHeader::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).meta(words).into_any_element(),
             Item::Row { row, first, last } => {
-                let gap = first && matches!(row.account_layout, Some(AccountLayout::Program(_)))
+                let gap = first && matches!(row.account_layout, Some(AccountLayout::Program { .. }))
                     && matches!(ix.checked_sub(1).and_then(|i| self.items.get(i)), Some(Item::Row { row, .. }) if row.layout != Layout::Heading);
                 let element = self.row(*row, first, last, cx);
                 if gap { div().pt(space::S4).child(element).into_any_element() } else { element }
@@ -261,7 +261,7 @@ impl SettingsView {
         // A failed read can arrive as a warning from any computer, including
         // earlier releases. Keep its words and retry the view, never a write.
         let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_))
-            || matches!(account_layout, Some(AccountLayout::Program(_))));
+            || matches!(account_layout, Some(AccountLayout::Program { .. })));
         if matches!(account_layout, Some(AccountLayout::Banner)) {
             let banner = kuvo_ui::Notice::said(key.clone(), kuvo_ui::Tone::Warning, title);
             let banner = if retry {
@@ -271,18 +271,19 @@ impl SettingsView {
             };
             return div().pt(space::S4).child(banner).into_any_element();
         }
-        let program = matches!(account_layout, Some(AccountLayout::Program(_)));
+        let program = matches!(account_layout, Some(AccountLayout::Program { .. }));
         // What a program is doing (Updating…), beside its version.
         let doing = match &mut control {
             Control::Thing { busy, .. } if program => busy.take(),
             _ => None,
         };
         let sign_in = matches!(account_layout, Some(AccountLayout::SignIn));
-        let sign_in_chip = match &account_layout {
+        let mut sign_in_chip = match &account_layout {
             Some(AccountLayout::SignedIn { chip, .. }) => chip.as_ref().map(|chip| kuvo_ui::Chip::new(SharedString::from(format!("{key}-chip")), chip.clone()).small().pill().quiet().into_any_element()),
+            Some(AccountLayout::Program { chip: Some(chip), .. }) => Some(kuvo_ui::Chip::new(SharedString::from(format!("{key}-chip")), chip.clone()).small().pill().quiet().into_any_element()),
             _ => None,
         };
-        let signed_in = sign_in_chip.is_some() || matches!(account_layout, Some(AccountLayout::SignedIn { .. }));
+        let signed_in = !program && sign_in_chip.is_some() || matches!(account_layout, Some(AccountLayout::SignedIn { .. }));
         // A list with nothing in it (or nothing that matches): the empty state, as its card's row.
         if !retry && !sign_in && !signed_in && title.is_empty() && matches!(control, Control::None) && matches!(leading, Leading::None) && !detail.is_empty() && notice.is_none() && flow.is_none() {
             return Empty::new(SharedString::from(key.clone()), detail).selector(key).in_card(first, last).into_any_element();
@@ -344,7 +345,7 @@ impl SettingsView {
             let tone = if tone == Tone::Warning { kuvo_ui::Tone::Warning } else { kuvo_ui::Tone::Info };
             let (what, why) = words.split_once('\n').map_or((words.clone(), None), |(what, why)| (what.to_owned(), Some(why.to_owned())));
             let notice = kuvo_ui::Notice::inline(format!("{key}-notice"), tone, what).detail_opt(why);
-            let Some(AccountLayout::Program(details)) = account_layout else { return notice };
+            let Some(AccountLayout::Program { details, .. }) = account_layout else { return notice };
             // (Its Try Again is the notice's own: the update's, or the check's.)
             let again = if details.is_some() { "update" } else { "checkUpdates" };
             let retry = match &mut control {
@@ -427,7 +428,7 @@ impl SettingsView {
         if let Some(badge) = badge {
             drawn = drawn.title_extra(badge);
         }
-        if let Some(chip) = sign_in_chip {
+        if !program && let Some(chip) = sign_in_chip.take() {
             drawn = drawn.title_extra(chip);
         }
 
@@ -446,6 +447,10 @@ impl SettingsView {
         }
         if let Some(aside) = aside {
             drawn = if program { drawn.title_extra(aside) } else { drawn.end_slot(aside) };
+        }
+        // (Beside the version it's about.)
+        if let Some(chip) = sign_in_chip {
+            drawn = drawn.title_extra(chip);
         }
         if let Some(doing) = doing {
             drawn = drawn.title_extra(self.control(&doing_key, Control::Busy(doing), cx));
@@ -692,6 +697,7 @@ impl SettingsView {
         // (Every choice off, its computer offline: drawn off, and it doesn't open.)
         let off = shown.is_some() && !choices.is_empty() && choices.iter().all(|(_, _, _, act, _)| act.is_none());
         // A menu of actions shows "…"; a setting's shows what's chosen (a dash for none).
+        let actions = shown.is_none();
         let trigger: AnyElement = match shown {
             None => Button::icon_only(id.clone(), IconName::More, "More").ghost().size(ButtonSize::Small).into_any_element(),
             Some(shown) => kuvo_ui::Dropdown::new(id.clone(), shown).min_width(px(160.)).disabled(off).into_any_element(),
@@ -703,7 +709,7 @@ impl SettingsView {
         PopoverMenu::new(SharedString::from(format!("{key}-popover")), trigger, move |_, cx| {
             let (choices, this, destructive) = (choices.clone(), this.clone(), destructive.clone());
             cx.new(|cx| {
-                let mut menu = Menu::new(cx).width(px(if wide { 420. } else { 240. })).check_at_end();
+                let mut menu = Menu::new(cx).width(px(match (wide, actions) { (true, false) => 420., (true, true) => 300., (false, _) => 240. })).check_at_end();
                 for (ix, (label, line, mark, act, checked)) in choices.into_iter().enumerate() {
                     let this = this.clone();
                     let mut entry = MenuEntry::new(label).checked(checked);
@@ -721,7 +727,7 @@ impl SettingsView {
                         None => entry.disabled(true),
                     };
                     if let Some(line) = line {
-                        entry = entry.detail(line);
+                        entry = if actions { entry.description(line) } else { entry.detail(line) };
                     }
                     menu = menu.entry(entry);
                 }
@@ -892,7 +898,7 @@ impl SettingsView {
             Control::Thing { buttons, menu, switch, busy } => {
                 let menu = (!menu.is_empty()).then(|| {
                     let destructive = menu.iter().enumerate().filter_map(|(ix, push)| push.removes.then_some(ix)).collect();
-                    let choices = menu.into_iter().map(|push| (push.label, None, None, push.act, false)).collect();
+                    let choices = menu.into_iter().map(|push| (push.label, push.detail, None, push.act, push.checked)).collect();
                     self.choice_menu(key, None, choices, destructive, cx)
                 });
                 let switch = switch.map(|(on, act)| self.control(key, Control::Switch { on, act }, cx));

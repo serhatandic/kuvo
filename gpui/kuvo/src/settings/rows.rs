@@ -252,11 +252,14 @@ pub struct Push {
     /// It takes something away (the box's `destructive`): drawn red-tinted; what asks first is
     /// its confirmation, whose button is the strong red.
     pub removes: bool,
+    /// In a menu: a quiet line under its label, and whether it's ticked.
+    pub detail: Option<String>,
+    pub checked: bool,
 }
 
 impl Push {
     pub fn new(label: impl Into<String>, act: Act) -> Push {
-        Push { label: label.into(), act: Some(act), removes: false }
+        Push { label: label.into(), act: Some(act), removes: false, detail: None, checked: false }
     }
 
     /// Where pressing it leads: a page under this one (›), or somewhere else (↗).
@@ -449,7 +452,8 @@ pub enum Leading {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountLayout {
     Banner,
-    Program(Option<Box<kuvo_box::settings_pages::UpdateDetails>>),
+    /// An agent's program: what an update that didn't work printed, and a chip beside its version.
+    Program { details: Option<Box<kuvo_box::settings_pages::UpdateDetails>>, chip: Option<String> },
     SignIn,
     /// A healthy signed-in row: a person or key disc before its name, and a quiet chip after it.
     SignedIn { glyph: IconName, chip: Option<String> },
@@ -892,7 +896,7 @@ fn updates(yours: &YoursFacts) -> Vec<Block> {
     } else if facts.automatic && facts.ready.is_some() {
         Control::Buttons(vec![Push::new("Restart", Act::Update(UpdateAct::Restart))])
     } else {
-        Control::Buttons(vec![Push { label: "Check Now".into(), act: (facts.can_check || facts.busy).then_some(Act::Update(UpdateAct::Check)), removes: false }])
+        Control::Buttons(vec![Push { label: "Check Now".into(), act: (facts.can_check || facts.busy).then_some(Act::Update(UpdateAct::Check)), removes: false, detail: None, checked: false }])
     };
     let mut version = Row::new("row-version", format!("Kuvo {}", facts.version), detail, control);
     if crate::updates::is_beta(&facts.version) {

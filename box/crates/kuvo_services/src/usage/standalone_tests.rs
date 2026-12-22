@@ -342,6 +342,7 @@ mod cursor_calls {
             let folder = tempfile::tempdir().unwrap();
             let home = kuvo_store::home::Home::new(folder.path().join(".kuvo-code")).unwrap();
             let readers = Readers {
+                kuvo: home.root().to_owned(),
                 root: home.root().join("agents"),
                 personal: folder.path().to_owned(),
                 accounts: Accounts::for_home(&home),
@@ -637,6 +638,7 @@ async fn a_refresh_reads_idle_agy_and_leaves_its_conversations_as_they_were() {
         .create(&record, Some(folder.clone()))
         .unwrap();
     let readers = Readers {
+        kuvo: home.root().to_owned(),
         root: home.root().join("agents"),
         personal: personal.clone(),
         accounts: Accounts::for_home(&home),

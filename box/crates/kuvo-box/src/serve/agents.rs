@@ -245,6 +245,8 @@ pub(super) struct Models {
     pub limits: Option<kuvo_services::usage::limits::Service>,
     /// The readers of accounts Kuvo reads itself (Antigravity's, from agy's own server).
     pub standalone: Option<kuvo_services::usage::standalone::Readers>,
+    /// What each agent's program is, as Accounts last read it.
+    pub rows: Option<kuvo_agents::account_rows::AccountRows>,
 }
 
 impl AgentModelSource for Models {
@@ -297,6 +299,11 @@ impl AgentModelSource for Models {
     fn plan_account(&self, provider: &str) -> Option<kuvo_engine::PlanAccount> {
         let (title, pays) = self.limits.as_ref()?.plan_account(provider)?;
         Some(kuvo_engine::PlanAccount { title, pays })
+    }
+
+    fn early_version(&self, provider: &str) -> Option<kuvo_engine::EarlyVersion> {
+        let (installed, normal) = self.rows.as_ref()?.early_version(provider)?;
+        Some(kuvo_engine::EarlyVersion { installed, normal })
     }
 
     fn catalog(&self, refresh: bool) -> CatalogRead<'_, AgentCatalog> {

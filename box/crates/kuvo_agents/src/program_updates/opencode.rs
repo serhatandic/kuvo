@@ -21,6 +21,7 @@ pub(super) fn definition(home: &Path) -> Option<Definition> {
             markers: vec!["/.opencode/bin/".into(), "\\.opencode\\bin\\".into()],
             dist_tag: None,
         }),
+        early: None,
     })
 }
 

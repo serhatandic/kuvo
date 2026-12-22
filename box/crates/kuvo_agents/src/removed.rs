@@ -4,6 +4,9 @@
 //! conversations stay, to read. Kept in `agents/removed.json`. Remove takes an agent out of Kuvo
 //! Code only: its program, wherever it was installed (Kuvo Code's Install included), and its own
 //! sign-in stay, as they work without Kuvo Code (`docs/footprint.md`).
+//!
+//! The agents whose early versions a person turned on here are kept the same way, in
+//! `agents/early-versions.json`.
 
 use std::{
     fs, io,
@@ -20,46 +23,50 @@ use crate::accounts::AgentKind;
 static WRITING: Mutex<()> = Mutex::new(());
 
 #[derive(Default, Deserialize, Serialize)]
-struct RemovedFile {
+struct Listed {
     #[serde(default)]
     agents: Vec<AgentKind>,
 }
 
-/// The agents removed here, in a box's `agents` folder.
+/// The agents a choice was made for on this computer, in a box's `agents` folder.
 #[derive(Clone, Debug)]
-pub struct Removed {
-    removed: PathBuf,
-}
+pub struct AgentList(PathBuf);
 
-impl Removed {
-    /// For a box whose agents' folder is `agents` (`<home>/agents`).
+/// The agents removed here.
+pub type Removed = AgentList;
+
+impl AgentList {
+    /// Those removed, for a box whose agents' folder is `agents` (`<home>/agents`).
     pub fn at(agents: &Path) -> Self {
-        Self {
-            removed: agents.join("removed.json"),
-        }
+        Self(agents.join("removed.json"))
     }
 
-    fn read(&self) -> RemovedFile {
-        files::read_state(&self.removed).ok().flatten().unwrap_or_default()
+    /// Those whose early versions are on.
+    pub fn early_versions(agents: &Path) -> Self {
+        Self(agents.join("early-versions.json"))
     }
 
-    /// Whether `kind` was removed here (and not added back since).
+    fn read(&self) -> Listed {
+        files::read_state(&self.0).ok().flatten().unwrap_or_default()
+    }
+
+    /// Whether `kind` is one of them.
     pub fn has(&self, kind: AgentKind) -> bool {
         self.read().agents.contains(&kind)
     }
 
-    /// `kind` removed (`true`) or added back.
-    pub fn set(&self, kind: AgentKind, removed: bool) -> io::Result<()> {
+    /// `kind` made one of them, or no longer.
+    pub fn set(&self, kind: AgentKind, listed: bool) -> io::Result<()> {
         let _one = WRITING.lock().unwrap_or_else(|error| error.into_inner());
         let mut file = self.read();
-        if file.agents.contains(&kind) == removed {
+        if file.agents.contains(&kind) == listed {
             return Ok(());
         }
         file.agents.retain(|each| *each != kind);
-        if removed {
+        if listed {
             file.agents.push(kind);
         }
-        write(&self.removed, &file)
+        write(&self.0, &file)
     }
 }
 

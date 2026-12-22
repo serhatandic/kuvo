@@ -65,7 +65,7 @@ pub enum Entry {
     /// How a turn ended, at its end, where its box words it (stopped, or failed): its `line`, in
     /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
-    TurnEnd { id: String, line: String, danger: bool, actions: Vec<kuvo_box::messages::StopAction> },
+    TurnEnd { id: String, line: String, detail: Option<String>, danger: bool, actions: Vec<kuvo_box::messages::StopAction> },
     /// A turn that ended at its agent's usage limit, as its box words it (#5631): its title, the
     /// account, how it goes on (`detail`: while its conversation is held, as its queue says it, if
     /// it's the newest, `live`; else once it went on, `past`), and the agent's own words of it,
@@ -265,7 +265,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             }
             Message::Idle { id, end, .. } => {
                 summarizing = None;
-                end.as_ref().and_then(|end| end.line.clone().map(|line| Entry::TurnEnd { id: id.clone(), line, actions: end.actions.clone(), danger: end.tone.as_deref() == Some("danger") }))
+                end.as_ref().and_then(|end| end.line.clone().map(|line| Entry::TurnEnd { id: id.clone(), line, detail: end.detail.clone(), actions: end.actions.clone(), danger: end.tone.as_deref() == Some("danger") }))
             }
             _ => None,
         };
@@ -2921,9 +2921,9 @@ mod tests {
         ]), false, None));
         let ends: Vec<&Entry> = rows.iter().filter(|row| matches!(row, Entry::TurnEnd { .. })).collect();
         assert_eq!(ends, [
-            &Entry::TurnEnd { actions: vec![], id: "i1".into(), line: "Halted by you".into(), danger: false },
-            &Entry::TurnEnd { actions: vec![], id: "i2".into(), line: "It broke".into(), danger: true },
-            &Entry::TurnEnd { actions: vec![], id: "i4".into(), line: "The turn didn’t finish".into(), danger: true },
+            &Entry::TurnEnd { actions: vec![], detail: None, id: "i1".into(), line: "Halted by you".into(), danger: false },
+            &Entry::TurnEnd { actions: vec![], detail: None, id: "i2".into(), line: "It broke".into(), danger: true },
+            &Entry::TurnEnd { actions: vec![], detail: None, id: "i4".into(), line: "The turn didn’t finish".into(), danger: true },
         ]);
         let mut running = conversation(json!([{ "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Go" }]), true, None);
         running.working_title = Some("Busy".into());

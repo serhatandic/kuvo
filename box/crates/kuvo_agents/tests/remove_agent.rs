@@ -93,7 +93,7 @@ impl Agent for Fake {
     }
     fn program(&self) -> Option<Definition> {
         let executable = self.program.clone().filter(|program| program.exists())?;
-        Some(Definition { name: self.name.into(), executable, npm_package: None, native: None })
+        Some(Definition { name: self.name.into(), executable, npm_package: None, native: None, early: None })
     }
 }
 

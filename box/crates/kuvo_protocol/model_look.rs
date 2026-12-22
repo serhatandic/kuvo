@@ -19,6 +19,14 @@ use std::error::Error;
 ///
 /// POST kuvo/agents/check-updates {provider?}: asks for the newest version alone, and each
 /// account row's `metadata.updateCheck` says how that goes.
+///
+/// POST kuvo/agents/early-versions {provider, do}: the early versions of an agent that has them,
+/// for this computer alone. An early version is a copy of Kuvo's own, which all of that agent's
+/// conversations there then run on: the program installed on the computer stays as it is. `on`:
+/// its newest is an early one while that's ahead. `off`: the one in use stays until the installed
+/// one reaches it. `get`: the newest early one, this once. `back`: the installed one again, and
+/// off. The last two are an update as any other (`metadata.programUpdate`), and stop no running
+/// turn.
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let line = serde_json::json!({"object": {
         "tone": "string",
@@ -40,6 +48,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         serde_json::json!({"route": "GET kuvo/models/look", "feature": "models.look", "answers": {"200": look}}),
         serde_json::json!({"route": "POST kuvo/models/look", "feature": "models.look", "body": asked, "answers": {"200": look}}),
         serde_json::json!({"route": "POST kuvo/agents/check-updates", "feature": "agents.updates.check", "body": asked, "answers": {"200": {"object": {}}}}),
+        serde_json::json!({"route": "POST kuvo/agents/early-versions", "feature": "agents.updates.early", "body": {"object": {"provider": "string", "do": "string"}}, "answers": {"200": {"object": {}}}}),
     ] {
         answers.routes.push(serde_json::from_value::<Route>(route)?);
     }

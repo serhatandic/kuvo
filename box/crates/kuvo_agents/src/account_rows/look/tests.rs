@@ -167,3 +167,26 @@ fn together_each_program_is_updated_once() {
     let both = all(&[outdated(facts()), work, outdated(codex())]);
     assert_eq!(act(&both), Some(("updateAll", vec!["claude-code", "codex-cli"])));
 }
+
+#[test]
+fn an_early_version_is_offered_only_where_its_the_only_newer_one() {
+    let early = |installed: &str, latest: &str| {
+        let maintenance = Maintenance { early: Some("2.0.0-alpha.1".into()), ..version(installed, Some(latest)).unwrap() };
+        Facts { maintenance: Some(maintenance), ..codex() }
+    };
+    let line = news(&early("1.0.0", "1.0.0"));
+    assert_eq!((line.tone, act(&line)), (Tone::Plain, Some(("getEarly", vec!["codex-cli"]))));
+    assert_eq!(act(&news(&early("1.0.0", "1.1.0"))), Some(("update", vec!["codex-cli"])));
+    assert_eq!(act(&news(&early("2.0.0-alpha.1", "1.0.0"))), None);
+    assert_eq!(act(&news(&early("2.0.0", "2.0.0"))), None);
+    // Kuvo downloads it: it doesn't matter how the computer's own is updated.
+    let by_hand = Facts { can_update: false, ..early("1.0.0", "1.0.0") };
+    assert_eq!(act(&news(&by_hand)), Some(("getEarly", vec!["codex-cli"])));
+    // One that didn't finish is tried again as itself.
+    let failed = ProgramUpdate::Failed { message: String::new(), reason: None, version: None, at: ENDED + 1 };
+    assert_eq!(act(&news(&Facts { update: Some(failed.clone()), ..early("1.0.0", "1.0.0") })), Some(("getEarly", vec!["codex-cli"])));
+    assert_eq!(act(&news(&Facts { update: Some(failed), ..early("1.0.0", "1.1.0") })), Some(("update", vec!["codex-cli"])));
+    // What the look brought comes first.
+    let both = news(&Facts { arrivals: vec![arrived("GPT-6.1", STARTED + 1)], ..early("1.0.0", "1.0.0") });
+    assert!(both.title.contains("GPT-6.1"));
+}

@@ -48,6 +48,11 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
     }
 }
 
+/// Only the letters, digits and marks a version has.
+pub(crate) fn is_written_plainly(version: &str) -> bool {
+    !version.is_empty() && !version.starts_with('-') && version.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".+-".contains(&byte))
+}
+
 /// Part by part: numbers as numbers, before words; the longer one last where all else is the same.
 fn compare_pre_releases(a: &str, b: &str) -> Ordering {
     let (mut parts_a, mut parts_b) = (a.split('.'), b.split('.'));

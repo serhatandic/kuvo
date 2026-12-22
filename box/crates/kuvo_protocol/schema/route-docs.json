@@ -1089,6 +1089,10 @@
       "area": "misc",
       "description": "Ask for the newest version of an agent (`provider`; none: every agent here), answered as it starts (`metadata.updateCheck` says how it goes)."
     },
+    "POST kuvo/agents/early-versions": {
+      "area": "misc",
+      "description": "An agent's early versions on this computer (`provider`; one whose row has `metadata.earlyVersions`): `do` turns them `on` or `off`, or takes the newest early one this once (`get`): a copy of Kuvo's own, which every conversation there then runs on, while the program installed on the computer stays as it is. `back` returns to that one, and turns them off. Answered as it starts."
+    },
     "POST kuvo/agents/api/kuvo/updates": {
       "area": "misc",
       "description": "Updating the agents' programs, answered as it starts (`metadata.programUpdate` says how it goes): Update All, or one account's program; and how one went, seen (`at`), for every client."

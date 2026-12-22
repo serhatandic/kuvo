@@ -233,6 +233,12 @@ pub struct Action {
     /// In a menu: a line drawn above it, setting it apart.
     #[serde(default)]
     pub divider: bool,
+    /// In a menu: a quiet line under its words.
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// In a menu, one that's on or off: whether it's on.
+    #[serde(default)]
+    pub checked: Option<bool>,
     /// Where it's drawn on its row: `button`, or `menu` (the row's "…").
     #[serde(default)]
     pub placement: Option<String>,

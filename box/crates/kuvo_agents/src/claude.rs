@@ -33,7 +33,7 @@ use crate::{
     accounts::Account,
     catalog::Models,
     hold::{Controller, HoldKind, Record, TurnNote},
-    program_updates::{Definition, Native},
+    program_updates::{Definition, Early, Native},
     roster::{Agent, Factory},
     runtime::{AdapterCall, Adoption},
     session::{SessionContext, Thread},
@@ -740,13 +740,15 @@ impl Agent for Claude {
         let env = self.program.environment(false);
         Some(Definition {
             name: "Claude Code".into(),
-            executable: self.program.executable(&env)?.path().to_owned(),
+            executable: self.program.own_executable(&env)?.path().to_owned(),
             npm_package: Some("@anthropic-ai/claude-code".into()),
             native: Some(Native {
                 args: vec!["update".into()],
                 markers: vec!["/.local/share/claude/".into(), "/.claude/local/".into()],
                 dist_tag: Some(update_channel(&env).into()),
             }),
+            // (Someone's own channel can be the slower `stable`.)
+            early: Early::here(self.program.home.root(), crate::accounts::AgentKind::Claude, &["latest", "next"], program::build()),
         })
     }
 

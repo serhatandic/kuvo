@@ -131,12 +131,12 @@ pub fn remember_agents(catalog: &mut Value, last: &mut Vec<Value>) {
 /// drawn from, and nothing else.
 pub fn shown_metadata(metadata: &Value) -> Value {
     let mut shown = serde_json::Map::new();
-    for key in ["accountLabel", "accountName", "accountShortName", "plan", "version", "latestVersion"] {
+    for key in ["accountLabel", "accountName", "accountShortName", "plan", "version", "latestVersion", "goBack"] {
         if let Some(text) = metadata[key].as_str() {
             shown.insert(key.into(), text.into());
         }
     }
-    for key in ["outdated", "updateAll"] {
+    for key in ["outdated", "updateAll", "early", "earlyVersions"] {
         if let Some(value) = metadata[key].as_bool() { shown.insert(key.into(), value.into()); }
     }
     if metadata["settingsDeferred"] == true {
@@ -397,9 +397,37 @@ fn agent_card(own: &Value, children: &[&Value], here: bool, engine_down: &Value)
         let menu = actions(&mut head).iter().position(|action| action["placement"] == "menu").unwrap_or(actions(&mut head).len());
         actions(&mut head).insert(menu, check);
     }
+    early_versions(own, &mut head);
     let mut rows = vec![head];
     rows.extend(accounts);
     json!({"id":format!("agent-{id}"), "rows":rows})
+}
+
+/// An agent that has early versions (`metadata.earlyVersions`: on or off) turns them on in its
+/// menu; on one of them, its card says so and its menu has the way back.
+fn early_versions(own: &Value, head: &mut Value) {
+    let meta = &own["metadata"];
+    if meta["early"] == true {
+        head["value"]["chip"] = json!("Early");
+    }
+    if meta["programUpdate"]["state"] == "updating" {
+        return;
+    }
+    let mut entries = Vec::new();
+    if let Some(on) = meta["earlyVersions"].as_bool() {
+        entries.push(json!({"id":if on {"earlyOff"} else {"earlyOn"},"title":"Early Versions","detail":"New models sooner. Can have bugs.",
+            "checked":on,"placement":"menu","style":"default","busyWords":"Saving…"}));
+    }
+    if meta["early"] == true {
+        // (The installed one may not have said its version.)
+        let title = meta["goBack"].as_str().map_or_else(|| "Go Back".into(), |normal| format!("Go Back to {normal}"));
+        entries.push(json!({"id":"goBack","title":title,"placement":"menu","style":"default","busyWords":"Going back…"}));
+    }
+    // (After Check for Updates, before what takes the agent away.)
+    let actions = actions(head);
+    let at = actions.iter().rposition(|action| action["placement"] == "menu" && action["id"] != "remove")
+        .map_or_else(|| actions.iter().position(|action| action["placement"] == "menu").unwrap_or(actions.len()), |at| at + 1);
+    actions.splice(at..at, entries);
 }
 
 /// An agent whose program has versions of its own to check, also while the one here is still being

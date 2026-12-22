@@ -30,9 +30,15 @@ use std::{
 };
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
-use kuvo_os::process::{Spawn, Stdio};
+use kuvo_os::{
+    platform::{Environment, Executable},
+    process::{Spawn, Stdio},
+};
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
+use crate::{accounts::AgentKind, removed::AgentList};
+pub use releases::Build;
+pub(crate) use releases::node_platform;
 pub use versions::compare_versions;
 pub(crate) use versions::{homebrew_keg, npm_global_prefix, version_in};
 
@@ -55,6 +61,59 @@ pub struct Definition {
     pub npm_package: Option<String>,
     /// The agent's own updater (`codex update`), and how to tell its own installer put it there.
     pub native: Option<Native>,
+    pub early: Option<Early>,
+}
+
+/// The early versions of an agent that has them: newer than the one its installer, or the channel
+/// its settings follow, gives. Kuvo downloads one into its own store and runs that (`store::early`).
+/// The computer's own program, its updater and its settings stay as they are.
+#[derive(Clone, Debug)]
+pub struct Early {
+    pub home: PathBuf,
+    pub kind: AgentKind,
+    /// The npm dist-tags that name them; the newest counts.
+    pub tags: &'static [&'static str],
+    /// This computer's build.
+    pub build: Build,
+    /// Turned on here by a person: the newest is an early one while it's ahead.
+    pub on: bool,
+}
+
+impl Early {
+    /// `kind`'s, for the box at `home`. None where there's no build for this computer.
+    pub(crate) fn here(home: &Path, kind: AgentKind, tags: &'static [&'static str], build: Option<Build>) -> Option<Self> {
+        Some(Self {
+            home: home.to_owned(),
+            kind,
+            tags,
+            build: build?,
+            on: AgentList::early_versions(&home.join("agents")).has(kind),
+        })
+    }
+}
+
+/// What Kuvo runs of an agent: the early version a person took here, else `own`, the computer's.
+pub fn in_use(home: &Path, program: &str, own: Executable, env: &Environment) -> Executable {
+    store::early(home, program)
+        .and_then(|(_, early)| kuvo_os::platform::which(early.as_os_str(), env, &[]))
+        .unwrap_or(own)
+}
+
+/// Whether an agent started here may update itself: as Settings › Computer says, but never one on
+/// an early version, which is a copy of Kuvo's own.
+pub(crate) fn may_update_itself(home: &Path, program: &str) -> bool {
+    notices::agents_update_themselves(home) && store::early(home, program).is_none()
+}
+
+/// Which version an update goes to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Target {
+    /// The newest a person gets here.
+    Newest,
+    /// The newest early one, once: early versions aren't turned on.
+    Early,
+    /// Back from an early one to the computer's own program.
+    Normal,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +150,7 @@ fn with_api_status(definition: &Definition, folder: &Path, stamp: &FileStamp, mu
 /// What you have, the newest, and how to update.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Maintenance {
+    /// The version Kuvo uses.
     pub installed: Option<String>,
     pub latest: Option<String>,
     /// What updating runs; none when it's yours to do.
@@ -104,6 +164,21 @@ pub struct Maintenance {
     /// Its installer (or npm) couldn't be asked for the newest: `latest` is what was known before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unconfirmed: bool,
+    /// The newest early version, as last read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub early: Option<String>,
+    /// `installed` is an early version, a copy of Kuvo's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_early: bool,
+    /// The computer's own version, while Kuvo is on an early one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<String>,
+    /// `latest` is an early version, which Kuvo downloads itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_early: bool,
+    /// This reading let the early version go: the computer's own had reached it.
+    #[serde(skip)]
+    pub left_early: bool,
 }
 
 /// How a program's newest version is read.
@@ -128,6 +203,65 @@ impl Maintenance {
         matches!((&self.installed, &self.latest), (Some(installed), Some(latest))
             if compare_versions(installed, latest).is_lt())
     }
+
+    /// The early version that's the only newer one: offered by itself, never as an update.
+    pub fn only_early(&self) -> Option<&str> {
+        let newer = |version: &str, than: &Option<String>| than.as_deref().is_some_and(|than| compare_versions(version, than).is_gt());
+        self.early.as_deref().filter(|early| !self.is_outdated() && newer(early, &self.installed) && newer(early, &self.latest))
+    }
+}
+
+/// `value`, read of the computer's own program, as Kuvo uses it: on the early version a person
+/// took, until the computer's own reaches it, and with the newest early one as the newest where
+/// they're on.
+async fn as_used(definition: &Definition, mut value: Maintenance) -> Maintenance {
+    let Some(early) = &definition.early else { return value };
+    if let Some((version, _)) = store::early(&early.home, early.kind.name()) {
+        let reached = value.installed.as_deref().is_some_and(|own| compare_versions(own, &version).is_ge());
+        value.left_early = reached && leave_early(definition, early, &version).await.is_ok();
+        if !value.left_early {
+            value.normal = value.installed.replace(version);
+            value.on_early = true;
+        }
+    }
+    let ahead = value.early.clone().filter(|version| {
+        early.on && value.latest.as_deref().is_none_or(|latest| compare_versions(version, latest).is_gt())
+    });
+    if let Some(version) = ahead {
+        value.latest = Some(version);
+        value.takes_early = true;
+        (value.command, value.shown, value.env) = (None, None, Vec::new());
+    }
+    value
+}
+
+async fn leave_early(definition: &Definition, early: &Early, version: &str) -> io::Result<()> {
+    let (home, program, version) = (early.home.clone(), early.kind.name(), version.to_owned());
+    let (executable, npm_package) = (definition.executable.clone(), definition.npm_package.clone());
+    tokio::task::spawn_blocking(move || store::leave_early(&home, program, &version, &executable, npm_package.as_deref()))
+        .await
+        .map_err(io::Error::other)?
+}
+
+/// The newest early version, and whether it could be asked for. It is only where it matters:
+/// they're on, one is in use, or a person asked. Otherwise it's `kept`.
+async fn newest_early(definition: &Definition, newest: Newest, kept: Option<String>) -> (Option<String>, bool) {
+    let (Some(early), Some(package)) = (&definition.early, &definition.npm_package) else { return (None, true) };
+    if !early.on && newest != Newest::Asked && store::early(&early.home, early.kind.name()).is_none() {
+        return (kept, true);
+    }
+    let asked = early.tags.iter().map(|tag| npm_latest(package, newest != Newest::Kept, Some(tag)));
+    let (mut found, mut answered) = (None::<String>, true);
+    for said in futures_util::future::join_all(asked).await {
+        answered &= said.is_ok();
+        let version = said.unwrap_or_else(|last| last);
+        if let Some(version) = version
+            && found.as_deref().is_none_or(|before| compare_versions(&version, before).is_gt())
+        {
+            found = Some(version);
+        }
+    }
+    (if answered { found } else { found.or(kept) }, answered)
 }
 
 /// How an update went.
@@ -227,6 +361,9 @@ fn check_file(folder: &Path, executable: &Path) -> PathBuf {
 
 /// An already-read executable version, without starting the program or checking its maker.
 pub fn kept_installed_version(executable: &Path, folder: &Path) -> Option<String> {
+    if let Some(early) = store::early_version_at(executable) {
+        return Some(early);
+    }
     let stamp = file_stamp(executable)?;
     [check_file(folder, executable), check_file(&folder.join("launch"), executable)].into_iter()
         .find_map(|file| {
@@ -252,11 +389,12 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
         && !before.value.unconfirmed
         && now_ms().saturating_sub(before.at) < CHECKED_FOR.as_millis() as u64
     {
-        return with_api_status(definition, folder, &stamp, before.value.clone());
+        return as_used(definition, with_api_status(definition, folder, &stamp, before.value.clone())).await;
     }
     let computer_opencode = opencode::is_computer(definition);
     let installed = async {
-        if let Some(before) = same.filter(|before| !computer_opencode || before.value.installed.is_some()) {
+        // (One that didn't say its version may have been too busy to: it's asked again.)
+        if let Some(before) = same.filter(|before| before.value.installed.is_some()) {
             return before.value.installed.clone();
         }
         installed_version(&definition.executable).await
@@ -276,6 +414,7 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
         }
         _ => (None, false),
     };
+    let (early, answered) = newest_early(definition, newest, same.and_then(|before| before.value.early.clone())).await;
     let (compatibility, retry_probe) = if computer_opencode {
         if let Some(before) = same.filter(|before| !before.retry_probe) {
             (before.value.compatibility.clone(), false)
@@ -298,7 +437,9 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
         shown: updater.shown,
         env: updater.env,
         compatibility,
-        unconfirmed,
+        unconfirmed: unconfirmed || !answered,
+        early,
+        ..Maintenance::default()
     };
     // If an installer raced this check, a later request must read the new executable.
     if file_stamp(&definition.executable).as_ref() == Some(&stamp) {
@@ -312,7 +453,7 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
             let _ = tokio::task::spawn_blocking(move || files::write_atomic(&file, &bytes)).await;
         }
     }
-    with_api_status(definition, folder, &stamp, value)
+    as_used(definition, with_api_status(definition, folder, &stamp, value)).await
 }
 
 /// What a program says it is (`--version`).
@@ -362,7 +503,8 @@ async fn npm_latest(package: &str, fresh: bool, tag: Option<&str>) -> Result<Opt
         }
         let response = response.error_for_status().ok()?;
         let body: serde_json::Value = response.json().await.ok()?;
-        Some(body["version"].as_str().map(str::to_owned))
+        // (It names a folder in Kuvo's store: only what a version is written with.)
+        Some(body["version"].as_str().filter(|version| versions::is_written_plainly(version)).map(str::to_owned))
     };
     match read.await {
         Some(value) => {
@@ -668,11 +810,18 @@ pub async fn update(
     home_root: &Path,
     program: &str,
     temporary: &Path,
+    target: Target,
 ) -> UpdateResult {
     let one = one_at_a_time(&definition.name);
     let _one = one.lock().await;
+    if target == Target::Normal {
+        return go_back(definition).await;
+    }
     let folder = home_root.join("run/agents/program-cache");
     let before = maintenance(definition, Newest::Asked, &folder).await;
+    if target == Target::Early || before.takes_early {
+        return take_early(definition, before, temporary).await;
+    }
     let Some(command) = before.command.clone().filter(|command| !command.is_empty()) else {
         return UpdateResult {
             version: before.installed,
@@ -777,6 +926,72 @@ pub async fn update(
     let still = after.installed.as_deref().unwrap_or("the same version");
     let shown = before.shown.as_deref().unwrap_or_default();
     failure(format!("{} is still {still} after “{shown}”.", definition.name), after.installed)
+}
+
+/// Downloads the newest early version into Kuvo's store, where it's the one in use from then on.
+async fn take_early(definition: &Definition, before: Maintenance, temporary: &Path) -> UpdateResult {
+    let Some((early, version)) = definition.early.as_ref().zip(before.early) else {
+        return UpdateResult {
+            version: before.installed,
+            ..UpdateResult::failed(format!("Kuvo couldn’t find an early version of {}. Check for updates, then try again.", definition.name))
+        };
+    };
+    // (It's there already, or the normal one passed it meanwhile.)
+    if before.installed.as_deref().is_some_and(|installed| compare_versions(installed, &version).is_ge()) {
+        return UpdateResult { version: before.installed, target: before.latest, ..UpdateResult::default() };
+    }
+    let taken = async {
+        files::private_folder(temporary)?;
+        let unpacked = releases::unpacked(&early.build, &version, temporary).await?;
+        let (early, version) = (early.clone(), version.clone());
+        tokio::task::spawn_blocking(move || {
+            // (Taken out of Kuvo while it was downloaded.)
+            if AgentList::at(&early.home.join("agents")).has(early.kind) {
+                return Err(io::Error::other("The agent was removed."));
+            }
+            store::take_early(&early.home, early.kind.name(), &version, &early.build.entry, |folder| {
+                store::move_into(&unpacked.path().join(releases::PROGRAM), folder)
+            })
+        })
+        .await
+        .map_err(io::Error::other)?
+    };
+    if let Err(error) = taken.await {
+        let unreachable = error.get_ref().and_then(|source| source.downcast_ref::<reqwest::Error>()).is_some_and(|error| !error.is_decode());
+        let sentence = match error.kind() {
+            io::ErrorKind::StorageFull => format!("There’s no room for {version}. Free some space, then try again."),
+            io::ErrorKind::InvalidData => format!("{version} didn’t pass its check after the download. Try again later."),
+            _ if unreachable => format!("{version} couldn’t be downloaded. Check the connection, then try again."),
+            _ => format!("{version} couldn’t be set up. Try again."),
+        };
+        let output = crate::claude::diagnostic::redact(&error.to_string());
+        return UpdateResult::left_as_it_was(sentence, &output, before.installed, Some(version));
+    }
+    UpdateResult { updated: true, target: Some(version.clone()), version: Some(version), ..UpdateResult::default() }
+}
+
+/// Lets the early version go: Kuvo is on the computer's own program again, with nothing asked of
+/// the internet.
+async fn go_back(definition: &Definition) -> UpdateResult {
+    let Some(early) = &definition.early else {
+        return UpdateResult::failed(format!("{} has no early versions here.", definition.name));
+    };
+    let version = installed_version(&definition.executable).await;
+    let Some((was, _)) = store::early(&early.home, early.kind.name()) else {
+        return UpdateResult { target: version.clone(), version, ..UpdateResult::default() };
+    };
+    if version.is_none() {
+        let sentence = format!("The {} installed here doesn’t start. Install it again, then go back.", definition.name);
+        return UpdateResult::left_as_it_was(sentence, "", Some(was), None);
+    }
+    if let Err(error) = leave_early(definition, early, &was).await {
+        let sentence = match error.kind() {
+            io::ErrorKind::StorageFull => "There’s no room to go back. Free some space, then try again.",
+            _ => "Kuvo couldn’t go back. Try again.",
+        };
+        return UpdateResult::left_as_it_was(sentence.into(), &error.to_string(), Some(was), version);
+    }
+    UpdateResult { updated: true, target: version.clone(), version, ..UpdateResult::default() }
 }
 
 /// How an install went.
@@ -998,7 +1213,7 @@ impl ProgramUpdates {
     }
 
     pub(crate) fn can_update(&self, program: &str, value: &Maintenance) -> bool {
-        value.command.is_some() || (program == "opencode" && kuvo_os::rental::rented(&self.root))
+        value.command.is_some() || value.takes_early || (program == "opencode" && kuvo_os::rental::rented(&self.root))
     }
 
     /// Whether its program is updating now.
@@ -1049,6 +1264,11 @@ impl ProgramUpdates {
     /// Updates `agent`'s program, or joins the update of it under way: never waits for running
     /// turns. Never fails: what went wrong is its outcome.
     pub fn update(&self, agent: Arc<dyn Program>) -> Running {
+        self.update_to(agent, Target::Newest)
+    }
+
+    /// The same, to one version. One under way already is joined, whichever it goes to.
+    pub fn update_to(&self, agent: Arc<dyn Program>, target: Target) -> Running {
         let program = agent.program().to_owned();
         let mut running = lock(&self.running);
         if let Some(running) = running.get(&program) {
@@ -1061,7 +1281,7 @@ impl ProgramUpdates {
             let result = if name == "opencode" && kuvo_os::rental::rented(&this.root) {
                 rental::install(&this.root, true).await
             } else if let Some(definition) = agent.definition() {
-                update(&definition, &this.root, &name, &this.temporary).await
+                update(&definition, &this.root, &name, &this.temporary, target).await
             } else {
                 UpdateResult::failed(format!("{} isn't installed.", agent.name()))
             };
