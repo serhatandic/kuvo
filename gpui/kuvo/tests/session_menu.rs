@@ -627,7 +627,7 @@ fn keyboard_shortcuts_respect_textfield_walked_rows_and_popover_cleanup(cx: &mut
         workspace.focus_search(window, cx);
     });
     cx.run_until_parked();
-    // (Needs you's two, the project, ses_signup at work and ses_cms waiting on you, then ses_dark.)
+    // (Needs You's two, the project, ses_signup at work and ses_cms waiting on you, then ses_dark.)
     cx.simulate_keystrokes("down down down down down down");
     cx.run_until_parked();
     assert_eq!(workspace.read_with(cx, |w, _| w.walked().map(str::to_owned)), Some("session-project:ses_dark".into()));

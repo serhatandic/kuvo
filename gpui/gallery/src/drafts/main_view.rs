@@ -81,7 +81,7 @@ fn user_bubble(text: &'static str, cx: &App) -> impl IntoElement {
             .px(space::S4)
             .py(space::S2)
             .rounded(radius::CARD)
-            .bg(c.sunken)
+            .bg(c.bubble)
             .border_1()
             .border_color(c.border)
             .text_ui(TypeSize::Body)

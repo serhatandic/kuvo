@@ -172,7 +172,7 @@ pub struct ConversationView {
     open: HashSet<Fold>,
     /// The questions of its sessions still waiting on it, opened for them until they're answered
     /// ([`ConversationView::keep_asks_open`]).
-    waiting_asks: HashSet<Fold>,
+    waiting_asks: Rc<HashSet<Fold>>,
     /// Its composer, which the workspace keeps (with its draft) while you're elsewhere.
     composer: Entity<Composer>,
     /// What it waits on you for, in the composer's place while anything does.
@@ -366,7 +366,7 @@ impl ConversationView {
             earlier_failed: None,
             asked_earlier: Rc::default(),
             open: HashSet::new(),
-            waiting_asks: HashSet::new(),
+            waiting_asks: Rc::default(),
             asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), computer, cx)),
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
@@ -2351,10 +2351,10 @@ impl ConversationView {
     fn keep_asks_open(&mut self, cx: &mut Context<Self>) {
         let asking = self.bars.read(cx).waiting_questions();
         let waiting = entries::waiting_asks(&self.entries, &asking);
-        if waiting == self.waiting_asks {
+        if waiting == *self.waiting_asks {
             return;
         }
-        let was = std::mem::replace(&mut self.waiting_asks, waiting);
+        let was = std::mem::replace(&mut self.waiting_asks, Rc::new(waiting));
         for fold in was.difference(&self.waiting_asks) {
             self.open.remove(fold);
         }
@@ -2864,6 +2864,7 @@ impl Render for ConversationView {
                     worker: this.worker(cx),
                     instead: this.working_instead(cx),
                     waiting: this.asks.read(cx).waits_for_answer() && this.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) == Some(ix),
+                    asks: this.waiting_asks.clone(),
                     now: this.now(),
                 };
                 let shown = this.row_pictures.get(entry.key()).map(|(_, _, pictures)| pictures.as_slice()).unwrap_or(&[]);

@@ -21,6 +21,7 @@ use super::{attachments, editor};
 use super::marks::{label_chip, label_dot, no_priority_mark, priority_mark, status_mark, who_mark};
 use super::{Act, DELETED, Field, NORMAL, QueueView, Row, Scope, Sheet, Shown, Target, source_name};
 use crate::areas::look_tint;
+use crate::dots::Dot;
 use crate::time;
 
 /// The gap above each band and each row: a row's highlight sits inset by it, as far from the band
@@ -227,7 +228,7 @@ impl QueueView {
     }
 
     /// One item in the list, flat under its lane's band, one height: its priority, what names it,
-    /// its status and title (a spinner while it's at work); then, in columns that line up row to
+    /// its status and title (a green dot while it's at work); then, in columns that line up row to
     /// row, how many of its sub-items are done, its labels, who it's for, when it's due, and when it
     /// last changed. A sub-item sits under its parent on a thin line. It opens its page.
     fn item_row(&mut self, item: Item, tree: Tree, deleted: bool, busy: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -235,10 +236,7 @@ impl QueueView {
         let c = cx.theme().colors.clone();
         let id = item.id.clone();
         let narrow = self.viewport.width < px(NARROW);
-        let working = item.at_work().then(|| {
-            let selector = format!("item-working-{id}");
-            div().debug_selector(move || selector).flex_none().child(spinner(SharedString::from(format!("item-spin-{id}")), IconSize::Nav, c.text_muted))
-        });
+        let working = item.at_work().then(|| Dot::AtWork.mark(format!("item-working-{id}"), None, cx));
         let ago = item.removed.as_ref().unwrap_or(&item.updated).at_short.clone();
         let (selector, title_selector) = (format!("item-{id}"), format!("item-{id}-title"));
         let mark: AnyElement = if busy {

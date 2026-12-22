@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::display_words::age;
+use crate::display_words::{AT_WORK, WAITING_ON_YOU, age};
 
 /// What a bot with no name is refused with.
 pub const NEEDS_NAME: &str = "A bot needs a name.";
@@ -128,7 +128,7 @@ impl Doing<'_> {
                 return Some((quiet(format!("Last active {}", last.words)), last.changes_at));
             }
             (working, 0) => quiet(format!("{working} at work")),
-            (0, _) => Line { waiting: Some("Waiting on you".into()), ..quiet("Waiting on you".into()) },
+            (0, _) => Line { waiting: Some(WAITING_ON_YOU.into()), ..quiet(WAITING_ON_YOU.into()) },
             (working, asking) => {
                 let waiting = format!("{asking} waiting on you");
                 Line { words: format!("{working} at work, {waiting}"), waiting: Some(waiting), ..Line::default() }
@@ -139,13 +139,44 @@ impl Doing<'_> {
 
     fn mark(&self) -> Option<Mark> {
         let (kind, words) = if self.asking > 0 || self.state == "needsYou" {
-            (MarkKind::NeedsYou, "Waiting on you")
+            (MarkKind::NeedsYou, WAITING_ON_YOU)
         } else if self.state == "blocked" {
             (MarkKind::Blocked, "Blocked")
         } else if self.working > 0 || matches!(self.state, "working" | "thinking") {
-            (MarkKind::AtWork, "At work")
+            (MarkKind::AtWork, AT_WORK)
         } else if self.state == "done" {
             // It finished something you haven't opened yet.
+            (MarkKind::Unread, "New reply")
+        } else {
+            return None;
+        };
+        Some(mark(kind, words))
+    }
+}
+
+/// What a group chat's mark is worked out from: the same marks as a bot's, in the same order.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Chat {
+    /// It waits on you: an ask of one of its bots, or your first message.
+    pub asking: bool,
+    /// Its members are at it now.
+    pub working: bool,
+    /// Something was said since you looked.
+    pub unread: bool,
+    /// Its computer can't be reached: what it was doing isn't known to go on.
+    pub away: bool,
+}
+
+impl Chat {
+    pub fn mark(self) -> Option<Mark> {
+        let now = self.asking || self.working;
+        let (kind, words) = if now && self.away {
+            (MarkKind::Offline, "Offline")
+        } else if self.asking {
+            (MarkKind::NeedsYou, WAITING_ON_YOU)
+        } else if self.working {
+            (MarkKind::AtWork, AT_WORK)
+        } else if self.unread {
             (MarkKind::Unread, "New reply")
         } else {
             return None;
@@ -345,6 +376,20 @@ mod tests {
                 assert!(row.get("lastReply").is_none());
             }
         }
+    }
+
+    #[test]
+    fn a_group_chat_is_marked_as_a_bot_is() {
+        let kind = |chat: Chat| chat.mark().map(|mark| (mark.kind, mark.words));
+        let all = Chat { asking: true, working: true, unread: true, away: false };
+        assert_eq!(kind(all), Some((MarkKind::NeedsYou, "Waiting on you".into())));
+        assert_eq!(kind(Chat { asking: false, ..all }), Some((MarkKind::AtWork, "At work".into())));
+        assert_eq!(kind(Chat { unread: true, ..Chat::default() }), Some((MarkKind::Unread, "New reply".into())));
+        assert_eq!(kind(Chat::default()), None);
+        // Its computer away: what it was doing isn't said to go on; what you haven't read is.
+        assert_eq!(kind(Chat { away: true, ..all }), Some((MarkKind::Offline, "Offline".into())));
+        assert_eq!(kind(Chat { away: true, unread: true, ..Chat::default() }), Some((MarkKind::Unread, "New reply".into())));
+        assert_eq!(kind(Chat { away: true, ..Chat::default() }), None);
     }
 
     #[test]

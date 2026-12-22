@@ -115,6 +115,9 @@ fn ramp(cx: &App) -> impl IntoElement {
         .child(row(TextRole::RowDetail, "Under it · 12 / 15, second level", c.text_muted, status_words("1 at work, 1 waiting on you", Some(11..27), cx).into_any_element()))
         .child(row(TextRole::RowLabel, "One-line row · 13", c.text, text("Fix the sign-up form wiping on a taken email")))
         .child(row(TextRole::Meta, "Sections, counts, times · 12, faint", c.text_faint, text("On Other Computers · 12m · 19 open")))
+        .child(row(TextRole::ReadingTitle, "A reply's first heading · 17 medium / 22", c.text, text("What's slow")))
+        .child(row(TextRole::ReadingHeading, "Its second · 15 medium / 22", c.text, text("The fix")))
+        .child(row(TextRole::Reading, "What's read at length · 14 / 22", c.text, text("The export reads every order twice.")))
 }
 
 /// A sidebar drawn with the ramp and the icons together: two-line rows, a section, one-line rows.

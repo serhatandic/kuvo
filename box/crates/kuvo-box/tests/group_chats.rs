@@ -525,7 +525,7 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_group_chat_wit
         assert_eq!(messages[0].text, "Which index?");
         assert_eq!(messages[1].text, "Titles and tags.");
         let merged = rows
-            .wait_for(|l| l.group_chats.iter().any(|s| s.activity == "Titles and tags."))
+            .wait_for(|l| l.group_chats.iter().any(|s| s.activity.ends_with(": Titles and tags.")))
             .await
             .unwrap()
             .clone();
@@ -800,7 +800,7 @@ async fn the_remote_directory_batches_visible_changes_and_skips_internal_saves()
             tokio::task::yield_now().await;
         }
         let _ = rows
-            .wait_for(|l| l.group_chats.iter().any(|r| r.activity == "Second"))
+            .wait_for(|l| l.group_chats.iter().any(|r| r.activity == "You: Second"))
             .await
             .unwrap();
         group_chat.revision += 1;
@@ -818,7 +818,7 @@ async fn the_remote_directory_batches_visible_changes_and_skips_internal_saves()
         post(&mut group_chat, None, "Third".into());
         a.script.commit(&group_chat).unwrap();
         let _ = rows
-            .wait_for(|l| l.group_chats.iter().any(|r| r.activity == "Third"))
+            .wait_for(|l| l.group_chats.iter().any(|r| r.activity == "You: Third"))
             .await
             .unwrap();
         let mut activity = vec![];
@@ -827,7 +827,7 @@ async fn the_remote_directory_batches_visible_changes_and_skips_internal_saves()
                 activity.push(mail["body"]["list"]["groupChats"][0]["activity"].clone());
             }
         }
-        assert_eq!(activity, ["Second", "Third"]);
+        assert_eq!(activity, ["You: Second", "You: Third"]);
         relay.abort();
     })
     .await

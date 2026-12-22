@@ -45,6 +45,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     }});
     // Host actor supplies identity, title, leader bot ID, revision, lifecycle,
     // end, activity, unread and attention. Host location stays fixed on moves.
+    // `activity` is the last message in one plain line after who said it ("Mira: It passed."),
+    // or the chat's status before there is one.
     let summary = json!({"object":{
         "groupChat":group_chat,"hostName":"string","leader":"string","name":"string",
         "otherMembers?":{"list":member},"sessionProviders?":{"map":"string"},

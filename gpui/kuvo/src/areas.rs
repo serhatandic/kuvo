@@ -21,9 +21,8 @@ use kuvo_box::work_queue::QueueSaid;
 use kuvo_box::bots::{BotsSaid, Elsewhere, Held, Refused};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, Icon, LoadingLabel, IconSize, StyledType, TextRole,
-    row::{NavRow, SectionHeader, bot_lines},
+    row::{NavRow, SectionHeader, bot_lines, bot_row},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, Tooltip},
-    small::status_words,
     theme::{APCA_FAINT, APCA_MARK, APCA_MUTED, ensure_minimum_contrast, radius, space},
 };
 
@@ -1329,9 +1328,9 @@ impl AreaView {
         if !compact && bots.groups.is_empty() && let Some(why) = &bots.groups_failed {
             rows.push(self.failed_list("groups-failed", "Group chats couldn’t be read.", why, cx));
         }
-        let led = chats.and_then(|chats| chats.list.as_ref()).into_iter()
-            .flat_map(|list| list.group_chats.iter()).map(ChatRow::Led);
-        for chat in led.chain(bots.groups.iter().map(ChatRow::Existing)) {
+        // (Its own copy: drawing a row takes the app, to give it the keyboard's focus.)
+        let led = chats.and_then(|chats| chats.list.as_ref()).map(|list| list.group_chats.clone()).unwrap_or_default();
+        for chat in led.iter().map(ChatRow::Led).chain(bots.groups.iter().map(ChatRow::Existing)) {
             rows.push(self.group_chat_row(chat, bots, compact, cx));
         }
         // With none, its heading stays for its + as Projects' and Chats' do; without a +, it goes
@@ -1342,59 +1341,74 @@ impl AreaView {
         rows
     }
 
-    fn group_chat_row(&self, chat: ChatRow<'_>, bots: &Bots, compact: bool, cx: &Context<Self>) -> AnyElement {
+    /// A group chat, in the bots' row: its members' faces, its name with when it last spoke, what
+    /// was said last, and the same marks in the same place.
+    fn group_chat_row(&self, chat: ChatRow<'_>, bots: &Bots, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         use crate::groups::avatars;
-        let (id, key, name, when, unread, asking, target) = match chat {
+        let fresh = self.has_fresh_bots();
+        let (id, key, name, when, said, mark, target) = match chat {
             ChatRow::Led(chat) => (
                 &chat.group_chat.id, group_chats::key(&chat.group_chat), &chat.name,
-                chat.time_words.clone(), chat.unread, false, None,
+                chat.time_words.clone(), chat.activity.clone(), chat.mark(), None,
             ),
             ChatRow::Existing(group) => (
                 &group.id, format!("group:{}", group.id), &group.name,
                 group.last.as_ref().and_then(|last| last.time_short.clone()).unwrap_or_default(),
-                group.unread, group.asking, Some(MoveTarget::new(MoveKind::Group, &group.id)),
+                // (Nothing said yet: what it's for.)
+                group.last.as_ref().and_then(|last| last.line.clone()).or_else(|| group.purpose.clone()).unwrap_or_default(),
+                group.mark(), Some(MoveTarget::new(MoveKind::Group, &group.id)),
             ),
         };
         let selected = self.is_selected(&key) || (target.is_some() && self.is_selected(&format!("edit-group:{id}")));
         let selector = format!("group-{id}");
-        if compact {
-            return Button::icon_only(SharedString::from(selector), kuvo_ui::IconName::Message, name.clone())
-                .tooltip(name.clone()).ghost().selected(selected).on_click(self.row_click(key, cx)).into_any_element();
-        }
+        let mark = SidebarMark::chat(mark, fresh);
         let c = cx.theme().colors.clone();
-        let row_bg = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
         let places = match chat {
             ChatRow::Led(chat) => avatars::participants(chat, bots),
             ChatRow::Existing(group) => avatars::places(&group.members, bots),
         };
-        let faces = avatars::faces(id, places, row_bg, cx);
-        let when_color = if selected { ensure_minimum_contrast(c.text_faint, row_bg, APCA_FAINT) } else { c.text_faint };
-        let detail = target.as_ref().and_then(|target| self.moves.as_ref()?.read(cx).row_status(target, cx));
-        let asking = (asking && detail.is_none()).then(|| crate::bot_face::SidebarMark::needs_you().trailing(&selector, &c, Some(row_bg), cx));
-        let trailing = asking.or(detail).unwrap_or_else(|| {
-            let unread = unread.then(|| {
-                let dot = if selected {
-                    let color = ensure_minimum_contrast(c.accent, row_bg, APCA_MARK);
-                    kuvo_ui::StatusDot::new(color).size(kuvo_ui::DotSize::Small).into_any_element()
-                } else {
-                    crate::dots::Dot::New.row(cx)
-                };
-                let mark = format!("{selector}-unread");
-                div().id(SharedString::from(format!("{mark}-mark"))).debug_selector(move || mark)
-                    .tooltip(|_, cx| Tooltip::new("New reply").build(cx)).child(dot)
+        let row_bg = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
+        // (The compact strip has no names: a hover says the chat's, and what its mark means.)
+        let tooltip = match &mark {
+            Some(mark) => mark.tooltip(name),
+            None if compact && !said.is_empty() => format!("{name} · {said}"),
+            None => name.clone(),
+        };
+        if compact {
+            let face = avatars::pair(id, places, COMPACT_FACE, row_bg, cx);
+            let gutter = mark.as_ref().map(|mark| {
+                let on = format!("{selector}-{}", mark.slug());
+                div().debug_selector(move || on).child(mark.gutter(&c, cx)).into_any_element()
             });
-            let when_selector = format!("{selector}-when-{when}");
-            div().flex().items_center().gap(space::S1_5)
-                .child(div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(when_color).child(when))
-                .children(unread).into_any_element()
+            let row = self.avatar_row(key, id, tooltip, face, gutter, None, cx);
+            return div().debug_selector(move || selector).child(row).into_any_element();
+        }
+        let face = avatars::pair(id, places, px(BOT_FACE), row_bg, cx);
+        let avatar = div().id(SharedString::from(format!("{selector}-avatar"))).flex_none()
+            .tooltip(move |_, cx| Tooltip::new(tooltip.clone()).build(cx)).child(face).into_any_element();
+        let trailing = mark.as_ref().map(|mark| {
+            let on = format!("{selector}-{}", mark.slug());
+            div().debug_selector(move || on).child(mark.trailing(id, &c, selected.then_some(row_bg), cx)).into_any_element()
         });
-        let row = NavRow::new(SharedString::from(selector.clone()), name.clone())
-            .leading(faces).trailing(trailing).selected(selected).on_click(self.row_click(key.clone(), cx));
-        let row = match target {
+        let moving = target.as_ref().and_then(|target| self.moves.as_ref()?.read(cx).row_status(target, cx));
+        let detail = moving.unwrap_or_else(|| {
+            // (What it says, for tests: "group-line-grp_launch-Mira: It passed.")
+            let on = format!("group-line-{id}-{said}");
+            // (While its box can't be heard: as last received, faint, as a bot's is.)
+            let (color, least) = match &mark {
+                _ if !fresh => (c.text_faint, APCA_FAINT),
+                Some(mark) => (mark.detail_color(&c), APCA_MUTED),
+                None => (c.text_muted, APCA_MUTED),
+            };
+            div().debug_selector(move || on).truncate().text_role(TextRole::RowDetail)
+                .text_color(ensure_minimum_contrast(color, row_bg, least)).child(said).into_any_element()
+        });
+        let lines = bot_lines(name.clone(), Some((format!("{selector}-when-{when}"), when.as_str())), detail, trailing, selected, cx);
+        let row = bot_row(selector, avatar, lines, selected, cx).on_click(self.row_click(key.clone(), cx));
+        match target {
             Some(target) => self.move_menu(&key, row, target, None),
             None => row.into_any_element(),
-        };
-        div().debug_selector(move || selector).pb(space::S0_5).child(row).into_any_element()
+        }
     }
 
     fn bots_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1440,24 +1454,22 @@ impl AreaView {
             } else {
                 // What it's doing as the box last said, while the box can't be heard (restarting,
                 // reconnecting): kept, faint as last received, never swapped for its job and back.
-                let (words, waiting) = match (reply, line.map(line_parts)) {
-                    (Some(reply), _) => (reply.to_owned(), None),
+                let words = match (reply, line.map(|line| line.words)) {
+                    (Some(reply), _) => reply.to_owned(),
                     // (Chief, your main bot: "Main" says what it is, its long job left to its page.)
-                    (_, Some(parts)) if main => main_words(parts),
-                    (_, None) if main => main_words((String::new(), None)),
-                    (_, Some(parts)) => parts,
-                    (_, None) => (bot.job.clone(), None),
+                    (_, line) if main => main_words(line.unwrap_or_default()),
+                    (_, Some(words)) => words,
+                    (_, None) => bot.job.clone(),
                 };
-                let (waiting, detail_color) = if fresh {
-                    (waiting, row_bg.map_or(detail_color, |bg| ensure_minimum_contrast(detail_color, bg, APCA_MUTED)))
+                let detail_color = if fresh {
+                    row_bg.map_or(detail_color, |bg| ensure_minimum_contrast(detail_color, bg, APCA_MUTED))
                 } else {
-                    (None, row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT)))
+                    row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT))
                 };
                 // (What it says, for tests: "bot-line-bot_mira-2 at work".)
                 let said = format!("bot-line-{}-{words}", bot.id);
-                div().debug_selector(move || said).truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(status_words(words, waiting, cx))
+                div().debug_selector(move || said).truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(words)
             };
-            let (hover, selected_bg) = (c.hover, c.selected);
             let selector = format!("bot-{}", bot.id);
             let target = MoveTarget::new(MoveKind::Bot, &bot.id);
             let move_status = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
@@ -1470,22 +1482,9 @@ impl AreaView {
             let trailing = status.as_ref().map(|mark| mark.trailing(&bot.id, &c, row_bg, cx));
             let computer = bot_location(bot.machine.as_deref(), main && reply.is_some());
             let detail = move_status.unwrap_or_else(|| detail.into_any_element());
-            let row = div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector)
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .px(space::S2)
-                    .py(space::S2)
-                    .mb(space::S0_5)
-                    .rounded(radius::NAV)
-                    .cursor_pointer()
-                    .when(selected, |r| r.bg(selected_bg))
-                    .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
-                    .on_click(self.row_click(key.clone(), cx))
-                    .child(avatar)
-                    .child(bot_lines(&bot.id, bot.name.clone(), computer.as_deref(), detail, trailing, selected, cx));
+            let beside = computer.as_deref().map(|name| (format!("bot-computer-{}-{name}", bot.id), name));
+            let lines = bot_lines(bot.name.clone(), beside, detail, trailing, selected, cx);
+            let row = bot_row(selector, avatar, lines, selected, cx).on_click(self.row_click(key.clone(), cx));
             let row = crate::bot_face::wakes(row, &bot.id, None);
             // (One whose making never finished only goes: it doesn't move.)
             rows.push(if bot.unfinished { row.into_any_element() } else { self.move_menu(&key, row, target, None) });
@@ -1497,7 +1496,6 @@ impl AreaView {
                 let there = There::of(listed);
                 let key = format!("elsewhere:{}", there.id);
                 let selected = self.is_selected(&key);
-                let (hover, selected_bg) = (c.hover, c.selected);
                 let selector = format!("elsewhere-{}", there.id);
                 // What waits for it or was refused; else what it's doing, as its computer last
                 // said, with where it lives after it ("1 at work · lab").
@@ -1507,17 +1505,17 @@ impl AreaView {
                 let offline = mark.as_ref().filter(|_| listed.away && !there.waiting && !there.refused);
                 let location = (reply.is_some() || offline.is_some()).then_some(there.computer.as_str());
                 let computer = bot_location(location, location.is_some() && bots.is_chief(&there.id));
-                let (line, waiting, away) = if let Some(offline) = offline {
-                    (offline.words().to_owned(), None, self.away_words(listed).filter(|s| !s.is_empty()))
+                let (line, away) = if let Some(offline) = offline {
+                    (offline.words().to_owned(), self.away_words(listed).filter(|s| !s.is_empty()))
                 } else if let Some(reply) = reply {
-                    (reply.to_owned(), None, None)
+                    (reply.to_owned(), None)
                 } else if let Some(status) = status {
-                    (status.words.clone(), None, None)
+                    (status.words.clone(), None)
                 } else {
-                    let (line, waiting) = said_line(listed.line.as_ref(), listed.row(), self.has_fresh_bots(), self.now()).map(line_parts).unwrap_or_default();
-                    let (line, waiting) = if bots.is_chief(&there.id) { main_words((line, waiting)) } else { (line, waiting) };
+                    let line = said_line(listed.line.as_ref(), listed.row(), self.has_fresh_bots(), self.now()).map(|line| line.words).unwrap_or_default();
+                    let line = if bots.is_chief(&there.id) { main_words(line) } else { line };
                     let away = self.away_words(listed).filter(|words| !words.is_empty() && !there.waiting && !there.refused);
-                    (line, waiting, away)
+                    (line, away)
                 };
                 let target = MoveTarget::new(MoveKind::Bot, &there.id);
                 let move_status = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
@@ -1527,7 +1525,7 @@ impl AreaView {
                     None => kuvo_ui::AvatarFrame::blank(px(BOT_FACE)).into_any_element(),
                 };
                 let raw_detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
-                let there_row_bg = selected.then(|| c.sidebar.blend(selected_bg));
+                let there_row_bg = selected.then(|| c.sidebar.blend(c.selected));
                 let detail_color = there_row_bg.map_or(raw_detail_color, |bg| ensure_minimum_contrast(raw_detail_color, bg, APCA_MUTED));
                 let tooltip = status.map(|status| format!("{} · {}", there.name, status.words));
                 let avatar = crate::bot_face::sidebar_avatar(&there.id, tooltip.as_deref().unwrap_or(&there.name), face, mark.as_ref());
@@ -1537,7 +1535,7 @@ impl AreaView {
                         .child({
                             // (What it says, for tests: "bot-line-bot_wren-On lab".)
                             let said = format!("bot-line-{}-{line}", there.id);
-                            div().debug_selector(move || said).min_w_0().truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(status_words(line, waiting, cx))
+                            div().debug_selector(move || said).min_w_0().truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(line)
                         })
                         .children(away.map(|words| {
                             // (What it says, for tests: "seen 2h".)
@@ -1546,22 +1544,9 @@ impl AreaView {
                         }))
                         .into_any_element()
                 });
-                let row = div()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .px(space::S2)
-                        .py(space::S2)
-                        .mb(space::S0_5)
-                        .rounded(radius::NAV)
-                        .cursor_pointer()
-                        .when(selected, |r| r.bg(selected_bg))
-                        .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
-                        .on_click(self.row_click(key.clone(), cx))
-                        .child(avatar)
-                        .child(bot_lines(&there.id, there.name.clone(), computer.as_deref(), detail, trailing, selected, cx));
+                let beside = computer.as_deref().map(|name| (format!("bot-computer-{}-{name}", there.id), name));
+                let lines = bot_lines(there.name.clone(), beside, detail, trailing, selected, cx);
+                let row = bot_row(selector, avatar, lines, selected, cx).on_click(self.row_click(key.clone(), cx));
                 let row = crate::bot_face::wakes(row, &there.id, None);
                 let row = match RemoteSource::of(listed).filter(|_| !there.unfinished) {
                     Some(source) => self.move_menu(&key, row, target, Some(source)),
@@ -1712,26 +1697,15 @@ fn said_line(said: Option<&Line>, row: bot_words::Row<'_>, fresh: bool, at: f64)
 /// Keep Chief's role beside its computer when the reply fills the second line.
 fn bot_location(computer: Option<&str>, main: bool) -> Option<String> {
     if main {
-        Some(main_words((computer.unwrap_or_default().to_owned(), None)).0)
+        Some(main_words(computer.unwrap_or_default().to_owned()))
     } else {
         computer.map(str::to_owned)
     }
 }
 
 /// Chief's row's line: "Main", before what it's doing where there's anything to say.
-fn main_words((words, waiting): (String, Option<std::ops::Range<usize>>)) -> (String, Option<std::ops::Range<usize>>) {
-    if words.is_empty() {
-        return ("Main".to_owned(), None);
-    }
-    let lead = "Main · ";
-    (format!("{lead}{words}"), waiting.map(|range| range.start + lead.len()..range.end + lead.len()))
-}
-
-/// A line's words, with where in them what waits on you is: the only part drawn in the attention
-/// colour.
-fn line_parts(line: Line) -> (String, Option<std::ops::Range<usize>>) {
-    let waiting = line.waiting.as_deref().and_then(|waiting| line.words.find(waiting).map(|start| start..start + waiting.len()));
-    (line.words, waiting)
+fn main_words(words: String) -> String {
+    if words.is_empty() { "Main".to_owned() } else { format!("Main · {words}") }
 }
 
 /// How soon a Work Queue still starting is read again, and the longest it waits between reads.
@@ -1773,7 +1747,7 @@ pub fn views(client: &BoxClient, live: bool, cx: &mut App) -> Vec<(Area, gpui::E
 
 #[cfg(test)]
 mod tests {
-    use super::{computer_line, line_parts, said_line};
+    use super::{computer_line, said_line};
     use kuvo_box::areas::Bot;
 
     #[test]
@@ -1836,9 +1810,7 @@ mod tests {
 
     /// Its words, and the part of them that waits on you.
     fn line(bot: &Bot, fresh: bool) -> Option<(String, Option<String>)> {
-        let (words, waiting) = line_parts(said_line(bot.line.as_ref(), bot.row(), fresh, 4. * HOUR)?);
-        let waiting = waiting.map(|range| words[range].to_owned());
-        Some((words, waiting))
+        said_line(bot.line.as_ref(), bot.row(), fresh, 4. * HOUR).map(|line| (line.words, line.waiting))
     }
 
     #[test]

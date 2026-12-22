@@ -23,10 +23,11 @@ use kuvo_box::attachments::{Carried, How};
 use kuvo_box::pictures::Picture;
 use crate::composer::tiles::sent_row;
 
+use crate::dots::Dot;
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Notice, StepCount, StyledType, TextRow, Tone, TypeSize, Worker, WorkingLine,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Notice, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Worker, WorkingLine,
     bot::MarkKind,
     markdown::{self, Markdown, Selectable},
     output::{self, DiffView, OutputWell, Shape, diff_units, parse_patch, well_units, well_units_shaped},
@@ -557,13 +558,15 @@ pub struct Around {
     /// What its line says instead while its computer can't be heard, or one from before says only
     /// that it works.
     pub instead: Option<(MarkKind, SharedString)>,
+    /// The questions among its sessions' news that wait on it now ([`waiting_asks`]).
+    pub asks: Rc<HashSet<Fold>>,
     pub now: f64,
 }
 
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, worker: Worker::Agent("".into()), instead: None, now: time::now_ms() }
+        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, now: time::now_ms() }
     }
 }
 
@@ -1237,12 +1240,17 @@ fn with_items(words: Markdown, looks: &Looks) -> Markdown {
     }
 }
 
+/// Muted words in your bubble, kept readable on its fill in every theme.
+fn muted_on_bubble(c: &kuvo_ui::theme::Colors) -> gpui::Hsla {
+    kuvo_ui::theme::ensure_minimum_contrast(c.text_muted, c.bubble, kuvo_ui::theme::APCA_MUTED)
+}
+
 /// Plain text `plain` (yours) drawn with the items it names as their chips, their numbers muted,
 /// and its files' names (`names`, in row `ix`: each " name " standing for "[name]") as the composer
 /// drew them ([`kuvo_ui::selection::name_chip`]).
 fn item_text(text: SelectableText, plain: &str, inline: Option<&markdown::InlineItems>, (ix, names): (usize, &[Range<usize>]), cx: &App) -> SelectableText {
     let c = &cx.theme().colors;
-    let mut runs = inline.and_then(|_| markdown::item_runs(plain, c.text, c.text_muted));
+    let mut runs = inline.and_then(|_| markdown::item_runs(plain, c.text, muted_on_bubble(c)));
     let mut items: Vec<(Range<usize>, kuvo_ui::selection::ItemOverlay)> = match (inline, &runs) {
         (Some(draw), Some(_)) => markdown::item_labels(plain).into_iter().filter_map(|label| draw(&label, cx).map(|overlay| (label.range, overlay))).collect(),
         _ => Vec::new(),
@@ -1321,7 +1329,7 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
                 .border_l_2()
                 .border_color(c.border_strong)
                 .text_ui(TypeSize::Small)
-                .text_color(c.text_muted)
+                .text_color(muted_on_bubble(c))
                 .child(quote)
                 .into_any_element(),
             Said::Words { text, unit } => {
@@ -1349,7 +1357,7 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
     });
     let words = match long {
         Some((whole, fold)) => {
-            let line = TypeSize::Body.line_height();
+            let line = TextRole::Reading.line_height();
             let toggle = toggle.clone();
             vec![
                 div()
@@ -1361,14 +1369,14 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
                     .when(!whole, |d| d.max_h(line * output::FOLDED as f32).overflow_hidden())
                     .children(blocks)
                     .when(!whole, |d| {
-                        d.child(kuvo_ui::ScrollFade::bottom(c.sunken).size(line * 2.))
+                        d.child(kuvo_ui::ScrollFade::bottom(c.bubble).size(line * 2.))
                     })
                     .into_any_element(),
                 div()
                     .id(("long-toggle", ix))
                     .debug_selector(move || format!("long-{ix}-toggle"))
                     .text_ui(TypeSize::Small)
-                    .text_color(c.text_muted)
+                    .text_color(muted_on_bubble(c))
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .on_click(move |_, _, cx| toggle(fold.clone(), cx))
@@ -1406,11 +1414,11 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
                             // (A box at its end sits as far from its edge as from its sides.)
                             .when(ends_in_box, |d| d.pb(space::S4))
                             .rounded(radius::CARD)
-                            .bg(c.sunken)
+                            .bg(c.bubble)
                             .flex()
                             .flex_col()
                             .gap(space::S2)
-                            .text_ui(TypeSize::Body)
+                            .text_role(TextRole::Reading)
                             .text_color(c.text)
                             .children(words),
                     )
@@ -1784,7 +1792,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                         .ml(UNDER)
                         .text_ui(TypeSize::Caption)
                         .text_color(c.warning_text)
-                        .child("Waiting on you")
+                        .child(Dot::NeedsYou.words())
                         .into_any_element(),
                 );
             }
@@ -1969,8 +1977,12 @@ impl Letter {
 
     /// The words on its line, apart where the other party's name stands out: what it did, for its
     /// own ("Sent to", "Release helper"); the direction, for what came in ("From Release helper"); a
-    /// session's news as what happened to it (“Profile form fix” finished); "Woke up".
-    fn line(&self) -> (String, Option<String>) {
+    /// session's news as what happened to it (“Profile form fix” finished), its question as waiting
+    /// only while it does (`waits`); "Woke up".
+    fn line(&self, waits: bool) -> (String, Option<String>) {
+        if waits {
+            return (format!("{} · {}", Dot::NeedsYou.words(), self.from), None);
+        }
         // (Not that it did, while it's on its way, or where that isn't certain.)
         let unsure = self.error.is_some() || self.note.is_some();
         let did = match self.kind {
@@ -1986,6 +1998,7 @@ impl Letter {
             Kind::Wake => return (self.from.clone(), None),
             Kind::Mail | Kind::News => {
                 return (match self.status.as_deref().filter(|_| self.kind == Kind::News) {
+                    Some("asks") => format!("“{}” asked", self.from),
                     Some("Answered") => format!("Answered · {}", self.from),
                     Some(status) => format!("“{}” {status}", self.from),
                     None => format!("From {}", self.from),
@@ -1997,7 +2010,7 @@ impl Letter {
 
     /// Its mark, and the colour it's drawn in: a quiet speech mark for what came in, a send mark
     /// for what went out, an alarm clock for a wake-up, and for a session's news what happened
-    /// (finished, asks, stopped).
+    /// (finished, asked, stopped). A question that still waits has the amber dot instead.
     fn mark(&self, c: &kuvo_ui::theme::Colors) -> (IconName, gpui::Hsla) {
         match (self.kind, self.status.as_deref()) {
             (Kind::Sent | Kind::Answered, _) => (IconName::Send, c.text_faint),
@@ -2005,7 +2018,7 @@ impl Letter {
             (Kind::Mail, _) | (Kind::News, None) => (IconName::Message, c.text_faint),
             (Kind::Wake, _) => (IconName::Alarm, c.text_faint),
             (Kind::News, Some("finished")) => (IconName::Check, c.success),
-            (Kind::News, Some("asks")) => (IconName::Question, c.accent),
+            (Kind::News, Some("asks")) => (IconName::Question, c.text_faint),
             (Kind::News, Some("stopped" | "not summarized")) => (IconName::Warning, c.warning),
             (Kind::News, Some("stopped by you")) => (IconName::Close, c.text_faint),
             (Kind::News, Some(_)) => (IconName::Message, c.text_faint),
@@ -2133,11 +2146,14 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
     let rows = letters.iter().enumerate().map(|(n, letter)| {
         let id = format!("letter-{message}-{n}");
         let whole = letter.opens(open, message, n);
+        let waits = around.asks.contains(&Fold::Card(message.to_owned(), n));
         let (mark, tint) = letter.mark(c);
         let leading: AnyElement = if letter.busy {
             spinner(SharedString::from(format!("{id}-spin")), IconSize::XSmall, c.text_faint).into_any_element()
         } else if letter.error.is_some() {
             Icon::new(IconName::Warning).size(IconSize::XSmall).color(c.danger).into_any_element()
+        } else if waits {
+            div().flex().justify_center().w(IconSize::XSmall.pixels()).child(Dot::NeedsYou.row(cx)).into_any_element()
         } else {
             Icon::new(mark).size(IconSize::XSmall).color(tint).into_any_element()
         };
@@ -2167,7 +2183,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
                 .child(kuvo_ui::OpensMark::new().small())
         });
         let group = SharedString::from(format!("{id}-head"));
-        let said = match letter.line() {
+        let said = match letter.line(waits) {
             (did, None) => gpui::StyledText::new(did),
             (did, Some(party)) => {
                 let start = did.len() + 1;
@@ -3052,11 +3068,11 @@ mod tests {
         let Message::User(user) = &**message else { panic!() };
         let cards = letters(user);
         assert_eq!(cards.len(), 2);
-        assert!(cards[0].line().0.contains("Size?"));
+        assert!(cards[0].line(false).0.contains("Size?"));
         assert!(cards[0].folded_line().contains("Mira"));
         assert!(cards[0].folded_line().contains("Large"));
         assert!(cards[0].folds());
-        assert!(cards[1].line().0.contains("Colour?"));
+        assert!(cards[1].line(false).0.contains("Colour?"));
         assert!(!cards[1].folds());
         assert!(cards.iter().all(|card| card.target.is_none()));
     }
@@ -3196,7 +3212,7 @@ mod tests {
         let cards1 = sent_letters(step, *part);
         assert_eq!(cards1.len(), 1);
         assert_eq!(cards1[0].kind, Kind::Sent);
-        assert_eq!(cards1[0].line(), ("Sent to".into(), Some("Mira".into())));
+        assert_eq!(cards1[0].line(false), ("Sent to".into(), Some("Mira".into())));
         assert_eq!(cards1[0].said, "Taking a look now.");
         assert_eq!(cards1[0].error, None);
         // Collapsed, even short: its words are selectable once it's opened.
@@ -3216,7 +3232,7 @@ mod tests {
         let Entry::Sent { step, part, .. } = &rows[5] else { panic!("sent 3") };
         let cards3 = sent_letters(step, *part);
         assert_eq!(cards3.len(), 1);
-        assert_eq!(cards3[0].line(), ("To".into(), Some("Build runner".into())), "it wasn't sent");
+        assert_eq!(cards3[0].line(false), ("To".into(), Some("Build runner".into())), "it wasn't sent");
         assert_eq!(cards3[0].error.as_deref(), Some("It wasn't delivered."));
 
         assert!(matches!(&rows[6], Entry::Words { .. }));
@@ -3323,7 +3339,7 @@ mod tests {
         assert_eq!(letters(user)[0].target, None, "an older card names no chat: nothing to open");
         let Entry::Sent { step, part, .. } = &rows[2] else { panic!("the start, as words sent") };
         let started = sent_letters(step, *part);
-        assert_eq!(started[0].line(), ("Started".into(), Some("Profile form fix".into())));
+        assert_eq!(started[0].line(false), ("Started".into(), Some("Profile form fix".into())));
         assert_eq!(started, [Letter { kind: Kind::Started, from: "Profile form fix".into(), status: None, said: "Fix the profile form.".into(), preview: None, target: Some(Opens::Session("ses_fix".into())), busy: false, error: None, note: None }]);
         assert!(matches!(&rows[3], Entry::Steps { .. }), "unnamed by its box: a step");
     }
@@ -3349,7 +3365,7 @@ mod tests {
         let Entry::Sent { step, part, .. } = &rows[0] else { panic!("the answer, as words sent") };
         let sent = sent_letters(step, *part);
         assert_eq!(sent, [Letter { kind: Kind::Answered, from: "Pricing copy".into(), status: None, said: "Not on production.".into(), preview: None, target: Some(Opens::Session("ses_copy".into())), busy: false, error: None, note: None }]);
-        assert_eq!(sent[0].line(), ("Answered".into(), Some("Pricing copy".into())));
+        assert_eq!(sent[0].line(false), ("Answered".into(), Some("Pricing copy".into())));
         assert!(matches!(&rows[1], Entry::Steps { .. }), "unnamed by its box: a step");
     }
 

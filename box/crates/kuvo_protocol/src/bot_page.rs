@@ -1,5 +1,5 @@
 //! The owner's readings, in display order. Missing readings never mean an empty list.
-use crate::display_words::{age, session_title, until};
+use crate::display_words::{AT_WORK, WAITING_ON_YOU, age, session_title, until};
 use serde_json::{Value, json};
 
 fn rows(value: &Value) -> impl Iterator<Item = &Value> {
@@ -98,11 +98,11 @@ pub fn page_with_computer_names<'a>(
         let (line, old) = match state {
             "working" => {
                 counts[0] += 1;
-                ("At work", "Was at work")
+                (AT_WORK, "Was at work")
             }
             "asking" => {
                 counts[1] += 1;
-                ("Waiting on you", "Was waiting on you")
+                (WAITING_ON_YOU, "Was waiting on you")
             }
             "failed" => ("Failed", "Failed"),
             "stopped" => ("Stopped", "Stopped"),
@@ -165,7 +165,7 @@ pub fn page_with_computer_names<'a>(
         partial(&mut work_section, names(pending));
     } else {
         for field in ["status", "oldStatus"] {
-            let words = [(counts[1], "waiting on you"), (counts[0], "working")]
+            let words = [(counts[1], "waiting on you"), (counts[0], "at work")]
                 .into_iter()
                 .filter(|(n, _)| *n > 0)
                 .map(|(n, what)| format!("{n} {what}"))

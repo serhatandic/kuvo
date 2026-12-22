@@ -368,6 +368,8 @@ pub struct Workspace {
     collapsed: HashSet<String>,
     /// COMPAT(2027-03-11): Chats had no page in the first releases.
     all_chats: bool,
+    /// "Needs You" lists every session waiting on you, past its first few ("N more").
+    all_needs: bool,
     /// Projects whose list "Show more" opened further, as far as the box's page for them goes: each
     /// with the cursor asked with, asked again as the list changes (`kuvo/sessions/page`).
     pages: HashMap<String, ProjectPage>,
@@ -388,6 +390,8 @@ pub struct Workspace {
     walked: Option<String>,
     list_focus: FocusHandle,
     list_scroll: ScrollHandle,
+    /// The scrolling of "Needs You", pinned over the list.
+    needs_scroll: ScrollHandle,
     session_menu: SessionMenu,
     /// The card the row under the pointer shows (#5481).
     card: crate::session_card::Card,
@@ -772,6 +776,7 @@ impl Workspace {
             unsent: HashSet::new(),
             collapsed: HashSet::new(),
             all_chats: false,
+            all_needs: false,
             pages: HashMap::new(),
             now: None,
             focus: cx.focus_handle(),
@@ -786,6 +791,7 @@ impl Workspace {
             walked: None,
             list_focus: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
+            needs_scroll: ScrollHandle::new(),
             session_menu: SessionMenu::default(),
             card: Default::default(),
             panel: side_panel,

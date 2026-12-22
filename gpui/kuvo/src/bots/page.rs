@@ -14,13 +14,13 @@ use kuvo_ui::{
     ActiveTheme, Empty, Icon, IconName, IconSize, ListHeader, ListRow, Notice, RowSpacing, StyledType, Tone as NoticeTone, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu, Tooltip},
-    small::{spinner, status_dot},
     theme::{radius, space},
 };
 
 use std::{rc::Rc, sync::Arc};
 
 use super::{Act, BotsView, Control, Item, ProfileField, Row, Sheet, Shown, Tone};
+use crate::dots::Dot;
 use crate::model_picker::{Catalog, ModelPicker};
 use crate::areas::bot_face;
 
@@ -510,14 +510,8 @@ impl BotsView {
         let c = cx.theme().colors.clone();
         let id = session.session.clone();
         let mark: AnyElement = match session.state {
-            WorkState::Working => {
-                let selector = format!("work-working-{id}");
-                div().debug_selector(move || selector).child(spinner(SharedString::from(format!("work-spin-{id}")), IconSize::Nav, c.text_muted)).into_any_element()
-            }
-            WorkState::Asking => {
-                let selector = format!("work-asking-{id}");
-                div().debug_selector(move || selector).flex().items_center().justify_center().size(px(16.)).child(status_dot(c.accent)).into_any_element()
-            }
+            WorkState::Working => Dot::AtWork.mark(format!("work-working-{id}"), None, cx),
+            WorkState::Asking => Dot::NeedsYou.mark(format!("work-asking-{id}"), None, cx),
             WorkState::Failed => Icon::new(IconName::Warning).color(c.warning).into_any_element(),
             WorkState::Finished => Icon::new(IconName::Check).color(c.icon).into_any_element(),
             WorkState::Stopped | WorkState::Idle | WorkState::Other => Icon::new(IconName::Message).color(c.icon).into_any_element(),

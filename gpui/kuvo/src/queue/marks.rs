@@ -7,6 +7,7 @@ use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, Styled, div, px}
 use kuvo_box::areas::Look;
 use kuvo_ui::{ActiveTheme, Icon, IconName, theme::radius};
 
+use crate::dots::Dot;
 use crate::areas::{bot_face, look_tint};
 
 /// The box a mark sits in, so marks of every kind line up.
@@ -23,14 +24,15 @@ pub(crate) fn color_name(id: &str) -> String {
 }
 
 /// A status's mark, by its id: a ring that fills as work moves on, a check done, a cross canceled.
+/// In progress is grey: whether someone is at work on it now is said by its own green dot.
 pub(crate) fn status_mark(id: &str, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let ring = |color: gpui::Hsla| div().flex().items_center().justify_center().size(px(13.)).rounded(radius::PILL).border(px(1.5)).border_color(color);
     match id {
-        // Only you can move it on: a ring with a bar and a dot.
-        "needs-you" => boxed(ring(c.danger).flex_col().gap(px(1.)).child(div().w(px(1.5)).h(px(4.)).rounded(radius::PILL).bg(c.danger)).child(div().size(px(1.5)).rounded(radius::PILL).bg(c.danger))),
+        // Only you can move it on: the dot of everything that waits on you.
+        "needs-you" => boxed(Dot::NeedsYou.row(cx)),
         "in-review" => boxed(ring(c.success).child(div().size(px(7.)).rounded(radius::PILL).bg(c.success))),
-        "in-progress" => boxed(ring(c.warning).child(div().size(px(4.)).rounded(radius::PILL).bg(c.warning))),
+        "in-progress" => boxed(ring(c.text_muted).child(div().size(px(4.)).rounded(radius::PILL).bg(c.text_muted))),
         "waiting" => boxed(Icon::new(IconName::Clock).color(look_tint("sky"))),
         "todo" => boxed(ring(c.text_muted)),
         "backlog" => boxed(ring(c.text_faint).border_dashed()),

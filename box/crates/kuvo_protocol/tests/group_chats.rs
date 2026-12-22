@@ -138,3 +138,25 @@ fn a_waiting_group_chat_stays_with_its_leader_in_list_and_stream() {
     )
     .unwrap();
 }
+
+#[test]
+fn a_chat_in_a_list_is_marked_from_what_its_computer_last_said() {
+    use kuvo_protocol::{bot_words::MarkKind, group_chats::GroupChatSummary};
+    let directory: Value = serde_json::from_str(include_str!("group_chats/directory.json")).unwrap();
+    let row = &directory["body"]["list"]["groupChats"][0];
+    let mark = |state: &str, unread: bool, freshness: &str| {
+        let mut row = row.clone();
+        row["state"] = state.into();
+        row["unread"] = unread.into();
+        row["freshness"] = freshness.into();
+        serde_json::from_value::<GroupChatSummary>(row).unwrap().mark().map(|mark| mark.kind)
+    };
+    assert_eq!(mark("awaitingPurpose", false, "fresh"), Some(MarkKind::NeedsYou));
+    for state in ["planning", "discussing", "waitingForEvidence", "recording"] {
+        assert_eq!(mark(state, true, "fresh"), Some(MarkKind::AtWork), "{state}");
+        assert_eq!(mark(state, true, "stale"), Some(MarkKind::Offline), "{state}: its computer is away");
+    }
+    assert_eq!(mark("closed", true, "fresh"), Some(MarkKind::Unread));
+    assert_eq!(mark("closed", true, "stale"), Some(MarkKind::Unread));
+    assert_eq!(mark("closed", false, "fresh"), None);
+}

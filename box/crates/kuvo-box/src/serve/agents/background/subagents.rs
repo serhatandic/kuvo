@@ -524,15 +524,15 @@ mod tests {
             let said = serde_json::to_value(read).unwrap();
             (said["words"].clone(), said["rowWords"].clone())
         };
-        let asking = json!({ "text": "1 waiting for you", "short": "1 waiting", "attention": true });
+        let asking = json!({ "text": "1 waiting on you", "short": "1 waiting", "attention": true });
         assert_eq!(words(&List::new(true, &[])), (json!([]), json!([])), "none");
 
         let mut list = List::new(true, &["ses_a", "ses_b"]);
         list.child("codex", "ses_a", "ses_lead", true, None).child("codex", "ses_b", "ses_lead", true, None);
-        assert_eq!(words(&list), (json!([{ "text": "2 working" }]), json!([{ "text": "2 working" }])), "at work, none done");
+        assert_eq!(words(&list), (json!([{ "text": "2 at work" }]), json!([{ "text": "2 at work" }])), "at work, none done");
 
         list.fact("ses_b", "ownAsk", json!(true));
-        let mixed = json!([asking, { "text": " · 1 working" }]);
+        let mixed = json!([asking, { "text": " · 1 at work" }]);
         assert_eq!(words(&list), (mixed.clone(), mixed), "one waiting on you, said first");
 
         list.child("codex", "ses_a", "ses_lead", false, Some("succeeded"));

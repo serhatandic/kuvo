@@ -1,4 +1,5 @@
 use super::*;
+use crate::dots::Dot;
 use crate::bots::overview::Tab;
 use kuvo_box::bots::PageRow;
 use kuvo_box::wakes::Cancel;
@@ -166,10 +167,8 @@ impl BotsView {
         let id = format!("work-{}", row.id);
         let mark_id = format!("work-{}-{}", row.kind, row.id);
         let mark = match row.kind.as_str() {
-            "working" if !offline => {
-                spinner(SharedString::from(format!("spin-{id}")), IconSize::Nav, c.text_muted).into_any_element()
-            }
-            "asking" if !offline => status_dot(c.accent).into_any_element(),
+            "working" if !offline => Dot::AtWork.mark(format!("work-working-{}", row.id), None, cx),
+            "asking" if !offline => Dot::NeedsYou.mark(format!("work-asking-{}", row.id), None, cx),
             "source" => {
                 let look = self
                     .bots()

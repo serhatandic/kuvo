@@ -79,7 +79,9 @@ test("the subagent panel lists active and finished work and follows it as a chil
       { session: "ses_stopped", title: "Look for flaky tests", started: base + 150, ended: base + 250, ...oldWords, state: "stopped" },
     ],
     // The Activity card's heading over them and its one row.
-    words: [{ text: "1 working" }], rowWords: [{ text: "4 done" }],
+    words: [{ text: "1 at work" }], rowWords: [{ text: "4 done" }],
+    // Its one line in Activity: all it opens, those done too.
+    line: { words: [{ text: "1 at work" }], count: 5, mark: "working" },
   };
   const reply = await request(record, "GET", route, undefined, headers);
   assert.equal(reply.status, 200, reply.text);
@@ -100,6 +102,7 @@ test("the subagent panel lists active and finished work and follows it as a chil
     assert.ok(ended >= final.at(-1).time.created);
     assert.deepEqual(line.done[0], { session: active, title: "Write the migration", started: child.time.created, startedWords: "just now", startedShort: "now", ended, endedWords: "just now", endedShort: "now", state: "finished", model: "Sonnet", provider: "claude" });
     assert.deepEqual([line.words, line.rowWords], [[], [{ text: "5 done" }]]);
+    assert.deepEqual(line.line, { words: [{ text: "all done" }], count: 5 });
     return;
   }
   assert.fail("The followed panel closed before the child ended");
@@ -138,7 +141,7 @@ test("the subagent panel lists a foreground child at work while its parent waits
     return now.active.includes(child) && !now.done.includes(child) && now;
   }, "The running foreground child was not listed at work");
   // (None done yet: the row says what the heading does.)
-  assert.deepEqual([running.words, running.row], [[{ text: "1 working" }], [{ text: "1 working" }]]);
+  assert.deepEqual([running.words, running.row], [[{ text: "1 at work" }], [{ text: "1 at work" }]]);
   claude.go("foreground-finish");
   await claude.idles(parent);
   const ended = await until(async () => {

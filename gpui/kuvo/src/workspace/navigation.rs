@@ -44,6 +44,10 @@ impl Workspace {
         &self.list_scroll
     }
 
+    pub(crate) fn needs_scroll(&self) -> &ScrollHandle {
+        &self.needs_scroll
+    }
+
     /// The search changed: names match at once; conversations once typing pauses, from three
     /// characters (the box searches them).
     pub(super) fn search_changed(&mut self, cx: &mut Context<Self>) {
@@ -151,7 +155,11 @@ impl Workspace {
             Some(next) => {
                 let ix = walkable[next];
                 self.walked = Some(lines[ix].key());
-                self.list_scroll.scroll_to_item(ix);
+                // (What's pinned on top scrolls apart from the list under it.)
+                match ix.checked_sub(sidebar::pinned(&lines)) {
+                    Some(ix) => self.list_scroll.scroll_to_item(ix),
+                    None => self.needs_scroll.scroll_to_item(ix),
+                }
                 window.focus(&self.list_focus, cx);
             }
             None => {
@@ -179,6 +187,7 @@ impl Workspace {
             }
             // (Chats fold as a project does, from their header.)
             Some(Line::Header("Chats")) if !self.archived_filter() => self.toggle_project(sidebar::CHATS, cx),
+            Some(Line::More(key) | Line::Fewer(key)) if key == sidebar::NEEDS => self.toggle_all_needs(cx),
             Some(Line::More(directory)) if self.project_list(&directory).is_some() => self.show_more(&directory, cx),
             Some(Line::More(directory)) => self.toggle_all(&directory, cx),
             Some(Line::Fewer(directory)) => self.show_fewer(&directory, cx),
@@ -527,18 +536,23 @@ impl Workspace {
         self.toggle_sidebar(window, cx);
     }
 
-    fn open_hidden_unread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let targets = self.listing.unread_sessions();
-        let Some(first) = targets.first().cloned() else { return false };
-        if self.area == Area::Sessions && self.sidebar_shown() && sidebar::lines(self, cx).iter().any(|line| match line {
+    /// The first new reply that no row on screen marks: its project is folded, it's past the rows
+    /// shown, or the list is away. What the Sessions icon's blue dot stands for while Sessions is
+    /// open, and what a press on it opens.
+    pub(crate) fn hidden_unread(&self, cx: &App) -> Option<kuvo_box::sessions::UnreadTarget> {
+        let first = self.listing.unread_sessions().iter().find(|target| self.opened() != Some(target.session.as_str()))?;
+        let marked = self.area == Area::Sessions && self.sidebar_shown() && sidebar::lines(self, cx).iter().any(|line| match line {
             sidebar::Line::Session { id, .. } => self.listing.session_unread(id)
                 && self.opened() != Some(id.as_str())
                 && !self.is_unsent(id)
                 && self.listing.facts(id).is_some_and(|facts| !facts.is_at_work() && facts.asked.is_none()),
             _ => false,
-        }) {
-            return false;
-        }
+        });
+        (!marked).then(|| first.clone())
+    }
+
+    fn open_hidden_unread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(first) = self.hidden_unread(cx) else { return false };
         if self.area != Area::Sessions {
             self.show_area(Area::Sessions, window, cx);
         }

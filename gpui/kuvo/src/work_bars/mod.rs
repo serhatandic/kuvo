@@ -33,6 +33,7 @@ use kuvo_ui::{
 };
 
 use crate::activity_sections::{Section, Sections};
+use crate::dots::Dot;
 use held::Standing;
 
 mod card;
@@ -672,18 +673,18 @@ impl Focusable for WorkBars {
 
 impl Render for WorkBars {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = &cx.theme().colors;
         // (Something waits on you, or runs: a dot on the button, while the column that shows it is
         // closed.)
-        let (what, dot) = if self.waits_on_you() {
-            ("Activity · Waiting on you", Some((c.warning, "conversation-activity-waiting")))
+        let marked = if self.waits_on_you() {
+            Some((Dot::NeedsYou, "conversation-activity-waiting"))
         } else if self.is_running() {
-            ("Activity · At work", Some((c.success, "conversation-activity-running")))
+            Some((Dot::AtWork, "conversation-activity-running"))
         } else {
-            ("Activity", None)
+            None
         };
-        let dot = dot.filter(|_| !self.shown).map(|(color, selector)| {
-            div().absolute().top(px(3.)).right(px(3.)).debug_selector(move || selector.into()).child(StatusDot::new(color))
+        let what = marked.map_or_else(|| "Activity".to_owned(), |(dot, _)| format!("Activity · {}", dot.words()));
+        let dot = marked.filter(|_| !self.shown).map(|(dot, selector)| {
+            div().absolute().top(px(2.)).right(px(2.)).debug_selector(move || selector.into()).child(dot.small(cx))
         });
         let toggle = self.toggle.clone();
         let button = Button::icon_only("conversation-activity-button", IconName::Activity, what)

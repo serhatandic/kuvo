@@ -144,9 +144,9 @@ fn long_words_with_nothing_pasted_fold_with_show_more_and_a_short_message_is_as_
     let long = row(&view, body["id"].as_str().unwrap(), cx);
     assert!(bounds(cx, &format!("pasted-{long}-0")).is_none());
     let folded = height(cx, &format!("long-{long}"));
-    assert!(folded <= 12. * 20. + 1., "its first 12 lines: {folded}");
+    assert!(folded <= 12. * 22. + 1., "its first 12 lines: {folded}");
     click(cx, &format!("long-{long}-toggle"));
-    assert!(height(cx, &format!("long-{long}")) >= 21. * 20., "all of it");
+    assert!(height(cx, &format!("long-{long}")) >= 21. * 22., "all of it");
     click(cx, &format!("long-{long}-toggle"));
     assert_eq!(height(cx, &format!("long-{long}")), folded, "Show less folds it again");
 

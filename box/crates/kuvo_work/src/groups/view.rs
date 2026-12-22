@@ -268,6 +268,15 @@ fn listed_at(kept: &Kept, bots: &[Member], state: &State, now: i64) -> Option<Va
     }
     if let Some(last) = last {
         value["last"] = message_at(last, false, &state.stopped, &|id| name_of(bots, id), now);
+        // (As its row says it: "Mira: The build passed.")
+        let name = match (&last.author, last.kind) {
+            (Some(author), _) => Some(name_of(bots, author)),
+            (None, Kind::Message) => Some("You".into()),
+            (None, _) => None,
+        };
+        if let Some(line) = crate::preview::said_by(name.as_deref(), &last.text) {
+            value["last"]["line"] = json!(line);
+        }
     }
     if let Some(when) = &group.meeting {
         value["meeting"] = meeting(when, now);

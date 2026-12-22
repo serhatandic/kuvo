@@ -17,7 +17,7 @@ use crate::{
     code_block::CodeBlock,
     selection::{ItemOverlay, Lead, Path, SelectableText, SelectionState, Unit, UnitId},
     icon::{Icon, IconName},
-    theme::{ActiveTheme, Colors, MEDIUM, MONO_FONT, REGULAR, StyledType, TypeSize, UI_FONT, radius, space},
+    theme::{ActiveTheme, Colors, MEDIUM, MONO_FONT, REGULAR, StyledType, TextRole, TypeSize, UI_FONT, radius, space},
 };
 
 /// A run of inline text with its styles and links.
@@ -617,7 +617,7 @@ impl RenderOnce for Markdown {
         let mut path = Vec::new();
         let draw = Draw { id: &self.id, wrap_code: self.wrap_code, c: &colors, sel: self.selectable.as_ref(), pictures: self.pictures.as_ref(), on_link: self.on_link.as_ref(), item_chip: self.item_chip.as_ref(), inline_items: self.inline_items.as_ref(), links_from: self.links_from, cx };
         blocks(&draw, &mut path, &self.blocks, TextLevel::Normal)
-            .text_ui(TypeSize::Body)
+            .text_role(TextRole::Reading)
             .text_color(colors.text)
     }
 }
@@ -831,14 +831,16 @@ fn block(d: &Draw, path: &mut Vec<u32>, block: &Block, level: TextLevel, first: 
     match block {
         Block::Paragraph(inline) => text(d, path, inline, text_color, REGULAR),
         Block::Heading(n, inline) => {
-            let (size, color) = match n {
-                1 => (TypeSize::Title, c.text),
-                2 | 3 => (TypeSize::Body, c.text),
-                _ => (TypeSize::Small, c.text_muted),
-            };
+            let color = if *n <= 3 { c.text } else { c.text_muted };
             div()
+                .debug_selector({ let key = format!("{id}-heading-{}", path.iter().map(u32::to_string).collect::<Vec<_>>().join(".")); move || key })
                 .when(!first, |d| d.pt(if *n <= 2 { space::S3 } else { space::S1 }))
-                .text_ui(size)
+                .map(|d| match n {
+                    1 => d.text_role(TextRole::ReadingTitle),
+                    2 => d.text_role(TextRole::ReadingHeading),
+                    3 => d.text_role(TextRole::Reading),
+                    _ => d.text_ui(TypeSize::Small),
+                })
                 .child(text(d, path, inline, color, MEDIUM))
                 .into_any_element()
         }
@@ -942,9 +944,11 @@ fn block(d: &Draw, path: &mut Vec<u32>, block: &Block, level: TextLevel, first: 
 }
 
 fn checkbox(done: bool, c: &Colors) -> impl IntoElement {
+    // (Midway down its line.)
+    let size = px(14.);
     let bx = div()
-        .mt(px(3.))
-        .size(px(14.))
+        .mt((TextRole::Reading.line_height() - size) / 2.)
+        .size(size)
         .rounded(px(4.))
         .flex()
         .items_center()

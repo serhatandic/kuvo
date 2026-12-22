@@ -2,7 +2,7 @@ use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window,
 use kuvo_ui::{
     ActiveTheme, Button, Card, Divider, ListHeader, Notice, Tone, ButtonSize, IconName, StyledType, TypeSize,
     row::{ListRow, NavRow, RowState, SectionHeader},
-    small::{Avatar, Chip, ChipTone, count_badge, point, spinner, status_dot},
+    small::{Avatar, Chip, ChipTone, count_badge, point, status_dot},
     theme::{radius, space},
     IconSize,
 };
@@ -97,15 +97,15 @@ fn sidebar(cx: &App) -> impl IntoElement {
         .child(NavRow::new("r-search", "Search").icon(IconName::Search).trailing(time("⌘K", cx)))
         .child(NavRow::new("r-bots", "Bots").icon(IconName::Bot).trailing(count_badge(3, cx)))
         .child(div().flex().px(space::S2).child(kuvo_ui::row::bot_lines(
-            "example", "Mira".into(), Some("Studio"),
+            "Mira".into(), Some(("example-computer".into(), "Studio")),
             time("The backup finished.", cx).into_any_element(),
-            Some(status_dot(c.success).into_any_element()), false, cx,
+            Some(status_dot(c.success).halo().into_any_element()), false, cx,
         )))
         .child(NavRow::new("r-machines", "Machines").icon(IconName::Computer).shown(RowState::Hovered))
         .child(NavRow::new("r-usage", "Usage").icon(IconName::Clock).disabled(true).trailing(time("Soon", cx)))
-        // (A section with its count beside its label: "Needs you".)
-        .child(SectionHeader::new("needs-you", "Needs you").count("2"))
-        .child(NavRow::new("r-ask", "Pick a date for the launch").leading(status_dot(c.accent)).trailing(time("3m", cx)))
+        // (A section with its count beside its label: "Needs You". What waits on you is amber.)
+        .child(SectionHeader::new("needs-you", "Needs You").count("2"))
+        .child(NavRow::new("r-ask", "Pick a date for the launch").leading(status_dot(c.warning)).trailing(time("3m", cx)))
         .child(
             SectionHeader::new("projects", "Projects")
                 .action(Button::icon_only("p-add", IconName::Plus, "New project").size(ButtonSize::Small))
@@ -120,8 +120,7 @@ fn sidebar(cx: &App) -> impl IntoElement {
         .child(
             NavRow::new("r-fix", "Fix sign-up form data persistence on taken emails")
                 .indent(1)
-                .leading(spinner("r-fix-spin", IconSize::Nav, c.text_muted))
-                .trailing(time("now", cx)),
+                .leading(status_dot(c.success).halo()),
         )
         .child(
             NavRow::new("r-test", "Add a duplicate-email test")

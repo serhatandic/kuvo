@@ -38,6 +38,17 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn shows_all_needs(&self) -> bool {
+        self.all_needs
+    }
+
+    /// "N more" and "Show fewer" under "Needs You".
+    pub(crate) fn toggle_all_needs(&mut self, cx: &mut Context<Self>) {
+        self.all_needs = !self.all_needs;
+        self.prune_session_popover(cx);
+        cx.notify();
+    }
+
     pub fn shows_all_chats(&self) -> bool {
         self.all_chats
     }

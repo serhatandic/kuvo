@@ -8,6 +8,7 @@
 //! app's clock is in milliseconds ([`GroupMessage::at_ms`]).
 
 use serde::Deserialize;
+use kuvo_protocol::bot_words::{self, Mark};
 use serde_json::{Map, Value, json};
 
 use crate::areas::Look;
@@ -79,6 +80,9 @@ pub struct GroupMessage {
     pub time_words: Option<String>,
     #[serde(default, rename = "timeShort")]
     pub time_short: Option<String>,
+    /// On the chat's row, the message in one plain line after who said it: "Mira: It passed."
+    #[serde(default)]
+    pub line: Option<String>,
     #[serde(default = "message_kind")]
     pub kind: String,
     #[serde(default)]
@@ -143,6 +147,11 @@ pub struct Group {
 }
 
 impl Group {
+    /// The mark beside it in a list, by the rule every chat has.
+    pub fn mark(&self) -> Option<Mark> {
+        bot_words::Chat { asking: self.asking, working: self.speaking.is_some() || (self.discussing && !self.paused), unread: self.unread, away: false }.mark()
+    }
+
     /// One of its bots, by id.
     pub fn member(&self, id: &str) -> Option<&GroupMember> {
         self.members.iter().find(|member| member.id == id)

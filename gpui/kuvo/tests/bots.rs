@@ -124,7 +124,7 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
     assert!(!stand_in.seen_at("GET", "kuvo/bots/bot_mira/page").is_empty());
     let order: Vec<Pixels> = ["work-ses_signup", "work-ses_cms", "work-ses_dark", "work-ses_lighthouse"].iter().map(|row| bounds(cx, row).unwrap_or_else(|| panic!("{row}")).top()).collect();
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "in the box's order");
-    assert!(shown(cx, "work-working-ses_signup") && shown(cx, "work-asking-ses_cms"), "one at work spins, one waiting on you is marked");
+    assert!(shown(cx, "work-working-ses_signup") && shown(cx, "work-asking-ses_cms"), "the one at work and the one waiting on you are marked");
     assert!(shown(cx,"bot-section-schedule") && shown(cx,"bot-section-queue") && shown(cx,"bot-section-sources"));
     click(cx, "bot-tab-job");
     assert!(shown(cx,"bot-job-details") && !shown(cx,"work-ses_signup"));

@@ -22,9 +22,24 @@ pub use crate::routes::{
         GetKuvoGroupChatsIdStatus200Stage as Stage, GetKuvoGroupChatsStatus200GroupChatsItem as GroupChatSummary,
         GetKuvoGroupChatsStatus200GroupChatsItemEnd as EndKind,
         GetKuvoGroupChatsStatus200GroupChatsItemState as GroupChatState,
+        GetKuvoGroupChatsStatus200ComputersItemFreshness as Freshness,
         PostKuvoGroupChatsStatus200Status as DeliveryStatus,
     },
 };
+
+impl GroupChatSummary {
+    /// The mark beside it in a list, from what its computer last said of it.
+    pub fn mark(&self) -> Option<crate::bot_words::Mark> {
+        let asking = self.state == GroupChatState::AwaitingPurpose;
+        crate::bot_words::Chat {
+            asking,
+            working: !asking && self.state != GroupChatState::Closed,
+            unread: self.unread,
+            away: self.freshness != Freshness::Fresh,
+        }
+        .mark()
+    }
+}
 
 pub const FEATURE: &str = "group_chats";
 pub const PEER_FEATURE: &str = "group_chats.v1";

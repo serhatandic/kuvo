@@ -56,11 +56,11 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 ## Marks and small pieces
 
 - `Icon`, `IconName`, `IconSize`; `Mark`: a provider's or service's logo, the one way it's drawn.
-- `StatusDot`, `status_dot`: a state that's still going (running, needs you, idle).
+- `StatusDot`, `status_dot`: a state that's still going. What's at work, waits on you or is new takes its colour, size and words from the app's `dots.rs` (green, amber, blue), never picked on a screen.
 - `StatusMark`: how one thing ended, a check or a cross on a tint (a bot brought in, a failed one).
 - `check_mark`: a checklist item, to do or done.
 - `point`: a point an offer makes (a plan, a way to add a computer), a small check before its words.
-- `spinner`, `turning`: work under way.
+- `spinner`, `turning`: Kuvo itself is busy (loading, saving). An agent at work has the green dot, which stays still.
 - `Meter` shows how full something is, as a bar or in steps.
 - `UsageTrack` is the one row a usage card draws for every limit: its name, what it says beside it, the share used (a dash when that isn't known) and the bar under them, always the same height. Give it a `limits::LimitSlider` where a pause can be set.
 - `limits::LimitSlider` is a bar with a limit to drag over a measured value: a thin mark where one is set, a round handle under the pointer or the keyboard. Its owner says the limit in words while it's pointed at or dragged.
@@ -69,7 +69,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `WorkingLine`: the one line under a conversation while its agent works, in every kind of chat: a mark (the bot's own body, or the `Worker`'s provider logo), what it's doing in words, how long once that's over a minute, and the turn's `StepCount`. Always one row of one height: change what's in it, never add a row beside it. Its words, and when they may change, are the box's. A finished turn leaves only its `StepCount`, which opens the steps.
 - `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
-- `bot_lines` lays out the name, computer, subtitle and status mark beside a bot face.
+- `bot_row`: a bot or a group chat in the sidebar, a 40 px face (or two of its members') and its two lines. `bot_lines` lays those out: the name with a computer or a time beside it, and under them the subtitle with the status mark at its end.
 - `Avatar`, `AvatarFrame`: someone or something with no face of its own; the frame that holds a face. Bot faces are in `bot`.
 - `Chip`: a short tag (filter, status, label, a file in the composer); `FilterChip` filters a list.
 - `QuoteChip`: what's quoted in a message being written, above its field.
@@ -94,7 +94,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Content
 
-- `Markdown`: a message's text, drawn.
+- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. Your own message sits on `colors.bubble`.
 - `CodeBlock`: code, highlighted, numbered where asked, scrolling sideways.
 - `OutputWell`: a command's output in a sunken well.
 - `DiffView`: a file's changes.

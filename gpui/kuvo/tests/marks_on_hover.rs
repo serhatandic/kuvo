@@ -62,9 +62,12 @@ fn a_rows_marks_say_what_they_mean_on_hover(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_now("bot_inbox", json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
     stand_in.set_bot_now("bot_mira", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. }));
-    let (_workspace, cx) = open(cx, stand_in, Area::Bots);
+    // (On the rail from elsewhere: the list you're in says it on its rows.)
+    let (_workspace, cx) = open(cx, stand_in, Area::Sessions);
+    assert!(says(cx, "rail-bots-dot-needs-you", "Bots · Waiting on you"));
+    click(cx, "rail-bots");
+    assert!(bounds(cx, "rail-bots-dot-needs-you").is_none());
     for (mark, words) in [
-        ("rail-bots-dot-needs-you", "Bots · Waiting on you"),
         ("bot-avatar-needs-you", "Waiting on you"),
         ("bot-avatar-at-work", "At work"),
     ] {

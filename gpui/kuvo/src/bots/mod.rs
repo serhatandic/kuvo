@@ -27,6 +27,7 @@ use kuvo_box::typed::ModelRef;
 use kuvo_ui::{TextField, TextFieldEvent};
 
 use crate::areas::{Reading, reading};
+use crate::dots::Dot;
 use crate::time;
 use crate::unsent::{SentEdit, Written};
 
@@ -2154,8 +2155,8 @@ fn new_request() -> String {
 /// newer box names: nothing is claimed of it).
 pub fn state_words(state: WorkState) -> Option<&'static str> {
     Some(match state {
-        WorkState::Working => "At work",
-        WorkState::Asking => "Waiting on you",
+        WorkState::Working => Dot::AtWork.words(),
+        WorkState::Asking => Dot::NeedsYou.words(),
         WorkState::Finished => "Finished",
         WorkState::Failed => "Failed",
         WorkState::Stopped => "Stopped",

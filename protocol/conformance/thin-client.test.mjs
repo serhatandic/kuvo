@@ -690,7 +690,7 @@ describe("a client with no rules of its own", () => {
     // At work under its lead's turn: its line spins, the tab has it at work, and the dot shows.
     const atWork = await agree({ line: true, tab: [child], dot: true }, "the subagent at work");
     // Its Activity's headings and row in the box's words: a subagent is counted in its own section.
-    assert.deepEqual(atWork.words, { sessions: "", subagents: "1 working", row: "1 working" });
+    assert.deepEqual(atWork.words, { sessions: "", subagents: "1 at work", row: "1 at work" });
     // Only holding a command it left running: still `running`, and at work nowhere. (Codex lists
     // only its lead's terminals, so the command is filed as an agent files one it left running.)
     await saveBackground(codex.home, { folders: [], sessions: {
@@ -712,9 +712,9 @@ describe("a client with no rules of its own", () => {
   ]) test.todo(`${what} (${item})`);
 });
 test("draws a line of counts as the box words it, shorter where it's narrow, and makes up none", () => {
-  const pieces = [{ text: "1 waiting for you", short: "1 waiting", attention: true }, { text: " · 3 working" }];
-  assert.deepEqual(draw.counts(pieces), { line: "1 waiting for you · 3 working", attention: ["1 waiting for you"] });
-  assert.deepEqual(draw.counts(pieces, true), { line: "1 waiting · 3 working", attention: ["1 waiting"] });
+  const pieces = [{ text: "1 waiting on you", short: "1 waiting", attention: true }, { text: " · 3 at work" }];
+  assert.deepEqual(draw.counts(pieces), { line: "1 waiting on you · 3 at work", attention: ["1 waiting on you"] });
+  assert.deepEqual(draw.counts(pieces, true), { line: "1 waiting · 3 at work", attention: ["1 waiting"] });
   assert.deepEqual(draw.counts([{ text: "24 done" }], true), { line: "24 done", attention: [] });
   // None at work, and a box from before that says nothing of it.
   for (const none of [[], undefined]) assert.deepEqual(draw.counts(none), { line: "", attention: [] });

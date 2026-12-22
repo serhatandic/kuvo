@@ -168,8 +168,8 @@ mod tests {
         assert_eq!(read(sent, &[true], 1), said("Two busy", "Nine over"), "as sent");
         assert_eq!(read(r#","words":[],"rowWords":[]"#, &[true], 1), said("", ""), "a box that says nothing is drawn saying nothing");
 
-        assert_eq!(read("", &[false, true, false], 6), said("1 waiting for you · 2 working", "6 done"), "an older box");
-        assert_eq!(read("", &[false, true], 0), said("1 waiting for you · 1 working", "1 waiting for you · 1 working"), "an older box, none done");
+        assert_eq!(read("", &[false, true, false], 6), said("1 waiting on you · 2 at work", "6 done"), "an older box");
+        assert_eq!(read("", &[false, true], 0), said("1 waiting on you · 1 at work", "1 waiting on you · 1 at work"), "an older box, none done");
         assert_eq!(read("", &[], 6), said("", "6 done"), "an older box, none at work");
         assert_eq!(read("", &[], 0), said("", ""), "an older box, none");
     }

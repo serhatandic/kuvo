@@ -27,6 +27,7 @@ use kuvo_ui::{
 use super::marks::{label_chip, status_mark};
 use super::{Act, QueueView, Shown, Target, attachments, picker::Field};
 use crate::areas::Reading;
+use crate::dots::Dot;
 use crate::composer::Composer;
 
 actions!(queue_item_page, [NextItem, PreviousItem, FindItems]);
@@ -1070,8 +1071,8 @@ impl QueueView {
         } else if item.at_work() {
             let progress = item.progress.as_ref().and_then(|progress| progress.note.clone()).filter(|note| !note.trim().is_empty());
             Some(div().id("item-state").debug_selector(|| "item-state".into()).flex().items_center().gap(space::S1_5)
-                .child(spinner("head-spin", IconSize::Nav, c.text_muted))
-                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("At work"))
+                .child(Dot::AtWork.row(cx))
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(Dot::AtWork.words()))
                 .when_some(progress, |d, progress| d.tooltip(move |_, cx| Tooltip::new(progress.clone()).build(cx)))
                 .into_any_element())
         } else {
@@ -1525,7 +1526,7 @@ impl QueueView {
         let related = self.related(cx);
         let sessions: Vec<_> = item.sessions.iter().map(|session| {
             let id = session.session.clone();
-            let mark: AnyElement = if session.working { spinner(SharedString::from(format!("session-spin-{id}")), IconSize::Nav, c.text_muted).into_any_element() } else { Icon::new(IconName::Message).color(c.icon).into_any_element() };
+            let mark: AnyElement = if session.working { Dot::AtWork.mark(format!("session-working-{id}"), None, cx) } else { Icon::new(IconName::Message).color(c.icon).into_any_element() };
             let title = Some(session.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "New Session".into());
             let selector = format!("item-session-{id}");
             let row = NavRow::new(SharedString::from(selector.clone()), title).leading(mark)

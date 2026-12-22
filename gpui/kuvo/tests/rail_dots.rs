@@ -62,8 +62,9 @@ fn quiet() -> StandIn {
 #[gpui::test]
 fn opening_the_one_new_thing_leaves_the_rail_plain(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, quiet(), Area::Bots);
-    // Only a group chat has something you haven't read.
-    assert_eq!(dot(cx, "bots"), Some("new"));
+    // Only a group chat has something you haven't read: its row says so, and Bots' icon once
+    // you're elsewhere.
+    assert_eq!(dot(cx, "bots"), None);
     assert_eq!((dot(cx, "sessions"), dot(cx, "queue")), (None, None));
     let at = bounds(cx, "group-grp_launch").expect("the chat's row");
     cx.simulate_click(at.center(), Modifiers::default());
@@ -74,7 +75,7 @@ fn opening_the_one_new_thing_leaves_the_rail_plain(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_finished_bot_and_an_unread_session_show_grey_dots(cx: &mut TestAppContext) {
+fn a_finished_bot_and_an_unread_session_show_blue_dots(cx: &mut TestAppContext) {
     let stand_in = quiet();
     stand_in.set_bot_now("bot_release", json!({ "working": 0, "asking": 0, "state": "done", "since": NOW - 300_000. }));
     stand_in.set_facts("ses_dark", |facts| facts["unread"] = json!(NOW - 8. * 60_000.));
@@ -84,12 +85,15 @@ fn a_finished_bot_and_an_unread_session_show_grey_dots(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn a_question_waiting_shows_blue_over_grey_and_stays_on_the_open_area(cx: &mut TestAppContext) {
+fn a_question_waiting_shows_over_whats_new_and_not_on_the_open_area(cx: &mut TestAppContext) {
     let stand_in = quiet();
     stand_in.set_bot_now("bot_release", json!({ "working": 0, "asking": 0, "state": "done", "since": NOW - 300_000. }));
     stand_in.set_bot_now("bot_inbox", json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
-    let (_workspace, cx) = open(cx, stand_in, Area::Bots);
-    assert_eq!(dot(cx, "bots"), Some("needs-you"), "the area open keeps its dot");
+    let (workspace, cx) = open(cx, stand_in, Area::Bots);
+    assert_eq!(dot(cx, "bots"), None, "the list open says it on its row");
+    workspace.update_in(cx, |workspace, window, cx| workspace.toggle_sidebar(window, cx));
+    cx.run_until_parked();
+    assert_eq!(dot(cx, "bots"), Some("needs-you"), "folded away, its icon says it");
     let icon = bounds(cx, "rail-bots").expect("the Bots button");
     let at = bounds(cx, "rail-bots-dot-needs-you").expect("its dot");
     assert!(at.origin.x > icon.center().x && at.origin.y < icon.center().y, "at the icon's top-right: {at:?} on {icon:?}");
@@ -127,7 +131,7 @@ fn a_computer_starting_with_nothing_counted_shows_no_dot(cx: &mut TestAppContext
     stand_in.set_bot_now("bot_inbox", json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
     stand_in.starting(true);
     let (_workspace, cx) = open(cx, stand_in, Area::Sessions);
-    // (Its unread group chat's grey dot is the rows' own, not a count.)
+    // (Its unread group chat's blue dot is the rows' own, not a count.)
     assert_ne!(dot(cx, "bots"), Some("needs-you"), "nothing counted, nothing said to wait");
     assert!(bounds(cx, "rail-bots-dot-unconfirmed").is_none());
 }

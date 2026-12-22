@@ -220,6 +220,11 @@ fn text_levels_pass_on_every_surface_and_selected_row() {
             assert!(apca(faint, row) >= APCA_FAINT, "{name}: faint on row {row:?}: {:.1}", apca(faint, row));
             assert!(apca(icon, row) >= APCA_FAINT, "{name}: icon on row {row:?}: {:.1}", apca(icon, row));
         }
+        // Your own message: its words as they are, its muted ones nudged as a row's are.
+        assert!(apca(c.text, c.bubble) >= APCA_BODY, "{name}: text on your message: {:.1}", apca(c.text, c.bubble));
+        let muted = ensure_minimum_contrast(c.text_muted, c.bubble, APCA_MUTED);
+        assert!(apca(muted, c.bubble) >= APCA_MUTED, "{name}: muted on your message: {:.1}", apca(muted, c.bubble));
+        assert!(lstar_step(c.bubble, c.surface) > lstar_step(c.sunken, c.surface), "{name}: your message stands out from the page more than a well does");
         // Links and the accent's words, on what they're written on.
         for surface in [c.surface, c.sidebar, c.card, c.elevated, c.background] {
             assert!(apca(c.accent_text, surface) >= APCA_MUTED, "{name}: link on {surface:?}: {:.1}", apca(c.accent_text, surface));
