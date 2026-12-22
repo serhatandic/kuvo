@@ -67,6 +67,12 @@ pub fn valid_skill_files(files: &[SkillFile]) -> bool {
     kuvo_setup::marketplace_data::valid_files(files, SKILL_MAX_FILES, SKILL_FILE_LIMIT)
 }
 
+/// A size as people read it: "2.8 MB", "20 MB", "769 KB".
+pub(crate) fn megabytes(bytes: u64) -> String {
+    let (kb, mb) = (bytes.div_ceil(1024), bytes as f64 / (1024.0 * 1024.0));
+    if kb < 1000 { format!("{kb} KB") } else if mb < 9.95 && (mb * 10.0).round() % 10.0 != 0.0 { format!("{mb:.1} MB") } else { format!("{mb:.0} MB") }
+}
+
 pub fn named_package(fallback: &str, files: Vec<SkillFile>) -> Result<SkillPackage, SkillFailure> {
     let bad = || SkillFailure::new(422, "That folder does not contain a complete skill.");
     if !valid_skill_files(&files) { return Err(bad()); }
@@ -200,8 +206,7 @@ fn read_regular_nofollow(mut file: fs::File, count: usize, size: usize, kind: Re
     let meta = file.metadata().map_err(|_| only())?;
     let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
     let (max_files, max_bytes) = if kind == ReadKind::GitHubArchive {
-        use kuvo_setup::marketplace_data::{GITHUB_FILES, GITHUB_BYTES};
-        (GITHUB_FILES, GITHUB_BYTES)
+        (kuvo_store::skills::SKILL_FILES, kuvo_store::skills::SKILL_BYTES)
     } else { (SKILL_MAX_FILES, SKILL_FILE_LIMIT) };
     if !meta.is_file() {
         return Err(only());

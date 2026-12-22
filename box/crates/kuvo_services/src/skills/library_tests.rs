@@ -294,14 +294,14 @@ async fn a_skill_over_the_limit_is_named_before_any_download() {
     let github = GitHub::with(repository(&[
         ("SKILL.md", Some(40 * 1024), 40 * 1024),
         ("shared/harness-audit.md", Some(20 * 1024), 20 * 1024),
-        ("shared/models.md", Some(3 * 1024 * 1024), 3 * 1024 * 1024),
+        ("shared/models.md", Some(117 * 1024 * 1024), 1024),
     ]))
     .await;
     let (status, body, installed) = preview(&github).await;
     assert_eq!(status, 422);
     assert_eq!(
         body["message"],
-        "“claude-api” is too large to add. Choose a skill of 3 MiB or less."
+        "“claude-api” is 117 MB. Kuvo takes a skill of up to 20 MB."
     );
     assert_eq!(github.downloaded(), Vec::<String>::new());
     assert!(!installed);
@@ -315,21 +315,17 @@ async fn the_downloaded_bytes_are_held_to_the_limit_whatever_the_list_says() {
             (
                 "shared/harness-audit.md",
                 listed,
-                3 * 1024 * 1024 - 40 * 1024 + 1,
+                20 * 1024 * 1024 - 40 * 1024 + 1,
             ),
             ("shared/models.md", listed, 1024),
         ]))
         .await;
         let (status, body, installed) = preview(&github).await;
-        assert_eq!(status, 422);
+        assert_eq!(status, if listed.is_some() { 502 } else { 422 });
         assert_eq!(
             body["message"],
-            "“claude-api” is too large to add. Choose a skill of 3 MiB or less."
-        );
-        assert_eq!(
-            github.downloaded().len(),
-            2,
-            "nothing is asked for past the limit"
+            if listed.is_some() { "GitHub returned a different size for shared/harness-audit.md. Try again." }
+            else { "“claude-api” is larger than 20 MB, the most Kuvo takes for a skill." }
         );
         assert!(!installed);
     }
@@ -353,11 +349,11 @@ async fn an_incomplete_or_unsafe_skill_never_stages_a_preview() {
         assert!(!installed);
     }
     let mut blobs = repository(&[("SKILL.md", None, 100)]);
-    blobs.extend((0..160).map(|i| (format!("skills/claude-api/shared/file-{i}"), None, 0)));
+    blobs.extend((0..2000).map(|i| (format!("skills/claude-api/shared/file-{i}"), None, 0)));
     let github = GitHub::with(blobs).await;
     let (code, body, installed) = preview(&github).await;
     assert_eq!(code, 422);
-    assert!(body["message"].as_str().unwrap().contains("160 files"));
+    assert!(body["message"].as_str().unwrap().contains("2001 files"), "{body}");
     assert!(github.downloaded().is_empty());
     assert!(!installed);
 }

@@ -936,7 +936,7 @@ impl Market {
             }
             let text = skill_md(&target, &format!("Imported from {}.", source.title), "Instructions from the original.");
             self.skills.push(json!({
-                "id": target, "title": target, "summary": format!("Imported from {}.", source.title),
+                "id": target, "title": target, "summary": format!("Imcarried over from {}.", source.title),
                 "category": "Your skills", "origin": "folder", "files": [file("SKILL.md", &text)]
             }));
             copied.push(json!({ "agent": source.service, "source": source.title, "name": target, "from": skill.name }));

@@ -11,10 +11,16 @@ its own skills independently.
 
 ## Sharing installed skills
 
-A local import or an edited skill can have 2,000 regular files and 20 MiB
+A skill, from GitHub, a folder or the editor, can have 2,000 regular files and 20 MiB
 decoded in all, matching delivery to agents. The folder scanner reads up to 1 MiB
 of `SKILL.md`. The remote catalog keeps its 100 files and 64 KiB limit.
-GitHub downloads keep a separate budget of 160 files and 3 MiB. Repository
+Versions before 0.8.0 take 160 files and 3 MiB from GitHub and refuse a whole list
+with a larger GitHub skill in it. Such a skill is therefore written with
+`origin: "folder"` and its source in the additive `githubSource`, which they skip:
+they keep and use it at the size they take from folders, and 0.8.0 reads it back as
+one from GitHub. Revisions never cover `githubSource`, so every version computes the
+same one. A main on an earlier version drops the field when it saves; the skill then
+stays without its updates. Repository
 metadata is bounded at 512 KiB, commit and tree replies at 8 MiB each. Only the
 selected skill is fetched at the resolved commit. Listed sizes can rule out a
 download early. Streamed bytes count against a single budget. A partial tree,

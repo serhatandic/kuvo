@@ -8,7 +8,7 @@ use std::{
 
 use futures_util::StreamExt;
 use http::StatusCode;
-use kuvo_setup::marketplace_data::{GITHUB_BYTES, GITHUB_FILES, README_BYTES};
+use kuvo_setup::marketplace_data::README_BYTES;
 use kuvo_protocol::routes::{
     get_kuvo_skill_library, get_kuvo_skill_library_owner_name,
     get_kuvo_skill_library_owner_name_about, post_kuvo_skill_library_install,
@@ -24,7 +24,7 @@ use crate::config::in_test_folder;
 
 use super::{
     names::{SkillAbout, decode_uri_component, is_github_folder, is_relative_file, skill_about},
-    store::{SkillFailure, SkillPackage, SkillSource, SkillStore, is_commit_id, is_repo_id, named_package, pack_file},
+    store::{SKILL_FILE_LIMIT, SKILL_MAX_FILES, SkillFailure, SkillPackage, SkillSource, SkillStore, is_commit_id, is_repo_id, megabytes, named_package, pack_file},
 };
 
 const SEG: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
@@ -86,6 +86,9 @@ fn only_skill(skills: Vec<RepositorySkill>) -> Result<Option<RepositorySkill>, S
     }
     Ok(first_copy(shown.into_iter()))
 }
+
+/// How many of a skill's files are downloaded at a time.
+const DOWNLOADS: usize = 12;
 
 const NOT_A_SOURCE: &str = "Give a GitHub repository or a link to a skill folder or SKILL.md.";
 
@@ -327,34 +330,44 @@ impl SkillLibrary {
             return Err(SkillFailure::new(404, if folder.is_empty() { "There is no SKILL.md in that folder." } else { "That link isn't part of a skill: there's no SKILL.md in its folder or above it." }));
         };
         let folder_str = entry.path.clone();
-        let limit = if legacy { 20 * 1024 * 1024 } else { GITHUB_BYTES };
-        let too_large = || SkillFailure::new(422, format!("“{}” is too large to add. Choose a skill of {} MiB or less.", entry.name, limit / (1024 * 1024)));
+        let listed = entry.sizes.iter().flatten().copied().fold(0u64, u64::saturating_add);
+        let too_large = |size: Option<u64>| SkillFailure::new(422, match size {
+            Some(size) => format!("“{}” is {}. Kuvo takes a skill of up to {}.", entry.name, megabytes(size), megabytes(SKILL_FILE_LIMIT as u64)),
+            None => format!("“{}” is larger than {}, the most Kuvo takes for a skill.", entry.name, megabytes(SKILL_FILE_LIMIT as u64)),
+        });
         if !legacy && entry.unsupported {
             return Err(SkillFailure::new(422, "This skill contains a link or submodule. Choose a skill with regular files only."));
         }
-        if !legacy && entry.files.len() > GITHUB_FILES {
-            return Err(SkillFailure::new(422, format!("“{}” has {} files. Choose a skill with at most {GITHUB_FILES} files.", entry.name, entry.files.len())));
+        if !legacy && entry.files.len() > SKILL_MAX_FILES {
+            return Err(SkillFailure::new(422, format!("“{}” has {} files. Kuvo takes a skill of up to {SKILL_MAX_FILES}.", entry.name, entry.files.len())));
         }
-        let listed = entry.sizes.iter().flatten().copied().fold(0u64, u64::saturating_add);
-        if listed > limit as u64 { return Err(too_large()); }
-        let (mut files, mut left) = (Vec::new(), limit);
-        for (file, expected) in entry.files.iter().zip(&entry.sizes) {
-            let rel = if folder_str.is_empty() { file.as_str() } else { &file[folder_str.len() + 1..] };
+        if listed > SKILL_FILE_LIMIT as u64 { return Err(too_large(Some(listed))); }
+        // Several at once, as a skill can have hundreds of small files, and kept in their order.
+        let (this, pinned, folder) = (self, &pinned, folder_str.as_str());
+        let mut downloads = futures_util::stream::iter(entry.files.iter().zip(&entry.sizes).map(|(file, expected)| async move {
+            let rel = if folder.is_empty() { file.as_str() } else { &file[folder.len() + 1..] };
             if !is_relative_file(rel) || rel.contains(':') { return Err(SkillFailure::new(422, "The skill has an unsupported path.")); }
-            let resp = self.github(&self.raw_url(&pinned, file), false).await?;
+            let resp = this.github(&this.raw_url(pinned, file), false).await?;
             if resp.status() != StatusCode::OK { return Err(SkillFailure::new(404, format!("{rel} couldn’t be read at that commit."))); }
-            let cap = if !legacy && rel == "SKILL.md" { left.min(README_BYTES) } else { left };
-            let bytes = limited_bytes(resp, cap).await.map_err(|e| {
-                if e.status != 422 { e }
-                else if cap < left { SkillFailure::new(422, "SKILL.md is too large. Choose a skill with a SKILL.md file of 1 MiB or less.") }
-                else { too_large() }
-            })?;
+            let readme = !legacy && rel == "SKILL.md";
+            let bytes = match limited_bytes(resp, if readme { README_BYTES } else { SKILL_FILE_LIMIT }).await {
+                Err(e) if e.status == 422 && readme => return Err(SkillFailure::new(422, "SKILL.md is too large. Choose a skill with a SKILL.md file of 1 MiB or less.")),
+                Err(e) if e.status == 422 => return Ok(None),
+                bytes => bytes?,
+            };
             if !legacy && expected.is_some_and(|size| size != bytes.len() as u64) {
                 return Err(SkillFailure::new(502, format!("GitHub returned a different size for {rel}. Try again.")));
             }
-            left = left.saturating_sub(bytes.len());
-            files.push(pack_file(rel, &bytes));
+            Ok(Some((bytes.len(), pack_file(rel, &bytes))))
+        })).buffered(DOWNLOADS);
+        let (mut files, mut total) = (Vec::with_capacity(entry.files.len()), 0usize);
+        while let Some(file) = downloads.next().await {
+            let Some((size, file)) = file? else { return Err(too_large(None)) };
+            total += size;
+            if total > SKILL_FILE_LIMIT { return Err(too_large(None)); }
+            files.push(file);
         }
+        drop(downloads);
         let mut pkg = if legacy { SkillPackage { name: entry.name, files, source: None } } else { named_package(&entry.name, files)? };
         pkg.source = Some(SkillSource { repository: repo_str, path: folder_str, commit, r#ref });
         Ok(pkg)
