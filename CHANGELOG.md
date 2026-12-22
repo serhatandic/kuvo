@@ -7,6 +7,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - The steps of a reply, like “12 steps”, now open right above the line you press, and that line stays where it is. They used to open further up, between the paragraphs, and push the line out of view. A quiet line says what the agent wrote before each run of steps. A long turn shows its latest 20 steps first, with **Show 39 earlier steps** above them. You can open them with the keyboard too.
+- Signing in to GitHub Copilot, and to OpenCode’s other providers that use a browser page, works again. It used to stop with “The sign-in’s status couldn’t be read.”, taking the code away, or not start at all when OpenCode had just been opened. The code now stays until you’re signed in, and the sign-in finishes even if you quit the app meanwhile.
+- Open or close the steps under a reply and the line you pressed stays under the pointer. It used to jump out of view when you had scrolled up.
 - Any agent can write a skill for you, or change one, from any chat: just ask. You get a card with its name, when it’s used and its text, or only what changes. Edit it right there, then choose **Add Skill** or **Save**. Nothing is saved before that. **Not Now** leaves a line in the chat with **Show Again**.
 - Cursor answers again on plans that run its models only with fixed settings, like Plus. Kuvo now sends every setting Cursor asks for, with the effort you picked, and offers only the efforts your plan runs. If your plan stops running an effort you picked, the conversation goes on at the model’s default and says so.
 - When Cursor turns a model down, the conversation says so and asks you to pick another. It used to be taken for a used-up limit, and waited for a reset that never came.
@@ -15,6 +17,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - On a Mac you added to your setup with an earlier beta, agents and their commands could run two to four times slower after a restart, because macOS kept them on its slowest cores. They use all cores again, usually as soon as the Mac has updated, and otherwise the next time Kuvo starts there. An agent that’s already running speeds up the next time it starts.
 - If Kuvo on your Mac stops and doesn’t come back by itself, the app says so and offers **Start Kuvo**. If it can’t start, you’ll see why and can try again.
+- Once a bot had sent a reply, its page stayed on “Reading from …” if it lives on another computer, and lacked most of its sections if it lives on this one. Both open fully again once the bot’s computer has updated. If a page can’t be read, it now says why, offers **Try Again** and opens by itself as soon as it can.
 - While Kuvo on your Mac isn’t running, Settings lists your other computers by name and says when it last checked them, instead of showing old states as current.
 - The update menu shows a spinner only while a computer is downloading or installing an update. If a computer stays on an older version, you’ll see when it last checked and what it found. Choose **Check Now** to make it look again.
 - When a computer whose Chief you’ve used joins your setup, that Chief is now named after its computer, like “Chief (Office PC)”, so there’s only one plain Chief. One kept earlier is renamed too. A name you gave it stays.
@@ -35,6 +38,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A signed-in account with a plan has its usage circle in place from the start. It’s empty until its first reading, and the others no longer move when one arrives.
 - On Windows and Linux, Kuvo’s tray menu has **Quit Kuvo**. It closes the app and stops Kuvo on this computer until you open it again, and asks first if something would stop.
 
+- A session its bot stopped while it waited at a usage limit stays stopped when the limit resets, and its row says it’s stopped. **Stop All** stops the sessions waiting at a limit too. A message, or Resume, starts one again. A bot’s own schedule isn’t touched.
 - When a session finishes, the bot that started it now reads the report right away. Before, the report sat in the chat for up to 45 seconds first. Scheduled wake-ups and watches still share a turn.
 - When a bot wants to make a project or use a limit reset, its question now shows in the conversation and in your notifications. The bot keeps working and answering while you decide, also after a restart. If you haven’t picked a folder for new projects yet, you can choose it right there.
 - A bot’s reply in a group chat no longer goes missing when you answer it, or give it a Vault item, while it’s still working.
@@ -253,7 +257,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When paid rentals are off, Plans still shows the sizes you can rent with a grant and offers to notify you about the others. Computers you already rent keep working.
 - Send Feedback in Help now opens a private form and keeps your draft until you send it. Report an Issue on GitHub opens a public issue separately.
-- Sessions a bot or another session starts stay quiet unless they need your answer. Once you open one or write in it, new replies get the usual unread dot.
+- Sessions a bot or another session starts stay quiet, even after you open them: no unread dot and no notification. They get your attention only when they need your answer, or when they reply to a message you wrote in them.
 - On Windows and Linux, open the menu above the sidebar with Alt or F10. It leaves the conversation visible and includes Settings, Check for Updates, Help and Quit. Linux window buttons follow your desktop’s layout.
 - On Windows and Linux, open a waiting session from Kuvo’s tray icon even with the window closed. Settings › General shows or hides the icon on this computer, including in the Mac menu bar.
 

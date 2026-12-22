@@ -35,6 +35,7 @@ pub use metadata::can_move_project;
 mod pictures;
 mod projection;
 mod repair;
+mod replied;
 mod rewrites;
 mod snapshot_notes;
 pub(crate) mod titles;
@@ -71,14 +72,6 @@ pub struct SessionHeader {
 }
 
 impl SessionHeader {
-    // Only an individual open or the person's own message starts following delegated
-    // work. The viewed timestamp also advances on automatic and bulk reads.
-    fn needs_follow(&self) -> bool {
-        self.fields.get("userFollows") != Some(&Value::Bool(true))
-            && self.fields.get("metadata").and_then(|metadata| metadata["kuvo"]["startedBy"].as_str())
-                .is_some_and(|id| !id.is_empty())
-    }
-
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -951,16 +944,6 @@ impl SessionStore {
         let attachments = self.attachments();
         let session = id.to_owned();
         let written = self.mutate_existing_with_access(id, false, move |folder, header| {
-            if header.needs_follow() && rows.iter().any(|row| {
-                row["type"] == "user" && snapshot_notes::written_by_you(
-                    &snapshot_notes::Marks::of(row.pointer("/metadata/kuvo")),
-                    row["text"].as_str().unwrap_or_default(),
-                )
-            }) {
-                let mut fields = header.into_fields();
-                fields.insert("userFollows".into(), true.into());
-                files::write_atomic(&folder.join("session.json"), &serde_json::to_vec(&FORMAT.encode(fields))?)?;
-            }
             if let Some(attachments) = &attachments {
                 for row in &mut rows {
                     pictures::retain(attachments, &session, row);
@@ -979,13 +962,15 @@ impl SessionStore {
                     files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 }
             }
+            let ends = rows.iter().filter(|row| row["type"] == "idle").cloned().collect::<Vec<_>>();
             write_messages_waiting(
                 folder,
                 rows,
                 attachments.as_deref().map(|path| (path, session.as_str())),
                 progress.as_ref(),
                 busy,
-            )
+            )?;
+            replied::note(folder, header, &ends)
         })
         .await?;
         let written = written.is_some();

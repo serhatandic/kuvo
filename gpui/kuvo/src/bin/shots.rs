@@ -1060,6 +1060,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-move-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-move-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-quiet", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_quiet) },
+    // A bot's page on another computer: being read, nobody answering, not opened there, asked
+    // again, offline before it was ever read, and read.
+    Screen { slug: "bot-page-there-reading", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "bot-page-there-unanswered", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "bot-page-there-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
+    Screen { slug: "bot-page-there-retrying", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
+    Screen { slug: "bot-page-there-offline", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
+    Screen { slug: "bot-page-there-opened", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
     // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
     Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
@@ -2148,6 +2156,24 @@ fn group_delete(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 /// A bot with nothing under way and no sessions.
 fn bot_quiet(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "bot:bot_release", window, cx);
+}
+fn bot_page_there(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "elsewhere:bot_docs", window, cx);
+}
+/// Its page asked for once all else is read (opened, or Try Again pressed), the answer never coming.
+fn bot_page_there_held(again: bool, workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let page = bots_page(workspace, cx);
+    std::mem::forget(page.update(cx, |page, _| page.hold_page_read()));
+    if again {
+        page.update(cx, |page, cx| {
+            page.try_again(cx);
+            // (Its area reads the page once more with the list.)
+            std::mem::forget(page.hold_page_read());
+        });
+    } else {
+        let bots = workspace.area_view(Area::Bots).cloned().expect("Bots");
+        bots.update(cx, |bots, cx| bots.select(Some("elsewhere:bot_docs".into()), cx));
+    }
 }
 fn show_more_once(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     let website = format!("{}/Projects/website", kuvo::stand_in::HOME);
@@ -6844,6 +6870,16 @@ fn main() -> anyhow::Result<()> {
                     _ => MoveScenario::Ready,
                 });
             },
+            _ if screen.slug.starts_with("bot-page-there-") => {
+                use serde_json::json;
+                let owner = stand_in.peer_box("key_devbox").expect("devbox");
+                stand_in.move_bot("bot_docs", "devbox");
+                owner.add_bot("bot_docs", "Docs", json!({ "color": "mint", "shape": "round", "face": "calm" }));
+                owner.bots_readable(!matches!(screen.slug, "bot-page-there-failed" | "bot-page-there-retrying" | "bot-page-there-offline"));
+                if screen.slug == "bot-page-there-offline" {
+                    stand_in.bot_computer_away("bot_docs", Some(NOW - 3_600_000.));
+                }
+            },
             "bot-edit-long-personality" | "bot-edit-personality-picker" => {
                 BoxClient::new(stand_in.clone()).change_bot("bot_mira", &kuvo_box::bots::BotChange {
                     personality: Some(Some("custom.pirate".into())),
@@ -8239,6 +8275,23 @@ fn main() -> anyhow::Result<()> {
                 cx.advance_clock(std::time::Duration::from_millis(550));
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
+            }
+            if matches!(screen.slug, "bot-page-there-reading" | "bot-page-there-unanswered" | "bot-page-there-retrying") {
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| bot_page_there_held(screen.slug == "bot-page-there-retrying", workspace, cx));
+                })?;
+                cx.run_until_parked();
+                if screen.slug == "bot-page-there-unanswered" {
+                    cx.advance_clock(std::time::Duration::from_secs(15));
+                    cx.run_until_parked();
+                }
+                if screen.slug == "bot-page-there-reading" {
+                    // (Its line shows only once a read is slow, by the real clock.)
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    cx.update_window(any, |_, window, _| window.refresh())?;
+                    cx.run_until_parked();
+                }
             }
             // Catch the working label at the bright part of its pulse.
             if screen.slug == "group-chat-live" {

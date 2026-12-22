@@ -10,7 +10,7 @@
 use super::{Answers, Child, Compound, Shape, shape};
 use std::error::Error;
 
-fn at<'a>(value: &'a mut Shape, path: &[&str]) -> Option<&'a mut Shape> {
+pub(super) fn at<'a>(value: &'a mut Shape, path: &[&str]) -> Option<&'a mut Shape> {
     let Some((first, rest)) = path.split_first() else {
         return Some(value);
     };
