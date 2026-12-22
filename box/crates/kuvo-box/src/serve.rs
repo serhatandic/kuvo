@@ -881,6 +881,7 @@ pub async fn run(
     stamp("marketplace started");
     let _ = marketplace_reader.set(resident_marketplace.service.clone());
     resident_marketplace.service.give_tool_relay(tools.clone());
+    resident_marketplace.service.give_proposals(&proposals);
     if let Some(native) = browser_tools.as_ref() {
         native.set_marketplace(&resident_marketplace.service);
         if let Some(agents) = engine.agent_source() {
@@ -972,6 +973,7 @@ pub async fn run(
     .with_background(agent_background.clone())
     .with_limits(limits.clone())
     .with_work_asks(work_asks)
+    .with_proposals(proposals.clone(), resident_marketplace.service.clone())
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
     bots.set_notices(work.notices.clone());
