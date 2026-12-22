@@ -789,20 +789,16 @@ async fn found_on(
     // (Asked in a turn a group chat began: that group's, shown and answered there too.)
     // Group identity is part of a question's draft key. Never publish it as an
     // ungrouped replacement when its turn couldn't be read.
-    let group = if found.is_empty() {
-        None
-    } else {
-        match crate::group_turn::read_from(agents.as_ref(), session).await {
-            Ok(group) => group,
-            Err(_) if found.iter().any(|ask| matches!(ask.answer, Answer::Questions(..))) => return Err(unavailable()),
-            Err(_) => None,
-        }
-    };
-    if let Some(group) = group {
-        for ask in &mut found {
-            // The vault and browser keep which turn asked, even when that turn's long gone.
-            if matches!(ask.answer, Answer::External(ExternalAskKind::Vault | ExternalAskKind::Browser)) { continue; }
-            ask.card["group"] = json!(group.id);
+    let questions = found.iter().any(|ask| matches!(ask.answer, Answer::Questions(..)));
+    for ask in &mut found {
+        // The vault and browser keep which turn asked, even when that turn's long gone.
+        if matches!(ask.answer, Answer::External(ExternalAskKind::Vault | ExternalAskKind::Browser)) { continue; }
+        // (By when it asked: a question stays up after its turn, and other turns can follow.)
+        match crate::group_turn::asked_in(agents.as_ref(), session, ask.at).await {
+            Ok(Some(group)) => ask.card["group"] = json!(group.id),
+            Ok(None) => {}
+            Err(_) if questions => return Err(unavailable()),
+            Err(_) => {}
         }
     }
     found.sort_by_key(|ask| {

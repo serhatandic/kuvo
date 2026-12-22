@@ -448,12 +448,13 @@ impl News<'_> {
 
     /// A notice about what a group chat's turn asks: it names the group after its bot and opens
     /// the group, where it's answered too (`data.group`, `data.open`).
-    async fn in_group(&self, notice: Notice) -> Notice {
+    async fn in_group(&self, notice: Notice, asked: &Value) -> Notice {
         let mut notice = notice;
         let Some(session) = notice.data.get("session").and_then(Value::as_str).map(str::to_owned) else {
             return notice;
         };
-        if let Some(group) = self.engine.turn_group(&session).await {
+        let at = asked["time"]["created"].as_u64().unwrap_or_default();
+        if let Some(group) = self.engine.asked_group(&session, at).await {
             if let Some(name) = group.name {
                 notice.subtitle = Some(name);
             }
@@ -538,7 +539,7 @@ impl News<'_> {
                     always_title(action, &data["resources"], &data["save"], home.as_deref());
                 extra.insert("alwaysTitle".to_owned(), json!(masked(&title)));
                 let answerable = whole && shows_all(&body);
-                Some(self.in_group(self.about(&shown, "permission", body, extra, answerable, "Kuvo Code")).await)
+                Some(self.in_group(self.about(&shown, "permission", body, extra, answerable, "Kuvo Code"), data).await)
             }
             "form.created" => {
                 let form = if data["form"].is_object() {
@@ -576,7 +577,7 @@ impl News<'_> {
                     request_session(&shown, form["sessionID"].as_str().unwrap_or_default());
                 extra.insert("request".to_owned(), form["id"].clone());
                 let answerable = !body.ends_with('…') && shows_all(&body) && choices_shown;
-                Some(self.in_group(self.about(&shown, "question", body, extra, answerable, "Kuvo Code")).await)
+                Some(self.in_group(self.about(&shown, "question", body, extra, answerable, "Kuvo Code"), form).await)
             }
             "session.execution.succeeded" | "session.execution.failed" => {
                 let id = data["sessionID"].as_str()?;
