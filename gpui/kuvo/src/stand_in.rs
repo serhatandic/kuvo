@@ -3072,6 +3072,25 @@ pub fn redis_permission() -> Value {
     })
 }
 
+/// A project a bot asks to make, which it doesn't wait for. `picks`: no projects folder is picked
+/// yet, so the card has the one to offer.
+pub fn project_ask(picks: bool) -> Value {
+    let mut card = json!({
+        "id": "wak_tidepool", "kind": "permission", "posted": true, "keys": { "return": "once", "escape": "reject" }, "session": "ses_limits",
+        "title": "Scout asks to make the project Tidepool", "message": "A new git repository in ~/Projects/tidepool.", "command": null, "files": [], "resources": [],
+        "choices": [
+            { "answer": "once", "title": "Allow Once", "named": null, "placeholder": null, "help": null, "spoken": null },
+            { "answer": "always", "title": "Always Allow", "named": null, "placeholder": null, "help": null, "spoken": null },
+            { "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": null, "spoken": null }
+        ]
+    });
+    if picks {
+        card["message"] = json!("A new git repository in a folder named tidepool. New projects go in ~/Projects unless you choose another folder.");
+        card["folder"] = json!({ "label": "New projects go in", "path": "/Users/sam/Projects" });
+    }
+    card
+}
+
 /// An item the rate limits' agent needs from the vault: Give for each item; Always Give makes a
 /// grant, which a client makes sure is you first.
 pub fn vault_ask() -> Value {

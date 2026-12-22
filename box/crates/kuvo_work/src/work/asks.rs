@@ -1,17 +1,15 @@
 //! What a bot asks you before it does it (PROTOCOL.md, "Work": `kuvo/work/asks`): making a
-//! project, or cloning one. Kept in `run/work/asks.json` until you answer, on whichever client
-//! you use. Short-lived reset asks also appear here, from their own holder.
+//! project, or cloning one, and using a plan's limit reset. Kept in `run/work/asks.json` until you
+//! answer, on whichever client you use; their cards are `session_asks`.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
-use super::Work;
-use crate::bots::here::BotHere;
+use super::{Work, session_asks::is_reset};
 
-// Reset approvals from a previous resident cannot be used.
-const ACTIONS: &[&str] = &["makeProject", "cloneProject"];
+const ACTIONS: &[&str] = &["makeProject", "cloneProject", "resetLimits"];
 
 /// A project's folder name, from its name: plain letters, digits, `.`, `_` and `-`.
 pub fn folder_name(name: &str) -> Option<String> {
@@ -52,7 +50,9 @@ pub(super) fn asks_in(file: &Path) -> Vec<Value> {
         .into_iter()
         .flatten()
         .filter(|each| {
+            // (A reset an older version asked for ended with the tool that waited for it.)
             each["id"].is_string()
+                && (!is_reset(each) || each["late"] == true)
                 && each["action"]
                     .as_str()
                     .is_some_and(|action| ACTIONS.contains(&action))
@@ -74,19 +74,17 @@ impl Work {
     /// conversations.
     pub fn asks(&self) -> Vec<Value> {
         let root = self.settings.projects_folder();
-        let mut listed: Vec<Value> = self.kept_asks()
+        let mut listed: Vec<Value> = self.work_asks.open()
             .into_iter()
-            .filter(|each| {
-                each.get("answered").is_none_or(Value::is_null)
-                    && each["bot"]
-                        .as_str()
-                        .is_none_or(|bot| BotHere::read(&self.bots, bot).is_some())
-            })
             .map(|kept| {
                 let mut listed = kept.clone();
                 let listed_map = listed.as_object_mut().expect("an ask");
-                for private in ["given", "late", "lastAsked", "answering", "answered", "toldLate", "suggested"] {
+                for private in ["given", "late", "lastAsked", "answering", "answered", "toldLate", "suggested", "group", "groupName"] {
                     listed_map.remove(private);
+                }
+                if is_reset(&kept) {
+                    listed_map.insert("folder".into(), Value::Null);
+                    return listed;
                 }
                 let named = kept["given"]["folder"].as_str().map(PathBuf::from);
                 let folder = named.clone().or_else(|| {
@@ -104,7 +102,6 @@ impl Work {
                 }
                 listed
             })
-            .chain(self.reset_asks.rows())
             .collect();
         listed.sort_by_key(|ask| ask["at"].as_i64().unwrap_or_default());
         listed

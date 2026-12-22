@@ -615,7 +615,7 @@ impl Work {
         }
         let here = self.own_name_here();
         Ok(match name {
-            "use_limit_reset" => self.use_reset(caller.as_ref(), args, cancel).await,
+            "use_limit_reset" => self.use_reset(caller.as_ref(), args).await,
             "list_models" | "list_projects" => match self.computer_of(args.get("computer")) {
                 Err(why) => refused(why),
                 Ok(Some(peer)) => match &caller {

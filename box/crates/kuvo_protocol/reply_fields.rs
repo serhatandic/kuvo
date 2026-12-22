@@ -334,6 +334,12 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
         add(card, &[], "of", r#""string""#)?;
         // (The group chat whose turn asks it, where one does: shown and answered there too.)
         add(card, &[], "group", r#""string""#)?;
+        if named["object"]["kind"]["literal"] == "permission" {
+            // (Asked by a tool that went on: the answer comes to it as a message.)
+            add(card, &[], "posted", r#""bool""#)?;
+            // (A folder to pick with the answer, filled in with the one to offer: sent as `folder`.)
+            add(card, &[], "folder", r#"{"object":{"label":"string","path":"string"}}"#)?;
+        }
         match named["object"]["kind"]["literal"].as_str() {
             Some("permission" | "vault") => add(card, &[], "keys", r#"{"object":{"return?":"string","escape?":"string"}}"#)?,
             Some("question" | "browser") => {

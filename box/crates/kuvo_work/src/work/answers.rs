@@ -1,6 +1,6 @@
 //! Your answer to what's asked (`POST kuvo/work/asks/:id`): allow, always or deny, with the
 //! projects folder when none is picked here yet. What's asked is done here, on the box; its tool
-//! hears of it as it waits, or after, as a message to its conversation. "Always" is kept with the
+//! has returned by then, so its conversation hears of it as a message. "Always" is kept with the
 //! bot (`work.allowed` in its bot.json), so it asks once for each kind; Edit Bot takes it back.
 
 use std::time::Duration;
@@ -9,19 +9,22 @@ use kuvo_engine::BoxMessage;
 use kuvo_store::locks::{OnBusy, StaleLock};
 use serde_json::{Map, Value, json};
 
-use super::{Work, projects};
+use super::{Work, projects, session_asks::{is_reset, needs_folder}};
 use crate::bots::here::{BotHere, change_description};
 
 /// What a bot may be allowed Always (kept with it): a project's; a reset's is the account's.
 const BOT_ACTIONS: &[&str] = &["makeProject", "cloneProject"];
-const GONE: &str = "That's been answered, or it isn't asked any more.";
+pub(super) const GONE: &str = "That's been answered, or it isn't asked any more.";
 const MINUTE: i64 = 60_000;
 const NO_MORE: &str =
     "Don't ask again for it: go on without it, or ask them in a line what they'd like instead.";
 const OVERNIGHT: &str =
     "so it's no for now. Go on without it; it waits for the user in the morning report.";
 
-type Refused = (u16, String);
+pub(super) type Refused = (u16, String);
+
+/// How long an answer being carried out keeps its ask from being answered again.
+const CLAIM: i64 = 15 * MINUTE;
 
 use kuvo_store::now_ms as now;
 
@@ -37,9 +40,72 @@ fn no<T>(status: u16, message: &str) -> Result<T, Refused> {
     Err((status, message.to_owned()))
 }
 
+/// Whether an answer to `ask` is being carried out now.
+pub(super) fn being_answered(ask: &Value) -> bool {
+    ask["answering"].is_number() && since(&ask["answering"]) < CLAIM
+}
+
+/// How long a reset stays asked: its limits have mostly refilled by themselves after that.
+fn reset_life() -> i64 {
+    let given = std::env::var("KUVO_WORK_ASK_WAIT").ok().and_then(|wait| wait.parse().ok());
+    given.filter(|wait| *wait > 0).unwrap_or(24 * 60 * MINUTE)
+}
+
+/// Why a reset's ask is over without your answer, if it is: what its conversation is told.
+fn reset_over(ask: &Value) -> Option<&'static str> {
+    if !is_reset(ask) || ask["answered"].is_object() || being_answered(ask) {
+        return None;
+    }
+    if ask["answering"].is_number() {
+        // (Spending it was cut short, and it can't be told whether it went through: never offered
+        // again, so it's never spent twice.)
+        return Some("Using the reset was interrupted, so it may or may not have been used: read plan_limits before you ask again.");
+    }
+    (since(&ask["at"]) >= reset_life())
+        .then_some("The user didn't answer, so the reset isn't asked for any more. No reset was used.")
+}
+
+/// An answer taken, to be carried out (`finish_ask`): no other is taken meanwhile.
+pub(super) struct Claimed {
+    ask: Value,
+    answer: String,
+    picked: Option<std::path::PathBuf>,
+    overnight: bool,
+}
+
 impl Work {
+    /// Resets no longer asked for, ended and their conversations told (`tell_late_answers`).
+    pub(super) fn end_asks_over(&self) {
+        if !self.kept_asks().iter().any(|ask| reset_over(ask).is_some()) {
+            return;
+        }
+        let _ = self.change_asks(|asks| {
+            for ask in asks {
+                if let Some(why) = reset_over(ask) {
+                    ask["answered"] = json!({ "answer": "deny", "text": why, "isError": true, "at": now() });
+                }
+            }
+        });
+    }
+
+    /// When an open ask next changes by itself: an answer cut short, or a reset's time.
+    pub(super) fn asks_due(&self) -> Option<i64> {
+        let at = |at: &Value| at.as_f64().map_or(0, |at| at as i64);
+        self.kept_asks()
+            .iter()
+            .filter(|ask| !ask["answered"].is_object())
+            .filter_map(|ask| {
+                if being_answered(ask) {
+                    Some(at(&ask["answering"]) + CLAIM)
+                } else {
+                    is_reset(ask).then(|| at(&ask["at"]) + reset_life())
+                }
+            })
+            .min()
+    }
+
     /// The asks as `change` leaves them, under their lock (`run/work/.asks.lock`, the TS box's
-    /// too): answered ones go once their tool has had them (or their conversation, told a week at
+    /// too), and their cards told: answered ones go once their conversation is told (a week at
     /// most); unanswered ones of a bot that's gone, or asked a week ago and more.
     pub(super) fn change_asks<T>(
         &self,
@@ -64,6 +130,7 @@ impl Work {
         let text = serde_json::to_string_pretty(&json!({ "asks": asks })).map_err(failed)?;
         let file = folder.join("asks.json");
         kuvo_store::files::write_secret(&file, text.as_bytes()).map_err(failed)?;
+        self.work_asks.changed();
         Ok(made)
     }
 
@@ -109,101 +176,156 @@ impl Work {
         }
     }
 
-    /// Your answer to the ask `id`: done, and its asker told, as its tool waits or, after, in its
-    /// conversation. What was answered, or a status and why not.
+    /// Your answer to the ask `id` (`POST kuvo/work/asks/:id`): done, and its conversation told.
+    /// What was answered, or a status and why not.
     pub async fn answer_work(
         &self,
         id: &str,
         given: &Map<String, Value>,
     ) -> Result<Value, Refused> {
-        if super::reset_asks::reset_id(id) {
-            return self.reset_asks.answer(id, None, given.get("answer").and_then(Value::as_str).unwrap_or_default()).await;
-        }
-        let open = |each: &&mut Value| each["id"] == id && !each["answered"].is_object();
+        let answer = given.get("answer").and_then(Value::as_str).unwrap_or_default();
+        let folder = given.get("folder").filter(|folder| !folder.is_null());
+        let overnight = given.get("overnight") == Some(&json!(true));
+        let claimed = self.claim_ask(id, answer, folder, overnight)?;
+        // (Carried out even if the client that answered goes away.)
+        let work = self.clone();
+        tokio::spawn(async move { work.finish_ask(claimed).await }).await.map_err(failed)?
+    }
+
+    /// The answer to the ask `id`, taken: one at a time, so another given meanwhile (on another
+    /// computer, say) finds it gone. `folder`: where new projects go, where none is picked yet.
+    pub(super) fn claim_ask(
+        &self,
+        id: &str,
+        answer: &str,
+        folder: Option<&Value>,
+        overnight: bool,
+    ) -> Result<Claimed, Refused> {
+        self.end_asks_over();
+        let open = |each: &&mut Value| {
+            each["id"] == id && !each["answered"].is_object() && !being_answered(each)
+        };
         let mut kept = self.kept_asks();
         let Some(ask) = kept.iter_mut().find(open).map(Value::take) else {
             return no(404, GONE);
         };
-        let answer = given.get("answer").and_then(Value::as_str);
-        let Some(answer) = answer.filter(|answer| ["allow", "always", "deny"].contains(answer))
-        else {
+        if !["allow", "always", "deny"].contains(&answer) {
             return no(400, "Answer allow, always or deny.");
-        };
-        let action = ask["action"].as_str().unwrap_or_default();
-        // The projects folder, picked with the first: only where none is, and kept once it's
-        // claimed (not for one with a folder named for it).
+        }
         let mut picked = None;
-        let unpicked = self.settings.projects_folder().is_none();
-        if answer != "deny"
-            && unpicked
-            && ask["given"]["folder"].is_null()
-        {
-            let Some(folder) = given.get("folder").filter(|folder| !folder.is_null()) else {
+        if answer != "deny" && needs_folder(&ask, &self.settings) {
+            let Some(folder) = folder else {
                 return no(400, "Pick the folder new projects go in.");
             };
-            let folder = self.settings.folder_given(folder);
-            picked = Some(folder.map_err(|why| (400, why))?);
+            picked = Some(self.picked_folder(folder)?);
         }
-        // One answer at a time: another given meanwhile (from a phone, say) finds it taken.
         let claimed = self.change_asks(|asks| {
             let kept = asks.iter_mut().find(open);
-            let kept = kept.filter(|kept| since(&kept["answering"]) >= 15 * MINUTE);
-            kept.map(|kept| kept["answering"] = json!(now())).is_some()
+            kept.map(|kept| {
+                kept["answering"] = json!(now());
+                // (Its tool has returned: one an older version asked, too, by now.)
+                kept["late"] = json!(true);
+            })
+            .is_some()
         })?;
         if !claimed {
             return no(404, GONE);
         }
+        Ok(Claimed { ask, answer: answer.to_owned(), picked, overnight })
+    }
+
+    /// `folder` as the projects folder: one that's there, or the usual `~/Projects`, made now.
+    fn picked_folder(&self, folder: &Value) -> Result<std::path::PathBuf, Refused> {
+        let refused = match self.settings.folder_given(folder) {
+            Ok(folder) => return Ok(folder),
+            Err(why) => why,
+        };
+        let offered = self.settings.offered();
+        let shown = projects::shown_path(&offered.to_string_lossy(), self.settings.account());
+        let given = folder.as_str().map(|given| given.trim().trim_end_matches(['/', '\\']));
+        if given == offered.to_str() || given == Some(shown.as_str()) {
+            std::fs::create_dir_all(&offered).map_err(failed)?;
+            return Ok(offered);
+        }
+        no(400, &refused)
+    }
+
+    /// The answer taken carried out, kept with its ask, and told to its conversation.
+    pub(super) async fn finish_ask(&self, claimed: Claimed) -> Result<Value, Refused> {
+        let Claimed { ask, answer, picked, overnight } = claimed;
+        let id = ask["id"].as_str().unwrap_or_default();
+        let (text, is_error) = if is_reset(&ask) {
+            self.finish_reset(&ask, &answer).await
+        } else {
+            self.finish_project(&ask, &answer, picked, overnight).await
+        };
+        let at = now();
+        let answered = json!({ "answer": answer, "text": text, "isError": is_error, "at": at });
+        self.change_asks(|asks| {
+            if let Some(kept) = asks.iter_mut().find(|each| each["id"] == id) {
+                kept["answered"] = answered.clone();
+                kept.as_object_mut().map(|kept| kept.shift_remove("answering"));
+            }
+        })?;
+        let bot = ask["bot"].as_str();
+        bot.inspect(|bot| self.records.note_changed(bot));
+        self.tell_late(id).await;
+        Ok(answered)
+    }
+
+    async fn finish_reset(&self, ask: &Value, answer: &str) -> (String, bool) {
+        if answer == "deny" {
+            let named = ask["project"].as_str().unwrap_or_default();
+            let text = format!("The user said no to using one of {named}'s resets. Don't ask again for it.");
+            return (text, true);
+        }
+        let Some(resets) = &self.resets else {
+            return ("The coding agents aren't running here, so the reset wasn't used.".into(), true);
+        };
+        let row = ask["reset"]["row"].as_str().unwrap_or_default();
+        let by = ask["name"].as_str().unwrap_or_default();
+        resets.spend_for(row, by, answer == "always", false).await
+    }
+
+    async fn finish_project(
+        &self,
+        ask: &Value,
+        answer: &str,
+        picked: Option<std::path::PathBuf>,
+        overnight: bool,
+    ) -> (String, bool) {
+        let action = ask["action"].as_str().unwrap_or_default();
         let project = ask["project"].as_str().unwrap_or_default();
         let clone = ask["clone"].as_str().unwrap_or_default();
         let what = match action {
             "cloneProject" => format!("cloning {clone} as {project}"),
             _ => format!("making {project}"),
         };
-        let overnight = given.get("overnight") == Some(&json!(true));
-        let (text, is_error) = match answer {
-            "deny" if overnight => (
-                format!("No one could answer {what} overnight, {OVERNIGHT}"),
-                true,
-            ),
-            "deny" => (format!("The user said no to {what}. {NO_MORE}"), true),
-            _ => {
-                // Whatever goes wrong is its answer, so the ask is never left half answered.
-                let mut ready = Ok(());
-                if let Some(picked) = picked.filter(|_| self.settings.projects_folder().is_none()) {
-                    let set = self.settings.change(&json!({ "projectsFolder": picked }));
-                    ready = set.map(drop).map_err(|(_, why)| why);
-                }
-                let bot = ask["bot"]
-                    .as_str()
-                    .filter(|_| BOT_ACTIONS.contains(&action));
-                if let (Ok(()), "always", Some(bot)) = (&ready, answer, bot) {
-                    let allowed = self.allow_always(bot, action);
-                    ready = allowed.map_err(|error| error.to_string());
-                }
-                match ready {
-                    Ok(()) => self.do_work(&ask).await,
-                    Err(error) => (format!("Couldn't do it: {error}"), true),
-                }
-            }
-        };
-        let at = now();
-        let answered = json!({ "answer": answer, "text": text, "isError": is_error, "at": at });
-        let late = self.change_asks(|asks| {
-            let kept = asks.iter_mut().find(|each| each["id"] == id)?;
-            kept["answered"] = answered.clone();
-            kept.as_object_mut()?.shift_remove("answering");
-            Some(kept["late"] == true)
-        })?;
-        let bot = ask["bot"].as_str();
-        bot.inspect(|bot| self.records.note_changed(bot));
-        // Its tool stopped waiting: its conversation hears of it as a message.
-        if late == Some(true) {
-            self.tell_late(id).await;
+        if answer == "deny" {
+            let text = if overnight {
+                format!("No one could answer {what} overnight, {OVERNIGHT}")
+            } else {
+                format!("The user said no to {what}. {NO_MORE}")
+            };
+            return (text, true);
         }
-        Ok(answered)
+        // Whatever goes wrong is its answer, so the ask is never left half answered.
+        let mut ready = Ok(());
+        if let Some(picked) = picked.filter(|_| self.settings.projects_folder().is_none()) {
+            let set = self.settings.change(&json!({ "projectsFolder": picked }));
+            ready = set.map(drop).map_err(|(_, why)| why);
+        }
+        let bot = ask["bot"].as_str().filter(|_| BOT_ACTIONS.contains(&action));
+        if let (Ok(()), "always", Some(bot)) = (&ready, answer, bot) {
+            ready = self.allow_always(bot, action).map_err(|error| error.to_string());
+        }
+        match ready {
+            Ok(()) => self.do_work(ask).await,
+            Err(error) => (format!("Couldn't do it: {error}"), true),
+        }
     }
 
-    /// One answered after its tool stopped waiting, told to its conversation here, and noted once
+    /// An answered one told to its conversation here (its tool has returned), and noted once
     /// it is. Not while it moves to or from another computer, nor while it can't be reached (nor
     /// where it isn't this engine's): tried again later.
     pub async fn tell_late(&self, id: &str) {
@@ -228,12 +350,16 @@ impl Work {
         // by it, `watch::turns::late_answer`.)
         let asked = ask.get("lastAsked").filter(|at| at.is_number()).unwrap_or(&ask["at"]);
         let answer = json!({ "ask": id, "asked": asked });
-        let note = json!({ "kuvo": { "note": { "from": "Your answer", "line": line }, "answer": answer } });
+        let mut note = json!({ "kuvo": { "note": { "from": "Your answer", "line": line }, "answer": answer } });
+        // (Asked in a group chat's turn: what it goes on with is that group's.)
+        if let Some(group) = ask["group"].as_str() {
+            note["kuvo"]["groupCard"] = json!(group);
+        }
         let said = format!("[The user answered] {text}");
         let Ok(message_id) = engine.message_id() else {
             return;
         };
-        let (from, metadata, steer) = ("Your answer", Some(note), false);
+        let (from, metadata, steer) = ("Your answer", Some(note), true);
         let message = BoxMessage {
             id: message_id,
             text: said,

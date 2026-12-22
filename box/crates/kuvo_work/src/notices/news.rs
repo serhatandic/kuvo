@@ -375,6 +375,18 @@ pub struct News<'a> {
     pub names: &'a ProjectNames,
 }
 
+/// `notice` of something asked in a group chat's turn: it names the group and opens it.
+fn asked_in(mut notice: Notice, group: Option<&str>, name: Option<&str>) -> Notice {
+    if let Some(group) = group {
+        if let Some(name) = name {
+            notice.subtitle = Some(name.to_owned());
+        }
+        notice.data.insert("group".into(), json!(group));
+        notice.data.insert("open".into(), json!(format!("group:{group}")));
+    }
+    notice
+}
+
 impl News<'_> {
     // A subagent's request shows in the session that started it.
     async fn shown(&self, id: &str) -> Option<Value> {
@@ -499,15 +511,27 @@ impl News<'_> {
             VaultNeed::Item => "question",
             VaultNeed::Use => "permission",
         };
-        let mut notice = self.about(&shown, category, body, extra, false, "Kuvo Code");
-        if let Some(group) = &ask.group {
-            if let Some(name) = &ask.group_name {
-                notice.subtitle = Some(name.clone());
-            }
-            notice.data.insert("group".into(), json!(group));
-            notice.data.insert("open".into(), json!(format!("group:{group}")));
+        let notice = self.about(&shown, category, body, extra, false, "Kuvo Code");
+        Some(asked_in(notice, ask.group.as_deref(), ask.group_name.as_deref()))
+    }
+
+    /// The notice of what a tool asks before it acts (a project, a limit reset): `title` as its
+    /// card says it. It's answered on its card, where it opens.
+    pub async fn work_notice(&self, ask: &Value, title: &str) -> Option<Notice> {
+        let session = ask["session"].as_str()?;
+        let shown = self.shown(session).await?;
+        if hidden_run(&shown) {
+            return None;
         }
-        Some(notice)
+        let mut extra = Map::new();
+        if shown["id"] != session {
+            extra.insert("requestSession".to_owned(), json!(session));
+        }
+        extra.insert("request".to_owned(), ask["id"].clone());
+        extra.insert("always".to_owned(), json!("0"));
+        let body = format!("{}.", masked(title));
+        let notice = self.about(&shown, "permission", body, extra, false, "Kuvo Code");
+        Some(asked_in(notice, ask["group"].as_str(), ask["groupName"].as_str()))
     }
 
     /// The notice for an event, or none for one that isn't news.

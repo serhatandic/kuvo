@@ -1,4 +1,4 @@
-//! Connect the engine's session cards to the vault, browser and reset ask holders in this resident.
+//! Connect the engine's session cards to the vault, browser and work ask holders in this resident.
 
 use std::sync::Arc;
 
@@ -10,45 +10,45 @@ use kuvo_engine::{
 use kuvo_server::{DispatchRequest, Refusal};
 use kuvo_services::browser::manager::BrowserAsks;
 use kuvo_services::vault::{Resident, VaultAskReply, VaultDecision, VaultWaiting};
-use kuvo_work::work::reset_asks::ResetAsks;
+use kuvo_work::work::session_asks::WorkAsks;
 use tokio::{sync::watch, task::JoinHandle};
 
 pub(crate) struct VaultAsks {
     vault: Arc<Resident>,
-    resets: ResetAsks,
+    work: WorkAsks,
     browser: BrowserAsks,
     waiting: watch::Receiver<Arc<Vec<ExternalWaiting>>>,
     updates: JoinHandle<()>,
 }
 
 impl VaultAsks {
-    pub fn new(vault: Arc<Resident>, resets: ResetAsks, browser: BrowserAsks) -> Self {
+    pub fn new(vault: Arc<Resident>, work: WorkAsks, browser: BrowserAsks) -> Self {
         let mut source = vault.session_waiting();
-        let mut reset_source = resets.waiting();
+        let mut work_source = work.waiting();
         let mut browser_changes = browser.changes();
         let requests = browser.clone();
         let (publish, waiting) = watch::channel(joined(
             &requests,
             &source.borrow_and_update(),
-            &reset_source.borrow_and_update(),
+            &work_source.borrow_and_update(),
         ));
         let updates = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     changed = source.changed() => if changed.is_err() { break; },
                     changed = browser_changes.changed() => if changed.is_err() { break; },
-                    changed = reset_source.changed() => if changed.is_err() { break; },
+                    changed = work_source.changed() => if changed.is_err() { break; },
                 }
                 publish.send_replace(joined(
                     &requests,
                     &source.borrow_and_update(),
-                    &reset_source.borrow_and_update(),
+                    &work_source.borrow_and_update(),
                 ));
             }
         });
         Self {
             vault,
-            resets,
+            work,
             browser,
             waiting,
             updates,
@@ -75,7 +75,7 @@ impl ExternalAsks for VaultAsks {
                         at: ask.at,
                         card: ExternalCard::Vault(ask.card),
                     })
-                    .chain(self.resets.cards(sessions))
+                    .chain(self.work.cards(sessions))
                     .chain(self.browser.session_cards(sessions))
                     .collect()
             })
@@ -96,10 +96,10 @@ impl ExternalAsks for VaultAsks {
                         )
                     });
             }
-            if answer.kind == ExternalAskKind::Reset {
+            if matches!(answer.kind, ExternalAskKind::Reset | ExternalAskKind::Project) {
                 return self
-                    .resets
-                    .reply(answer.session, answer.id, answer.decision)
+                    .work
+                    .reply(answer.session, answer.id, answer.decision, answer.folder)
                     .await
                     .map_err(|(status, message)| {
                         Refusal::new(
@@ -145,17 +145,24 @@ impl ExternalAsks for VaultAsks {
     }
 }
 
-/// The Vault's asks waiting now, by conversation and request id: what the bell keeps their
-/// notices by, so one answered anywhere, taken back or ended leaves every computer's bell.
-pub(crate) fn live_requests(vault: &Resident) -> watch::Receiver<Arc<Vec<(String, String)>>> {
-    let mut source = vault.session_waiting();
-    let ids = |rows: &[VaultWaiting]| {
-        Arc::new(rows.iter().map(|row| (row.session.clone(), row.id.clone())).collect::<Vec<_>>())
+/// The Vault's asks and the bots' work asks waiting now, by conversation and request id: what the
+/// bell keeps their notices by, so one answered anywhere, taken back or ended leaves every
+/// computer's bell.
+pub(crate) fn live_requests(vault: &Resident, work: &WorkAsks) -> watch::Receiver<Arc<Vec<(String, String)>>> {
+    let (mut source, mut work_source) = (vault.session_waiting(), work.waiting());
+    let ids = |rows: &[VaultWaiting], asked: &[ExternalWaiting]| {
+        let rows = rows.iter().map(|row| (row.session.clone(), row.id.clone()));
+        let asked = asked.iter().map(|row| (row.session.clone(), row.id.clone()));
+        Arc::new(rows.chain(asked).collect::<Vec<_>>())
     };
-    let (publish, live) = watch::channel(ids(&source.borrow_and_update()));
+    let (publish, live) = watch::channel(ids(&source.borrow_and_update(), &work_source.borrow_and_update()));
     tokio::spawn(async move {
-        while source.changed().await.is_ok() {
-            if publish.send(ids(&source.borrow_and_update())).is_err() {
+        loop {
+            tokio::select! {
+                changed = source.changed() => if changed.is_err() { return; },
+                changed = work_source.changed() => if changed.is_err() { return; },
+            }
+            if publish.send(ids(&source.borrow_and_update(), &work_source.borrow_and_update())).is_err() {
                 return;
             }
         }
@@ -166,7 +173,7 @@ pub(crate) fn live_requests(vault: &Resident) -> watch::Receiver<Arc<Vec<(String
 fn joined(
     browser: &BrowserAsks,
     rows: &[VaultWaiting],
-    resets: &[ExternalWaiting],
+    work: &[ExternalWaiting],
 ) -> Arc<Vec<ExternalWaiting>> {
     Arc::new(
         rows.iter()
@@ -177,7 +184,7 @@ fn joined(
                 kind: ExternalAskKind::Vault,
                 posted: row.posted,
             })
-            .chain(resets.iter().cloned())
+            .chain(work.iter().cloned())
             .chain(browser.card_waiting())
             .collect(),
     )

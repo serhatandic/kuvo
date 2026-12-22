@@ -159,6 +159,12 @@ pub struct Permission {
     #[serde(default)]
     pub resources: Vec<String>,
     pub choices: Vec<Choice>,
+    /// Asked by a tool that went on: its answer will arrive as a message.
+    #[serde(default)]
+    pub posted: bool,
+    /// A folder to pick with the answer, filled in with the one to offer.
+    #[serde(default)]
+    pub folder: Option<FolderAsked>,
     #[serde(default)]
     pub keys: Option<Keys>,
     #[serde(default)]
@@ -166,6 +172,13 @@ pub struct Permission {
     /// The group chat whose turn asks it (its id), where one does: shown and answered there too.
     #[serde(default)]
     pub group: Option<String>,
+}
+
+/// The folder a permission asks for: what it's for, and the one offered (a full path there).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FolderAsked {
+    pub label: String,
+    pub path: String,
 }
 
 /// A file a permission would change: its patch, as a step's changes are kept.
@@ -347,6 +360,9 @@ pub enum Answer {
         message: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         item: Option<String>,
+        /// The folder picked on its card, where it asks for one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
     },
     /// A question's answers, by each question's key: a choice's value, your words, or several.
     Questions { answers: serde_json::Map<String, Value> },
@@ -368,12 +384,20 @@ pub enum Decision {
 
 impl Answer {
     pub fn permission(answer: &str, message: Option<String>) -> Answer {
-        Answer::Permission { answer: answer.to_owned(), message, item: None }
+        Answer::Permission { answer: answer.to_owned(), message, item: None, folder: None }
     }
 
     /// One of the choices an ask offers, as it is (with the item it gives).
     pub fn choice(choice: &Choice) -> Answer {
-        Answer::Permission { answer: choice.answer.clone(), message: None, item: choice.item.clone() }
+        Answer::Permission { answer: choice.answer.clone(), message: None, item: choice.item.clone(), folder: None }
+    }
+
+    /// With the folder picked on its card.
+    pub fn in_folder(self, picked: String) -> Answer {
+        match self {
+            Answer::Permission { answer, message, item, .. } => Answer::Permission { answer, message, item, folder: Some(picked) },
+            other => other,
+        }
     }
 
     pub fn dismiss() -> Answer {

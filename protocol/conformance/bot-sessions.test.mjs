@@ -884,11 +884,11 @@ describe("a bot whose box hears none of its sessions' events", () => {
   });
 });
 
-// The user answers what a session asked within the bot's request after its tool stopped waiting,
+// The user answers what a session asked within the bot's request after its tool returned,
 // and after the request's finish was told: the turn their answer begins carries on that request,
 // whose finish is told once more, with what it says then (#5584).
 describe("a bot whose session's ask is answered late", () => {
-  const h = botHarness({ KUVO_WORK_ASK_WAIT: "1000" });
+  const h = botHarness();
   const { ask, tool, wakes, start } = h;
 
   test("a late answer to what it asked within the request is told as that request's finish once more", async () => {
@@ -900,7 +900,7 @@ describe("a bot whose session's ask is answered late", () => {
     await until(async () => (await h.claude.rows(session)).some(row => row.type === "user" && row.text?.includes("Make the project")),
       "The session never had its request.", 20000, 100);
     const asked = await tool("make_project", { name: "Lagoon" }, session);
-    assert.match(asked.text, /The user hasn't answered yet/);
+    assert.equal(asked.isError, false, asked.text);
     h.claude.go("asked-late");
     const first = await until(() => finished()[0], () => `Its first finish never came.\n${told()}`, 20000, 100);
     assert.match(first, /waiting on their answer\.$/);
@@ -912,6 +912,86 @@ describe("a bot whose session's ask is answered late", () => {
     assert.ok(again.endsWith(`:\n${report}`), again);
     await new Promise(resolve => setTimeout(resolve, 6000));
     assert.equal(finished().length, 2, told());
+  });
+});
+
+// make_project asks the user first. The question is a card in the conversation that asked, the bot
+// goes on meanwhile, and the project is made and its answer told whenever the user allows it.
+describe("a bot that asks before it makes a project", () => {
+  const h = botHarness();
+  const { ask, tool, said } = h;
+  const cards = async () => (await ask("GET", `kuvo/sessions/${h.bot.session}/asks`)).json.asks;
+  const answer = (card, body) => ask("POST", `kuvo/sessions/${h.bot.session}/asks/${card.id}`, body);
+  const heard = words => until(() => said().some(text => text.startsWith("[The user answered]") && text.includes(words)),
+    () => `The bot never heard of ${words}:\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
+  /** The tool's answer, which must come without the user's. */
+  const asked = async args => {
+    const answered = await Promise.race([tool("make_project", args), new Promise(resolve => setTimeout(resolve, 10000, "held"))]);
+    assert.notEqual(answered, "held", "the tool held the bot's turn while the question waited");
+    assert.equal(answered.isError, false, answered.text);
+  };
+
+  test("the question shows in its conversation, and allowing it makes the project in the folder picked", async () => {
+    const holding = tool("make_project", { name: "Harbor Notes" }).catch(() => {});
+    const card = await until(async () => (await cards())[0], "The bot's question never showed in its conversation.", 10000, 100);
+    assert.equal(card.kind, "permission");
+    assert.equal(card.session, h.bot.session);
+    assert.equal(card.posted, true);
+    assert.ok(card.title.includes("Harbor Notes") && card.title.includes("Foreman"), card.title);
+    assert.ok(card.message.includes("harbor-notes"), card.message);
+    assert.deepEqual(card.choices.map(choice => choice.answer), ["once", "always", "reject"]);
+    assert.equal(card.folder.path, path.join(h.claude.env.HOME, "Projects"), "the suggested folder is filled in");
+    await holding;
+    // It needs the user, on the bot's row, in the counts and in the bell. (A bot's conversation counts
+    // on its bot's row, never among the sessions.)
+    const bot = async () => (await ask("GET", "kuvo/bots")).json.bots.find(row => row.id === h.bot.id).now;
+    const now = await until(async () => { const now = await bot(); return now.asking === 1 && now; },
+      "The question never counted as needing the user.", 20000, 100);
+    assert.equal(now.state, "needsYou");
+    const counts = (await ask("GET", "kuvo/setup/waiting/counts")).json;
+    assert.deepEqual([counts.bots, counts.sessions], [1, 0]);
+    const notices = async () => (await ask("GET", "kuvo/notices")).json.notices.filter(row => row.notice.data.request === card.id);
+    await until(async () => (await notices()).length === 1, "The question never reached the bell.", 20000, 100);
+    // A folder that isn't there is said, and the question stays.
+    const missing = await answer(card, { answer: "once", folder: path.join(h.claude.env.HOME, "nowhere") });
+    assert.equal(missing.status, 400, missing.text);
+    assert.equal((await cards())[0].id, card.id);
+    const picked = path.join(h.claude.env.HOME, "Work");
+    fs.mkdirSync(picked);
+    assert.equal((await answer(card, { answer: "once", folder: picked })).status, 200);
+    await heard("Harbor Notes");
+    assert.ok(fs.existsSync(path.join(picked, "harbor-notes")));
+    assert.equal((await ask("GET", "kuvo/work/settings")).json.projectsFolder, picked);
+    assert.deepEqual(await cards(), []);
+    await until(async () => (await bot()).asking === 0, "The answered question still counted.", 20000, 100);
+    await until(async () => (await notices()).length === 0, "The answered question stayed in the bell.", 20000, 100);
+    assert.equal((await answer(card, { answer: "once" })).status, 404, "answered once");
+  });
+
+  test("the bot isn't held while the question waits, and hears the answer after a restart", async () => {
+    await asked({ name: "Lagoon" });
+    const card = await until(async () => (await cards())[0], "The question never showed.", 10000, 100);
+    assert.equal(card.folder, undefined, "the folder was picked before");
+    await h.claude.stop();
+    h.listener = await h.claude.start();
+    const after = await until(async () => (await cards())[0], "The question was lost in the restart.", 20000, 100);
+    assert.equal(after.id, card.id);
+    assert.equal((await answer(after, { answer: "always" })).status, 200);
+    await heard("Lagoon");
+    assert.ok(fs.existsSync(path.join(h.claude.env.HOME, "Work", "lagoon")));
+    // Always: the next is made without asking.
+    await asked({ name: "Delta" });
+    assert.ok(fs.existsSync(path.join(h.claude.env.HOME, "Work", "delta")));
+    assert.deepEqual(await cards(), []);
+  });
+
+  test("a no is told to the bot, and nothing is made", async () => {
+    await asked({ name: "Cloned", clone: "https://example.com/pond.git" });
+    const card = await until(async () => (await cards())[0], "The question never showed.", 10000, 100);
+    assert.ok(card.message.includes("https://example.com/pond.git"), card.message);
+    assert.equal((await answer(card, { answer: "reject" })).status, 200);
+    await heard("no to cloning");
+    assert.ok(!fs.existsSync(path.join(h.claude.env.HOME, "Work", "cloned")));
   });
 });
 

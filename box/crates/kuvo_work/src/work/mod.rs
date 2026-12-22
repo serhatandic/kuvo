@@ -14,8 +14,8 @@ pub mod policy;
 pub mod projects;
 mod read_rule;
 pub mod records;
-pub mod reset_asks;
 pub mod sent;
+pub mod session_asks;
 pub mod settings;
 pub mod starts;
 pub mod stalls;
@@ -47,6 +47,26 @@ use crate::bots::here::BotHere;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Follow { Asks, Oversight, Changes }
+
+/// An ask waiting on you that the bell tells of.
+enum OpenAsk {
+    Vault(kuvo_services::vault::VaultWaiting),
+    Work(Value),
+}
+
+impl OpenAsk {
+    /// Its id, the conversation that asks, and when it asked.
+    fn key(&self) -> (&str, &str, i64) {
+        match self {
+            Self::Vault(ask) => (&ask.id, &ask.session, ask.at.min(i64::MAX as u64) as i64),
+            Self::Work(ask) => (
+                ask["id"].as_str().unwrap_or_default(),
+                ask["session"].as_str().unwrap_or_default(),
+                ask["at"].as_i64().unwrap_or_default(),
+            ),
+        }
+    }
+}
 
 fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
     serde_json::from_value(value)
@@ -87,7 +107,7 @@ pub struct Work {
     pub notices: crate::notices::Notices,
     limits: Option<kuvo_services::usage::limits::Service>,
     resets: Option<kuvo_services::usage::resets::Resets>,
-    reset_asks: reset_asks::ResetAsks,
+    work_asks: session_asks::WorkAsks,
     names: kuvo_services::git::ProjectNames,
     /// Each conversation's failure last told you (`run/notices/failures.json`): the same failure
     /// again isn't news.
@@ -119,7 +139,7 @@ impl Work {
             notices,
             limits: None,
             resets: None,
-            reset_asks: reset_asks::ResetAsks::default(),
+            work_asks: session_asks::WorkAsks::new(home, settings.clone()),
             names: kuvo_services::git::ProjectNames::default(),
             failures: crate::notices::failures::Failures::new(home),
             background_commands: background_commands::BackgroundCommands::new(home),
@@ -176,14 +196,35 @@ impl Work {
     }
 
     pub fn with_resets(mut self, resets: kuvo_services::usage::resets::Resets) -> Self {
-        self.reset_asks.attach(resets.clone());
         self.resets = Some(resets);
         self
     }
 
-    pub fn with_reset_asks(mut self, asks: reset_asks::ResetAsks) -> Self {
-        self.reset_asks = asks;
+    pub fn with_work_asks(mut self, asks: session_asks::WorkAsks) -> Self {
+        self.work_asks = asks;
         self
+    }
+
+    /// Answers what its tools ask on the conversations' cards, for as long as what it gives is
+    /// kept, and keeps those cards as the asks, the bots and the projects folder change.
+    #[must_use]
+    pub fn answer_work_asks(&self) -> std::sync::Arc<Self> {
+        let work = std::sync::Arc::new(self.clone());
+        self.work_asks.attach(&work);
+        let (weak, reading) = (std::sync::Arc::downgrade(&work), self.clone());
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let follow = self.followed(Follow::Asks, move || {
+            reading.end_asks_over();
+            json!(reading.asks())
+        }, cancel);
+        tokio::spawn(async move {
+            let mut follow = std::pin::pin!(follow);
+            while futures_util::StreamExt::next(&mut follow).await.is_some() {
+                let Some(work) = weak.upgrade() else { return };
+                work.work_asks.changed();
+            }
+        });
+        work
     }
 
     /// Follows the coding agents' conversations for what they change here: which models can't
@@ -242,48 +283,68 @@ impl Work {
     /// while it waits (the box's live requests), wherever it's answered.
     pub fn follow_vault_asks(
         &self,
-        mut waiting: tokio::sync::watch::Receiver<
+        waiting: tokio::sync::watch::Receiver<
             std::sync::Arc<Vec<kuvo_services::vault::VaultWaiting>>,
         >,
     ) -> tokio::task::JoinHandle<()> {
-        let work = self.clone();
-        tokio::spawn(async move {
-            let mut told = std::collections::BTreeMap::<String, String>::new();
-            loop {
-                let open: Vec<_> = waiting.borrow_and_update().iter().cloned().collect();
-                told.retain(|id, session| {
-                    if open.iter().any(|ask| &ask.id == id) {
-                        true
-                    } else {
-                        work.notices.retire_request(session, id);
-                        false
-                    }
-                });
-                for ask in open {
-                    if told.contains_key(&ask.id) {
-                        continue;
-                    }
-                    let engine = work.list.engine().work_engine();
-                    let news = crate::notices::news::News {
-                        engine: &engine,
-                        home: &work.home,
-                        names: &work.names,
-                    };
-                    if let Some(notice) = news.vault_notice(&ask).await {
-                        if matches!(work.notices.keep_at(notice, false, ask.at.min(i64::MAX as u64) as i64, |_| None), Some(Ok(_))) {
-                            told.insert(ask.id.clone(), ask.session.clone());
-                        }
-                    }
+        tokio::spawn(self.clone().tell_open_asks(waiting, |open| {
+            open.iter().cloned().map(OpenAsk::Vault).collect()
+        }))
+    }
+
+    /// What its tools ask you (a project, a limit reset), told as the Vault's asks are.
+    pub fn follow_work_asks(&self) -> tokio::task::JoinHandle<()> {
+        let asks = self.work_asks.clone();
+        tokio::spawn(self.clone().tell_open_asks(asks.waiting(), move |_| {
+            asks.open().into_iter().map(OpenAsk::Work).collect()
+        }))
+    }
+
+    async fn tell_open_asks<T: Send + Sync>(
+        self,
+        mut waiting: tokio::sync::watch::Receiver<T>,
+        read: impl Fn(&T) -> Vec<OpenAsk> + Send,
+    ) {
+        let work = self;
+        let mut told = std::collections::BTreeMap::<String, String>::new();
+        loop {
+            let open = read(&waiting.borrow_and_update());
+            told.retain(|id, session| {
+                let still = open.iter().any(|ask| ask.key().0 == id);
+                if !still {
+                    work.notices.retire_request(session, id);
                 }
-                // At startup the restored request may precede the agent's session
-                // directory. Retry only publication, not the ask or its time.
-                tokio::select! {
-                    changed = waiting.changed() => if changed.is_err() { return; },
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(2)),
-                        if waiting.borrow().iter().any(|ask| !told.contains_key(&ask.id)) => {},
+                still
+            });
+            for ask in &open {
+                let (id, session, at) = ask.key();
+                if told.contains_key(id) {
+                    continue;
+                }
+                let engine = work.list.engine().work_engine();
+                let news = crate::notices::news::News {
+                    engine: &engine,
+                    home: &work.home,
+                    names: &work.names,
+                };
+                let notice = match ask {
+                    OpenAsk::Vault(ask) => news.vault_notice(ask).await,
+                    OpenAsk::Work(ask) => news.work_notice(ask, &work.work_asks.words(ask).0).await,
+                };
+                if let Some(notice) = notice
+                    && matches!(work.notices.keep_at(notice, false, at, |_| None), Some(Ok(_)))
+                {
+                    told.insert(id.to_owned(), session.to_owned());
                 }
             }
-        })
+            // At startup the restored request may precede the agent's session
+            // directory. Retry only publication, not the ask or its time.
+            let untold = open.iter().any(|ask| !told.contains_key(ask.key().0));
+            tokio::select! {
+                changed = waiting.changed() => if changed.is_err() { return; },
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)), if untold => {},
+            }
+        }
     }
 
     /// An event's news told, where it's news (`notices::news`), as it's looked up.
@@ -361,7 +422,8 @@ impl Work {
     where
         F: FnMut() -> Value + Send + 'static,
     {
-        let mut reset_asks = self.reset_asks.waiting();
+        let mut asked = self.work_asks.waiting();
+        let asks_due = self.clone();
         let mut sessions = self.sessions.clone();
         let mut peers = self.peers.clone();
         let mut bots = self.list.changes();
@@ -383,7 +445,7 @@ impl Work {
                 let value = read();
                 let now = kuvo_store::now_ms();
                 let due = match kind {
-                    Follow::Asks => None,
+                    Follow::Asks => asks_due.asks_due(),
                     Follow::Oversight => value["marks"].as_array().into_iter().flatten()
                         .filter_map(|mark| mark["at"].as_f64()).map(|at| (at.ceil() as i64).saturating_add(60_000)).min(),
                     Follow::Changes => {
@@ -398,7 +460,7 @@ impl Work {
                 tokio::select! {
                     () = cancel.cancelled() => break,
                     _ = files.changed() => {},
-                    _ = reset_asks.changed(), if kind != Follow::Oversight => {},
+                    _ = asked.changed(), if kind != Follow::Oversight => {},
                     _ = bot_files.changed(), if kind != Follow::Oversight => {},
                     changed = bots.changed(), if kind != Follow::Oversight => if changed.is_err() { break; },
                     changed = sessions.changed(), if kind == Follow::Changes => if !changed { break; },
@@ -483,7 +545,7 @@ impl Work {
                 // COMPAT(2027-03-11): Old clients still have the work route, but spending a reset is consent,
                 // just like answering the conversation's permission card.
                 // Goes when supported upgrades, restores and rollbacks no longer need the old records.
-                if reset_asks::reset_id(&id) {
+                if session_asks::reset_id(&id) {
                     if !Access::DesktopOrPaired.admits(&call.request.caller)
                         || call.request.caller.pairing().is_some_and(|pair| !pair.is_current())
                     {

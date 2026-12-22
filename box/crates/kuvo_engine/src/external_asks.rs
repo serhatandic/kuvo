@@ -16,6 +16,7 @@ pub type AskResult<'a, T> = Pin<Box<dyn Future<Output = Result<T, Refusal>> + Se
 pub enum ExternalCard {
     Vault(VaultCard),
     Reset(PermissionCard),
+    Project(PermissionCard),
     Browser(PermissionCard),
     SignIn(SignInCard),
 }
@@ -25,7 +26,7 @@ impl ExternalCard {
         match self {
             Self::Vault(card) => &card.id,
             Self::SignIn(card) => &card.id,
-            Self::Reset(card) | Self::Browser(card) => &card.id,
+            Self::Reset(card) | Self::Project(card) | Self::Browser(card) => &card.id,
         }
     }
 
@@ -33,7 +34,7 @@ impl ExternalCard {
         match self {
             Self::Vault(card) => &card.session,
             Self::SignIn(card) => &card.session,
-            Self::Reset(card) | Self::Browser(card) => &card.session,
+            Self::Reset(card) | Self::Project(card) | Self::Browser(card) => &card.session,
         }
     }
 
@@ -41,7 +42,7 @@ impl ExternalCard {
         match self {
             Self::Vault(card) => serde_json::json!(card),
             Self::SignIn(card) => serde_json::json!(card),
-            Self::Reset(card) | Self::Browser(card) => serde_json::json!(card),
+            Self::Reset(card) | Self::Project(card) | Self::Browser(card) => serde_json::json!(card),
         }
     }
 }
@@ -55,6 +56,7 @@ pub struct ExternalAsk {
 pub enum ExternalAskKind {
     Vault,
     Reset,
+    Project,
     Browser,
 }
 
@@ -81,6 +83,8 @@ pub struct ExternalReply<'a> {
     pub decision: ExternalDecision,
     pub sign_in: Option<&'a serde_json::Value>,
     pub item: Option<&'a str>,
+    /// Where new projects go, picked on a project's card.
+    pub folder: Option<&'a serde_json::Value>,
     pub request: &'a DispatchRequest,
     pub cancel: &'a CancellationToken,
 }

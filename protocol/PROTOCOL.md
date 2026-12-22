@@ -737,7 +737,10 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 `instead`, else `reject`.
 `unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
 rest, but isn't all there is, so an empty one never means nothing waits.
-A Vault item request with `posted: true` leaves the agent working like a posted question.
+A Vault item request or a permission with `posted: true` (a project, a limit reset) leaves the agent
+working like a posted question: keep the message box usable beside it.
+A permission with `folder: {label, path}` takes a folder with its answer: show a field filled in with
+`path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys

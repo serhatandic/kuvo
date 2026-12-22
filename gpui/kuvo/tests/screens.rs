@@ -1424,6 +1424,46 @@ fn an_item_the_vault_is_asked_for_is_given_by_name_and_always_given_once_its_you
     assert_eq!(sent(&stand_in), Some(json!({ "answer": "always", "item": "itm_redis" })));
 }
 
+/// A project a bot asked to make and went on from: its card is over a composer that still takes
+/// messages, with the folder new projects go in filled in, changed, and sent with the answer.
+#[gpui::test]
+fn a_project_asked_for_leaves_the_composer_and_sends_the_folder_picked(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::project_ask(true)]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, card) = open_asking(&workspace, "ses_limits", cx);
+    assert!(card.read_with(cx, |card, _| card.is_asking() && card.leaves_composer()));
+    assert!(bounds(cx, "composer-in-place").is_none(), "the composer stays");
+    let sent = |stand_in: &StandIn| stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/wak_tidepool").last().and_then(|seen| seen.body.clone());
+
+    // Digits and Return in the folder's line are its words, never an answer; emptied, nothing goes.
+    click(cx, "ask-folder");
+    quiet(cx);
+    cx.simulate_keystrokes("cmd-a backspace");
+    click(cx, "ask-choice-once");
+    cx.run_until_parked();
+    assert_eq!(sent(&stand_in), None);
+    assert!(card.read_with(cx, |card, _| card.failed().is_some()));
+    click(cx, "ask-folder");
+    cx.simulate_input("/Users/sam/Work1");
+    cx.run_until_parked();
+    assert_eq!(sent(&stand_in), None);
+    click(cx, "ask-choice-once");
+    cx.run_until_parked();
+    assert_eq!(sent(&stand_in), Some(json!({ "answer": "once", "folder": "/Users/sam/Work1" })));
+    assert!(!card.read_with(cx, |card, _| card.is_asking()));
+
+    // Once a folder is picked there's none to ask for, and a no sends none.
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::project_ask(false)]);
+    let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_limits").unwrap());
+    view.update(cx, |view, cx| view.take_asks(asks, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "ask-folder").is_none());
+    click(cx, "ask-choice-reject");
+    cx.run_until_parked();
+    assert_eq!(sent(&stand_in), Some(json!({ "answer": "reject" })));
+}
+
 #[gpui::test]
 fn an_item_given_once_is_given_without_making_sure_its_you(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
