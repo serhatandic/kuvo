@@ -1483,6 +1483,16 @@ impl StandIn {
         self.state().catalog_unavailable = !readable;
     }
 
+    /// A computer from before one field took any text: no `look`, no `page`.
+    pub fn marketplace_older(&self, older: bool) {
+        self.state().marketplace.older = older;
+    }
+
+    /// Adding this skill fails, as one GitHub doesn't answer for does (none: every one is added).
+    pub fn marketplace_look_fails_on(&self, skill: Option<&str>) {
+        self.state().marketplace.look_fails_on = skill.map(str::to_owned);
+    }
+
     /// Import skills: its scan of this computer's agents fails, or finds no skills.
     pub fn marketplace_import_fails(&self, fails: bool) {
         self.state().marketplace.import_fails = fails;
@@ -4689,6 +4699,7 @@ impl StandIn {
                     kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR, kuvo_box::marketplace::SKILL_IMPORT,
                     "agents.send-result",
                 ]);
+                if state.marketplace.looks_advertised() { features.push(kuvo_box::marketplace::look::LOOK); }
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);
                 }

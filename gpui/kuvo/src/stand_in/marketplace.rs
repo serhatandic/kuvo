@@ -14,6 +14,7 @@ use super::bots::Bots;
 mod editor;
 mod fleet;
 pub(crate) mod import;
+pub mod looks;
 pub use editor::{DRAFT_BODY, DRAFT_NAME, DRAFT_WHEN, Held as SkillDraft};
 pub use fleet::{Layout, Script};
 
@@ -75,6 +76,10 @@ pub struct Market {
     /// The source skill whose copy fails partway through an import.
     pub import_fail_on: Option<String>,
     next: usize,
+    /// A box from before one field took any text (`marketplace.look`).
+    pub(super) older: bool,
+    /// The skill whose adding fails, as one GitHub doesn't answer for does.
+    pub(super) look_fails_on: Option<String>,
 }
 
 impl Default for Market {
@@ -105,6 +110,8 @@ impl Default for Market {
             import_fails: false,
             import_empty: false,
             import_fail_on: None,
+            older: false,
+            look_fails_on: None,
             next: 1,
         }
     }
@@ -660,6 +667,9 @@ impl Market {
             page["listState"] = json!(state);
             self.unconfirmed(&mut page);
         }
+        if !self.older {
+            page["page"] = self.drawn_page(&page);
+        }
         page
     }
 
@@ -913,6 +923,12 @@ impl Market {
         let missing = || json_answer(404, json!({ "message": "There’s no Marketplace item here." }));
         match (method, parts.as_slice()) {
             ("GET", []) => json_answer(200, self.browse(query, name)),
+            ("POST", ["look"]) if !self.older => json_answer(200, self.look(body, name)),
+            ("POST", ["look", "add"]) if !self.older => {
+                let done = self.look_add(body);
+                json_answer(200, done)
+            }
+            ("GET", ["makers", owner]) => looks::maker(owner).map(|picture| (200, "image/png", picture)).or_else(missing),
             ("POST", ["refresh"]) => json_answer(200, json!({ "refreshed": true })),
             ("GET", ["apps", id, "logo"]) => {
                 let logo = self.offered_apps().into_iter().find(|app| app["id"] == json!(id)).and_then(|app| app["logo"].as_str().map(str::to_owned))?;

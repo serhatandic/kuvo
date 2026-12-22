@@ -6,21 +6,21 @@ updated: 2026-12-08
 
 ## Apps
 
-Open **Marketplace › Integrations** (⌃8) to connect the services you use, like your code host, issue tracker, mail or calendar. Pick one and click **Connect**. Once it's connected, your agents and bots can use it as tools.
+Open **Marketplace › Browse** (⌃8) to connect the services you use, like your code host, issue tracker, mail or calendar. Pick one and click **Connect**. Once it's connected, your agents and bots can use it as tools. **Marketplace › Yours** has everything you added, and what needs you to sign in comes first.
 
-Browse ready-made bots in **Marketplace › Bots** and skills in **Marketplace › Skills**. Both are free on all your computers.
-
-<!-- picture: Marketplace › Integrations with one app's Connect sheet open -->
+<!-- picture: Marketplace › Yours with a few integrations and skills -->
 
 ## MCP servers
 
-An MCP server is a program or a web service that gives agents more tools. To add one yourself, open **Marketplace › Integrations › Add Integration**, paste its link or the command that starts it, and click **Add**. A link is added on all your computers; a command runs on the computer you pick.
+An MCP server is a program or a web service that gives agents more tools. To add one yourself, open **Marketplace**, paste its link or the command that starts it into the field at the top, and add what Kuvo finds. A link is added on all your computers; a command runs on the computer you pick.
 
-For a server that takes a key, open **Advanced** in the same sheet: a link gets **Headers**, a command **Environment Variables**. An Authorization header names an environment variable rather than holding the key, like `Bearer {env:NAME}`.
+For a server that takes a key, open **Advanced** as you add it: a link gets **Headers**, a command **Environment Variables**. An Authorization header names an environment variable rather than holding the key, like `Bearer {env:NAME}`.
 
 ## Skills
 
-A skill is a set of instructions, and sometimes scripts, that an agent loads when a task calls for it. Add, change or remove them in **Marketplace › Skills**.
+A skill is a set of instructions, and sometimes scripts, that an agent loads when a task calls for it. To add one, copy the link you have and paste it into the field at the top of **Marketplace**: a repository on GitHub, a person's page there, a website that offers a skill, or a line that starts with `npx skills add`. Kuvo shows what it is and what's inside before anything is added. Where there are several, you choose. A folder or a ZIP works too: drop it on the page, or use **Marketplace › Add › Folder or ZIP…**. The skills of your other coding agents are under **Marketplace › Add › From Your Other Agents…**.
+
+Turn a skill off or open it in **Marketplace › Yours**. Kuvo's own are in **Marketplace › Browse**.
 
 ## The built-in browser
 

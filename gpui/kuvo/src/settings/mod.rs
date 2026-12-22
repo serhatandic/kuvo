@@ -95,7 +95,7 @@ pub fn computers_place(key: &str) -> Option<String> {
 /// A computer's first tab, which is its page.
 pub(crate) const OVERVIEW: &str = "overview";
 
-/// An integration's sheet in Marketplace › Integrations was asked for (a token's row in the Vault,
+/// An integration's sheet in Marketplace was asked for (a token's row in the Vault,
 /// #5638), by its id: integrations are the same on all your computers.
 pub struct OpenIntegration {
     pub id: String,

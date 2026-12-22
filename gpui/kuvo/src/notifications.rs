@@ -107,7 +107,7 @@ pub struct Open {
     /// A Work Queue item, by its id (`item=`): items are every computer's, so none is named.
     pub item: Option<String>,
     /// A named page on that computer, e.g. `"bot-import"` for Bring Your Bots Over or
-    /// `"marketplace-skills"` for Marketplace › Skills.
+    /// `"marketplace-skills"` for the Marketplace, at what you have.
     pub open: Option<String>,
 }
 

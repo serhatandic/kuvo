@@ -28,7 +28,7 @@ Each computer keeps its own. Pick the computer in the sidebar, then a tab:
 - **Browser**, **Vault** and **Storage**.
 - **Advanced**: removing Kuvo from the computer, and anything else.
 
-MCP servers and skills are in **Marketplace › Integrations** and **Marketplace › Skills**.
+MCP servers and skills are in **Marketplace**.
 
 ## Permissions
 

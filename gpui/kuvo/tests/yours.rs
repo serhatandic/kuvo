@@ -731,7 +731,7 @@ fn a_skill_updates_notice_opens_marketplace_skills(cx: &mut TestAppContext) {
     click(cx, "notice-open-ntc_skills");
     let workspace = home.read_with(cx, |home, _| home.workspace().clone());
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
-    assert_eq!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).section()), kuvo::marketplace::Section::Skills);
+    assert_eq!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).half()), kuvo::marketplace::Half::Yours);
 }
 
 /// The bell holds notices, not messages (#5307): a conversation's news, which the box marks

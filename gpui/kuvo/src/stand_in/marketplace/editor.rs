@@ -12,7 +12,7 @@ use super::{Market, file, skill_md};
 
 /// The words the box says on the editor's page.
 const WORDS: &[(&str, &str)] = &[
-    ("back", "Skills"),
+    ("back", "Marketplace"),
     ("new", "New Skill"),
     ("name", "Name"),
     ("namePlaceholder", "release-checklist"),

@@ -28,6 +28,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On Windows and Linux, Kuvo’s tray menu has **Quit Kuvo**. It closes the app and stops Kuvo on this computer until you open it again, and asks first if something would stop.
 
 - **Bring Your Bots Over** is under the **+** beside Bots, next to **New Bot**. Marketplace no longer has a page for bots, as there are no ready-made ones yet.
+- **Marketplace is one page with one field.** Paste whatever you have for a skill: a repository on GitHub, someone’s page there, a website that offers one, or a line that starts with `npx skills add`. Kuvo shows what it is and what’s inside before you add it. Where there are several, you tick the ones you want. It takes a service’s address or a command too, and words search what you have and what there is to add. A folder or a ZIP can be dropped on the page.
+- **Yours** has everything you added, and what needs you to sign in or has an update comes first. **Browse** has what you can still add.
+- When a skill’s folder is too large and its author offers a smaller ZIP, Kuvo takes the ZIP and says so.
 - Marketplace takes larger skills from GitHub: up to 2,000 files and 20 MB, the same as one from a folder. A computer that hasn’t updated yet keeps and uses them too.
 
 - When a session finishes, the bot that started it now reads the report right away. Before, the report sat in the chat for up to 45 seconds first. Scheduled wake-ups and watches still share a turn.

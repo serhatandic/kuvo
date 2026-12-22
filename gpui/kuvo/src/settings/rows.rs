@@ -149,7 +149,7 @@ pub enum Act {
     OpenSignIn(String),
     /// Opens another section of the computer shown.
     Section(String),
-    /// Opens an integration's sheet in Marketplace › Integrations, by its id (the Vault's
+    /// Opens an integration's sheet in Marketplace, by its id (the Vault's
     /// Integration Tokens are managed there), at one computer's row where it names one.
     Integration { id: String, computer: Option<String> },
     /// Opens or closes what a row keeps folded (a meter's breakdown, a folded list), by its key.

@@ -253,28 +253,12 @@
     "path": [
       "Sidebar",
       "Marketplace",
-      "Integrations"
+      "Yours"
     ],
     "platforms": [
       "mac",
       "linux",
       "windows"
-    ]
-  },
-  {
-    "question": "Where can I browse bots in Marketplace?",
-    "path": [
-      "Sidebar",
-      "Marketplace",
-      "Bots"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ],
-    "alsoAsk": [
-      "Where can I browse agents in Marketplace?"
     ]
   },
   {
@@ -282,7 +266,7 @@
     "path": [
       "Sidebar",
       "Marketplace",
-      "Skills"
+      "Browse"
     ],
     "platforms": [
       "mac",
@@ -756,7 +740,7 @@
     "path": [
       "Sidebar",
       "Marketplace",
-      "Integrations",
+      "Yours",
       "{app}",
       "Reconnect"
     ],
@@ -771,7 +755,7 @@
     "path": [
       "Sidebar",
       "Marketplace",
-      "Integrations",
+      "Yours",
       "{app}",
       "Disconnect on This Computer"
     ],
@@ -786,7 +770,7 @@
     "path": [
       "Sidebar",
       "Marketplace",
-      "Integrations",
+      "Yours",
       "{app}",
       "Remove from All Computers"
     ],
@@ -802,8 +786,7 @@
     "path": [
       "Sidebar",
       "Marketplace",
-      "Integrations",
-      "Add Integration"
+      "Browse"
     ],
     "platforms": [
       "mac",
@@ -819,7 +802,7 @@
     "path": [
       "Sidebar",
       "Marketplace",
-      "Skills",
+      "Add",
       "New Skill"
     ],
     "platforms": [

@@ -681,7 +681,7 @@ fn patch_content(content: &mut Content, b: &Value) -> Checked<()> {
 
 fn state_words() -> Value {
     Value::Object([
-        ("back", "Skills"),
+        ("back", "Marketplace"),
         ("new", "New Skill"),
         ("name", "Name"),
         ("namePlaceholder", "release-checklist"),

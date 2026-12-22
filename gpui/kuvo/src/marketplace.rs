@@ -1,9 +1,9 @@
 //! The Marketplace (#750): integrations to connect and skills, free, for the whole setup. The box
-//! serves all of it (`kuvo/marketplace`, PROTOCOL.md "Marketplace"): the catalog, its categories and
-//! counts, what's added and connected, each logo, and the words of every action and form. This view
-//! draws what it says, by area (the sidebar: Integrations, Skills) as a calm two-column list
-//! narrowed by filter chips over it (#5311), and sends what you do from sheets over it: Connect, Add
-//! Integration from one field, a skill's preview, and the box's forms.
+//! serves all of it (`kuvo/marketplace`, PROTOCOL.md "Marketplace"): the page's rows and what each
+//! says, what any pasted text leads to, each logo, and the words of every action and form. This
+//! view draws it as one page (`home`): a field that searches and takes any link, what it led to
+//! under it (`look`), or the page's two halves, Yours and Browse. An integration, a skill and an
+//! update open over it.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, Image, IntoElement, KeyDownEvent, Render,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, IntoElement, KeyDownEvent, Render,
     SharedString, Task, Window, canvas, div, img, prelude::*, px,
 };
 use kuvo_box::BoxClient;
@@ -22,51 +22,22 @@ use kuvo_box::marketplace::{
 };
 use kuvo_ui::output::{DiffView, parse_patch};
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
-use kuvo_ui::small::{FilterChip, Switch};
-use kuvo_ui::text_field::{TextField, TextFieldEvent};
+use kuvo_ui::small::Switch;
+use kuvo_ui::text_field::{PastEdge, TextField, TextFieldEvent};
 use kuvo_ui::theme::{MONO_FONT, radius, space};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Divider, Icon, IconName, IconSize, ListHeader, ListRow, NavRow, Notice, RowSpacing, StyledType, TextRole, Tone, TypeSize};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Divider, Icon, IconName, IconSize, ListHeader, ListRow, Notice, RowSpacing, StyledType, TextRole, Tone, TypeSize};
 
 use crate::areas::{Reachability, Reading};
 
+mod home;
+mod look;
 mod sign_ins;
 mod skill_editor;
 mod skill_import;
+use home::Home;
+pub use home::{Half, MarketEvent};
 pub use sign_ins::{RowWords, SheetWords};
 pub use skill_editor::{EditorEvent, SkillEditorView};
-
-/// The Marketplace's two areas, as its sidebar lists them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Section {
-    Apps,
-    Skills,
-}
-
-impl Section {
-    pub const ALL: [Section; 2] = [Section::Apps, Section::Skills];
-
-    /// Its id in the box's answer.
-    pub fn id(self) -> &'static str {
-        match self {
-            Section::Apps => "apps",
-            Section::Skills => "skills",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Section::Apps => "Integrations",
-            Section::Skills => "Skills",
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            Section::Apps => IconName::Grid,
-            Section::Skills => IconName::Sparkle,
-        }
-    }
-}
 
 #[derive(Clone)]
 enum Logo {
@@ -80,7 +51,6 @@ enum Logo {
 enum FormFor {
     Create,
     Edit { id: String, was: Option<String> },
-    Preview,
 }
 
 struct FormSheet {
@@ -105,14 +75,9 @@ struct AppSheet {
     focus: Option<String>,
 }
 
-#[derive(Clone)]
-enum PreviewSource {
-    Link(String),
-    Update(String),
-}
-
+/// A newer version of a GitHub skill, looked for from its own page.
 struct PreviewSheet {
-    source: PreviewSource,
+    id: String,
     preview: Reading<SkillPreview>,
     file: usize,
     /// The revision an update replaces.
@@ -217,21 +182,11 @@ enum Sheet {
     Update(UpdateSheet),
 }
 
-/// A row's lines under its name: a link of your own says where it is (in place of words of its
-/// own), and a local integration its computer.
-fn row_lines(item: &MarketItem) -> (String, Option<String>) {
-    let on = item.is_local().then(|| item.computer_name.clone()).flatten().filter(|name| !name.is_empty()).map(|name| format!("On {name}"));
-    let summary = item.address.clone().filter(|address| !address.is_empty()).unwrap_or_else(|| item.summary.clone());
-    match on {
-        Some(on) if summary.is_empty() => (on, None),
-        Some(on) => (summary, Some(on)),
-        None => (summary, item.detail.clone().or_else(|| item.location.clone())),
-    }
-}
-
-/// The catalog's widest; two columns down to this width, one below it.
+/// The page's widest; two columns down to this width, one below it.
 const MAX_W: f32 = 880.;
 const TWO_COLUMNS: f32 = 620.;
+/// The room either side of it.
+const SIDES: f32 = 48.;
 
 /// How often the open integration's sheet asks again while the same computers are still settling:
 /// the first wait is the box's, then twice as long each time, at most this.
@@ -264,18 +219,12 @@ pub struct MarketplaceView {
     /// one starts at its top; other sheets keep their own.
     sheet_scroll: gpui::ScrollHandle,
     visible: bool,
-    section: Section,
-    category: Option<String>,
-    /// Integrations: only those added (the Added chip).
-    added: bool,
-    /// Integrations: only those still to sign in on some computer (the Not Signed In chip).
-    missing: bool,
+    home: Home,
     search: Entity<TextField>,
     words: String,
     market: Reading<Market>,
     reachability: Reachability,
     reading: Option<Task<()>>,
-    typing: Option<Task<()>>,
     /// Reads the page again when the box said it's still completing it.
     again: Option<Task<()>>,
     /// The next read's answer waits for this (a test's).
@@ -292,7 +241,7 @@ pub struct MarketplaceView {
     working: bool,
     /// What went wrong with the last thing you did on the page, until the next.
     problem: Option<String>,
-    /// The catalog's width as last drawn: one column or two.
+    /// The page's width as last drawn, its sides too: one column or two.
     width: Rc<Cell<f32>>,
     /// A sign-in being followed until it finishes.
     following: Option<Task<()>>,
@@ -324,30 +273,23 @@ impl MarketplaceView {
         cx.subscribe_in(&search, window, |this, field, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Changed => {
                 let words = field.read(cx).text().to_owned();
-                this.typed(words, cx);
+                this.typed(words, window, cx);
             }
-            TextFieldEvent::Submit(words) => {
-                if this.section == Section::Skills && is_link(words) {
-                    this.preview_from(words.trim().to_owned(), window, cx);
-                }
-            }
-            TextFieldEvent::Cancel => {}
+            TextFieldEvent::Submit(_) => this.entered(window, cx),
+            TextFieldEvent::Cancel => this.escaped(window, cx),
         })
         .detach();
+        cx.subscribe_in(&search, window, |this, _, edge: &PastEdge, window, cx| this.left_field(edge, window, cx)).detach();
         Self {
             page_scroll: gpui::ScrollHandle::new(),
             client,
             visible: false,
-            section: Section::Apps,
-            category: None,
-            added: false,
-            missing: false,
+            home: Home::new(cx),
             search,
             words: String::new(),
             market: Reading::NotYet,
             reachability: Reachability::Unanswered,
             reading: None,
-            typing: None,
             again: None,
             #[cfg(feature = "stand-in")]
             held_read: None,
@@ -359,7 +301,7 @@ impl MarketplaceView {
             sheet_problem: None,
             working: false,
             problem: None,
-            width: Rc::new(Cell::new(MAX_W)),
+            width: Rc::new(Cell::new(MAX_W + SIDES * 2.)),
             following: None,
             confirming: None,
             confirm_focus: cx.focus_handle(),
@@ -387,8 +329,12 @@ impl MarketplaceView {
         self.visible = visible;
         if visible {
             self.read_now(cx);
-        } else if matches!(self.sheet, Some(Sheet::Add(_))) {
-            self.close_sheet(cx);
+        } else {
+            // (What was just added is where it belongs when the page is opened again.)
+            self.home.settle();
+            if matches!(self.sheet, Some(Sheet::Add(_))) {
+                self.close_sheet(cx);
+            }
         }
     }
 
@@ -398,13 +344,12 @@ impl MarketplaceView {
         }
     }
 
-    /// The window's title: the area, beside "Marketplace" (a skill's page: its name, beside the
-    /// box's word for where it's from).
+    /// The window's title (a skill's page: its name, beside the box's word for where it's from).
     pub fn title(&self, cx: &App) -> (SharedString, Option<SharedString>) {
         if let Some((title, beside)) = self.editor.as_ref().and_then(|(editor, _)| editor.read(cx).title(cx)) {
             return (title.into(), Some(beside.into()));
         }
-        (self.section.label().to_owned().into(), Some("Marketplace".into()))
+        ("Marketplace".into(), None)
     }
 
     /// The skill page open, if one is.
@@ -421,7 +366,6 @@ impl MarketplaceView {
     pub fn open_skill_editor(&mut self, skill: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_sheet(cx);
         self.leave_skill_editor(cx);
-        self.section = Section::Skills;
         let editor = cx.new(|cx| SkillEditorView::new(self.client.clone(), skill, window, cx));
         let events = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
             this.editor = None;
@@ -458,21 +402,8 @@ impl MarketplaceView {
         matches!(&self.market, Reading::Ready(market) if market.unanswered())
     }
 
-    /// Whether only added integrations are shown (the Added chip).
-    pub fn added_only(&self) -> bool {
-        self.added
-    }
-
-    /// The category picked, if one is.
-    pub fn category(&self) -> Option<&str> {
-        self.category.as_deref()
-    }
     fn add_action(&self) -> Option<&MarketAction> {
-        self.area()?.add_integration()
-    }
-
-    pub fn add_button_title(&self) -> Option<&str> {
-        self.add_action().map(|action| action.title.as_str())
+        self.apps_area()?.add_integration()
     }
 
     /// The open Add Integration sheet's title, field label and button.
@@ -483,13 +414,7 @@ impl MarketplaceView {
 
     /// A listed item's status in the box's words ("Signed in on 1 of 4 computers").
     pub fn item_status(&self, id: &str) -> Option<String> {
-        self.area()?.items.iter().find(|item| item.id == id)?.status.as_ref().map(|status| status.words.clone())
-    }
-
-    /// The open area's line under its title, in the box's words (how its list stands, where it
-    /// isn't confirmed).
-    pub fn area_line(&self) -> Option<String> {
-        self.area().map(|area| area.line.clone())
+        self.app_item(id)?.status.as_ref().map(|status| status.words.clone())
     }
 
     /// The open integration's sheet: its status in the box's words.
@@ -499,26 +424,12 @@ impl MarketplaceView {
         details.item.status.as_ref().map(|status| status.words.clone())
     }
 
-    /// A listed item's lines under its name, as its row shows them.
-    pub fn item_lines(&self, id: &str) -> Option<(String, Option<String>)> {
-        self.area()?.items.iter().find(|item| item.id == id).map(row_lines)
-    }
-
-    pub fn section(&self) -> Section {
-        self.section
-    }
-
-    /// Opens an area, from the top.
-    pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
-        self.pick_section(section, cx);
-    }
-
     /// Integrations, with one integration's sheet open, by its id (from its token's row in the
     /// Vault, which is managed here: #5638). With `computer`, the sheet is for that computer's
     /// sign-in: its row is shown and marked, with its actions, and nothing is ticked.
     /// A sign-in under way for that computer goes on; one the open sheet had for another is canceled.
     pub fn open_integration(&mut self, id: &str, computer: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_section(Section::Apps, cx);
+        self.leave_skill_editor(cx);
         if self.still_on(id, computer) && matches!(&self.sheet, Some(Sheet::App(sheet)) if sheet.sign_in.is_some()) {
             self.reread_app(cx);
             return;
@@ -527,25 +438,17 @@ impl MarketplaceView {
         self.open_app_on(id, computer.map(str::to_owned), window, cx);
     }
 
-    fn query(&self) -> MarketQuery {
-        let words = if self.section == Section::Skills && is_link(&self.words) { String::new() } else { self.words.clone() };
-        let added = self.added && self.section == Section::Apps;
-        let missing = self.missing && self.section == Section::Apps;
-        MarketQuery { words, category: self.category.clone(), added, missing }
-    }
-
 
     /// Reads the page as it's asked for now, in place of any read under way; what's shown stays
     /// until it answers.
     fn read_now(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let query = self.query();
         #[cfg(feature = "stand-in")]
         let held = self.held_read.take();
         #[cfg(not(feature = "stand-in"))]
         let held: Option<async_channel::Receiver<()>> = None;
         let read = cx.background_executor().spawn(async move {
-            client.marketplace(&query)
+            client.marketplace(&MarketQuery::default())
         });
         self.reading = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
@@ -566,17 +469,24 @@ impl MarketplaceView {
 
     fn take(&mut self, result: kuvo_box::Result<Market>, cx: &mut Context<Self>) {
         match result {
-            Ok(market) => {
+            Ok(mut market) => {
                 self.reachability = Reachability::Reached;
+                // COMPAT(2027-03-22): an older computer's Kuvo lists by area.
+                if market.page.is_none() && market.area("apps").is_some() && market.area("skills").is_some() {
+                    market.page = Some(kuvo_box::marketplace::look::Page::from_areas(&market));
+                }
+                let was = self.page().cloned();
                 // (The box is still completing it: read again then, as it says.)
                 self.again = market.read_again_in.map(|ms| cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(Duration::from_millis(ms.clamp(500, 30_000))).await;
                     this.update(cx, |this, cx| this.read_now(cx)).ok();
                 }));
                 self.market = Reading::Ready(market);
+                self.took_page(was);
             }
             Err(error) => {
                 self.reachability = Reachability::Unreachable;
+                self.home.tried();
                 // (What it said last stays while it can't say more.)
                 if !matches!(self.market, Reading::Ready(_)) {
                     self.market = Reading::Failed(kuvo_box::accounts::said(&error));
@@ -586,102 +496,24 @@ impl MarketplaceView {
         cx.notify();
     }
 
-    fn typed(&mut self, words: String, cx: &mut Context<Self>) {
-        if words == self.words {
-            return;
-        }
-        self.words = words;
-        self.typing = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(250)).await;
-            this.update(cx, |this, cx| {
-                this.problem = None;
-                this.read_now(cx);
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
-    fn pick_section(&mut self, section: Section, cx: &mut Context<Self>) {
-        self.leave_skill_editor(cx);
-        if self.section == section && self.category.is_none() && !self.added && !self.missing {
-            return;
-        }
-        self.section = section;
-        self.category = None;
-        self.added = false;
-        self.missing = false;
-        self.problem = None;
-        if self.visible {
-            self.read_now(cx);
-        }
-        cx.notify();
-    }
-
-    fn pick_category(&mut self, category: Option<String>, cx: &mut Context<Self>) {
-        self.leave_skill_editor(cx);
-        if self.category == category {
-            return;
-        }
-        self.category = category;
-        self.read_now(cx);
-        cx.notify();
-    }
-
-    /// The Added chip turned on or off (Not Signed In goes off: it's one or the other).
-    fn pick_added(&mut self, added: bool, cx: &mut Context<Self>) {
-        if self.added == added {
-            return;
-        }
-        self.added = added;
-        self.missing = false;
-        self.problem = None;
-        self.read_now(cx);
-        cx.notify();
-    }
-
-    /// The Not Signed In chip turned on or off (Added goes off: it's one or the other).
-    pub fn pick_missing(&mut self, missing: bool, cx: &mut Context<Self>) {
-        if self.missing == missing {
-            return;
-        }
-        self.missing = missing;
-        self.added = false;
-        self.problem = None;
-        self.read_now(cx);
-        cx.notify();
-    }
-
-    /// Whether only the integrations still to sign in somewhere are shown (Not Signed In).
-    pub fn missing_only(&self) -> bool {
-        self.missing
-    }
-
-    /// All, or Clear Filter: every category, added or not.
-    fn clear_filters(&mut self, cx: &mut Context<Self>) {
-        if self.category.is_none() && !self.added && !self.missing {
-            return;
-        }
-        self.category = None;
-        self.added = false;
-        self.missing = false;
-        self.read_now(cx);
-        cx.notify();
-    }
-
-    fn area(&self) -> Option<&MarketArea> {
+    fn area(&self, id: &str) -> Option<&MarketArea> {
         match &self.market {
-            Reading::Ready(market) => market.area(self.section.id()),
+            Reading::Ready(market) => market.area(id),
             _ => None,
         }
     }
 
-    /// An app as the Apps area lists it (its logo, its state), wherever it's named.
+    fn apps_area(&self) -> Option<&MarketArea> {
+        self.area("apps")
+    }
+
+    fn skills_area(&self) -> Option<&MarketArea> {
+        self.area("skills")
+    }
+
+    /// An integration as it's listed (its logo, its state), wherever it's named.
     fn app_item(&self, id: &str) -> Option<&MarketItem> {
-        match &self.market {
-            Reading::Ready(market) => market.area("apps").and_then(|area| area.items.iter().find(|item| item.id == id)),
-            _ => None,
-        }
+        self.apps_area()?.items.iter().find(|item| item.id == id)
     }
 
     fn logo(&mut self, route: &str, cx: &mut Context<Self>) -> Logo {
@@ -1395,7 +1227,7 @@ impl MarketplaceView {
         let address = sheet.callback.read(cx).text().trim().to_owned();
         self.run(
             move |client| client.finish_marketplace_sign_in(&id, &attempt, &address),
-            |this, done, window, cx| match done {
+            |this, done, _, cx| match done {
                 Ok(_) => this.finished_here(cx),
                 Err(error) => this.sheet_problem = Some(kuvo_box::accounts::said(&error)),
             },
@@ -1481,44 +1313,9 @@ impl MarketplaceView {
         }
     }
 
-    /// A skill's preview from a GitHub link or a folder, read by the box, shown before installing.
-    fn preview_from(&mut self, from: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.sheet = Some(Sheet::Preview(PreviewSheet { source: PreviewSource::Link(from.clone()), preview: Reading::NotYet, file: 0, was: None }));
-        self.sheet_problem = None;
-        let link = from.clone();
-        self.run(
-            move |client| client.preview_skill(&from),
-            move |this, read, window, cx| match read {
-                Err(error) => this.link_refused(link, kuvo_box::accounts::said(&error), window, cx),
-                read => this.previewed(read, PreviewSource::Link(link), None),
-            },
-            window,
-            cx,
-        );
-        window.focus(&self.sheet_focus, cx);
-    }
-
-    /// A link the box couldn't add a skill from goes back to the link's field, the link kept and
-    /// the reason under it, to be changed; where there's no such field, the reason on its own.
-    fn link_refused(&mut self, link: String, why: String, window: &mut Window, cx: &mut Context<Self>) {
-        let form = self.area().and_then(|area| area.actions.iter().find(|action| action.id != "create" && action.id != "custom" && action.form.is_some())).and_then(|action| action.form.clone());
-        let Some(form) = form else {
-            self.sheet = Some(Sheet::Preview(PreviewSheet { source: PreviewSource::Link(link), preview: Reading::Failed(why), file: 0, was: None }));
-            return;
-        };
-        self.open_form(form, FormFor::Preview, window, cx);
-        if let Some(Sheet::Form(sheet)) = &self.sheet
-            && let Some((_, field)) = sheet.fields.first()
-        {
-            field.update(cx, |field, cx| field.set_text(link, cx));
-        }
-        self.sheet_problem = Some(why);
-        cx.notify();
-    }
-
     fn preview_update(&mut self, id: String, revision: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let source = PreviewSource::Update(id.clone());
-        self.run(move |client| client.preview_skill_update(&id), move |this, read, _, _| this.previewed(read, source, revision), window, cx);
+        let of = id.clone();
+        self.run(move |client| client.preview_skill_update(&id), move |this, read, _, _| this.previewed(read, of, revision), window, cx);
     }
 
     fn sheet_failure(&self, key: &'static str, why: String, cx: &mut Context<Self>) -> AnyElement {
@@ -1536,20 +1333,17 @@ impl MarketplaceView {
             Some(Sheet::App(sheet)) => self.reopen_app(&sheet.id.clone(), window, cx),
             Some(Sheet::Skill(sheet)) => self.open_skill(&sheet.id.clone(), window, cx),
             Some(Sheet::Update(sheet)) => self.open_update(&sheet.id.clone(), window, cx),
-            Some(Sheet::Preview(sheet)) => match sheet.source.clone() {
-                PreviewSource::Link(link) => self.preview_from(link, window, cx),
-                PreviewSource::Update(id) => self.preview_update(id, sheet.was.clone(), window, cx),
-            },
+            Some(Sheet::Preview(sheet)) => self.preview_update(sheet.id.clone(), sheet.was.clone(), window, cx),
             _ => {}
         }
     }
 
-    fn previewed(&mut self, read: kuvo_box::Result<SkillPreview>, source: PreviewSource, was: Option<String>) {
+    fn previewed(&mut self, read: kuvo_box::Result<SkillPreview>, id: String, was: Option<String>) {
         let preview = match read {
             Ok(preview) => Reading::Ready(preview),
             Err(error) => Reading::Failed(kuvo_box::accounts::said(&error)),
         };
-        self.sheet = Some(Sheet::Preview(PreviewSheet { source, preview, file: 0, was }));
+        self.sheet = Some(Sheet::Preview(PreviewSheet { id, preview, file: 0, was }));
     }
 
     fn skill_action(&mut self, action: &MarketAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -1586,19 +1380,7 @@ impl MarketplaceView {
     fn install_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Sheet::Preview(PreviewSheet { preview: Reading::Ready(preview), was, .. })) = &self.sheet else { return };
         let (id, was) = (preview.preview.clone(), was.clone());
-        self.run(
-            move |client| client.install_skill(&id, was.as_deref()),
-            |this, done, _, cx| {
-                if done.is_ok() {
-                    // (What was pasted to find it has done its work.)
-                    this.search.update(cx, |field, cx| field.set_text("", cx));
-                    this.words.clear();
-                }
-                this.after_skill(done, cx);
-            },
-            window,
-            cx,
-        );
+        self.run(move |client| client.install_skill(&id, was.as_deref()), |this, done, _, cx| this.after_skill(done, cx), window, cx);
     }
 
     fn switch_skill(&mut self, id: String, on: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1607,6 +1389,11 @@ impl MarketplaceView {
             && let Some(item) = market.areas.iter_mut().flat_map(|area| area.items.iter_mut()).find(|item| item.id == id && item.enabled.is_some())
         {
             item.enabled = Some(on);
+            if let Some(page) = &mut market.page {
+                for row in page.yours.iter_mut().chain(&mut page.browse).flat_map(|section| &mut section.rows).filter(|row| row.id == id) {
+                    row.on = Some(on);
+                }
+            }
         }
         self.run(
             move |client| client.switch_skill(&id, on),
@@ -1699,184 +1486,13 @@ impl MarketplaceView {
                     window, cx,
                 );
             }
-            FormFor::Preview => {
-                let from = values.values().next().and_then(|value| value.as_str()).unwrap_or_default().trim().to_owned();
-                self.preview_from(from, window, cx);
-            }
         }
-    }
-
-    /// What a row does when it's pressed: its sheet.
-    fn open_item(&mut self, section: Section, item: &MarketItem, window: &mut Window, cx: &mut Context<Self>) {
-        match section {
-            Section::Apps => self.open_app(&item.id, window, cx),
-            Section::Skills if item.origin.as_deref() != Some("found") || !item.actions.is_empty() => self.open_skill(&item.id, window, cx),
-            Section::Skills => {}
-        }
-    }
-
-    // ---- The sidebar ----
-
-    pub fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let sections = Section::ALL.into_iter().map(|section| {
-            let id = format!("market-section-{}", section.id());
-            let row = NavRow::new(SharedString::from(id.clone()), section.label().to_owned())
-                .selected(self.section == section)
-                .icon(section.icon())
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_section(section, cx)));
-            div().debug_selector(move || id.clone()).child(row)
-        });
-        div()
-            .id("market-sidebar")
-            .size_full()
-            .px(px(10.))
-            .py(space::S3)
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(div().pl(px(8.)).h(px(34.)).mb(space::S1).flex().items_center().text_role(TextRole::PaneTitle).text_color(c.text).child("Marketplace"))
-            .children(sections)
-            .into_any_element()
     }
 
     // ---- The page ----
 
-    fn action_buttons(&self, actions: Vec<MarketAction>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if self.section == Section::Apps {
-            let Some(action) = self.add_action() else { return Vec::new() };
-            return vec![
-                Button::new("market-add-integration", action.title.clone())
-                    .primary()
-                    .disabled(!action.enabled)
-                    .icon(IconName::Plus)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_add(window, cx)))
-                    .into_any_element(),
-            ];
-        }
-        let mut buttons: Vec<AnyElement> = actions
-            .into_iter()
-            .map(|action| {
-                let id = action.id.clone();
-                Button::new(SharedString::from(format!("market-action-{id}")), action.title.clone())
-                    .icon(if id == "create" { IconName::Plus } else { IconName::Link })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        if action.id == "create" && this.writes_skills_on_a_page() {
-                            this.open_skill_editor(None, window, cx);
-                        } else if let Some(form) = action.form.clone() {
-                            let target = match action.id.as_str() {
-                                "create" => FormFor::Create,
-                                _ => FormFor::Preview,
-                            };
-                            this.open_form(form, target, window, cx);
-                        }
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        if self.section == Section::Skills && self.client.advertises(kuvo_box::marketplace::SKILL_IMPORT) {
-            let at = buttons.len().saturating_sub(1);
-            buttons.insert(
-                at,
-                Button::new("market-import", "Import from…")
-                    .icon(IconName::Download)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_import(window, cx)))
-                    .into_any_element(),
-            );
-        }
-        buttons
-    }
-
-    /// Whether Search shows: once there's a list to narrow.
-    fn searchable(&self) -> bool {
-        self.area().is_some()
-    }
-
-    fn search_box(&self, cx: &mut Context<Self>) -> gpui::Div {
-        // Only Skills handles links on Enter. The box sends one hint for all tabs.
-        let hint = match (&self.section, &self.market) {
-            (Section::Skills, Reading::Ready(market)) if !market.search_placeholder.is_empty() => market.search_placeholder.as_str(),
-            _ => "Search",
-        };
-        if self.search.read(cx).placeholder_text() != hint {
-            self.search.update(cx, |field, _| field.set_placeholder(hint.to_owned()));
-        }
-        div().flex_1().min_w_0().child(kuvo_ui::SearchField::new("market-search", &self.search).filled())
-    }
-
-    /// The page's top where the box lists each area as one: its title and line with its buttons on
-    /// the right, Search, then the filter chips.
-    fn header(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let (title, line, failed) = match (&self.market, self.area()) {
-            (Reading::Ready(_), Some(area)) => (area.title.clone(), area.line.clone(), false),
-            (Reading::Failed(why), _) => (self.section.label().to_owned(), why.clone(), true),
-            _ => (self.section.label().to_owned(), "Loading…".to_owned(), false),
-        };
-        let stale = failed || self.unanswered();
-        let area = self.area().cloned();
-        let buttons = area.as_ref().map(|area| self.action_buttons(area.actions.clone(), cx)).unwrap_or_default();
-        let importing = self.section == Section::Skills && self.client.advertises(kuvo_box::marketplace::SKILL_IMPORT);
-        let top = div()
-            .flex()
-            .when(importing, |d| d.flex_wrap())
-            .items_end()
-            .justify_between()
-            .gap(space::S4)
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-                    // (One that couldn't be read, or that the main computer didn't answer for,
-                    // says so in the bar under it, with Try Again.)
-                    .when(!stale, |d| d.child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(line.clone()))),
-            )
-            .child(div().flex().when(importing, |d| d.flex_wrap()).when(!importing, |d| d.flex_none()).items_center().gap(space::S2).children(buttons));
-        let search = self.search_box(cx);
-        let searchable = self.searchable();
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::S3)
-            .child(top)
-            .when(stale, |d| d.child(kuvo_ui::CouldntLoad::new("market-stale", line).on_retry(cx.listener(|this, _, _, cx| this.read_now(cx))).bar()))
-            .when(searchable, |d| d.child(search))
-            .when_some(area, |d, area| d.child(self.chips(&area, cx)))
-            .into_any_element()
-    }
-
-    /// The filters over the list, as pills: All, the box's counted filters (Added), then its
-    /// categories, one at a time.
-    fn chips(&self, area: &MarketArea, cx: &mut Context<Self>) -> AnyElement {
-        let chip = |key: String, label: String, count: Option<usize>, on: bool| FilterChip::new(format!("market-chip-{key}"), label).count(count).on(on);
-        let mut chips: Vec<AnyElement> =
-            vec![chip("all".into(), "All".into(), Some(area.count), self.category.is_none() && !self.added && !self.missing).on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))).into_any_element()];
-        // (Added, then Not Signed In where the box offers it: something's still to sign in.)
-        let toggles: Vec<MarketAction> = if self.section == Section::Apps { area.filters.iter().filter(|filter| matches!(filter.id.as_str(), "added" | "not-signed-in")).cloned().collect() } else { Vec::new() };
-        for filter in toggles {
-            let missing = filter.id == "not-signed-in";
-            let on = if missing { self.missing } else { self.added };
-            chips.push(
-                chip(filter.id.clone(), filter.title.clone(), filter.count, on)
-                    .on_click(cx.listener(move |this, _, _, cx| if missing { this.pick_missing(!on, cx) } else { this.pick_added(!on, cx) }))
-                    .into_any_element(),
-            );
-        }
-        if chips.len() > 1 && !area.categories.is_empty() {
-            chips.push(Divider::vertical().mx(space::S1).into_any_element());
-        }
-        for category in &area.categories {
-            let on = self.category.as_deref() == Some(category.title.as_str());
-            let picked = (!on).then(|| category.title.clone());
-            chips.push(chip(slug(&category.title), category.title.clone(), Some(category.count), on).on_click(cx.listener(move |this, _, _, cx| this.pick_category(picked.clone(), cx))).into_any_element());
-        }
-        div().debug_selector(|| "market-chips".into()).flex().flex_wrap().items_center().gap(space::S1_5).children(chips).into_any_element()
-    }
-
-    fn tile(&mut self, section: Section, item: &MarketItem, size: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// An item's tile on its own sheet. `app`: an integration, not a skill.
+    fn tile(&mut self, app: bool, item: &MarketItem, size: f32, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let frame = div().size(px(size)).flex_none().rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).overflow_hidden().flex().items_center().justify_center();
         if let Some(route) = item.logo.clone() {
@@ -1888,9 +1504,9 @@ impl MarketplaceView {
                 _ => frame.into_any_element(),
             };
         }
-        let icon = match (section, item.origin.as_deref()) {
-            (Section::Apps, _) if item.is_local() => IconName::Terminal,
-            (Section::Apps, _) => IconName::Globe,
+        let icon = match (app, item.origin.as_deref()) {
+            (true, _) if item.is_local() => IconName::Terminal,
+            (true, _) => IconName::Globe,
             (_, Some("github")) => IconName::Branch,
             (_, Some("found")) => IconName::Folder,
             _ => IconName::Sparkle,
@@ -1915,191 +1531,6 @@ impl MarketplaceView {
             .gap(space::S1_5)
             .child(kuvo_ui::StatusDot::new(dot).size(kuvo_ui::DotSize::Small))
             .child(div().text_ui(TypeSize::Caption).text_color(words).child(status.words.clone()))
-            .into_any_element()
-    }
-
-    fn row(&mut self, section: Section, item: &MarketItem, switch_title: &str, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let tile = self.tile(section, item, 34., cx);
-        let id = item.id.clone();
-        let update = (section == Section::Skills).then(|| item.actions.iter().find(|action| action.id == "update").cloned()).flatten();
-        let update_button: Option<AnyElement> = update.map(|action| {
-            let skill = item.id.clone();
-            Button::new(SharedString::from(format!("market-update-{id}")), action.title)
-                .size(ButtonSize::Small)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.open_update(&skill, window, cx);
-                }))
-                .into_any_element()
-        });
-        let regular: Option<AnyElement> = if let Some(signed) = item.signed_in.as_ref().filter(|signed| signed.action.is_some() || !signed.dots.is_empty() || signed.short.is_some()) {
-            // (What's missing, as the box says it: a dot per computer and the button naming it.)
-            Some(self.missing_trailing(item, signed, cx))
-        } else if let Some(status) = &item.status {
-            let key = format!("market-status-{id}");
-            Some(div().debug_selector(move || key).child(self.status(status, cx)).into_any_element())
-        } else if let Some(on) = item.enabled {
-            let (skill, why) = (item.id.clone(), item.switch_why.clone());
-            let tip: SharedString = why.clone().unwrap_or_else(|| switch_title.to_owned()).into();
-            Some(div()
-                .id(SharedString::from(format!("market-switch-{id}")))
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("market-switch-{id}")
-                })
-                .flex_none()
-                .tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx))
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(Switch::new(SharedString::from(format!("market-switch-control-{id}")), on).disabled(why.is_some()).on_change({
-                    let view = cx.entity().downgrade();
-                    move |on, window, cx| {
-                        view.update(cx, |this, cx| this.switch_skill(skill.clone(), on, window, cx)).ok();
-                    }
-                }))
-                .into_any_element())
-        } else if let Some(action) = item.actions.iter().find(|action| action.id != "update") {
-            let item = item.clone();
-            Some(Button::new(SharedString::from(format!("market-button-{id}")), action.title.clone())
-                .size(ButtonSize::Small)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.open_item(section, &item, window, cx);
-                }))
-                .into_any_element())
-        } else {
-            None
-        };
-        let trailing: AnyElement = match (update_button, regular) {
-            (Some(update), Some(regular)) => div().flex_none().flex().items_center().gap(space::S2).child(update).child(regular).into_any_element(),
-            (Some(update), None) => update,
-            (None, Some(regular)) => regular,
-            (None, None) => div().into_any_element(),
-        };
-        // A local integration says its computer, in place of the words it hasn't.
-        let address = item.address.clone().filter(|address| !address.is_empty());
-        let (summary, detail) = row_lines(item);
-        let pressable = !(section == Section::Skills && item.origin.as_deref() == Some("found") && item.actions.is_empty());
-        let clicked = item.clone();
-        let summary_line = (!summary.is_empty()).then(|| {
-            let line = div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted);
-            match &address {
-                Some(_) => {
-                    let id = item.id.clone();
-                    line.debug_selector(move || format!("market-address-{id}"))
-                }
-                None => line,
-            }
-            .child(summary)
-        });
-        let row = ListRow::new(SharedString::from(format!("market-item-{id}")), item.title.clone())
-            .inset()
-            .spacing(RowSpacing::Dense)
-            .start_slot(tile)
-            .when_some(summary_line, |row, line| row.description_element(line))
-            .when_some(detail, |row, detail| row.below(div().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail)))
-            .end_slot(trailing)
-            .when(pressable, |row| row.on_click(cx.listener(move |this, _, window, cx| this.open_item(section, &clicked, window, cx))));
-        // (A hairline under each, in either column: at the foot of the taller of the two.)
-        div().h_full().flex().flex_col().child(row).child(div().flex_1()).child(Divider::horizontal()).into_any_element()
-    }
-
-    /// Rows two to a line, each half the width (one to a line in a narrow window).
-    fn rows(&mut self, section: Section, items: &[MarketItem], switch_title: &str, cx: &mut Context<Self>) -> AnyElement {
-        let two = self.width.get() >= TWO_COLUMNS;
-        let rows: Vec<AnyElement> = items.iter().map(|item| self.row(section, item, switch_title, cx)).collect();
-        if !two {
-            return div().flex().flex_col().children(rows).into_any_element();
-        }
-        let mut lines = Vec::new();
-        let mut rows = rows.into_iter();
-        while let Some(left) = rows.next() {
-            let right = rows.next();
-            lines.push(div().flex().items_stretch().gap(space::S6).child(div().flex_1().min_w_0().child(left)).child(div().flex_1().min_w_0().children(right)).into_any_element());
-        }
-        div().flex().flex_col().children(lines).into_any_element()
-    }
-
-    fn group(&self, title: String, note: String, body: AnyElement) -> AnyElement {
-        let key = slug(&title);
-        let header = ListHeader::new(SharedString::from(format!("market-group-header-{key}")), title)
-            .meta(note);
-        div().debug_selector(move || format!("market-group-{key}")).flex().flex_col().child(header).child(body).into_any_element()
-    }
-
-    fn catalog(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(area) = self.area().cloned() else { return Vec::new() };
-        let section = self.section;
-        let switch_title = area.here.as_ref().map(|here| here.switch_title.clone()).unwrap_or_default();
-        let mut out = Vec::new();
-        // One list, narrowed by the chips over it: what's shown, and the way back to all.
-        let line = (self.category.is_some() || self.added || self.missing).then(|| self.filtered_line(&area, cx));
-        let list = if area.items.is_empty() {
-            kuvo_ui::Empty::new("market-empty", area.empty.clone()).into_any_element()
-        } else {
-            self.rows(section, &area.items, &switch_title, cx)
-        };
-        out.push(div().pt(space::S6).flex().flex_col().gap(space::S2).children(line).child(list).into_any_element());
-        // This computer's own skills: Recently Deleted. (Other Places is gone: #5474.)
-        let yours = self.category.as_deref().is_none_or(|category| category == "Your skills");
-        if section == Section::Skills && yours && self.words.trim().is_empty() && let Some(here) = &area.here {
-            if let Some(problem) = &here.problem {
-                out.push(div().pt(space::S6).child(Notice::said("market-here-problem", Tone::Warning, problem.clone())).into_any_element());
-            }
-            if let Some(deleted) = here.deleted.clone().filter(|deleted| !deleted.items.is_empty()) {
-                let rows: Vec<AnyElement> = deleted
-                    .items
-                    .iter()
-                    .map(|item| {
-                        let id = item.id.clone();
-                        self.plain_row(
-                            format!("market-deleted-{}", slug(&item.id)),
-                            item.title.clone(),
-                            Some(item.summary.clone()),
-                            Button::new(SharedString::from(format!("market-restore-{}", slug(&item.id))), deleted.action.title.clone())
-                                .size(ButtonSize::Small)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let id = id.clone();
-                                    this.page_action(move |client| client.restore_skill(&id), window, cx);
-                                }))
-                                .into_any_element(),
-                            cx,
-                        )
-                    })
-                    .collect();
-                let body = div().flex().flex_col().children(rows).into_any_element();
-                out.push(self.group(deleted.title.clone(), deleted.note.clone(), body));
-            }
-        }
-        out
-    }
-
-    /// What the filtered line says now, where a filter is on.
-    pub fn filtered_line_words(&self) -> Option<String> {
-        let area = self.area().filter(|_| self.category.is_some() || self.added || self.missing)?;
-        area.filtered_line.clone()
-    }
-
-    fn filtered_line(&self, area: &MarketArea, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let words = area.filtered_line.clone();
-        div()
-            .debug_selector(|| "market-filtered".into())
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).children(words))
-            .child(
-                div()
-                    .id("market-clear-filter")
-                    .debug_selector(|| "market-clear-filter".into())
-                    .cursor_pointer()
-                    .text_ui(TypeSize::Caption)
-                    .text_color(c.text_muted)
-                    .hover(|s| s.text_color(c.text))
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx)))
-                    .child("Clear Filter"),
-            )
             .into_any_element()
     }
 
@@ -2544,7 +1975,7 @@ impl MarketplaceView {
         let listed = self.app_item(&id).cloned().or_else(|| details.as_ref().map(|details| details.item.clone()));
         let mut body = Vec::new();
         let head = listed.as_ref().map(|item| {
-            let tile = self.tile(Section::Apps, item, 44., cx);
+            let tile = self.tile(true, item, 44., cx);
             let place = item.is_local().then(|| item.computer_name.clone().map(|name| format!("On {name}"))).flatten();
             self.subject(tile, item.title.clone(), item.summary.clone(), details.as_ref().and_then(|details| details.url.clone()).or(place))
         });
@@ -2713,7 +2144,7 @@ impl MarketplaceView {
                 let name = preview.skill.name.clone().unwrap_or_else(|| preview.skill.id.clone());
                 let source = preview.skill.source.as_ref().map(|source| format!("{} · {}", source.repository, source.commit.chars().take(7).collect::<String>()));
                 let item = MarketItem { id: preview.skill.id.clone(), origin: Some(if source.is_some() { "github".into() } else { "folder".into() }), ..MarketItem::default() };
-                let tile = self.tile(Section::Skills, &item, 44., cx);
+                let tile = self.tile(false, &item, 44., cx);
                 let head = self.subject(tile, name.clone(), preview.skill.description.clone().unwrap_or_default(), source);
                 body.push(self.files(&preview.files, file, cx));
                 buttons.push(Button::new("market-install-skill", preview.action.title.clone()).primary().loading(self.working).disabled(self.working).on_click(cx.listener(|this, _, window, cx| this.install_preview(window, cx))).into_any_element());
@@ -2743,7 +2174,7 @@ impl MarketplaceView {
         let head = match details {
             Ok(details) => {
                 let source = details.item.source.as_ref().and_then(|source| source.get("repository")).and_then(|repository| repository.as_str()).map(str::to_owned);
-                let tile = self.tile(Section::Skills, &details.item, 44., cx);
+                let tile = self.tile(false, &details.item, 44., cx);
                 let head = self.subject(tile, details.item.title.clone(), details.item.summary.clone(), source);
                 // (Which computer has which, where two have different skills by its name.)
                 if let Some(status) = &details.item.status {
@@ -2795,7 +2226,7 @@ impl MarketplaceView {
         let head = match details {
             Ok(details) => {
                 let source = details.item.source.as_ref().and_then(|source| source.get("repository")).and_then(|repository| repository.as_str()).map(str::to_owned);
-                let tile = self.tile(Section::Skills, &details.item, 44., cx);
+                let tile = self.tile(false, &details.item, 44., cx);
                 let head = self.subject(tile, details.item.title.clone(), details.item.summary.clone(), source);
                 match details.available.clone() {
                     Some(available) => {
@@ -2916,48 +2347,26 @@ impl MarketplaceView {
     }
 
     #[cfg(feature = "stand-in")]
-    /// A shot's state (`market-<state>`): the area, a category, a sheet open.
+    /// A shot's state (`market-<state>`): a half, what the field led to, a sheet open.
     pub fn sample(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.section = match slug {
-            s if s.starts_with("market-skill") || s == "market-preview" || s == "market-yours" || s == "market-new-skill" => Section::Skills,
-            _ => Section::Apps,
-        };
-        self.category = match slug {
-            "market-category" => Some("Code".into()),
-            "market-yours" => Some("Your skills".into()),
-            _ => None,
-        };
-        self.added = slug == "market-added";
-        self.missing = slug.starts_with("market-5571-filter");
-        if slug == "market-loading" {
-            self.visible = true;
-            self.market = Reading::NotYet;
+        self.visible = true;
+        if slug.ends_with("-loading") || slug == "market-failed" {
+            self.market = if slug == "market-failed" { Reading::Failed("This Mac isn’t answering.".into()) } else { Reading::NotYet };
             cx.notify();
             return;
         }
-        self.visible = true;
         self.read_now(cx);
         match slug {
             slug if slug.starts_with("market-fleet-") => self.sample_fleet(slug, window, cx),
             slug if slug.starts_with("market-5571-") => self.sample_5571(slug, window, cx),
+            slug if slug.starts_with("market-browse") => self.show_half(Half::Browse, cx),
+            "market-search-hits" => self.type_search("re", cx),
+            "market-search-none" => self.type_search("figma tokens", cx),
             "market-connect" => self.open_app("github", window, cx),
             "market-5737-sheet-checking" => self.open_app("atlassian", window, cx),
             "market-connect-oauth" => self.open_app("linear", window, cx),
-            "market-preview" => self.preview_from("https://github.com/acme/agent-skills/tree/main/pr-checklist".into(), window, cx),
             "market-skill-only-here" => self.open_skill("frontend-design", window, cx),
             "market-skill-own-version" => self.open_skill("write-changelog", window, cx),
-            "market-add-link" | "market-add-command" | "market-add-taken" => {
-                self.open_add(window, cx);
-                let typed = match slug {
-                    "market-add-link" => "https://mcp.cloudflare.com/mcp",
-                    "market-add-taken" => "npx -y @modelcontextprotocol/server-filesystem ~/Projects",
-                    _ => "npx -y @modelcontextprotocol/server-memory",
-                };
-                self.type_add(typed, cx);
-            }
-            "market-new-skill" => {
-                // (Opened once the box has said its form.)
-            }
             slug if slug.starts_with("market-skill-editor") => {
                 let skill = (slug == "market-skill-editor-edit").then(|| "release".to_owned());
                 self.open_skill_editor(skill, window, cx);
@@ -2969,24 +2378,26 @@ impl MarketplaceView {
                     }
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(text) = crate::stand_in::marketplace::looks::typed(slug) {
+                    self.look_at(text.to_owned(), window, cx);
+                }
+            }
         }
     }
 
     #[cfg(feature = "stand-in")]
-    /// A shot's form, once the box has said it.
-    pub fn open_sample_form(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = match slug {
-            "market-new-skill" => "create",
-            _ => return,
-        };
-        let Some(action) = self.area().and_then(|area| area.action(wanted)).cloned() else { return };
-        if let Some(form) = action.form {
-            self.open_form(form, FormFor::Create, window, cx);
+    /// What a shot's state does once the box has answered: ticks, reads or adds what was found.
+    pub fn sample_next(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match slug {
+            "market-look-added" => self.main_action(window, cx),
+            "market-look-chosen" => ["0", "4", "5"].into_iter().for_each(|row| self.choose(row, cx)),
+            "market-look-read" => self.read_offer("5", window, cx),
+            _ => {}
         }
     }
 
-    /// Typed into Add Integration's field, as typing does.
+    /// Puts words in Add Integration's field, as typing does.
     pub fn type_add(&mut self, words: &str, cx: &mut Context<Self>) {
         if let Some(Sheet::Add(sheet)) = &self.sheet {
             let input = sheet.input.clone();
@@ -3006,68 +2417,60 @@ impl MarketplaceView {
 }
 
 impl Render for MarketplaceView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
         if let Some((editor, _)) = &self.editor {
             return div().debug_selector(|| "marketplace".into()).relative().size_full().min_w_0().bg(c.surface).child(editor.clone());
         }
-        let header = self.header(cx);
-        let problem = self.problem.clone();
-        let catalog = self.catalog(cx);
+        let (page, foot) = self.home_view(cx);
         let sheet = self.sheet_view(cx);
-        let sheet = sheet.or_else(|| self.import_sheet(_window.viewport_size(), cx));
+        let sheet = sheet.or_else(|| self.import_sheet(window.viewport_size(), cx));
         let width = self.width.clone();
         let entity = cx.entity().downgrade();
+        let sides = if self.narrow() { space::S6 } else { px(SIDES) };
+        let column = |inside: AnyElement| div().w_full().flex().justify_center().px(sides).child(div().relative().w_full().max_w(px(MAX_W)).child(inside));
         div()
             .debug_selector(|| "marketplace".into())
+            .group("marketplace")
             .relative()
             .size_full()
             .min_w_0()
-            .bg(c.sidebar)
+            .flex()
+            .flex_col()
+            .bg(c.surface)
+            .when(self.looks(), |d| d.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| this.dropped(paths.paths(), window, cx))))
+            .track_focus(&self.home.focus)
+            .on_key_down(self.home_keys(cx))
             .child(
                 div()
                     .id("market-scroll")
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .overflow_y_scroll()
-                    // A short loading view would clamp the saved catalog position to zero.
-                    .when(self.area().is_some(), |d| d.track_scroll(&self.page_scroll))
-                    .child(
-                        div().w_full().flex().justify_center().px(px(36.)).pt(space::S6).pb(px(48.)).child(
-                            div()
-                                .relative()
-                                .w_full()
-                                .max_w(px(MAX_W))
-                                .flex()
-                                .flex_col()
-                                // (The catalog's groups bring their own room over them: their headers'.)
-                                .child(div().flex().flex_col().gap(space::S6).child(header).children(problem.map(|problem| Notice::said("market-problem", Tone::Warning, problem))))
-                                .child(div().flex().flex_col().children(catalog))
-                                // The catalog's width: one column or two (drawn again when it changes).
-                                .child(
-                                    canvas(
-                                        move |bounds, _, cx| {
-                                            let inner = f32::from(bounds.size.width);
-                                            if (width.get() - inner).abs() > 0.5 {
-                                                width.set(inner);
-                                                entity.update(cx, |_, cx| cx.notify()).ok();
-                                            }
-                                        },
-                                        |_, _, _, _| {},
-                                    )
-                                    .absolute()
-                                    .size_full(),
-                                ),
-                        ),
-                    ),
+                    // (A short loading view would clamp the place it was left at to zero.)
+                    .when(self.page().is_some(), |d| d.track_scroll(&self.page_scroll))
+                    .child(column(page).pt(if self.narrow() { space::S5 } else { px(28.) }).pb(px(48.))),
             )
+            .children(foot.map(|foot| div().debug_selector(|| "market-foot-bar".into()).flex_none().w_full().border_t_1().border_color(c.border).child(column(foot))))
+            // The page's width: one column or two (drawn again when it changes).
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let now = f32::from(bounds.size.width);
+                        if (width.get() - now).abs() > 0.5 {
+                            width.set(now);
+                            entity.update(cx, |_, cx| cx.notify()).ok();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(self.drop_target(cx))
             .children(sheet)
     }
-}
-
-/// Whether search words are a link to a skill on GitHub (previewed, not searched for).
-fn is_link(words: &str) -> bool {
-    let words = words.trim();
-    words.starts_with("https://github.com/") || words.starts_with("github.com/")
 }
 
 fn slug(words: &str) -> String {
@@ -3084,16 +2487,4 @@ pub(crate) enum SheetHead {
 pub(crate) enum SubjectName {
     Words(String),
     Drawn(AnyElement),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_github_link_is_previewed_and_other_words_searched() {
-        assert!(is_link("https://github.com/acme/skills/tree/main/pr"));
-        assert!(is_link(" github.com/acme/skills"));
-        assert!(!is_link("github"));
-    }
 }

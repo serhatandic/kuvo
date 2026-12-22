@@ -2,6 +2,8 @@
 //! skills, free, for the whole setup. The box serves the catalog, its categories and counts, each
 //! item's state and the words of every action; a client draws what it says and sends what you do.
 
+pub mod look;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -161,6 +163,9 @@ pub struct Market {
     /// and their list is as confirmed.
     #[serde(default, rename = "listState")]
     pub list_state: Option<String>,
+    /// The page's rows, as the box says them (`marketplace.look`). Older boxes say only `areas`.
+    #[serde(default)]
+    pub page: Option<look::Page>,
 }
 
 impl Market {

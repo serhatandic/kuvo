@@ -8,7 +8,7 @@
 //! an integration is added, and the buttons that close, skip, cancel or open the browser again.
 
 use super::*;
-use kuvo_box::marketplace::{Current, SavedToken, SignInAll, SignInRow, SignInStep, SignedIn};
+use kuvo_box::marketplace::{Current, SavedToken, SignInAll, SignInRow, SignInStep};
 use kuvo_ui::small::Checkbox;
 
 /// What the open integration's sheet holds beyond its details.
@@ -187,15 +187,6 @@ impl MarketplaceView {
         })
     }
 
-    /// An integration's row in the list, as it shows what's missing: each dot (its computer, its
-    /// state and its label), and the button's words, or the count in words past five computers.
-    pub fn row_missing(&self, id: &str) -> Option<(Vec<(String, String, String)>, Option<String>, Option<String>)> {
-        let item = self.area()?.items.iter().find(|item| item.id == id)?;
-        let signed = item.signed_in.as_ref()?;
-        let dots = signed.dots.iter().map(|dot| (dot.computer.clone(), dot.state.clone(), dot.label.clone())).collect();
-        Some((dots, signed.action.as_ref().map(|action| action.title.clone()), signed.short.clone()))
-    }
-
     /// The ids of the actions the box offers on one computer's row of the open sheet.
     pub fn sheet_row_action_ids(&self, computer: &str) -> Vec<String> {
         self.row_of(computer).map(|row| row.actions.iter().map(|action| action.id.clone()).collect()).unwrap_or_default()
@@ -262,81 +253,6 @@ impl MarketplaceView {
         if let Some(state) = self.checklist_mut() {
             state.begin = Begin::Pick;
         }
-    }
-
-    /// What's missing on an integration's row, as the box says it: a dot per computer in its order
-    /// (green signed in, an empty ring not yet, red refused, faint away), or past five the count in
-    /// words, then the button naming what's missing. The dots open the same sheet as the button.
-    pub(super) fn missing_trailing(&mut self, item: &MarketItem, signed: &SignedIn, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let id = item.id.clone();
-        let view = cx.entity().downgrade();
-        let opens = |_: &mut Context<Self>| {
-            let (view, id) = (view.clone(), id.clone());
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                cx.stop_propagation();
-                view.update(cx, |this, cx| this.open_missing(&id, window, cx)).ok();
-            }
-        };
-        let marks: Option<AnyElement> = if !signed.dots.is_empty() {
-            let dots: Vec<AnyElement> = signed
-                .dots
-                .iter()
-                .map(|dot| {
-                    let label: SharedString = dot.label.clone().into();
-                    let key = format!("market-dot-{id}-{}-{}", dot.computer, dot.state);
-                    let dot_of = |color| kuvo_ui::StatusDot::new(color).size(kuvo_ui::DotSize::Large).into_any_element();
-                    let mark = match dot.state.as_str() {
-                        "signed-in" => dot_of(c.success),
-                        "refused" => dot_of(c.danger),
-                        "problem" => dot_of(c.warning),
-                        // (Not yet: an open ring, clearly there; away: a small faint dot, clearly less.)
-                        "not-yet" => kuvo_ui::StatusDot::new(c.text_muted).size(kuvo_ui::DotSize::Large).hollow().into_any_element(),
-                        _ => div().p(px(1.)).child(kuvo_ui::StatusDot::new(c.border_strong).size(kuvo_ui::DotSize::Small)).into_any_element(),
-                    };
-                    div()
-                        .id(SharedString::from(key.clone()))
-                        .debug_selector(move || key.clone())
-                        .size(px(12.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .tooltip(move |_, cx| Tooltip::new(label.clone()).build(cx))
-                        .child(mark)
-                        .into_any_element()
-                })
-                .collect();
-            let key = format!("market-dots-{id}");
-            Some(
-                div()
-                    .id(SharedString::from(key.clone()))
-                    .debug_selector(move || key.clone())
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px(px(2.))
-                    .py(px(4.))
-                    .rounded(radius::SMALL)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.hover))
-                    .on_click(opens(cx))
-                    .children(dots)
-                    .into_any_element(),
-            )
-        } else {
-            // (Past five computers: the count in words, red where a sign-in was refused.)
-            let refused = item.status.as_ref().is_some_and(|status| status.tone == "warning");
-            signed.short.clone().map(|short| {
-                let key = format!("market-short-{id}");
-                div().id(SharedString::from(key.clone())).debug_selector(move || key.clone()).flex_none().cursor_pointer().on_click(opens(cx)).text_ui(TypeSize::Caption).text_color(if refused { c.danger } else { c.text_muted }).child(short).into_any_element()
-            })
-        };
-        let after: AnyElement = match &signed.action {
-            Some(action) => Button::new(SharedString::from(format!("market-missing-{id}")), action.title.clone()).size(ButtonSize::Small).on_click(opens(cx)).into_any_element(),
-            None => div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(signed.words.clone()).into_any_element(),
-        };
-        let key = format!("market-status-{id}");
-        div().debug_selector(move || key).flex_none().h(px(24.)).flex().items_center().gap(space::S2).children(marks).child(after).into_any_element()
     }
 
     fn checklist_state(&self) -> Option<&Checklist> {
@@ -1441,7 +1357,7 @@ impl MarketplaceView {
             state.token_problem.clone().map(|words| (words, true))
         };
         let (just_added, rename, running, run_title) = (state.just_added, state.rename.clone(), state.all.is_some(), state.all.as_ref().map(|run| run.title.clone()));
-        let tile = self.tile(Section::Apps, &item, 44., cx);
+        let tile = self.tile(true, &item, 44., cx);
         let line = nonempty(&item.host).or_else(|| nonempty(&item.address)).unwrap_or_else(|| item.summary.clone());
         let can_rename = item.checklist_action("rename").is_some();
         let name: AnyElement = match rename {

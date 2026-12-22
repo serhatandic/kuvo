@@ -281,6 +281,18 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A new session with `words` typed and the cursor after them, nothing sent. What was already
+    /// written there stays, over them.
+    pub fn draft_session(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_session(None, window, cx);
+        let field = self.landing.read(cx).field().clone();
+        field.update(cx, |field, cx| {
+            let had = field.text().trim_end().to_owned();
+            let text = if had.is_empty() || had == words.trim_end() { words.to_owned() } else { format!("{had}\n\n{words}") };
+            field.set_text(text, cx);
+        });
+    }
+
     /// Marks `shown` as the composer on screen, and every other as not.
     pub(super) fn show_composer(&mut self, shown: Option<&Entity<Composer>>, cx: &mut Context<Self>) {
         let all: Vec<Entity<Composer>> = self.composers.values().map(|(composer, _)| composer.clone()).chain([self.landing.clone()]).collect();

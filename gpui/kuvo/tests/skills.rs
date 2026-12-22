@@ -96,8 +96,8 @@ fn written(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (String
 
 fn new_skill(cx: &mut VisualTestContext) {
     click(cx, "rail-marketplace");
-    click(cx, "market-section-skills");
-    click(cx, "market-action-create");
+    click(cx, "market-add");
+    click(cx, "menu-item-New Skill");
 }
 
 #[gpui::test]
@@ -112,14 +112,12 @@ fn the_skill_editor_opens_the_shared_picker_at_large_text(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn new_skill_opens_its_page_beside_the_marketplaces_list_in_the_boxs_words(cx: &mut TestAppContext) {
+fn new_skill_opens_its_page_in_the_boxs_words(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, &[]);
     new_skill(cx);
     assert!(shown(cx, "skill-editor"), "a page of its own, not a sheet");
     assert!(!shown(cx, "settings-sheet-content"));
-    // The Marketplace's list stays beside it.
-    assert!(shown(cx, "market-section-skills") && shown(cx, "market-section-agents"));
-    assert_eq!(title(&workspace, cx), (Some("New Skill".into()), Some("Skills".into())));
+    assert_eq!(title(&workspace, cx), (Some("New Skill".into()), Some("Marketplace".into())));
     assert_eq!(stand_in.seen_at("GET", "kuvo/marketplace/skill-editor").len(), 1);
     // Nothing written: the agent's invitation fills the editor, and Create Skill waits.
     assert!(shown(cx, "skill-editor-invite") && shown(cx, "skill-editor-model"));
@@ -128,7 +126,7 @@ fn new_skill_opens_its_page_beside_the_marketplaces_list_in_the_boxs_words(cx: &
     assert!(sent(&stand_in).is_empty(), "nothing to create yet");
     // Back to the list: nothing's held, and the page is gone.
     click(cx, "skill-editor-back");
-    assert!(!shown(cx, "skill-editor") && shown(cx, "market-chip-your-skills"));
+    assert!(!shown(cx, "skill-editor") && shown(cx, "market-tab-yours"));
 }
 
 #[gpui::test]
@@ -147,7 +145,7 @@ fn what_you_write_is_kept_as_its_typed_and_created_for_every_computer(cx: &mut T
     assert_eq!(kept[0]["action"], json!("update"));
     assert_eq!((kept[0]["name"].clone(), kept[0]["description"].clone(), kept[0]["instructions"].clone()), (json!("deploy-notes"), json!("Writing notes for a deploy"), json!("# Deploy notes\n\nList what shipped.")));
     assert_eq!(kept[0]["version"], json!("new"), "made to the version the box said");
-    assert_eq!(title(&workspace, cx), (Some("deploy-notes".into()), Some("Skills".into())));
+    assert_eq!(title(&workspace, cx), (Some("deploy-notes".into()), Some("Marketplace".into())));
     // The name's free: no warning under it.
     assert!(!stand_in.seen_at("GET", "kuvo/marketplace/skill-name").is_empty());
     assert!(!shown(cx, "skill-editor-name-problem"));
@@ -255,13 +253,15 @@ fn cancel_lets_the_draft_go_and_back_keeps_it(cx: &mut TestAppContext) {
     // Back: held by the box, and there again as it's opened.
     click(cx, "skill-editor-back");
     assert!(!shown(cx, "skill-editor"));
-    click(cx, "market-action-create");
+    click(cx, "market-add");
+    click(cx, "menu-item-New Skill");
     assert_eq!(written(&workspace, cx).0, "held-notes");
     assert!(!shown(cx, "skill-editor-invite"), "what's written, not the invitation");
     click(cx, "skill-editor-cancel");
     assert_eq!(actions(&stand_in).last().map(String::as_str), Some("discard"));
     assert!(!shown(cx, "skill-editor"));
-    click(cx, "market-action-create");
+    click(cx, "market-add");
+    click(cx, "menu-item-New Skill");
     assert_eq!(written(&workspace, cx).0, "");
 }
 
@@ -269,12 +269,11 @@ fn cancel_lets_the_draft_go_and_back_keeps_it(cx: &mut TestAppContext) {
 fn edit_opens_a_skill_of_yours_on_its_page(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, &[]);
     click(cx, "rail-marketplace");
-    click(cx, "market-section-skills");
     click(cx, "market-item-release");
     click(cx, "market-skill-edit");
     assert!(shown(cx, "skill-editor") && !shown(cx, "market-skill-sheet"));
     assert!(stand_in.seen_at("GET", "kuvo/marketplace/skill-editor").iter().any(|seen| seen.path.contains("skill=release")));
-    assert_eq!(title(&workspace, cx), (Some("release".into()), Some("Skills".into())));
+    assert_eq!(title(&workspace, cx), (Some("release".into()), Some("Marketplace".into())));
     let (name, description, instructions) = written(&workspace, cx);
     assert_eq!((name.as_str(), description.as_str()), ("release", "Write release notes from the commits since the last tag."));
     assert!(instructions.starts_with("List the commits since the last tag"));
@@ -308,7 +307,8 @@ fn back_straight_after_typing_keeps_what_was_typed(cx: &mut TestAppContext) {
     // Back before typing rests: what's typed is still sent.
     click(cx, "skill-editor-back");
     assert!(!shown(cx, "skill-editor"));
-    click(cx, "market-action-create");
+    click(cx, "market-add");
+    click(cx, "menu-item-New Skill");
     assert_eq!(written(&workspace, cx).0, "quick-notes");
 }
 
@@ -316,7 +316,6 @@ fn back_straight_after_typing_keeps_what_was_typed(cx: &mut TestAppContext) {
 fn a_skill_conflict_on_an_older_computer_keeps_the_draft_and_refreshes_the_revision(cx: &mut TestAppContext) {
     let (stand_in, _, cx) = open(cx, &[kuvo_box::marketplace::SKILL_EDITOR]);
     click(cx, "rail-marketplace");
-    click(cx, "market-section-skills");
     click(cx, "market-item-release");
     click(cx, "market-skill-edit");
     type_into(cx, "market-field-instructions", "draft");

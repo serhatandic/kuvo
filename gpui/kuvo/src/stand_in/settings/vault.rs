@@ -242,7 +242,7 @@ impl Vault {
             let computer = line.split(" · ").next().unwrap_or_default().to_owned();
             let sign_in = line.contains("Sign-in");
             let mut field = json!({ "id": "token", "title": if sign_in { "Sign-in" } else { "Token" }, "kind": "secret", "multi": true, "mono": true, "placeholder": "••••••••",
-                "can": { "why": "Change or remove it in Marketplace › Integrations." } });
+                "can": { "why": "Change or remove it in Marketplace." } });
             if sign_in {
                 field["line"] = json!(format!("You signed in through {title}. It isn’t a token you entered, so it isn’t shown."));
             } else if here.is_some() && row["integrationComputer"].as_str() == here {

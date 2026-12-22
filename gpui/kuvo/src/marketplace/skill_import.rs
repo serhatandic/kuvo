@@ -4,7 +4,7 @@
 
 use super::*;
 use kuvo_box::marketplace::{ImportAgent, ImportCopied, ImportFailed, ImportPick, ImportResult, ImportSkipped, ImportSkill, ImportState, SkillImport};
-use kuvo_ui::{Modal, ModalWidth, Segment, Segmented, icon::Mark, small::Checkbox};
+use kuvo_ui::{Modal, ModalWidth, NavRow, Segment, Segmented, icon::Mark, small::Checkbox};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -470,7 +470,7 @@ fn receipt(dialog: &ImportDialog, cx: &App) -> AnyElement {
 
 impl MarketplaceView {
     fn import_computer(&self) -> String {
-        self.area()
+        self.skills_area()
             .and_then(|area| area.here.as_ref())
             .map(|here| here.computer.clone())
             .filter(|name| !name.trim().is_empty())
@@ -481,7 +481,6 @@ impl MarketplaceView {
 
     pub(super) fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_sheet(cx);
-        self.section = Section::Skills;
         self.import = Some(ImportDialog::checking());
         self.start_import_scan(cx);
         self.focus_sheet(None, window, cx);
