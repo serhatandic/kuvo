@@ -979,6 +979,13 @@ async fn rail_orders_account_ids_by_recent_turns_across_computers() {
         .map(|item| item["ring"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert_eq!(order(), ["opencode#abcdefabcdefabcd", "antigravity#abcdefabcdefabcd",
         "claude#abcdefabcdefabcd", "codex#abcdefabcdefabcd", "grok#abcdefabcdefabcd", "cursor#abcdefabcdefabcd"]);
+    // Started again, the circles are in the same places before Insights is read.
+    let again = limits::Service::new(home.path().into(), settings::Service::new(home.path().into(), setup.handle()), Default::default(),
+        "Studio".into(), "studio".into()).with_antigravity_limits();
+    // (As it starts: your computers, then what each last said, both kept.)
+    again.peer_roster(&BTreeMap::from([("mini".into(), "Mini".into())]), None, now as u64);
+    let started: Vec<_> = again.answer(now as u64)["data"]["rail"].as_array().unwrap().iter().map(|item| item["key"].clone()).collect();
+    assert_eq!(started, ["opencode", "antigravity", "claude", "codex", "grok", "cursor"]);
     insights.refresh_rail(now + 14 * DAY - 40).unwrap();
     assert_eq!(order()[0], "antigravity#abcdefabcdefabcd");
     add("mini", "codex-cli", 1, true);

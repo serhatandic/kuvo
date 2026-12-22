@@ -1496,8 +1496,8 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             }
             studio["usage"] = usage_display(studio, now);
             let codex = codex(false);
-            // (Claude, with nothing read yet, has no ring.)
-            let rail = json!([group(labs.clone()), single(&codex)]);
+            // (Claude, with nothing read yet, has its ring already, empty.)
+            let rail = json!([group(labs.clone()), single(&codex), single(&claude)]);
             let mut rows = vec![claude];
             rows.extend(labs);
             rows.push(codex);

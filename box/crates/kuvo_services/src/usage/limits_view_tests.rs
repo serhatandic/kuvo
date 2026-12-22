@@ -1458,6 +1458,29 @@ fn a_pin_keeps_an_unread_or_stale_account_on_the_rail_without_guessing_its_room(
     }
 }
 
+/// 12-21: Claude's and Codex's circles came seconds after OpenCode's, moving it.
+#[test]
+fn an_account_has_its_circle_before_its_first_reading_and_after_its_windows_ran_out() {
+    let circle = |windows: Vec<Window>, facts: Facts| {
+        let m = member("Studio", windows, facts);
+        let (_, mut row) = super::super::project(&m.entry, "Studio", "Studio", NOW);
+        row["card"] = card(&m.entry, &row, NOW, 1, 1);
+        rail(&[row])
+    };
+    let old = || window("five_hour", 300, 0.6, NOW - DAY, Some(NOW - DAY + 60 * MINUTE));
+    let read = || Facts { checked: Some(NOW - DAY), ..Default::default() };
+    for (circles, why) in [
+        (circle(vec![], Facts::default()), "never read"),
+        (circle(vec![old()], read()), "started over since"),
+    ] {
+        assert_eq!(circles.len(), 1, "{why}");
+        assert_eq!(circles[0]["meter"], json!({"tone":"unknown"}), "{why}: empty, not full");
+    }
+    // Answered, with no limits: no plan to draw.
+    assert!(circle(vec![], read()).is_empty());
+    assert!(circle(vec![], Facts { no_allowance: Some(true), ..Default::default() }).is_empty());
+}
+
 #[test]
 fn one_account_offers_no_account_to_pick() {
     let reset = NOW + 2 * DAY;

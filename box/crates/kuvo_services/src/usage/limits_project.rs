@@ -568,10 +568,11 @@ impl Service {
             }
         }
         let mut siblings = BTreeMap::<String, usize>::new();
-        for row in &rows {
+        for (row, entry) in rows.iter().zip(&row_entries) {
             // A second signed-in Codex account still makes the first one's
             // name relevant even if it has not reported a usable limit yet.
-            if view::railed(row) || row["agent"] == "codex" {
+            let started_over = row["ended"] != true && !entry.no_allowance() && !entry.trails.is_empty();
+            if view::has_place(row) || started_over || row["agent"] == "codex" {
                 *siblings.entry(view::rail_key(row).to_owned()).or_default() += 1;
             }
         }
@@ -615,7 +616,7 @@ impl Service {
         }
         let mut rail = view::rail(&rows, pins.unwrap_or(&empty_pins));
         // One circle per agent. Combine its accounts without changing pins or plan selection.
-        let usage = self.rail_use.lock().expect("rail usage");
+        let usage = &state.rail_use;
         let mut totals = BTreeMap::<&str, TurnUse>::new();
         for row in &rows {
             // Insights records either a known sign-in or the slot on its originating computer.
@@ -632,7 +633,6 @@ impl Service {
                 total.last = total.last.max(account.last);
             }
         }
-        drop(usage);
         rail.sort_by_key(|item| std::cmp::Reverse(totals.get(item["key"].as_str().unwrap_or_default()).copied()));
         self.menu.publish(&rows, now);
         let mut data = json!({"accounts":accounts,"rows":rows,"rail":rail,"services":services,"pendingComputers":pending,"refreshPending":self.refreshing.try_lock().is_err(),"refreshFailed":self.cache_error.is_some()||self.refresh_failed.load(std::sync::atomic::Ordering::Relaxed),"notificationAvailability":settings::notification_availability(),"notices":notices,"ownNotices":own_notices});

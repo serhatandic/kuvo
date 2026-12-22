@@ -1172,14 +1172,24 @@ pub(super) fn named(rows: &mut [Value]) {
         row["title"] = json!(name);
     }
 }
-/// The rail's accounts: every account signed in on any of your computers (an account held only on
-/// another one joins its agent's circle, its name saying where), with a plan that hasn't ended,
-/// once there are numbers of it (never an empty ring).
+/// An account whose circle can say something now: its plan hasn't ended and a window it was read
+/// in still runs. Which account leads a shared circle, and the count on it, go by these.
 pub(super) fn railed(row: &Value) -> bool {
     row["ended"] != true
         && row["windows"]
             .as_array()
             .is_some_and(|w| w.iter().any(|w| w["expired"] != true))
+}
+/// The rail's accounts: every account signed in on any of your computers (an account held only on
+/// another one joins its agent's circle, its name saying where), with a plan that hasn't ended.
+/// One with no reading yet, or none since its windows started over, has its circle too, empty:
+/// the reading fills it in place and moves nothing.
+pub(super) fn has_place(row: &Value) -> bool {
+    let any = |list: &Value| list.as_array().is_some_and(|list| !list.is_empty());
+    let unanswered = row["agent"].is_string()
+        && row["noAllowance"] != true
+        && (row["checked"].is_null() || !row["problem"].is_null());
+    row["ended"] != true && (any(&row["windows"]) || any(&row["card"]["unread"]) || unanswered)
 }
 pub(super) fn rail_key(row: &Value) -> &str {
     row["agent"]
@@ -1286,12 +1296,12 @@ pub(super) fn pin_control(
 
 pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec<Value> {
     let mut groups = BTreeMap::<&str, Vec<&Value>>::new();
-    for row in rows.iter().filter(|r| railed(r) || pin_allowed(r)) {
+    for row in rows.iter().filter(|r| has_place(r) || pin_allowed(r)) {
         groups.entry(rail_key(row)).or_default().push(row);
     }
     let mut placed = BTreeSet::new();
     let mut items = vec![];
-    for row in rows.iter().filter(|r| railed(r) || pinned(r, pins)) {
+    for row in rows.iter().filter(|r| has_place(r) || pinned(r, pins)) {
         let key = rail_key(row);
         let candidates = &groups[key];
         let pin = candidates.iter().copied().find(|row| pinned(row, pins));
@@ -1400,9 +1410,9 @@ pub(super) fn rail(rows: &[Value], pins: &serde_json::Map<String, Value>) -> Vec
             item["insights"] = json!(insights);
         }
         // A confirmed blocker can give a mixed card a danger tone. Only updated times count.
-        let newest = members.iter().try_fold(0, |latest, m| {
+        let newest = (!members.is_empty()).then_some(0).and_then(|none| members.iter().try_fold(none, |latest, m| {
             m["card"]["updated"][0]["at"].as_u64().map(|at| at.max(latest))
-        });
+        }));
         if let Some(at) = newest {
             item["updated"] = json!(updated_words(at));
         }
