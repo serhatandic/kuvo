@@ -287,7 +287,7 @@ fn a_conversation_on_another_computer_opens_in_one_trip() {
         match route {
             "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
             "kuvo/sessions/ses_codex/open" => {
-                assert!(seen.path == "kuvo/sessions/ses_codex/open?limit=100" || seen.path == format!("kuvo/sessions/ses_codex/open?limit=100&computer={computer}"));
+                assert!(seen.path == "kuvo/sessions/ses_codex/open?limit=100&since=" || seen.path == format!("kuvo/sessions/ses_codex/open?limit=100&since=&computer={computer}"));
                 Answer::json(200, json!({
                     "on": { "id": computer, "name": "Mini", "away": false, "actions": ["open", "manage"] },
                     "workingTitle": "Working…", "place": "agents", "running": true, "cursor": {},

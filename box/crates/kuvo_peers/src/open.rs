@@ -165,6 +165,12 @@ pub(crate) async fn open(
     // What its row says while a turn runs, in the box's words (#5615), where its computer doesn't
     // say what it's doing (`activity`: an older one).
     answer["workingTitle"] = WORKING.into();
+    // Read again by someone who has its page: only what changed since.
+    if let Some(since) = query_value(query, "since")
+        && let Ok(mut given) = follows.given().lock()
+    {
+        given.answer(&mut answer, &since);
+    }
     Reply::json(StatusCode::OK, answer)
 }
 
@@ -222,7 +228,7 @@ pub(crate) async fn whole(reply: Reply) -> Result<Value, Reply> {
 }
 
 /// A page's whole answer: `{data, cursor?}`, or, as an engine from before answers, its rows alone.
-async fn whole_page(reply: Reply) -> Result<Value, Reply> {
+pub(crate) async fn whole_page(reply: Reply) -> Result<Value, Reply> {
     match whole(reply).await? {
         Value::Array(rows) => Ok(json!({ "data": rows })),
         page if page.is_object() => Ok(page),

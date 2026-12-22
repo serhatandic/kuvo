@@ -15,14 +15,14 @@ use std::{
 
 use base64::Engine as _;
 use bytes::Bytes;
-use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status, write::ZlibEncoder};
 use futures_util::StreamExt;
 use http::{HeaderValue, Method, StatusCode, header::CONTENT_TYPE};
 use http_body_util::BodyExt;
 use kuvo_server::{
     Caller, DispatchRequest, Dispatcher, LocalOrigin, Refusal, Reply, Transport, WeakDispatcher,
 };
-use kuvo_wire::{keys::encode, mail::Envelope};
+use kuvo_wire::{keys::encode, mail::Envelope, page};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
@@ -47,6 +47,10 @@ const CHUNK: usize = 32_000;
 // Compress a bounded block of the unmodified response; older peers still get raw chunks.
 const COMPRESSED_BLOCK: usize = 256 * 1024;
 const MAX_BUFFER: usize = 4 * 1024 * 1024;
+/// The newest pages kept to read only what changed next time: this much of them in all, each this
+/// long after it was last read.
+const PAGES_HELD: usize = 16 * 1024 * 1024;
+const HELD_FOR: Duration = Duration::from_secs(120);
 /// A newest page carried larger than this isn't kept.
 const MOST_KEPT_PAGE: usize = 16 * 1024 * 1024;
 pub const FEATURE: &str = "line.peer-conversation";
@@ -123,6 +127,9 @@ struct Part {
     failed: bool,
     #[serde(rename = "rawBytes", skip_serializing_if = "Option::is_none")]
     raw_bytes: Option<usize>,
+    /// The body goes on the answer's one compressed stream, from its first part to its last.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    flowing: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     beat: bool,
 }
@@ -381,7 +388,17 @@ pub struct Follows {
     relay: Option<RelayHandle>,
     reach_again: ReachAgain,
     open: Arc<AtomicUsize>,
+    pages: Arc<Mutex<Vec<HeldPage>>>,
+    given: Arc<Mutex<page::Given>>,
     rentals: Option<ownership::Handle>,
+}
+
+/// The newest page last read of a conversation on another computer, as its owner named it.
+struct HeldPage {
+    of: (ComputerKey, String),
+    query: String,
+    page: Arc<page::Page>,
+    read: Instant,
 }
 
 impl Follows {
@@ -395,6 +412,8 @@ impl Follows {
             relay,
             reach_again,
             open: Arc::default(),
+            pages: Arc::default(),
+            given: Arc::default(),
             rentals: None,
         }
     }
@@ -403,6 +422,96 @@ impl Follows {
     pub fn wake_status(&self, peer: ComputerKey) -> Option<ownership::WakeStatus> { self.rentals.as_ref()?.wake_status(peer) }
     pub async fn request_wake(&self, peer: ComputerKey, retry: bool) -> bool {
         match &self.rentals { Some(rentals) => rentals.wake_rental(peer, retry).await, None => false }
+    }
+
+    /// The pages this box's own clients were given.
+    pub(crate) fn given(&self) -> &Mutex<page::Given> {
+        &self.given
+    }
+
+    /// The page last read so, or a longer or shorter one of the same conversation.
+    fn held(&self, peer: ComputerKey, session: &str, query: &str) -> Option<Arc<page::Page>> {
+        let pages = self.pages.lock().ok()?;
+        let mut same = pages.iter().rev().filter(|held| held.of.0 == peer && held.of.1 == session);
+        same.clone().find(|held| held.query == query).or_else(|| same.next()).map(|held| held.page.clone())
+    }
+
+    fn let_go(&self, peer: ComputerKey, session: &str) {
+        if let Ok(mut pages) = self.pages.lock() {
+            pages.retain(|held| held.of.0 != peer || held.of.1 != session);
+        }
+    }
+
+    /// Keeps `page` to go on from. When it was read, unless it's the one last read of the
+    /// conversation: then its last copy is already kept too.
+    fn hold(&self, peer: ComputerKey, session: &str, query: &str, page: page::Page) -> Option<Millis> {
+        let now = self.reader.now();
+        let Ok(mut pages) = self.pages.lock() else { return Some(now) };
+        let watched = !pages.is_empty();
+        let of = (peer, session.to_owned());
+        let last = pages.iter().rev().find(|held| held.of == of);
+        let new = last.is_none_or(|last| last.page.name != page.name || last.query != query).then_some(now);
+        pages.retain(|held| held.of != of || held.query != query);
+        pages.push(HeldPage { of, query: query.to_owned(), page: Arc::new(page), read: Instant::now() });
+        let mut size = pages.iter().map(|held| held.page.rows.len()).sum::<usize>();
+        while size > PAGES_HELD {
+            size -= pages.remove(0).page.rows.len();
+        }
+        if watched || pages.is_empty() {
+            return new;
+        }
+        drop(pages);
+        // Let go of once nobody reads them: one task, while there are any.
+        let pages = Arc::downgrade(&self.pages);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(HELD_FOR / 2).await;
+                let Some(pages) = pages.upgrade() else { return };
+                let Ok(mut pages) = pages.lock() else { return };
+                pages.retain(|held| held.read.elapsed() < HELD_FOR);
+                if pages.is_empty() {
+                    return;
+                }
+            }
+        });
+        new
+    }
+
+    /// The newest page whole, from what its owner sent of it and `had`, the one it was asked to
+    /// go on from. Kept, for the next read and for while its computer is away.
+    async fn newest(&self, peer: ComputerKey, session: &str, query: &str, answer: Reply, had: Option<Arc<page::Page>>) -> Reply {
+        if answer.status != StatusCode::OK {
+            if answer.status == StatusCode::NOT_FOUND {
+                self.let_go(peer, session);
+            }
+            return answer;
+        }
+        let mut answer = match crate::open::whole(answer).await {
+            Ok(answer) => answer,
+            Err(refused) => return refused,
+        };
+        let Ok(page) = page::whole(&mut answer, had.as_deref()) else {
+            // (Read whole the next time.)
+            self.let_go(peer, session);
+            return refused(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE);
+        };
+        let new = match page {
+            Some(page) => self.hold(peer, session, query, page),
+            None => Some(self.reader.now()),
+        };
+        let body = Bytes::from(answer.to_string());
+        if let Some(at) = new && body.len() <= MOST_KEPT_PAGE && let Some(Value::Array(data)) = answer.get_mut("data").map(Value::take) {
+            let (run, of) = (self.reader.run.clone(), session.to_owned());
+            // Kept before it's answered, so the next read finds it.
+            let kept = tokio::task::spawn_blocking(move || {
+                conversation::keep(&run, &peer, &of, conversation::Page { at, data })
+            })
+            .await;
+            if !matches!(kept, Ok(Ok(()))) {
+                self.let_go(peer, session);
+            }
+        }
+        Reply::bytes(StatusCode::OK, "application/json", body)
     }
 
     /// The read `resource` of `session` on `computer` (`here`, or this computer's own key, is a
@@ -499,7 +608,6 @@ impl Follows {
             relay: relay.clone(),
             host,
             peer: peer.clone(),
-            session: session.to_owned(),
             id,
         };
         self.open.fetch_add(1, Ordering::SeqCst);
@@ -512,8 +620,12 @@ impl Follows {
                 format!("?{query}")
             }
         );
-        let open =
-            json!({"open": {"resource": resource_path, "client": client, "compressed": true}});
+        let had = newest.then(|| self.held(peer.key, session, query)).flatten();
+        let mut open =
+            json!({"open": {"resource": resource_path, "client": client, "compressed": true, "flowing": true}});
+        if newest {
+            open["open"]["since"] = had.as_ref().map_or("", |had| &had.name).into();
+        }
         let sent = relay
             .sender
             .mail(opened.host.clone(), mail(&opened.id, open))
@@ -526,7 +638,7 @@ impl Follows {
                     if answer.status == StatusCode::SERVICE_UNAVAILABLE && let Some(rentals) = &self.rentals {
                         let _ = rentals.wake_rental_after_refusal(peer.key).await;
                     }
-                    return answer;
+                    return if newest { self.newest(peer.key, session, query, answer, had).await } else { answer };
                 },
                 Err(unanswered) => *unanswered,
             }
@@ -603,7 +715,6 @@ struct Opened {
     relay: RelayHandle,
     host: kuvo_wire::keys::Host,
     peer: Member,
-    session: String,
     id: String,
 }
 
@@ -711,8 +822,7 @@ impl Opened {
         };
         let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(64);
         let queued = Arc::new(AtomicUsize::new(0));
-        let keep = (newest && status == 200).then(Vec::new);
-        tokio::spawn(self.carry(events, heard, renew, first, tx, queued.clone(), keep));
+        tokio::spawn(self.carry(events, heard, renew, first, tx, queued.clone()));
         let body = futures_util::stream::unfold((rx, queued), |(mut rx, queued)| async move {
             let piece = rx.recv().await?;
             if let Ok(bytes) = &piece {
@@ -731,7 +841,6 @@ impl Opened {
         Ok(reply)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn carry(
         self,
         mut events: broadcast::Receiver<Arc<RelayEvent>>,
@@ -740,11 +849,11 @@ impl Opened {
         first: Part,
         tx: mpsc::Sender<io::Result<Bytes>>,
         queued: Arc<AtomicUsize>,
-        mut copy: Option<Vec<u8>>,
     ) {
         let mut sequence = first.sequence;
         let mut first = Some(first);
         let mut whole = false;
+        let mut flow = Decompress::new(true);
         loop {
             let part = match first.take() {
                 Some(part) => Heard::Part(part),
@@ -762,18 +871,12 @@ impl Opened {
             }
             sequence += 1;
             if let Some(body) = part.body.as_deref() {
-                let Ok(body) = decode_body(body, part.raw_bytes) else {
+                let body = if part.flowing { flowed(&mut flow, body) } else { decode_body(body, part.raw_bytes) };
+                let Ok(body) = body else {
                     break;
                 };
                 if queued.fetch_add(body.len(), Ordering::SeqCst) + body.len() > MAX_BUFFER {
                     break;
-                }
-                if let Some(kept) = copy.as_mut() {
-                    if kept.len() + body.len() <= MOST_KEPT_PAGE {
-                        kept.extend_from_slice(&body);
-                    } else {
-                        copy = None;
-                    }
                 }
                 if tx.send(Ok(Bytes::from(body))).await.is_err() {
                     break;
@@ -784,35 +887,13 @@ impl Opened {
                 break;
             }
         }
-        // Kept before the answer ends, so the next read finds it.
-        if whole {
-            if let Some(page) = copy {
-                self.keep(page).await;
-            }
-        } else {
+        if !whole {
             // Dropping the channel alone would turn the prefix into a successful HTTP body.
             // There is no replay of a follow's parts, so its client must open a fresh read.
             let _ = tx.send(Err(io::Error::other(UNAVAILABLE))).await;
         }
         drop(tx);
         self.stop().await;
-    }
-
-    async fn keep(&self, page: Vec<u8>) {
-        let Some(data) = serde_json::from_slice::<Value>(&page)
-            .ok()
-            .and_then(|page| page.get("data")?.as_array().cloned())
-        else {
-            return;
-        };
-        let run = self.follows.reader.run.clone();
-        let key = self.peer.key;
-        let session = self.session.clone();
-        let at: Millis = self.follows.reader.now();
-        let _ = tokio::task::spawn_blocking(move || {
-            conversation::keep(&run, &key, &session, conversation::Page { at, data })
-        })
-        .await;
     }
 }
 
@@ -826,6 +907,7 @@ pub fn serve(
     let mut events = relay.subscribe()?;
     Some(tokio::spawn(async move {
         let serving: Arc<Mutex<HashMap<(ComputerKey, String), Serving>>> = Arc::default();
+        let given: Arc<Mutex<page::Given>> = Arc::default();
         loop {
             let event = match events.recv().await {
                 Ok(event) => event,
@@ -902,6 +984,10 @@ pub fn serve(
                 sequence: 0,
                 compressed: resource == Resource::Messages
                     && follow["open"]["compressed"].as_bool() == Some(true),
+                flow: (resource == Resource::Events && follow["open"]["flowing"].as_bool() == Some(true))
+                    .then(|| Compress::new(Compression::fast(), true)),
+                since: follow["open"]["since"].as_str().filter(|_| resource == Resource::Messages)
+                    .map(|since| (since.to_owned(), given.clone())),
                 state,
             };
             let serving = serving.clone();
@@ -951,6 +1037,10 @@ struct Answer {
     id: String,
     sequence: u64,
     compressed: bool,
+    /// Its events, on one compressed stream: each is small, and says much of what the last did.
+    flow: Option<Compress>,
+    /// The page its reader has, to answer with what changed since.
+    since: Option<(String, Arc<Mutex<page::Given>>)>,
     state: Serving,
 }
 
@@ -1001,6 +1091,18 @@ impl Answer {
                 () = end.cancelled() => return,
                 reply = own_conversation(&self.reader, &dispatcher, &session, resource, &query, end.clone()) => reply,
             }
+        };
+        let reply = match self.since.take().filter(|_| reply.status == StatusCode::OK) {
+            Some((since, given)) => match crate::open::whole_page(reply).await {
+                Ok(mut answer) => {
+                    if let Ok(mut given) = given.lock() {
+                        given.answer(&mut answer, &since);
+                    }
+                    Reply::json(StatusCode::OK, answer)
+                }
+                Err(refused) => refused,
+            },
+            None => reply,
         };
         let kind = reply
             .headers
@@ -1082,6 +1184,38 @@ fn decode_body(body: &str, raw_bytes: Option<usize>) -> io::Result<Vec<u8>> {
     Ok(decoded)
 }
 
+/// The next of a flowing answer's bytes. Each part ends where its reader can read all of it.
+fn flowing(flow: &mut Compress, bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(bytes.len() / 2 + 64);
+    let start = flow.total_in();
+    loop {
+        let taken = (flow.total_in() - start) as usize;
+        flow.compress_vec(&bytes[taken..], &mut out, FlushCompress::Sync).map_err(io::Error::other)?;
+        if out.len() < out.capacity() {
+            return Ok(out);
+        }
+        out.reserve(out.len().max(1024));
+    }
+}
+
+fn flowed(flow: &mut Decompress, body: &str) -> io::Result<Vec<u8>> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(body).map_err(io::Error::other)?;
+    let mut out = Vec::with_capacity(bytes.len() * 4 + 256);
+    let start = flow.total_in();
+    loop {
+        let taken = (flow.total_in() - start) as usize;
+        flow.decompress_vec(&bytes[taken..], &mut out, FlushDecompress::Sync).map_err(io::Error::other)?;
+        if out.len() < out.capacity() {
+            return Ok(out);
+        }
+        // (Never more than its reader may have waiting.)
+        if out.len() > MAX_BUFFER {
+            return Err(io::Error::other("Conversation part is too large."));
+        }
+        out.reserve(out.len());
+    }
+}
+
 fn compressed_body(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() < 1024 {
         return None;
@@ -1096,6 +1230,16 @@ fn compressed_body(bytes: &[u8]) -> Option<Vec<u8>> {
 
 impl Answer {
     async fn send_bytes(&mut self, bytes: &[u8]) -> bool {
+        if let Some(flow) = self.flow.as_mut() {
+            let Ok(bytes) = flowing(flow, bytes) else { return false };
+            for chunk in bytes.chunks(CHUNK) {
+                let body = Some(base64::engine::general_purpose::STANDARD.encode(chunk));
+                if !self.live() || !self.send(Part { body, flowing: true, ..Part::default() }).await {
+                    return false;
+                }
+            }
+            return true;
+        }
         let block = if self.compressed {
             COMPRESSED_BLOCK
         } else {
@@ -1143,6 +1287,36 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Each event is read as soon as its part comes, however small or large, and one like the
+    // last costs next to nothing.
+    #[test]
+    fn events_on_one_stream_are_each_whole_when_they_come() {
+        let (mut out, mut back) = (Compress::new(Compression::fast(), true), Decompress::new(true));
+        let mut seed = 1u64;
+        let noise: String = (0..60_000).map(|_| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            char::from(b'a' + (seed >> 40) as u8 % 26)
+        }).collect();
+        let event = |text: &str| format!("data: {{\"type\":\"session.text.delta\",\"data\":{{\"sessionID\":\"ses_one\",\"delta\":\"{text}\"}}}}\n\n");
+        let said = [event("Hello"), event(" there"), event(&noise), event(&"same ".repeat(400_000)), event("."), event("..")];
+        let mut sizes = Vec::new();
+        for event in &said {
+            let sent = flowing(&mut out, event.as_bytes()).unwrap();
+            sizes.push(sent.len());
+            let mut heard = Vec::new();
+            for chunk in sent.chunks(CHUNK) {
+                let body = base64::engine::general_purpose::STANDARD.encode(chunk);
+                heard.extend(flowed(&mut back, &body).unwrap());
+            }
+            assert!(heard == event.as_bytes());
+        }
+        assert!(sizes[2] > CHUNK, "more than one part: {sizes:?}");
+        assert!(sizes[5] < 40, "{sizes:?}");
+        // One that unpacks to more than its reader may hold is turned down.
+        let bomb = flowing(&mut out, &vec![b' '; 3 * MAX_BUFFER]).unwrap();
+        assert!(flowed(&mut back, &base64::engine::general_purpose::STANDARD.encode(bomb)).is_err());
+    }
 
     // The owner's list is deliberately one publication behind its live agent
     // route, as it can be immediately after execution.succeeded. The remote

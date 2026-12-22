@@ -71,6 +71,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Bots have larger, more colourful faces. Their last reply appears under their name unless they’re offline or need your attention.
 
 - When a computer joins, the others send it their usage history in about a tenth of the data. A long history used to take megabytes a minute for hours.
+- Following a chat on another computer uses a small fraction of the data it did: only what’s new is sent, not the last 100 messages again after each step.
 - Agents get background command results while they work. When an agent is idle, commands that finish together share one wake-up and leave your message queue clear.
 - Bots and sessions can start a review or send follow-up instructions when one of their sessions finishes or asks a question.
 - When a computer restarts, conversations and bot chats keep the model name and effort while Kuvo checks which models are available again.

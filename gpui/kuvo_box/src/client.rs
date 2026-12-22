@@ -532,17 +532,28 @@ impl BoxClient {
     /// `sessions.open`): where it is, whether it runs, its newest `limit` messages and their parts.
     /// Another computer's takes one trip there, not three in a row.
     pub fn open_conversation(&self, session: &str, limit: usize) -> Result<messages::Opened> {
-        self.open_conversation_on(session, limit, None)
+        self.open_conversation_on(session, limit, None, None)
     }
 
-    pub(crate) fn open_conversation_on(&self, session: &str, limit: usize, computer: Option<&str>) -> Result<messages::Opened> {
+    /// (`had`: its page as last read here, so its box sends only what changed since.)
+    pub(crate) fn open_conversation_on(&self, session: &str, limit: usize, computer: Option<&str>, had: Option<&kuvo_wire::page::Page>) -> Result<messages::Opened> {
         self.transport.open_intent();
-        let mut route = messages::open_route(session, limit);
+        let mut route = messages::open_route(session, limit, had);
         if let Some(key) = computer {
             route.push_str("&computer=");
             route.push_str(&crate::paths::query_value(key));
         }
-        self.get(&route)
+        let mut answer: serde_json::Value = self.get(&route)?;
+        let bad = |error: &dyn std::fmt::Display| Error::BadAnswer(format!("The answer couldn't be read: {error}"));
+        let read = match kuvo_wire::page::whole(&mut answer, had) {
+            Ok(read) => read,
+            // It goes on from a page this app doesn't have: read whole.
+            Err(_) if had.is_some() => return self.open_conversation_on(session, limit, computer, None),
+            Err(error) => return Err(bad(&error)),
+        };
+        let mut opened: messages::Opened = serde_json::from_value(answer).map_err(|error| bad(&error))?;
+        opened.read = read;
+        Ok(opened)
     }
 
     /// The conversation's newest `limit` messages, oldest first.

@@ -641,8 +641,10 @@ impl Page {
 pub const OPEN: &str = "sessions.open";
 
 /// The route that opens `session` in one answer, its page `limit` messages long.
-pub(crate) fn open_route(session: &str, limit: usize) -> String {
-    format!("kuvo/sessions/{}/open?limit={limit}", paths::segment(session))
+pub(crate) fn open_route(session: &str, limit: usize, had: Option<&kuvo_wire::page::Page>) -> String {
+    // (Which page it has, so only what changed since is sent; a box from before sends it whole.)
+    let since = had.map_or("", |had| &had.name);
+    format!("kuvo/sessions/{}/open?limit={limit}&since={since}", paths::segment(session))
 }
 
 /// A conversation opened in one answer (`kuvo/sessions/<id>/open`): where it is, its newest page
@@ -667,6 +669,9 @@ pub struct Opened {
     /// The running turn’s label.
     #[serde(rename = "workingTitle")]
     pub working_title: String,
+    /// Its page as its box sent it, to name when it's read again.
+    #[serde(skip)]
+    pub(crate) read: Option<kuvo_wire::page::Page>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
