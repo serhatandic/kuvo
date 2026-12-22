@@ -1227,7 +1227,7 @@ impl Render for SettingsView {
             let at = picker.at;
             let for_form = picker.for_form.clone();
             let path = picker.path.clone();
-            let card = kuvo_ui::Modal::new("settings-folder-picker", picker.words.choose)
+            let card = kuvo_ui::Modal::new("settings-folder-picker", picker.words.choose.trim_end_matches('…').to_owned())
                 .width(kuvo_ui::ModalWidth::Large)
                 .track_focus(&self.confirm_focus)
                 .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
