@@ -702,7 +702,12 @@ impl FirstRun {
         cx.emit(Finished);
     }
 
-    fn join_setup(&mut self, cx: &mut Context<Self>) {
+    /// Join your setup, once it's open.
+    pub fn join_form(&self) -> Option<&Entity<JoinSetup>> {
+        self.join.as_ref()
+    }
+
+    pub fn join_setup(&mut self, cx: &mut Context<Self>) {
         let form = cx.new(|cx| JoinSetup::new(self.client.clone(), self.live, cx));
         cx.subscribe(&form, |this, _, event, cx| {
             this.join = None;

@@ -298,3 +298,28 @@ fn a_masked_field_takes_a_key_but_never_gives_it_back(cx: &mut TestAppContext) {
     cx.simulate_input("3");
     assert_eq!(text(&field, cx), "sk-stand-in-0123");
 }
+
+#[gpui::test]
+fn a_code_groups_itself_as_its_typed_pasted_and_corrected(cx: &mut TestAppContext) {
+    let (field, _, cx) = field(cx, |f| f.grouped(4).without_history());
+    let caret = |cx: &mut VisualTestContext| cx.read(|cx| field.read(cx).selection().end);
+    cx.simulate_input("k7qf");
+    assert_eq!(text(&field, cx), "K7QF");
+    cx.simulate_input("2mxdab2g");
+    assert_eq!((text(&field, cx).as_str(), caret(cx)), ("K7QF-2MXD-AB2G", 14));
+    // A letter put in the middle moves the rest along; the caret stays right after it.
+    cx.simulate_keystrokes("home right right");
+    cx.simulate_input("x");
+    assert_eq!((text(&field, cx).as_str(), caret(cx)), ("K7XQ-F2MX-DAB2-G", 3));
+    cx.simulate_keystrokes("backspace");
+    assert_eq!((text(&field, cx).as_str(), caret(cx)), ("K7QF-2MXD-AB2G", 2));
+    // Over a dash, each way takes the letter past it.
+    cx.simulate_keystrokes("right right right backspace");
+    assert_eq!((text(&field, cx).as_str(), caret(cx)), ("K7Q2-MXDA-B2G", 3));
+    cx.simulate_keystrokes("right delete");
+    assert_eq!((text(&field, cx).as_str(), caret(cx)), ("K7Q2-XDAB-2G", 4));
+    // Pasted as it was sent, spaces and all.
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(" k7qf 2mxd\u{2013}ab2g\n".into())));
+    cx.simulate_keystrokes("secondary-a secondary-v");
+    assert_eq!((text(&field, cx).as_str(), caret(cx)), ("K7QF-2MXD-AB2G", 14));
+}

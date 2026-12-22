@@ -108,6 +108,7 @@ fn sizes(cx: &App) -> impl IntoElement {
                 .gap(space::S3)
                 .child(Button::new("i-new", "New session").icon(IconName::Plus))
                 .child(Button::new("i-model", "Claude Opus 5.5").ghost().icon_after(IconName::ChevronDown))
+                .child(Button::new("i-back", "Back").ghost().icon(IconName::ChevronLeft).hanging())
                 .child(Button::new("i-open", "Open in browser").icon_after(IconName::External))
                 .child(Button::new("i-continue", "Continue").primary().shortcut("↩"))
                 .child(Button::new("i-continue-2", "Continue").shortcut("⌘↩")),

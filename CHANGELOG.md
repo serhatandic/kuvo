@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On Windows, Alt+Tab, Alt+Esc and clicks with Alt held no longer open the app menu. Alt pressed alone and F10 still do.
 - In Welcome, you can install and sign in to several accounts at once, each with its own **Cancel**. If one doesn’t work out, its row says why. On Windows, Kuvo finds a Codex that came with its desktop app instead of installing it again.
 - Signing in to GitHub Copilot offers GitHub.com or GitHub Enterprise as a choice and asks for an address only for Enterprise. Other providers’ sign-ins do the same with theirs.
+- **Join your setup** in Settings looks like the rest of Settings. The code is written in capitals and groups as you type or paste it.
 
 - In group chats, messages and the written result show bold text, lists, code, tables and links as other chats do. Copy across messages to keep the Markdown, or select text and choose **Quote** to reply to it.
 - Group chats show each session’s provider icon alongside bot faces and use the same progress line as other chats.

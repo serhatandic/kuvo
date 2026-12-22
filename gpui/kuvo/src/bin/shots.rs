@@ -1185,6 +1185,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "c4-plans-narrow", width: 1000., height: 2420., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "c3-rail-rented", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c3_rail) },
     Screen { slug: "computer-add", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
+    Screen { slug: "computer-join", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_join) },
     Screen { slug: "computer-add-key", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     Screen { slug: "computer-add-recover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     Screen { slug: "computer-add-progress", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
@@ -2798,6 +2799,13 @@ fn c3_rail(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
 /// Add a Machine, its field waiting.
 fn computer_add(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Settings, "add", window, cx);
+}
+/// Join your setup in Settings, a code half typed.
+fn computer_join(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Settings, "add", window, cx);
+    if let Some(form) = computers_page(workspace, cx).and_then(|page| page.read(cx).join_form().cloned()) {
+        form.update(cx, |form, cx| form.show_code("k7qf2m", cx));
+    }
 }
 /// Computers' page, as the window shows it.
 fn computers_page(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::computers::ComputersView>> {
@@ -5333,6 +5341,7 @@ const FIRST_RUN: &[FirstRunScreen] = &[
     FirstRunScreen { slug: "first-run-bridge-down", scenario: Scenario::Crowded, size: (1280., 820.), before: |stand_in| stand_in.agents_running(false), then: nothing_then, after: nothing_before },
     // A sign-in in the browser, in place, with the code its page asks for.
     FirstRunScreen { slug: "first-run-signing-in", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("account-github-copilot", cx); if let Some(sheet) = run.sign_in("account-github-copilot") { sheet.clone().update(cx, |sheet, cx| sheet.submit_form(cx)); } }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-join", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: |run, cx| { run.join_setup(cx); if let Some(form) = run.join_form().cloned() { form.update(cx, |form, cx| form.show_code("k7qf2m", cx)); } }, after: nothing_before },
     FirstRunScreen { slug: "first-run-provider-form", scenario: Scenario::Nothing, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("agent-codex-cli", cx); run.act("account-github-copilot", cx); if let Some(sheet) = run.sign_in("account-github-copilot") { sheet.clone().update(cx, |sheet, cx| sheet.pick_option(0, 1, cx)); } }, after: nothing_before },
     // An account with more than one way in: the box's ways, in place.
     FirstRunScreen { slug: "first-run-signing-in-ways", scenario: Scenario::Crowded, size: (1280., 900.), before: nothing_before, then: |run, cx| { run.act("agent-cursor", cx); }, after: nothing_before },

@@ -19,6 +19,7 @@ pub struct Fields {
     pub composer: Entity<TextField>,
     pub empty_composer: Entity<TextField>,
     pub japanese: Entity<TextField>,
+    pub code: Entity<TextField>,
 }
 
 impl Fields {
@@ -69,7 +70,12 @@ impl Fields {
             f.set_text("東京の天気を", cx);
             f
         });
-        Self { name, search, selected, disabled, email, composer, empty_composer, japanese }
+        let code = cx.new(|cx| {
+            let mut f = TextField::new(cx).mono().grouped(4).placeholder("XXXX-XXXX-XXXX");
+            f.set_text("k7qf2mxdab", cx);
+            f
+        });
+        Self { name, search, selected, disabled, email, composer, empty_composer, japanese, code }
     }
 }
 
@@ -80,7 +86,7 @@ pub fn page(fields: &Fields, _window: &mut Window, cx: &mut Context<Gallery>) ->
         vec![
             section("One line, in each state", single(fields, cx), cx),
             section("A composer: grows from one line to eight, then scrolls", composers(fields, cx), cx),
-            section("Typing Japanese: the composition is underlined until it's committed", japanese(fields, cx), cx),
+            section("Typing Japanese: the composition is underlined until it's committed; and a code, in groups", japanese(fields, cx), cx),
         ],
         cx,
     )
@@ -182,6 +188,7 @@ fn japanese(fields: &Fields, cx: &App) -> impl IntoElement {
         .gap(space::S5)
         .items_center()
         .child(div().w(px(380.)).child(fields.japanese.clone()))
+        .child(div().w(px(380.)).child(fields.code.clone()))
         .child(
             div()
                 .flex_1()

@@ -500,7 +500,8 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f
         let ready = json!({"state":"ready","name":"Workshop"});
         match body["action"].as_str() {
             Some("reset") => areas.desktop_join = None,
-            Some("request") if body["code"] == "k7qf2mxdab2g" => {
+            // (Written any way, as the box takes it.)
+            Some("request") if body["code"].as_str().is_some_and(|code| code.replace('-', "").eq_ignore_ascii_case("K7QF2MXDAB2G")) => {
                 areas.desktop_join = Some(json!({"state":"waiting","name":"Workshop","number":"583 924"}));
             }
             Some("request") => return Some(((200,json!({"state":"invalid","name":"Workshop"})),false)),

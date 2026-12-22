@@ -14,14 +14,14 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 ## Buttons, fields and choices
 
 - `caption` provides the title bar’s app menu button and the Windows and Linux window controls.
-- `Button`: every pressable button, with its label, icon, shortcut, style (primary, ghost, destructive…) and size; `Button::opens` for one that opens a page; `Button::keeps_focus` for a tool over something being written, so a press leaves the typing where it was.
+- `Button`: every pressable button, with its label, icon, shortcut, style (primary, ghost, destructive…) and size; `Button::opens` for one that opens a page; `Button::keeps_focus` for a tool over something being written, so a press leaves the typing where it was; `Button::hanging` for a quiet Back under words, its chevron in line with their edge.
 - `Segmented`, `Segment`: a few choices side by side, one raised.
 - `Switch`: a setting that applies at once.
 - `Stepper`: a small whole number picked with − and + between a least and a most (how many computers to buy). `.large()` beside a large button.
 - `Checkbox`: a choice confirmed later (a form, things to include).
 - `OptionCard`, `option_list`, `radio`: choices on cards or in rows, one picked.
 - `Dropdown`: a field that opens a list to pick one value.
-- `TextInput` puts a frame around a `TextField`.
+- `TextInput` puts a frame around a `TextField`. `TextField::grouped(4)` holds a code in capitals and groups (XXXX-XXXX-XXXX) as it's typed or pasted.
 - Use `TextField::multi_line(min, max).markdown()` for Markdown prose. Preview and Write keep the same draft, selection and undo history. Set `submits_on_enter(false)` where Return adds a line. Keep commands, secrets and other literal values plain.
 - `SearchField`: a field that searches, with its glass and clear button.
 - `UnderlineTabs`, `Tab`: a page's tabs on a rule.

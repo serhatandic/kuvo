@@ -143,6 +143,7 @@ pub struct Button {
     loading: bool,
     selected: bool,
     full_width: bool,
+    hanging: bool,
     /// Its icon and words from its start, as a menu's row has them (else centred).
     start: bool,
     truncate_at: Option<Pixels>,
@@ -195,6 +196,7 @@ impl Button {
             loading: false,
             selected: false,
             full_width: false,
+            hanging: false,
             start: false,
             truncate_at: None,
             focus: None,
@@ -341,6 +343,12 @@ impl Button {
     /// On, for buttons that toggle (a segment that's chosen, a filter that's applied).
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// A ghost button under words, its icon in line with their edge: its own room hangs past it.
+    pub fn hanging(mut self) -> Self {
+        self.hanging = true;
         self
     }
 
@@ -629,6 +637,11 @@ impl RenderOnce for Button {
         }
         if self.full_width {
             button = button.w_full();
+        }
+        if self.hanging {
+            // (Its edge, its padding, and the empty side of a chevron's own square.)
+            let chevron = if self.icon == Some(IconName::ChevronLeft) { px(5.) } else { px(0.) };
+            button = button.ml(-(self.size.padding(self.pill) + px(1.) + chevron));
         }
         if self.start {
             button = button.justify_start().px(crate::popover::bordered_row_side());

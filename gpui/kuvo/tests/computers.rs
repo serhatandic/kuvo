@@ -1115,6 +1115,24 @@ fn desktop_join_opens_without_making_a_code(cx: &mut TestAppContext) {
     assert!(shown(cx, "add-another"));
 }
 
+/// 12-21: from its second step on it was a raised card in the middle of the page.
+#[gpui::test]
+fn joining_from_settings_stays_the_plain_page_it_starts_as(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, _, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-add-machine");
+    let page = bounds(cx, "other").expect("the first choice");
+    click(cx, "join-this");
+    let request = bounds(cx, "join-request").unwrap();
+    assert_eq!(request.right(), page.right(), "as wide as the step before");
+    let back = bounds(cx, "join-back").unwrap();
+    assert!(back.left() < page.left(), "Back's chevron is in line with the words, its room past them");
+    // Its first line is where the first step's was.
+    let title = bounds(cx, "join-title").unwrap().top();
+    click(cx, "join-back");
+    assert_eq!(bounds(cx, "join-title").unwrap().top(), title);
+}
+
 #[gpui::test]
 fn desktop_join_requires_a_valid_code_and_confirmed_membership(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1129,6 +1147,8 @@ fn desktop_join_requires_a_valid_code_and_confirmed_membership(cx: &mut TestAppC
     cx.simulate_input("k7qf2mxdab2g");
     cx.run_until_parked();
     click(cx, "join-request");
+    // (In capitals and groups, as the other computer shows it, however it's typed.)
+    assert_eq!(sent(&stand_in, "POST", "kuvo/computers/join").map(|body| body["code"].clone()), Some(serde_json::json!("K7QF-2MXD-AB2G")));
     assert!(shown(cx, "join-waiting"));
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("this", window, cx));
     cx.run_until_parked();
