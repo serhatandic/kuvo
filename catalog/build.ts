@@ -22,7 +22,7 @@ function snapshot(area: string, manifest: string) {
 const text = JSON.stringify({
   format: 1,
   // Increase for every changed snapshot, including a deliberate removal.
-  revision: 1,
+  revision: 2,
   apps: snapshot("apps", "app.json"),
   agents: snapshot("agents", "agent.json"),
   skills: snapshot("skills", "skill.json"),

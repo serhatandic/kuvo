@@ -977,8 +977,8 @@ impl Work {
         })
     }
 
-    /// Every session under `lead` here that's working, waiting on an answer or on a timer of its
-    /// own, made before `before`, stopped (a bot's Stop All, from the computer it lives on): how
+    /// Every session under `lead` here that's working or waiting on an answer, a usage limit or a
+    /// timer of its own, made before `before`, stopped (a bot's Stop All, from the computer it lives on): how
     /// many.
     pub async fn stop_line_work(&self, engine: &BotEngine, lead: &str, before: f64) -> usize {
         let all = work_sessions(engine).await.unwrap_or_default();
@@ -994,13 +994,11 @@ impl Work {
         let mut stopped = 0;
         for data in work {
             let id = data["id"].as_str().unwrap_or_default();
-            let turn = turns.contains(id);
-            let asking = !turn && asking_now(engine, id).await.is_some();
-            if !working.contains(id) && !self.has_wake_ups(id) && !asking {
+            let Some(going) = self.going(engine, id, (&working, &turns)).await else {
                 continue;
-            }
+            };
             if self
-                .stop_work(engine, id, turn || asking, Vec::new(), None)
+                .stop_work(engine, id, going.holds, Vec::new(), None)
                 .await
                 .is_ok()
             {

@@ -10,7 +10,7 @@
 use super::{Answers, Child, Compound, Shape, shape};
 use std::error::Error;
 
-fn at<'a>(value: &'a mut Shape, path: &[&str]) -> Option<&'a mut Shape> {
+pub(super) fn at<'a>(value: &'a mut Shape, path: &[&str]) -> Option<&'a mut Shape> {
     let Some((first, rest)) = path.split_first() else {
         return Some(value);
     };
@@ -62,7 +62,7 @@ pub(super) fn add(
 const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","order":"number"}}"#;
 
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
-const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
+pub(super) const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
 
 /// A list that isn't a project's, cut as a project's is: its first sessions in the order they show,
 /// how many it has, when its newest changed, and what "Show more" adds.

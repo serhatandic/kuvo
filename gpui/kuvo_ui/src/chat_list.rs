@@ -8,6 +8,8 @@
 //! - Scroll up and it stays exactly where you left it while text keeps arriving.
 //! - While you're away from the bottom, a button jumps back to the latest; it says "New
 //!   messages" if something arrived since you scrolled up.
+//! - Open or close something above what you pressed ([`ChatListState::hold`]) and what you pressed
+//!   stays under the pointer.
 //! - Messages can be any height and change height; only those near the view are laid out.
 //!
 //! The list itself is GPUI's `list` (Apache-2.0), which keeps the scroll anchored to an item and
@@ -35,6 +37,8 @@ pub struct ChatListState {
     pending: Rc<RefCell<Option<(String, Pixels)>>>,
     /// The height of what floats over the list's bottom (the composer, and what's stacked on it).
     inset: Rc<Cell<Pixels>>,
+    /// The message whose end stays where it is at the next layout, and how far down the view that is.
+    held: Rc<Cell<Option<(usize, Pixels)>>>,
     /// Measures the messages again when the text size changes, while the list is kept.
     _sized: Rc<gpui::Subscription>,
 }
@@ -58,7 +62,7 @@ impl ChatListState {
             }
             view.update(cx, |_, cx| cx.notify()).ok();
         });
-        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), _sized: sized }
+        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), held: Rc::default(), _sized: sized }
     }
 
     /// Put inside what floats over the list's bottom, filling it: measures its height as it's laid
@@ -97,6 +101,31 @@ impl ChatListState {
         }
     }
 
+    /// Message `ix` was pressed at its end, and it or those above it are about to change height: keep
+    /// its end where it is. Call it before [`Self::changed`]. (At the latest it stays by itself: the
+    /// list keeps to its end.)
+    pub fn hold(&self, ix: usize) {
+        if self.list.is_following_tail() {
+            return;
+        }
+        if let Some(message) = self.list.bounds_for_item(ix) {
+            self.held.set(Some((ix, message.bottom() - self.list.viewport_bounds().top())));
+        }
+    }
+
+    /// Scrolls so the held message's end is where it was: measures from it up to the view's top, as
+    /// the list keeps its place by the message there.
+    fn keep_held(&self, bounds: Bounds<Pixels>, render: &mut RenderItem, window: &mut Window, cx: &mut App) {
+        let Some((ix, mut above)) = self.held.take().filter(|(ix, _)| *ix < self.item_count()) else { return };
+        let space = gpui::size(gpui::AvailableSpace::Definite(bounds.size.width), gpui::AvailableSpace::MinContent);
+        let mut top = ix + 1;
+        while top > 0 && (above > px(0.) || top > ix) {
+            top -= 1;
+            above -= render(top, window, cx).layout_as_root(space, window, cx).height;
+        }
+        self.list.scroll_to(gpui::ListOffset { item_ix: top, offset_in_item: (-above).max(px(0.)) });
+    }
+
     /// Late-arriving decorations changed how rows lay out.
     pub fn remeasure(&self) {
         self.list.remeasure_items(0..self.item_count());
@@ -117,6 +146,7 @@ impl ChatListState {
             }
         };
         if prefix != end || prefix != next {
+            self.held.take();
             if (prefix..end).contains(&top)
                 && let Some(at) = (prefix..next).find(|&i| key(&new[i]) == key(&old[top]))
             {
@@ -302,6 +332,34 @@ pub fn chat_list(
     ChatList { state: state.clone(), render: Box::new(render), top_space: px(0.), bottom_space: px(0.) }
 }
 
+/// GPUI's list, with the held message put back in its place before it's laid out.
+struct Held {
+    list: gpui::List,
+    state: ChatListState,
+    render: Rc<RefCell<RenderItem>>,
+}
+
+impl Element for Held {
+    type RequestLayoutState = <gpui::List as Element>::RequestLayoutState;
+    type PrepaintState = <gpui::List as Element>::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
+
+    fn request_layout(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Self::RequestLayoutState) {
+        self.list.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut Self::RequestLayoutState, window: &mut Window, cx: &mut App) -> Self::PrepaintState {
+        self.state.keep_held(bounds, &mut self.render.borrow_mut(), window, cx);
+        self.list.prepaint(id, inspector, bounds, layout, window, cx)
+    }
+
+    fn paint(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut Self::RequestLayoutState, prepaint: &mut Self::PrepaintState, window: &mut Window, cx: &mut App) {
+        self.list.paint(id, inspector, bounds, layout, prepaint, window, cx);
+    }
+}
+
 #[derive(IntoElement)]
 pub struct ChatList {
     state: ChatListState,
@@ -363,10 +421,16 @@ impl RenderOnce for ChatList {
                         })),
                 )
         });
+        let render = Rc::new(RefCell::new(self.render));
+        let row = render.clone();
+        let list = list(self.state.list.clone(), move |ix, window, cx| (row.borrow_mut())(ix, window, cx))
+            .size_full()
+            .pt(self.top_space)
+            .pb(inset + self.bottom_space);
         div()
             .relative()
             .size_full()
-            .child(list(self.state.list.clone(), self.render).size_full().pt(self.top_space).pb(inset + self.bottom_space))
+            .child(Held { list, state: self.state.clone(), render })
             .children(jump)
     }
 }

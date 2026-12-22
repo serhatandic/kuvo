@@ -921,13 +921,13 @@ the line with `tried=1` to show `retry`. The general offline list still omits st
   neither reads nor shows them; the file stays for a box from before, which still answers them.
   A client with a conversation open follows `kuvo.carriedTo` when it's archived: the new
   conversation takes its place, draft and all.
-- **Read state is the box's.** A session normally becomes unread when `time.idle` passes
-  `time.viewed`. Clients call `POST kuvo/sessions/<id>/read` (returns `{"read":bool}`) on
-  opening a conversation, even before its first reply, and as new replies arrive while open.
-  A session another conversation started only marks requests for the user unread until the
-  user opens it or writes in it. The older engine's `POST …/view {idle}` keeps the later
-  value. A read tells every client `session.viewed`.
-  `POST kuvo/sessions/read` marks one computer's sessions,
+- **Read state is the box's.** A session is unread while `time.idle` is later than
+  `time.viewed`. Clients use `POST kuvo/sessions/<id>/read` (returns `{"read":bool}`) to mark
+  the latest turn read. A session another conversation started is that conversation's: it's
+  unread only for what it asks the user and for a reply to a message the user wrote in it
+  (`time.replied` later than `time.viewed`), and opening it changes nothing else. The older
+  engine's `POST …/view {idle}` keeps the later value. A read tells every client
+  `session.viewed`. `POST kuvo/sessions/read` marks one computer's sessions,
   subagents, bots and group chats read, returning `{"read":number}`; asks still wait.
   With `sessions.read.project`, `?project=<local directory key>` scopes the read to a single
   project, including its bots and descendants. Group chats aren't filed under projects; they
@@ -1009,8 +1009,9 @@ its older reading.
 Each section of Activity comes as one line (`{words, count, mark}`): `activity.line` for its
 sessions and `commandsLine` in that feed, `line` in `kuvo/work/subagents/<session>` and in
 `kuvo/wakes`. `words` are drawn one right after the other, `count` is everything the line opens,
-what ended too, and `mark` is `waiting`, `failed` or `working` (none drawn for another). A client
-counts nothing itself. A session on a computer that can't be reached is in
+what ended too and whether or not it's listed, and `mark` is `waiting`, `failed` or `working` (none drawn for another). A client
+counts nothing itself. The feeds list the latest that ended (60 sessions, 100 subagents); the rest are read as they're scrolled
+to (`work.finished.pages`: `kuvo/work/background/<session>/finished`, `kuvo/work/subagents/<session>/done`). A session on a computer that can't be reached is in
 `activity.lastSeenSessions`, never in `finished`: draw it as away, with `activity.awayWords`.
 
 - A bot's `state` is the first of these that holds: `needsYou`; `thinking`; `working`; `blocked`
@@ -1141,6 +1142,11 @@ and another ask names its own news. Other computers receive the same Activity fa
   home.
 - **Answering asks.** A bot allows only what its own conversation could do without asking. **A
   session in Ask First always asks you**, whatever the bot's mode, on every computer.
+- **Stopping.** Stop, `stop_session` and Stop All follow one rule, whatever the session is doing
+  (working, waiting at a usage limit, asking, at rest): everything it would do by itself ends. Its
+  turn, what it left running, its own wake-ups and watches, and its wait for a limit's reset go; a
+  bot's schedule isn't a session's and stays. What waits in its queue is held. With nothing held, a
+  message starts it again; else Resume does. Only the person's stop is `userPaused`.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.
 - **Background work.** The conversation follows its own turn through the owner's runtime
@@ -1505,6 +1511,8 @@ What a client must know that the routes don't say.
 - **Signing in.** An account's state, line, actions and words are the box's. A client groups by
   `state` (an unknown one is `signedOut`), shows only `listed` accounts and unknown actions
   disabled, and never offers a way in of its own; a browser sign-in starts with `kuvo/sign-in/start`.
+  Its page, instructions and code come in the start answer; a pending `kuvo/sign-in/status` may
+  leave them out (OpenCode says them once), so a client keeps those it has until a status changes them.
   Accounts discovers OpenCode's providers from its server on demand, never from the model
   picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
   provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure

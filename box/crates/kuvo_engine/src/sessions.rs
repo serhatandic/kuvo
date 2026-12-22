@@ -44,6 +44,8 @@ pub(crate) struct Times {
     pub activity: Option<u64>,
     pub archived: Option<u64>,
     pub idle: Option<u64>,
+    /// Where the last turn that answered you ended, in a conversation another agent started.
+    pub replied: Option<u64>,
     pub viewed: Option<u64>,
 }
 

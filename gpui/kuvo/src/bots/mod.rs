@@ -626,12 +626,22 @@ impl BotsView {
             let before = self.owner().cloned();
             self.said = said;
             if matches!(self.shown, Shown::Elsewhere(_)) && before.as_ref() != self.owner() {
+                // Its computer went or came back: what an earlier read came to says nothing now.
+                let reach = |bot: &Elsewhere| (bot.computer_key.clone(), bot.session.clone(), bot.away, bot.updating);
+                let reached = before.as_ref().map(reach) == self.owner().map(reach);
+                if !reached && self.snapshot().is_none() {
+                    self.forget_trouble();
+                }
                 // A sidebar row can acquire a different owner without going through show().
                 let identity = |bot: &Elsewhere| (bot.computer_key.clone(), bot.session.clone());
                 if before.as_ref().map(identity) != self.owner().map(identity) {
                     self.overview.memory = Default::default();
                 }
-                self.read(cx);
+                // A first read on its way goes on: a bot always at work changes its row faster
+                // than a slow computer answers.
+                if !reached || !self.overview.reading || self.snapshot().is_some() {
+                    self.read(cx);
+                }
             }
             // A bot that disappeared from the list can no longer be edited.
             if matches!(self.shown, Shown::Bot(_) | Shown::Elsewhere(_)) && self.subject().is_none() && self.editor.is_some() && !self.saving {
@@ -666,6 +676,7 @@ impl BotsView {
             // Only cached pages survive a switch. The file, fold and pending read
             // belong to the previous bot, even if its reply is still on the way.
             self.overview = overview::Overview { cache, ..Default::default() };
+            self.stop_waiting();
             self.templates=Reading::NotYet;
             self.offered=Reading::NotYet;
             self.shown = shown;
@@ -745,6 +756,12 @@ impl BotsView {
             self.held_reads.insert(key.into(), wait);
             release
         })
+    }
+
+    /// Try Again pressed.
+    #[cfg(feature = "stand-in")]
+    pub fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.act(Act::TryAgain, cx);
     }
 
     #[cfg(feature = "stand-in")]
@@ -1158,7 +1175,7 @@ impl BotsView {
         items.extend(self.notices(id));
         if there.listed {
             if offline.is_none() {
-                items.push(Item::Note { key: "elsewhere-loading".into(), words: format!("Reading from {computer}…"), busy: true });
+                items.push(self.page_trouble().unwrap_or_else(|| Item::Note { key: "elsewhere-loading".into(), words: format!("Reading from {computer}…"), busy: true }));
             }
         } else {
             items.push(Item::Note { key: "elsewhere-note".into(), words: format!("{computer} hasn’t told {} about this bot.", self.this_box), busy: false });
@@ -1437,7 +1454,12 @@ impl BotsView {
             }
             Act::Marketplace => cx.emit(BotsEvent::Marketplace),
             // (Its area reads the list and this page again.)
-            Act::TryAgain => {self.read(cx); cx.emit(BotsEvent::Changed)},
+            Act::TryAgain => {
+                self.overview.retrying = self.page_trouble().is_some();
+                self.stop_waiting();
+                self.read(cx);
+                cx.emit(BotsEvent::Changed);
+            }
             Act::ImportBots => cx.emit(BotsEvent::ImportBots(None)),
         }
         self.rebuild(cx);

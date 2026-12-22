@@ -1051,7 +1051,7 @@ async fn plan_reset(engine: &Engine, session: &str, stop: &LimitStop) -> Option<
     printed.or(reading)
 }
 
-async fn release(engine: &Engine, session: &str) -> io::Result<()> {
+pub(super) async fn release(engine: &Engine, session: &str) -> io::Result<()> {
     let _turn = engine.turn(session).await;
     let saved = engine.queues.get(session).await?;
     if saved.limit_stop.is_none() {

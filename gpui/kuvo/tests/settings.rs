@@ -1127,6 +1127,25 @@ fn a_device_code_is_shown_and_copied_after_disconnecting(cx: &mut TestAppContext
     assert!(matches!(step(&view, cx), Some(Step::Waiting { attempt, .. }) if attempt.user_code.as_deref() == Some("WDJB-MJHT")));
     assert!(shown(cx, "sign-in-user-code"));
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("WDJB-MJHT"), "copied for the page");
+    // OpenCode's status says only that it's pending: the code and the page stay through each check.
+    for _ in 0..3 {
+        tick(cx);
+        assert!(matches!(step(&view, cx), Some(Step::Waiting { attempt, status: Some(status) }) if status.user_code.is_none() && status.url.is_none() && attempt.user_code.as_deref() == Some("WDJB-MJHT") && !attempt.url.is_empty()));
+        assert!(shown(cx, "sign-in-user-code") && shown(cx, "sign-in-open") && shown(cx, "sign-in-waiting"));
+    }
+    // Expired, then Try Again: a new sign-in, waiting with its code.
+    stand_in.end_sign_ins(Ending::Expired, None);
+    tick(cx);
+    assert!(matches!(step(&view, cx), Some(Step::Failed(_))) && !shown(cx, "sign-in-user-code"));
+    click(cx, "sign-in-again");
+    click(cx, "sign-in-continue");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 2);
+    tick(cx);
+    assert!(matches!(step(&view, cx), Some(Step::Waiting { attempt, .. }) if attempt.user_code.as_deref() == Some("WDJB-MJHT")) && shown(cx, "sign-in-user-code"));
+    // Cancel gives it up on the box too.
+    click(cx, "sign-in-close");
+    assert!(!shown(cx, "sign-in"));
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/sign-in/action").last().map(|body| body["action"].clone()), Some(json!("cancel")));
 }
 
 /// One sign-in for every agent (#968): where the box says it ends on a code to paste back

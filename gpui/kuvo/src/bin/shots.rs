@@ -474,6 +474,22 @@ fn model_picker_accounts(workspace: &mut Workspace, window: &mut Window, cx: &mu
         picker.update(cx, |picker, cx| picker.show_rail("claude", cx));
     }
 }
+/// Every model, as ★ lists them where there's a star.
+fn model_look_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.show_rail("starred", cx));
+    }
+}
+fn model_look_antigravity(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.show_rail("antigravity", cx));
+    }
+}
+fn model_look_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.type_search("opus", cx));
+    }
+}
 fn model_picker_accounts_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(picker) = landing_model_picker(workspace, window, cx) {
         picker.update(cx, |picker, cx| {
@@ -675,6 +691,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "model-look-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-look-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-look-early", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-updated", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-silent", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-several", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_all) },
+    Screen { slug: "model-look-narrow", width: 720., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-antigravity", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_antigravity) },
+    Screen { slug: "model-look-names-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_search) },
+    Screen { slug: "model-look-names-starred", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_all) },
     Screen { slug: "model-picker-claude-code", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_claude_code) },
     Screen { slug: "model-picker-favourites", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_favourites) },
     Screen { slug: "model-picker-search-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search_all) },
@@ -810,6 +833,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(text_overflow_open) },
     Screen { slug: "work-item-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "reply-items", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_reply) },
+    // Items named in bold, italic and struck words, in a paragraph and a table.
+    Screen { slug: "reply-items-formatted", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_formatted) },
     // (#5528) A window so narrow an item's chip is wider than the line: a box on each line it's on.
     Screen { slug: "reply-items-narrow", width: 400., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // The same, the pointer on the chip in its words: the item's hover card.
@@ -1011,6 +1036,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-move-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-move-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-quiet", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_quiet) },
+    // A bot's page on another computer: being read, nobody answering, not opened there, asked
+    // again, offline before it was ever read, and read.
+    Screen { slug: "bot-page-there-reading", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "bot-page-there-unanswered", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "bot-page-there-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
+    Screen { slug: "bot-page-there-retrying", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
+    Screen { slug: "bot-page-there-offline", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
+    Screen { slug: "bot-page-there-opened", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
     // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
     Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
@@ -1784,6 +1817,17 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity-case-wakes-late", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_case_wakes_late) },
     Screen { slug: "activity-case-narrow", width: 720., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
     Screen { slug: "activity-list-sessions", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-older-card", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-older-list", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-older-loading", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-search", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_search) },
+    Screen { slug: "activity-older-none", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_search) },
+    Screen { slug: "subagents-older-rest", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older) },
+    Screen { slug: "subagents-older-loading", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
+    Screen { slug: "subagents-older-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
+    Screen { slug: "subagents-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
     Screen { slug: "activity-list-commands", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_commands) },
     Screen { slug: "activity-list-wake-ups", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_wake_ups) },
     Screen { slug: "activity-list-files", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_files) },
@@ -2089,6 +2133,24 @@ fn group_delete(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 fn bot_quiet(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "bot:bot_release", window, cx);
 }
+fn bot_page_there(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "elsewhere:bot_docs", window, cx);
+}
+/// Its page asked for once all else is read (opened, or Try Again pressed), the answer never coming.
+fn bot_page_there_held(again: bool, workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let page = bots_page(workspace, cx);
+    std::mem::forget(page.update(cx, |page, _| page.hold_page_read()));
+    if again {
+        page.update(cx, |page, cx| {
+            page.try_again(cx);
+            // (Its area reads the page once more with the list.)
+            std::mem::forget(page.hold_page_read());
+        });
+    } else {
+        let bots = workspace.area_view(Area::Bots).cloned().expect("Bots");
+        bots.update(cx, |bots, cx| bots.select(Some("elsewhere:bot_docs".into()), cx));
+    }
+}
 fn show_more_once(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     let website = format!("{}/Projects/website", kuvo::stand_in::HOME);
     workspace.show_more(&website, cx);
@@ -2176,6 +2238,40 @@ fn activity_case_wakes_late(workspace: &mut Workspace, window: &mut Window, cx: 
 
 fn activity_list_sessions(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::Sessions, window, cx));
+}
+
+thread_local! {
+    /// The screen being drawn, for what differs between those posed by one function.
+    static SHOT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+/// The end of a bot's sessions read so far, of thousands: more being read, or not to be had.
+fn activity_older_end(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| {
+        card.show_list(Section::Sessions, window, cx);
+        if SHOT.with(|shot| shot.get()).ends_with("loading") { card.hold_older(cx); }
+        card.show_end("", cx);
+    });
+}
+
+fn activity_older_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| {
+        card.show_list(Section::Sessions, window, cx);
+        card.show_end(if SHOT.with(|shot| shot.get()).ends_with("none") { "nothing like it" } else { "prices" }, cx);
+    });
+}
+
+fn subagents_older(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_chat(workspace, window, cx);
+    workspace.arrive(kuvo::panel::Arrival::Subagents(None), cx);
+}
+
+fn subagents_older_end(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    subagents_older(workspace, window, cx);
+    let view = workspace.panel().read(cx).subagents();
+    if let Some(view) = view {
+        view.update(cx, |view, cx| view.show_end(SHOT.with(|shot| shot.get()).ends_with("loading"), cx));
+    }
 }
 
 fn activity_list_commands(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -5086,6 +5182,32 @@ fn stage_work_item_hover(stand_in: &StandIn) {
     }));
 }
 
+/// A reply naming items inside formatted words: ending and starting bold, italic and struck
+/// stretches, in a paragraph and a table's cells, the words round each chip still formatted.
+fn stage_reply_formatted(stand_in: &StandIn) {
+    use serde_json::json;
+    let reply = "**Next: the bot page (#607)**\n\nThen **the sidebar arrow #811**, *#481 comes after* and ~~the old switch #613~~.\n\n\
+        | Item | What's wrong |\n|---|---|\n\
+        | **Work Queue CPU (#615)** | It keeps a core busy while nothing changes. |\n\
+        | **Bot page #607** | Its settings open empty the first time. |\n\
+        | **Sidebar arrow (#811)** | It points the wrong way once opened. |\n\
+        | **Failed steps** | They don't say why they failed. |";
+    // (Items the stand-in has, renumbered.)
+    for (id, number, title, status) in [("wqi_234", 607, "Rebuild the bot page", "in-progress"), ("wqi_235", 811, "Fix the sidebar arrow", "todo"), ("wqi_236", 481, "Suggest the next message", "todo"), ("wqi_237", 613, "Switch browsers", "canceled"), ("wqi_238", 615, "Work Queue CPU", "in-progress")] {
+        stand_in.work_item_fixture(id, json!({ "owner": "ses_dark", "number": number, "title": title, "status": status }), None);
+    }
+    let mentions: Vec<_> = reply.match_indices('#').map(|(start, _)| {
+        let number: u64 = reply[start + 1..start + 4].parse().expect("a three-figure item");
+        json!({ "start": start, "end": start + 4, "number": number })
+    }).collect();
+    stand_in.work_queue_mention_fixture(reply, json!(mentions));
+    stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_rf_u1", "time": { "created": NOW - 60_000.0 }, "text": "What's left?" }));
+    stand_in.add_message("ses_dark", json!({
+        "type": "assistant", "id": "msg_rf_a1", "time": { "created": NOW - 50_000.0, "completed": NOW - 30_000.0 },
+        "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": reply }]
+    }));
+}
+
 /// A reply naming Work Queue items: in its words (a chip where it's written) and in a Work Queue
 /// step's row, its words in two parts around what it did, the pointer on its first part (its one
 /// time, Copy and Quote at its end).
@@ -5125,6 +5247,13 @@ fn stage_reply_items(stand_in: &StandIn) {
 fn hover_reply(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
         view.update(cx, |view, cx| view.hover_row("msg_ri_a1", cx));
+    }
+}
+
+/// The pointer on that reply: its time, Copy and Quote at its end.
+fn hover_formatted(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.hover_row("msg_rf_a1", cx));
     }
 }
 
@@ -6077,19 +6206,31 @@ fn main() -> anyhow::Result<()> {
                 let update = |label: &str| serde_json::json!({ "id": "update", "label": label, "providers": ["claude-code"] });
                 let news = match screen.slug.trim_start_matches("model-look-") {
                     "asking" => serde_json::json!({ "tone": "busy", "title": "Asking Claude Code…" }),
-                    "nothing" => serde_json::json!({ "tone": "quiet", "title": "Nothing new. Checked {ago}.", "since": NOW }),
+                    "nothing" => serde_json::json!({ "tone": "quiet", "title": "Nothing new. Checked {ago}.", "short": "Nothing new", "since": NOW }),
                     "new" => serde_json::json!({ "tone": "plain", "title": "Opus is new" }),
                     "out" => serde_json::json!({ "tone": "plain", "title": "Claude Code 2.4.2 is out", "detail": "You have 2.4.1", "action": update("Update") }),
                     "updating" => serde_json::json!({ "tone": "busy", "title": "Updating Claude Code…", "detail": "You can keep working" }),
+                    "updated" => serde_json::json!({ "tone": "plain", "title": "Claude Code is now 2.4.2", "detail": "No new models in it" }),
+                    "silent" => serde_json::json!({ "tone": "warning", "title": "Couldn’t ask Claude Code", "detail": "List from 2 hours ago",
+                        "action": { "id": "look", "label": "Try Again", "providers": ["claude-code"] } }),
+                    "several" => serde_json::json!({ "tone": "warning", "title": "Couldn’t ask Codex", "detail": "No new models from the others",
+                        "action": { "id": "look", "label": "Try Again", "providers": ["codex-cli"] } }),
                     "early" => serde_json::json!({ "tone": "plain", "title": "Codex 0.180.0-alpha.19", "detail": "Early version. Can have bugs.",
                         "action": { "id": "getEarly", "label": "Get It", "providers": ["codex-cli"] } }),
                     "failed" => serde_json::json!({ "tone": "warning", "title": "Update didn’t finish", "detail": "Claude Code is still 2.4.1 after “claude update”.", "action": update("Try Again") }),
                     _ => serde_json::Value::Null,
                 };
                 let mut lines = serde_json::json!({ "rest": { "tone": "quiet", "title": "Checked {ago}", "since": NOW - 7_200_000. } });
-                if !news.is_null() { lines["news"] = news; }
+                if !news.is_null() {
+                    lines["news"] = news;
+                    lines["newsAt"] = serde_json::json!(NOW + 1.);
+                }
+                if screen.slug.ends_with("antigravity") || screen.slug.contains("-names-") {
+                    stand_in.offers_antigravity();
+                    stand_in.set_starred(vec![("antigravity", "claude-opus-5-5"), ("antigravity", "gemini-3-pro"), ("claude-code", "opus")]);
+                }
                 let new = if screen.slug == "model-look-new" { serde_json::json!([{ "providerID": "claude-code", "id": "opus", "at": NOW + 1. }]) } else { serde_json::json!([]) };
-                stand_in.set_look(serde_json::json!({ "at": NOW, "agents": { "claude-code": lines, "claude-code@w0rk1a2b": lines }, "others": lines, "all": lines, "new": new }));
+                stand_in.set_look(serde_json::json!({ "at": NOW, "agents": { "claude-code": lines, "claude-code@w0rk1a2b": lines, "antigravity": lines }, "others": lines, "all": lines, "new": new }));
             },
             _ if screen.slug.starts_with("remove993") => {
                 // Each agent's own row offers Remove (#993), and says where its program is.
@@ -6707,6 +6848,16 @@ fn main() -> anyhow::Result<()> {
                     _ => MoveScenario::Ready,
                 });
             },
+            _ if screen.slug.starts_with("bot-page-there-") => {
+                use serde_json::json;
+                let owner = stand_in.peer_box("key_devbox").expect("devbox");
+                stand_in.move_bot("bot_docs", "devbox");
+                owner.add_bot("bot_docs", "Docs", json!({ "color": "mint", "shape": "round", "face": "calm" }));
+                owner.bots_readable(!matches!(screen.slug, "bot-page-there-failed" | "bot-page-there-retrying" | "bot-page-there-offline"));
+                if screen.slug == "bot-page-there-offline" {
+                    stand_in.bot_computer_away("bot_docs", Some(NOW - 3_600_000.));
+                }
+            },
             "bot-edit-long-personality" | "bot-edit-personality-picker" => {
                 BoxClient::new(stand_in.clone()).change_bot("bot_mira", &kuvo_box::bots::BotChange {
                     personality: Some(Some("custom.pirate".into())),
@@ -7011,6 +7162,12 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
             },
             _ if screen.slug.starts_with("activity-case-") => kuvo::stand_in::activity_cases::set(&stand_in, &screen.slug["activity-case-".len()..], NOW),
+            _ if screen.slug.starts_with("activity-older-") || screen.slug.starts_with("subagents-older-") => {
+                SHOT.with(|shot| shot.set(screen.slug));
+                kuvo::stand_in::activity_cases::set(&stand_in, "thousands", NOW);
+                stand_in.older_rows_fail(screen.slug.ends_with("failed"));
+                if screen.slug.ends_with("behind") { stand_in.set_lacks(&[kuvo_box::background::PAGES]); }
+            },
             _ if screen.slug.starts_with("activity-list-") || screen.slug.starts_with("activity-point-") => kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW),
             _ if screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW),
             _ if screen.slug.starts_with("activity-many") && !screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW),
@@ -7322,6 +7479,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_q_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
             },
             "reply-items" | "reply-items-hover" | "reply-items-narrow" => stage_reply_items(&stand_in),
+            "reply-items-formatted" => stage_reply_formatted(&stand_in),
             // A message sent whose delivery its box couldn't confirm (#5347).
             "send-unconfirmed-full" => {
                 use serde_json::json;
@@ -8064,6 +8222,23 @@ fn main() -> anyhow::Result<()> {
                 cx.advance_clock(std::time::Duration::from_millis(550));
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
+            }
+            if matches!(screen.slug, "bot-page-there-reading" | "bot-page-there-unanswered" | "bot-page-there-retrying") {
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| bot_page_there_held(screen.slug == "bot-page-there-retrying", workspace, cx));
+                })?;
+                cx.run_until_parked();
+                if screen.slug == "bot-page-there-unanswered" {
+                    cx.advance_clock(std::time::Duration::from_secs(15));
+                    cx.run_until_parked();
+                }
+                if screen.slug == "bot-page-there-reading" {
+                    // (Its line shows only once a read is slow, by the real clock.)
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    cx.update_window(any, |_, window, _| window.refresh())?;
+                    cx.run_until_parked();
+                }
             }
             // Catch the working label at the bright part of its pulse.
             if screen.slug == "group-chat-live" {

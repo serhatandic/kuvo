@@ -38,7 +38,20 @@ async fn asking_now(engine: &BotEngine, session: &str) -> bool {
     !permissions.is_empty() || !questions.is_empty()
 }
 
+/// What a session does or would do by itself now, for Stop All to end.
+pub(super) struct Going {
+    /// It's in a turn, asks something or waits at a usage limit: its queue is stopped with it. (With
+    /// only something it left running or a timer, its next message just goes.)
+    pub holds: bool,
+}
+
 impl Work {
+    /// What `session` has going, by the sessions at work now (`at_work_now`); none at rest.
+    pub(super) async fn going(&self, engine: &BotEngine, session: &str, (working, turns): (&HashSet<String>, &HashSet<String>)) -> Option<Going> {
+        let holds = turns.contains(session) || engine.waits_at_limit(session).await || asking_now(engine, session).await;
+        (holds || working.contains(session) || self.has_wake_ups(session)).then_some(Going { holds })
+    }
+
     pub(super) fn kept(&self) -> Kept {
         Kept::new(&self.home.join("run"))
     }
@@ -134,14 +147,14 @@ impl Work {
     }
 
     /// Who's to hear that the user stopped `data`: its starter, when it follows its finishes and
-    /// still waits on it (a turn under way, its finish held or not sent yet, a wake-up of its own,
-    /// or a question); none for one stopped already and not set going since. `known`: whether it's
-    /// in a turn and whether it asks, as found already. Asked before it's stopped.
+    /// still waits on it (a turn under way, a usage limit, its finish held or not sent yet, a wake-up
+    /// of its own, or a question); none for one stopped already and not set going since. `known`:
+    /// what it has going, as found already. Asked before it's stopped.
     async fn lead_waiting_on(
         &self,
         engine: &BotEngine,
         data: &Value,
-        known: Option<(bool, bool)>,
+        known: Option<&Going>,
     ) -> Option<String> {
         let id = data["id"].as_str().unwrap_or_default();
         let starter = started_by(data)?;
@@ -162,8 +175,8 @@ impl Work {
             .await
             .is_some_and(|waiting| waiting.lines.iter().any(|line| line.contains(&address)));
         let waits = match known {
-            Some((turn, asking)) => turn || asking,
-            None => working_now(engine).await.contains(id) || asking_now(engine, id).await,
+            Some(going) => going.holds,
+            None => working_now(engine).await.contains(id) || engine.waits_at_limit(id).await || asking_now(engine, id).await,
         };
         let early = held || to_be_told || self.has_wake_ups(id);
         (early || waits).then(|| starter.to_owned())
@@ -205,10 +218,10 @@ impl Work {
         Some(state)
     }
 
-    /// A bot's work stopped (Stop All): each session of it at work, asking or waiting on a timer,
-    /// and the bot's own turn, since it would only start them again. Each lead hears once, in one
-    /// message, which you stopped; the bot itself as it goes on, its queue held until then. How
-    /// many were stopped.
+    /// A bot's work stopped (Stop All): each session of it at work, asking, or waiting on a timer
+    /// or a usage limit, and the bot's own turn, since it would only start them again. Each lead
+    /// hears once, in one message, which you stopped; the bot itself as it goes on, its queue held
+    /// until then. How many were stopped.
     pub async fn stop_bot_work(&self, bot: &str) -> Result<usize, Refusal> {
         let Some(here) = BotHere::read(&self.bots, bot) else {
             return Err(Refusal::new(
@@ -229,18 +242,12 @@ impl Work {
         let (mut stopped, mut told) = (0, Vec::new());
         for data in work {
             let id = data["id"].as_str().unwrap_or_default();
-            let turn = turns.contains(id);
-            let asking = !turn && asking_now(&engine, id).await;
-            if !working.contains(id) && !self.has_wake_ups(id) && !asking {
+            let Some(going) = self.going(&engine, id, (&working, &turns)).await else {
                 continue;
-            }
-            let lead = self
-                .lead_waiting_on(&engine, data, Some((turn, asking)))
-                .await;
-            // (What waits is held only where a turn stopped: with none running, its next message
-            // just goes.)
+            };
+            let lead = self.lead_waiting_on(&engine, data, Some(&going)).await;
             if self
-                .stop_work(&engine, id, turn || asking, Vec::new(), None)
+                .stop_work(&engine, id, going.holds, Vec::new(), None)
                 .await
                 .is_err()
             {
