@@ -1,7 +1,7 @@
 //! MCP server settings, using the existing config, catalog and program routes.
 use super::pages::{computer_title, said};
 use super::*;
-use kuvo_agents::tool_relay::sign_ins;
+use kuvo_agents::{redact_credentials, tool_relay::{refers, sign_ins}};
 use crate::integrations::{
     mcp_setup::{command_line, command_words, server_setups, web_address},
     upgrade::{integration_catalog, integrations_file_for},
@@ -174,9 +174,14 @@ pub async fn read(ctx: &Context) -> Value {
 fn destination(entry: &Value) -> [&Value; 4] {
     ["type", "command", "cwd", "url"].map(|key| &entry[key])
 }
-/// Whether an entry has values only the person's own form shows, which can be keys.
+/// Whether an entry has what can be a key: values only the person's own form shows, or a part of its
+/// command or address that's never said to an agent or is filled in as it starts.
 fn keeps_hidden(entry: &Value) -> bool {
+    let key = |text: &str| redact_credentials(text) != text;
     ["headers", "environment", "oauth"].iter().any(|key| entry[key].as_object().is_some_and(|values| !values.is_empty()))
+        || refers(&entry["command"]) || refers(&entry["url"])
+        || key(str_of(&entry["url"])) || key(&command(entry))
+        || entry["command"].as_array().into_iter().flatten().any(|word| key(str_of(word)))
 }
 struct Checked {
     answer: Value,
@@ -378,12 +383,23 @@ async fn checked(
     }
     entry.insert("codemode".into(), json!(values["codemode"] == true));
     let entry = Value::Object(entry);
+    // A reference is filled in with a variable or a file of this computer as the server starts, so an
+    // agent gives none: neither as it wrote it nor as it would be saved. One that's there stays.
+    if ctx.for_agent {
+        for id in ["name", "command", "cwd", "url"] {
+            let had = if id == "command" { command(before) } else { str_of(&before[id]).to_owned() };
+            if (refers(&values[id]) && str_of(&values[id]) != had) || (refers(&entry[id]) && entry[id] != before[id]) {
+                ready = false;
+                fields.push(json!({"id":id,"words":"{env:…} and {file:…} fill in a variable or a file of this computer, which can be a key. Only the person adds those, in the app: Marketplace › MCP Servers. Leave them out.","tone":"warning"}));
+            }
+        }
+    }
     // What's hidden from an agent stays where the person put it: it never goes to an address or a
     // program the agent chose.
     if ctx.for_agent && ready && keeps_hidden(before) && destination(&entry) != destination(before) {
         ready = false;
         fields.push(json!({"id":if remote {"url"} else {"command"},"words":format!(
-            "{} has headers, environment variables or a sign-in of its own, which can hold keys. They would go along to the new place, so only the person changes where it runs, and enters them again there: Marketplace › MCP Servers.",
+            "{} has something that can be a key: in its command or address, its headers, its environment variables or a sign-in of its own. It would go along to the new place, so only the person changes where it runs, and enters them again there: Marketplace › MCP Servers.",
             name.unwrap_or("It")),"tone":"warning"}));
     }
     let mut answer = json!({"ready":ready,"fields":fields});
