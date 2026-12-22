@@ -221,11 +221,14 @@ pub struct CountPiece {
     /// It waits on you: drawn in the attention colour and never cut (the others give way).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attention: bool,
+    /// It failed: drawn in the colour of failures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 impl CountPiece {
     fn quiet(text: String) -> Self {
-        CountPiece { text, short: None, attention: false }
+        CountPiece { text, short: None, attention: false, failed: false }
     }
 
     /// Its words for the room there is.
@@ -241,6 +244,7 @@ pub fn at_work(working: usize, asking: usize) -> Vec<CountPiece> {
         text: format!("{asking} waiting for you"),
         short: Some(format!("{asking} waiting")),
         attention: true,
+        failed: false,
     });
     let between = if asking > 0 { " · " } else { "" };
     let working = (working > 0).then(|| CountPiece::quiet(format!("{between}{working} working")));

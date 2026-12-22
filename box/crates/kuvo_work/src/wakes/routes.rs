@@ -639,7 +639,28 @@ fn word_schedule(value: &mut Value, now: f64) -> Option<i64> {
             next = next.into_iter().chain(time_fields(row, raw, TimestampUnit::Seconds, now, Direction::Future)).min();
         }
     }
+    if value.get("wakes").is_some() {
+        let (line, changes_at) = line(value, now);
+        value["line"] = json!(line);
+        next = next.into_iter().chain(changes_at).min();
+    }
     next
+}
+
+/// Its Wake-ups on one line, what comes next first.
+fn line(listing: &Value, now: f64) -> kuvo_protocol::section_lines::Said {
+    let rows = |key: &str| listing[key].as_array().into_iter().flatten();
+    let summary = |row: &'_ Value| row["summary"].as_str().unwrap_or("Wake-up").to_owned();
+    let wakes: Vec<(f64, String)> = rows("wakes")
+        .filter_map(|wake| Some((wake["due"].as_f64()? * 1000., summary(wake))))
+        .collect();
+    let watches: Vec<String> = rows("watches").map(summary).collect();
+    kuvo_protocol::section_lines::wakes(
+        &wakes.iter().map(|(due, summary)| (*due, summary.as_str())).collect::<Vec<_>>(),
+        &watches.iter().map(String::as_str).collect::<Vec<_>>(),
+        listing["paused"] == json!(true),
+        now,
+    )
 }
 
 fn worded(value: impl Serialize) -> (Value, Option<i64>) {

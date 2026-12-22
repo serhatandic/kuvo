@@ -22,7 +22,7 @@ A bot keeps what it learns in a memory, in its own folder on its computer, so it
 
 Tell a bot when to work, like "every weekday at 9", and it schedules its own wake-ups. A watch is a check it runs, like a page or a command, that wakes it only when what it sees changes.
 
-On the bot's page, click **Open bot chat**. In the conversation, click **Activity**. When there's a schedule, expand **Wake-ups & Watches** to see it. You can cancel a wake-up or remove a watch there. If the section is hidden, open **Settings › Appearance** and turn it on under **Activity Card**. Times follow the time zone in **Settings › General › Clock**.
+On the bot's page, click **Open bot chat**. In the conversation, click **Activity**. When there's a schedule, **Wake-ups** says what's next: click it to see them all. You can cancel a wake-up or stop a check there. If it's hidden, open **Settings › Appearance** and turn it on under **Activity Card**. Times follow the time zone in **Settings › General › Clock**.
 
 ## A bot's sessions
 

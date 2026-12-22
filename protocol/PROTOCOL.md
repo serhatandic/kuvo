@@ -993,6 +993,13 @@ feed: a bot's conversation also gets its bot's sessions at work and those that e
 (`finished`). A client draws these as sent; only for a box that doesn't send them does it keep
 its older reading.
 
+Each section of Activity comes as one line (`{words, count, mark}`): `activity.line` for its
+sessions and `commandsLine` in that feed, `line` in `kuvo/work/subagents/<session>` and in
+`kuvo/wakes`. `words` are drawn one right after the other, `count` is everything the line opens,
+what ended too, and `mark` is `waiting`, `failed` or `working` (none drawn for another). A client
+counts nothing itself. A session on a computer that can't be reached is in
+`activity.lastSeenSessions`, never in `finished`: draw it as away, with `activity.awayWords`.
+
 - A bot's `state` is the first of these that holds: `needsYou`; `thinking`; `working`; `blocked`
   (its own conversation's last turn stopped on an error or a limit, not seen and not run since; a
   session it started that failed is no news of the bot's: its own row says it); `done` (a turn

@@ -4,17 +4,17 @@ use serde_json::{Value, json};
 
 use super::titled;
 
-/// Each section's id, in the order the card draws them, and whether it shows before any choice:
-/// what's live, and Outputs.
+/// Each section's id, in the order the card draws them, and whether it shows before any choice.
+/// (All do: a section with nothing in it isn't drawn.)
 pub const SECTIONS: [(&str, bool); 8] = [
-    ("context", true),
+    ("sessions", true),
+    ("subagents", true),
+    ("processes", true),
     ("wake-ups", true),
     ("outputs", true),
     ("pictures", true),
-    ("sessions", true),
-    ("subagents", true),
-    ("side-chats", false),
-    ("processes", true),
+    ("side-chats", true),
+    ("context", true),
 ];
 
 /// A switch's row id, for its section's id.
@@ -23,14 +23,14 @@ pub const PREFIX: &str = "activity-";
 /// Each section's title and line on the page, by its id.
 fn words(id: &str) -> (&'static str, &'static str) {
     match id {
-        "context" => ("Context", "How full the conversation's context is, and when it's summarized."),
-        "wake-ups" => ("Wake-ups & Watches", "Its wake-ups and watches."),
-        "outputs" => ("Outputs", "The images and files it made."),
-        "pictures" => ("Pictures", "The pictures shown in the conversation."),
         "sessions" => ("Sessions", "The sessions it started, at work and finished."),
         "subagents" => ("Subagents", "Its subagents at work and done."),
+        "wake-ups" => ("Wake-ups", "When it wakes next, and what it checks now and then."),
+        "outputs" => ("Files", "The files it made."),
+        "pictures" => ("Pictures", "The pictures it made."),
         "side-chats" => ("Side chats", "Its side chats."),
-        _ => ("Processes", "Commands it left running."),
+        "context" => ("Context", "How full the conversation's context is, and when it's summarized."),
+        _ => ("Commands", "Commands it left running."),
     }
 }
 

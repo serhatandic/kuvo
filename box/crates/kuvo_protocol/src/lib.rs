@@ -16,6 +16,7 @@ pub mod update_menu;
 pub mod json;
 pub mod notices;
 pub mod shape;
+pub mod section_lines;
 pub mod session_menu;
 pub mod session_unread;
 pub mod settings_pages;

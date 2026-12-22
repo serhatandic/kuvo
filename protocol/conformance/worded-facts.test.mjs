@@ -96,6 +96,7 @@ test("group messages and wake-ups carry words on lists and follows", { timeout: 
   const schedule = await ask("GET", route);
   assert.equal(schedule.status, 200, schedule.text);
   assert.deepEqual([schedule.json.wakes[0].due, schedule.json.wakes[0].dueWords, schedule.json.wakes[0].dueShort], [due, "in 3h", "3h"]);
+  assert.deepEqual(schedule.json.line, { words: [{ text: "in 3h" }, { text: ", Check the words" }], count: 1 });
   const groups = await ask("GET", "kuvo/groups");
   assert.equal(groups.status, 200, groups.text);
   const last = groups.json.groups.find(row => row.id === group).last;

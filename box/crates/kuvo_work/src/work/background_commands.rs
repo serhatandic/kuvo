@@ -46,6 +46,9 @@ const WAKE_AGAIN: [Duration; 6] = [
     Duration::from_secs(300),
 ];
 
+/// What a command is called where nothing says what it's for.
+const UNNAMED: &str = "Background command";
+
 /// How long a command's record and log stay after it ended and its conversation was told.
 const KEPT_FOR_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
@@ -169,7 +172,7 @@ impl BackgroundCommands {
         if !folder.is_dir() {
             return Err(format!("There's no folder at {}.", folder.display()));
         }
-        let note = given("note").unwrap_or("Background command").to_owned();
+        let note = given("note").unwrap_or(UNNAMED).to_owned();
 
         let rules = data["permissions"].as_array().cloned().unwrap_or_default();
         let location = if is_mac {
@@ -316,15 +319,20 @@ impl BackgroundCommands {
             );
         }
         if let Some(background) = self.inner.background.get() {
-            background.add_with_id(
-                id.clone(),
-                session,
-                &folder.to_string_lossy(),
-                command,
+            background.restore(
+                kuvo_agents::background::Command {
+                    id: id.clone(),
+                    running: true,
+                    command: command.to_owned(),
+                    title: (record.note != UNNAMED).then(|| record.note.clone()),
+                    cwd: folder.to_string_lossy().into_owned(),
+                    exit: None,
+                    session: session.to_owned(),
+                    started,
+                    order: WorkOrder::next(),
+                    foreground: false,
+                },
                 source,
-                started,
-                WorkOrder::next(),
-                false,
             );
         }
         let commands = self.clone();

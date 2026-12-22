@@ -343,6 +343,7 @@ impl Tasks {
                                 .and_then(|call| known.commands.get(call))
                                 .cloned()
                                 .unwrap_or_else(|| task.description.clone()),
+                            title: Some(task.description.clone()),
                             cwd: self.cwd.clone(),
                             exit: None,
                             session: self.session.clone(),
@@ -797,7 +798,7 @@ impl Tasks {
 
     /// A command it left running, in the bar.
     fn shell_for(&self, id: &str) {
-        let (command, since, order) = {
+        let (command, title, since, order) = {
             let known = self.known();
             let Some(task) = known.tasks.get(id) else {
                 return;
@@ -813,6 +814,7 @@ impl Tasks {
                 .unwrap_or_else(|| task.description.clone());
             (
                 command,
+                task.description.clone(),
                 task.since,
                 task.order.clone().unwrap_or_else(WorkOrder::next),
             )
@@ -823,14 +825,21 @@ impl Tasks {
             calls: self.calls.clone(),
             background: self.background.clone(),
         });
-        let shell = self.background.add(
-            &self.session,
-            &self.cwd,
-            &command,
+        let shell = Background::new_id();
+        self.background.restore(
+            crate::background::Command {
+                id: shell.clone(),
+                running: true,
+                command,
+                title: Some(title),
+                cwd: self.cwd.clone(),
+                exit: None,
+                session: self.session.clone(),
+                started: since,
+                order,
+                foreground: false,
+            },
             source,
-            since,
-            order,
-            false,
         );
         if let Some(task) = self.known().tasks.get_mut(id) {
             task.shell = Some(shell);
@@ -1112,6 +1121,7 @@ mod tests {
         );
         let work = background.work(false);
         assert_eq!(work["ses_a"].commands[0].command, "npm run dev");
+        assert_eq!(work["ses_a"].commands[0].title.as_deref(), Some("Start the dev server"));
         assert_eq!(
             work["ses_a"]
                 .tasks
