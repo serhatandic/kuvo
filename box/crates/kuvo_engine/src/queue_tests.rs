@@ -270,6 +270,10 @@ impl AgentSessionSource for Ran {
         Box::pin(async move { Ok((id == "msg_work").then_some(1000)) })
     }
 
+    fn interrupt<'a>(&'a self, _: &'a str, _: bool) -> AgentCall<'a, bool> {
+        Box::pin(async move { Ok(self.busy) })
+    }
+
     fn inventory(&self) -> AgentSessionRead<'_> {
         Box::pin(async { Ok(Vec::new()) })
     }
@@ -404,6 +408,66 @@ async fn a_conversation_that_ran_again_after_its_limit_is_never_held_by_that_old
     assert!(engine.pause_for_user(SESSION, true).await.is_ok());
     went_through(&engine, SESSION, at + 5).await.unwrap();
     assert!(engine.queues.get(SESSION).await.unwrap().is_paused());
+}
+
+// A session stopped (by its lead or by you) while it waits at a usage limit, with a message waiting
+// and with none: the limit's reset sends nothing, nor does a limit its last turn hit just before
+// the stop and that is heard of only after it. A message, or Resume where one waits, starts it
+// again.
+#[tokio::test]
+async fn a_session_stopped_at_a_usage_limit_stays_stopped_past_its_reset() {
+    use super::{QueueEvent, react};
+    use crate::{LetterDelivery, LetterPrompt, LetterText, LetterTiming};
+    const HOUR: u64 = 3_600_000;
+    let mut went_on = Vec::new();
+    for (by_user, waits, late) in [(false, false, false), (false, true, false), (false, false, true), (false, true, true), (true, false, false), (true, true, false), (true, true, true)] {
+        let case = format!("by the user: {by_user}, a message waits: {waits}, heard late: {late}");
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Ran::default());
+        *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed" })];
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        // (Its reset has come by the time anything looks: only the stop keeps it from going on.)
+        let at = crate::disk::now() - HOUR;
+        let limit = || super::limit::classify(&json!({
+            "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider", "resetsAt": at + HOUR / 2 }
+        }), at);
+        if waits {
+            let prompt = super::Prompt { id: "msg_waits".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
+            assert!(engine.queues.keep_for_turn(SESSION, &prompt, None, None, None, true).await.unwrap());
+        }
+        if !late {
+            react(&engine, SESSION, QueueEvent::Failed(limit()), at).await.unwrap();
+            assert!(engine.queues.get(SESSION).await.unwrap().has_limit_stop(), "{case}");
+        }
+        assert!(engine.stop_work(SESSION, by_user, Vec::new(), None).await.is_ok(), "{case}");
+        if late {
+            react(&engine, SESSION, QueueEvent::Failed(limit()), at).await.unwrap();
+        }
+
+        super::limit::release(&engine, SESSION).await.unwrap();
+        react(&engine, SESSION, QueueEvent::Drain, crate::disk::now()).await.unwrap();
+        if !agents.sent.lock().unwrap().is_empty() {
+            went_on.push(case);
+            continue;
+        }
+        let queue = engine.queues.get(SESSION).await.unwrap();
+        assert!(!queue.has_limit_stop() && queue.limit_line(home.path()).is_none(), "still said to wait at its limit ({case})");
+        assert_eq!(queue.is_paused(), by_user || waits, "{case}");
+
+        if waits || by_user {
+            let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/resume"), json!({})).await;
+            assert_eq!(status, StatusCode::OK, "{answer} ({case})");
+        }
+        if !waits {
+            let sent = engine.deliver_letter(SESSION, LetterPrompt {
+                id: "msg_letter".into(), immediate: LetterText { text: "Go on".into(), metadata: None },
+                when_queued: None, from: "Lead".into(), words: "Go on".into(), timing: LetterTiming::Now,
+            }).await;
+            assert!(!matches!(sent, Err(_) | Ok(LetterDelivery::Queued(_))), "{case}");
+        }
+        assert_eq!(*agents.sent.lock().unwrap(), [if waits { "msg_waits" } else { "msg_letter" }], "{case}");
+    }
+    assert!(went_on.is_empty(), "went on by itself:\n{}", went_on.join("\n"));
 }
 
 // Two messages over a week old wait in a queue that isn't paused: they wait for the person, none

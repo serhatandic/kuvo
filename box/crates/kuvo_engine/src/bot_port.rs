@@ -244,6 +244,11 @@ impl BotEngine {
         queue.limit_line(&self.engine.home)
     }
 
+    /// Whether the conversation stopped at a usage limit and may go on by itself once it's over.
+    pub async fn waits_at_limit(&self, session: &str) -> bool {
+        self.engine.queues.get(session).await.is_ok_and(|queue| queue.waits_at_limit())
+    }
+
     /// Whether the coding agents have the conversation.
     pub async fn has_session(&self, session: &str) -> bool {
         self.theirs(session).await.is_some()
