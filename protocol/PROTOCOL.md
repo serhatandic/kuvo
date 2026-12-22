@@ -554,7 +554,8 @@ sent to the box that lists `to`.
 ### Calls, starts and rows
 
 - **Calls** (`work.elsewhere`). A call runs `list_sessions`, `stop_session`, `compact_session` or
-  `answer_ask` on the computer where the sessions are. The lead's box fills in `as` from its own
+  `answer_ask`, and with `work.elsewhere.switch` also `switch_model` and `resume_session` (kept a day
+  for a computer that's away), on the computer where the sessions are. The lead's box fills in `as` from its own
   records, never from the agent's words. Each call id runs once, and the answer comes back as a
   letter. An allow goes no further than both computers' rules would go without asking, and never
   for a session in Ask First.
@@ -1146,7 +1147,12 @@ and another ask names its own news. Other computers receive the same Activity fa
   (working, waiting at a usage limit, asking, at rest): everything it would do by itself ends. Its
   turn, what it left running, its own wake-ups and watches, and its wait for a limit's reset go; a
   bot's schedule isn't a session's and stays. What waits in its queue is held. With nothing held, a
-  message starts it again; else Resume does. Only the person's stop is `userPaused`.
+  message starts it again; else Resume does. Only the person's stop is `userPaused`: `resume_session`
+  leaves that one to them.
+- **Another model for a session.** `switch_model` is the model picker's own change
+  (`POST kuvo/agents/api/session/<id>/model`), made by the session's starter, and adds a `system` row
+  to the conversation that says who switched it. Nothing starts, except a queue that waits at the old
+  model's usage limit, as with the picker.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.
 - **Background work.** The conversation follows its own turn through the owner's runtime

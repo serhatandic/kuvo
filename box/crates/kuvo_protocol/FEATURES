@@ -361,6 +361,7 @@ work.background.items
 work.background.output
 work.elsewhere
 work.elsewhere.start
+work.elsewhere.switch
 work.finished.pages
 work.projects
 work.start.skills

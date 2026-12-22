@@ -1294,13 +1294,14 @@ impl SessionRuns {
         &self,
         session: &str,
         model: Value,
+        said: Option<String>,
         agents: &ResidentAgents,
     ) -> io::Result<Option<Option<Value>>> {
         let connected = model["providerID"]
             .as_str()
             .and_then(Provider::of_model)
             .is_some_and(|provider| agents.roster().find(&provider).is_some());
-        self.store.select_model(session, model, connected).await
+        self.store.select_model(session, model, said, connected).await
     }
 
     pub async fn select_agent(

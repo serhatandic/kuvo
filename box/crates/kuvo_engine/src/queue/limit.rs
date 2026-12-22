@@ -559,7 +559,7 @@ pub(crate) async fn hold_at_cap(engine: &Engine, target: super::Target<'_>, sess
         && let Ok(Ok(Some(header))) = tokio::time::timeout(Duration::from_secs(1), target.0.session(session)).await
         && !header.get("model").is_some_and(|model| model["providerID"].is_string())
         && let Some(model) = crate::start_session::starting_model(engine).await
-        && target.0.select_model(session, model).await?
+        && target.0.select_model(session, model, None).await?
     {
         reading = cap_reading(engine, session, CAP_READ).await;
     }

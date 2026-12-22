@@ -1065,3 +1065,26 @@ async fn an_old_auto_conversation_lists_its_last_real_model_without_changing_its
     assert!(std::sync::Arc::ptr_eq(&listed, &store.listing().await.unwrap()));
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(folder.join("session.json")).unwrap()).unwrap(), header);
 }
+
+// An agent that started a session puts it on another model: the conversation shows who did, after
+// the switch itself. The person's own pick shows nothing more.
+#[tokio::test]
+async fn a_session_says_which_agent_switched_its_model() {
+    use kuvo_agents::session_store::{MessageOrder, SessionStore};
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_led");
+    std::fs::create_dir(&folder).unwrap();
+    let opus = json!({"providerID":"claude-code","id":"opus"});
+    let sonnet = json!({"providerID":"claude-code","id":"sonnet"});
+    std::fs::write(folder.join("session.json"), json!({"id":"ses_led","model":opus,"time":{"created":1}}).to_string()).unwrap();
+    let store = SessionStore::new(temp.path().to_owned());
+    let said = "Mira switched this session from Opus to Sonnet";
+    store.select_model("ses_led", sonnet.clone(), Some(said.into()), true).await.unwrap().unwrap();
+    store.select_model("ses_led", opus.clone(), None, true).await.unwrap().unwrap();
+
+    let page = store.message_page("ses_led", None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap();
+    let rows: Vec<_> = page.messages.iter().map(|row| (row["type"].as_str().unwrap(), row["text"].as_str())).collect();
+    assert_eq!(rows, [("model-switched", None), ("system", Some(said)), ("model-switched", None)]);
+}

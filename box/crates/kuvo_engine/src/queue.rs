@@ -728,6 +728,11 @@ impl Queue {
     /// Stopped at a usage limit, whether or not it has reset since.
     pub(crate) fn waits_at_limit(&self) -> bool { self.limit_stop.is_some() }
 
+    /// Whether it still waits at a limit, or for the person after one (not one just let go of).
+    pub(crate) fn waits_on(&self) -> bool {
+        self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing) || self.waits_for_you.is_some()
+    }
+
     /// Held at a limit, or after one for the person: nothing that waits goes by itself.
     pub(crate) fn has_limit_stop(&self) -> bool { self.limit_stop.is_some() || self.waits_for_you.is_some() }
 
@@ -792,7 +797,7 @@ impl Queue {
             return "That conversation is stopped: the user paused it. Your message waits there and goes once they resume it; its answer, if it writes one, comes to you as a message.".into();
         }
         format!(
-            "That conversation has a paused queue. Your message waits for the conversation to resume. {returns}"
+            "That conversation is paused, so your message waits there with what else does. If you started it, resume_session lets it go, in order; otherwise it goes once the user resumes it. {returns}"
         )
     }
 
@@ -1703,6 +1708,39 @@ pub(crate) async fn resume_move(
     let _turn = engine.turn(session).await;
     let _admitted = crate::session_move::admit(engine, session, Some(movement)).await?;
     resume_on(engine, target, session).await.map(|_| ())
+}
+
+/// How `session`'s queue is held, for the agent that started it; with `resume`, let go where only
+/// its agent's stop holds it.
+pub(crate) async fn led_queue(engine: &Engine, session: &str, resume: bool) -> Result<crate::LedQueue, Refusal> {
+    use crate::LedQueue;
+    let _turn = engine.turn(session).await;
+    let _admitted = crate::session_move::admit(engine, session, None).await?;
+    let lease = command_target(engine, session).await?;
+    let queue = engine.queues.get(session).await.map_err(save_failed)?;
+    if queue.user_paused == Some(true) {
+        return Ok(LedQueue::UsersPause);
+    }
+    if let Some(wait) = &queue.waits_for_you {
+        return Ok(LedQueue::ForUser(limit::waits_line(wait.reason).into()));
+    }
+    if let Some(stop) = queue.limit_stop.as_ref().filter(|stop| !stop.releasing) {
+        return Ok(LedQueue::Limit(limit::line(&engine.home, stop)));
+    }
+    if !queue.paused {
+        return Ok(LedQueue::Open);
+    }
+    let waiting = inbox(engine, lease.target(), session).await.map_err(queue_failed)?;
+    if resume {
+        resume_on(engine, lease.target(), session).await?;
+    }
+    Ok(LedQueue::Paused(queue.order(&waiting).len()))
+}
+
+/// The conversation is on `model` now: what waits at another's limit goes on.
+pub(crate) async fn model_selected(engine: &Engine, session: &str, model: &Value, at: u64) -> io::Result<()> {
+    let text = |field: &str| model[field].as_str().unwrap_or_default().to_owned();
+    react(engine, session, QueueEvent::Model { provider: text("providerID"), model: text("id") }, at).await
 }
 
 async fn resume_on(engine: &Engine, target: Target<'_>, session: &str) -> Result<Value, Refusal> {

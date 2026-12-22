@@ -124,12 +124,12 @@ impl kuvo_engine::AttachmentSource for AttachmentInventory {
 
 impl Inventory {
     /// The conversation put on `model`, said on the agents' feed where it changed; false for
-    /// one not here.
-    async fn select_model(&self, id: &str, model: Value) -> io::Result<bool> {
+    /// one not here. `said`: a line it shows of who changed it.
+    async fn select_model(&self, id: &str, model: Value, said: Option<String>) -> io::Result<bool> {
         let (Some(runs), Some(agents)) = (&self.running, &self.agents) else {
             return Err(io::ErrorKind::Unsupported.into());
         };
-        let Some(changed) = runs.select_model(id, model.clone(), agents).await? else {
+        let Some(changed) = runs.select_model(id, model.clone(), said, agents).await? else {
             return Ok(false);
         };
         if let Some(previous) = changed {
@@ -952,10 +952,10 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move { self.store.kuvo_instructions(id).await })
     }
 
-    fn select_model<'a>(&'a self, id: &'a str, model: Value) -> AgentCall<'a, bool> {
+    fn select_model<'a>(&'a self, id: &'a str, model: Value, said: Option<String>) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.taken(id).await?;
-            Inventory::select_model(self, id, model).await
+            Inventory::select_model(self, id, model, said).await
         })
     }
 
@@ -1609,7 +1609,7 @@ pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessi
                 .into_owned();
             let model = call.body["model"].clone();
             if !inventory
-                .select_model(&id, model)
+                .select_model(&id, model, None)
                 .await
                 .map_err(super::refuse)?
             {

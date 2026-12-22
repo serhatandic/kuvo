@@ -460,6 +460,8 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
         "Summarized a session",
         "Summarizing a session",
     ),
+    ("switch_model", "Switched a session’s model", "Switching a session’s model"),
+    ("resume_session", "Resumed a session", "Resuming a session"),
     ("answer_ask", "Answered a session", "Answering a session"),
     ("list_models", "Listed the models", "Listing the models"),
     ("make_project", "Made a project", "Making a project"),

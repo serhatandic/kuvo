@@ -596,9 +596,9 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// The conversation put on `model` from its next turn, as a client's picker does. False
-    /// when it isn't here.
-    fn select_model<'a>(&'a self, _id: &'a str, _model: Value) -> AgentCall<'a, bool> {
+    /// The conversation put on `model` from its next turn, as a client's picker does; `said`, a line
+    /// it shows of who did. False when it isn't here.
+    fn select_model<'a>(&'a self, _id: &'a str, _model: Value, _said: Option<String>) -> AgentCall<'a, bool> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 

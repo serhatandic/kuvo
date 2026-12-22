@@ -38,6 +38,8 @@ pub const AGENT_TOOLS: &[&str] = &[
     "stop_session",
     "stop_command",
     "compact_session",
+    "switch_model",
+    "resume_session",
     "answer_ask",
     "group_pass",
     "group_hand_out",
@@ -728,7 +730,7 @@ impl Work {
                 None => refused("Only a conversation on this computer makes projects here."),
                 Some(caller) => self.make_project_tool(caller, args).await,
             },
-            "list_sessions" | "stop_session" | "stop_command" | "compact_session" | "answer_ask" => {
+            "list_sessions" | "stop_session" | "stop_command" | "compact_session" | "switch_model" | "resume_session" | "answer_ask" => {
                 let (Some(caller), Some(engine)) = (&caller, &engine) else {
                     return Ok(refused(
                         "Only a conversation on this computer has sessions of its own.",
@@ -779,6 +781,8 @@ impl Work {
                         self.compact_session_tool(engine, &caller.session, args)
                             .await
                     }
+                    "switch_model" => self.switch_model_tool(engine, &caller.session, &caller.name, &here, args).await,
+                    "resume_session" => self.resume_session_tool(engine, &caller.session, args).await,
                     _ => {
                         let mut resolved = args.clone();
                         resolved.insert("session".into(), json!(session));
