@@ -151,6 +151,14 @@ fn from_user(row: &Value) -> bool {
         && row["text"].as_str().is_some_and(|text| !kuvo_store::message_origin::has_automated_opening(text))
 }
 
+/// The user's answer on a card, passed on as a message (`by`: another agent that answered it).
+fn users_answer(row: &Value) -> bool {
+    let marks = &row["metadata"]["kuvo"];
+    row["type"] == "user"
+        && (marks["questionAnswer"].is_object() && marks["questionAnswer"]["by"].is_null()
+            || marks["note"]["from"] == "Your answer")
+}
+
 impl Engine {
     pub async fn group_chat_participant(&self, session: &str) -> Result<Value, kuvo_server::Refusal> {
         let fence = crate::session_move::action_state(self, session).await?;
@@ -246,13 +254,13 @@ impl Engine {
         Delegation::NeedsSource
     }
 
-    /// Whether this turn may change the bot's job, which is the user's to decide: not in a group
-    /// discussion, nor in a turn an information-only message began. One that arrives during a turn
-    /// doesn't change whose request the turn is.
+    /// Whether this turn may change the bot's job, which only the user can: they wrote something in
+    /// it, whether that began it or arrived during it, or answered a card. Never in a group
+    /// discussion, or when the turn can't be read.
     pub async fn can_change_job(&self, session: &str) -> bool {
-        let Some(prompts) = self.turn_prompts(session).await else { return false };
-        !prompts.iter().any(discusses)
-            && prompts.last().is_none_or(|first| first["metadata"]["kuvo"]["informationOnly"] != true)
+        self.turn_prompts(session).await.is_some_and(|prompts| {
+            !prompts.iter().any(discusses) && prompts.iter().any(|row| from_user(row) || users_answer(row))
+        })
     }
 
     /// Tells `answers` of each group chat's ask answered here, from now on.

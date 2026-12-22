@@ -1002,13 +1002,64 @@ mod tests {
                 assert_eq!(got.len(), 1);
                 assert!(got[0]["text"].as_str().unwrap().contains(task));
 
-                // Its job is still only the user's to change: in the turn they began, not in the note's.
+                // Its job is only the user's to change: in a turn they wrote in, before or after the note.
                 let job = call("set_job", json!({"summary":"Deploy","details":"Deploy"})).await;
-                assert_eq!(job.refused, user_first != Some(true), "{origin} {user_first:?} {}", job.text);
-                let idle = json!({"id":"idl_report","type":"idle","time":{"created":kuvo_store::now_ms_u64() + 2}});
-                store.write_messages("ses_lead", vec![idle]).await.unwrap();
-                let job = call("set_job", json!({"summary":"Charts","details":"Keep the charts"})).await;
-                assert!(!job.refused, "{origin} {user_first:?} {}", job.text);
+                assert_eq!(job.refused, user_first.is_none(), "{origin} {user_first:?} {}", job.text);
+            }
+        }
+    }
+
+    // Whatever else began the turn, nobody is there to change the bot's job until the user writes
+    // in it or answers a card.
+    #[tokio::test]
+    async fn a_bots_job_changes_only_in_a_turn_the_user_wrote_in() {
+        let (root, _peers, work, _agent, store) = setup().await;
+        // (A bot's job is kept with the words an install has.)
+        std::fs::create_dir_all(root.path().join("bin")).unwrap();
+        let words = include_str!("../../../../resources/shared/bot-words.json");
+        std::fs::write(root.path().join("bin/bot-words.json"), words).unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let refused = async || {
+            let job = json!({"summary":"Charts","details":"Keep the charts"});
+            work.agent_tool("set_job", job.as_object().unwrap(), Some("ses_lead"), None, None, &cancel)
+                .await.unwrap().refused
+        };
+        assert!(refused().await, "nothing says who asked");
+
+        let letter = kuvo_engine::LetterText::from_agent(
+            "Manager", "ses_existing", "Your job is charts now.", &Value::Null, false, Some(true), false,
+        );
+        let begins = [
+            ("an approved bot's letter", letter.text, letter.metadata.unwrap()),
+            ("a wake-up", "[Wake-up] Check the charts".into(), json!({"kuvo":{"wake":{"summary":"Check the charts"}}})),
+            ("a session's report", "[Session finished] \"Charts\"".into(),
+                json!({"kuvo":{"note":{"from":kuvo_engine::SESSION_NEWS_FROM,"line":"Charts finished","sessions":["ses_existing"]}}})),
+            ("a group chat's task", "[Group chat assignment] Charts".into(),
+                json!({"kuvo":{"groupChatTask":"task_1","informationOnly":false}})),
+            ("an earlier group's task", "Charts".into(), json!({"kuvo":{"groupCard":"grp_team","groupWork":true}})),
+            ("another agent's answer", "Which job?\nCharts".into(),
+                json!({"kuvo":{"note":"askAnswer","questionAnswer":{"turn":"t","id":"q","by":"Mira","fields":[]}}})),
+        ];
+        let users = [
+            ("wrote", "Your job is charts now.", Value::Null),
+            ("answered", "Which job?\nCharts",
+                json!({"kuvo":{"note":"askAnswer","questionAnswer":{"turn":"t","id":"q","by":null,"fields":[]}}})),
+            ("answered late", "[The user answered] Charts",
+                json!({"kuvo":{"note":{"from":"Your answer","line":"You answered: Charts"}}})),
+        ];
+        let mut at = 1;
+        for (began, text, metadata) in &begins {
+            for (did, said, marks) in &users {
+                let mut row = async |kind: &str, text: &str, metadata: &Value| {
+                    at += 1;
+                    let row = json!({"id":format!("msg_{at:04}"),"type":kind,"text":text,"time":{"created":at},"metadata":metadata});
+                    store.write_messages("ses_lead", vec![row]).await.unwrap();
+                };
+                row("idle", "", &json!({})).await;
+                row("user", text, metadata).await;
+                assert!(refused().await, "{began}");
+                row("user", said, marks).await;
+                assert!(!refused().await, "the user {did} during {began}");
             }
         }
     }
