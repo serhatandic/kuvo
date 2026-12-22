@@ -193,9 +193,9 @@ async fn a_command_started_through_the_tool_wakes_the_conversation_once_with_exi
         background
             .work(false)
             .get("ses_test")
-            .map(|work| work.commands.iter().map(|row| row.id.clone()).collect::<Vec<_>>()),
-        Some(vec![started.id.clone()]),
-        "running work is listed under the tool's id"
+            .map(|work| work.commands.iter().map(|row| (row.id.clone(), row.title.clone())).collect::<Vec<_>>()),
+        Some(vec![(started.id.clone(), Some("Run the tests".to_owned()))]),
+        "running work is listed under the tool's id, called by its note"
     );
 
     until(

@@ -47,6 +47,9 @@ pub(crate) struct Fact {
     /// The provider or coding agent its model is from (`claude-code`, `openai`…), for its mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
+    /// Since when it's been at work (Unix ms); none from an older computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<Millis>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -181,6 +184,7 @@ fn read_fact(row: Value) -> Option<Fact> {
         provider: row.get("provider").and_then(Value::as_str).filter(|provider| {
             (1..=64).contains(&provider.len()) && provider.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
         }).map(str::to_owned),
+        since: row.get("since").and_then(Value::as_i64).filter(|since| *since > 0),
     })
 }
 
@@ -242,6 +246,7 @@ pub(crate) fn local(local: &Local) -> Vec<Fact> {
             let subagent = (facts.kind == Kind::Subagent).then_some(true);
             Some(Fact {
                 provider: row.provider.clone(),
+                since: row.work_since.as_ref().and_then(serde_json::Number::as_i64),
                 session: session.clone(),
                 line,
                 bot,
@@ -284,6 +289,9 @@ pub struct Activity {
     pub last_seen_sessions: Vec<ActivitySession>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending_computers: Vec<Computer>,
+    /// The computers `last_seen_sessions` are on, and when each was last heard from.
+    #[serde(skip)]
+    pub away: Vec<(Computer, Millis)>,
 }
 
 #[derive(Serialize)]
@@ -304,6 +312,9 @@ pub struct ActivitySession {
     /// one): its row's mark, drawn as the row first shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// Since when it's been at work (Unix ms), as its computer says (none from an older one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<Millis>,
 }
 
 /// What a view's `activity` was read from (`View::activity_read`): the copies themselves, held
@@ -456,7 +467,9 @@ impl View {
             sessions: vec![],
             last_seen_sessions: vec![],
             pending_computers: self.pending(FEATURE, |key| self.activities.contains_key(key)),
+            away: vec![],
         };
+        let mut away: BTreeMap<ComputerKey, Millis> = BTreeMap::new();
         for (fact, computer, last_seen) in rows.into_values() {
             if fact.state == State::Asking && fact.ask_for_bot {
                 continue;
@@ -481,8 +494,10 @@ impl View {
                 // Old peers sent raw provider IDs; newer peers may know a mark we don't.
                 provider: kuvo_engine::session_provider::resolve_session_provider(fact.provider.as_deref(), None, None)
                     .or_else(|| fact.provider.clone().filter(|provider| provider != "auto")),
+                since: fact.since,
             };
-            if last_seen.is_some() {
+            if let Some(seen) = last_seen {
+                away.extend(computer.map(|computer| (computer, seen)));
                 result.last_seen_sessions.push(row);
             } else {
                 match row.state {
@@ -492,6 +507,12 @@ impl View {
                 result.sessions.push(row);
             }
         }
+        result.away = self
+            .roster
+            .members
+            .iter()
+            .filter_map(|member| Some((member.computer(), *away.get(&member.key)?)))
+            .collect();
         result
     }
 }
@@ -507,7 +528,7 @@ mod tests {
     #[test]
     fn a_session_at_work_carries_its_provider_into_activity() {
         let row = |provider: Option<&str>| {
-            let mut row = json!({ "facts": { "kind": "chat", "directory": "/w", "created": 1, "updated": 2, "title": "Check the forms", "running": true } });
+            let mut row = json!({ "facts": { "kind": "chat", "directory": "/w", "created": 1, "updated": 2, "title": "Check the forms", "running": true }, "workSince": 1_700_000_000_000_i64 });
             if let Some(provider) = provider {
                 row["provider"] = json!(provider);
             }
@@ -526,5 +547,9 @@ mod tests {
         let told = |provider: Value| read_fact(json!({ "session": "ses_there", "state": "working", "title": "Run the tests", "provider": provider })).unwrap();
         assert_eq!(told(json!("codex-cli")).provider.as_deref(), Some("codex-cli"));
         assert_eq!(told(json!("not a provider!")).provider, None);
+        // Since when it's at work goes along too; an older computer says none.
+        assert!(said.iter().all(|fact| fact["since"] == json!(1_700_000_000_000_i64)));
+        assert_eq!(read_fact(said[0].clone()).and_then(|fact| fact.since), Some(1_700_000_000_000));
+        assert_eq!(told(json!("codex-cli")).since, None);
     }
 }

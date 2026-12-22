@@ -704,7 +704,7 @@ test("settings lists sections and keeps the conversation threshold with its own 
   assert.equal(absent.json.message,"This computer has no settings by that name.");
 });
 
-test("the activity card shows what's live and Outputs until you choose, and keeps each choice", async t => {
+test("the activity card shows every section until you choose, and keeps each choice", async t => {
   const { computer } = await bench(t);
   const box = await computer("Settings");
   const record = await box.start().ready();
@@ -713,21 +713,20 @@ test("the activity card shows what's live and Outputs until you choose, and keep
   assert.equal(shown.status,200,shown.text);
   const card = shown.json.groups.find(g => g.id === "activity-card");
   assert.deepEqual(card.rows.map(r => [r.id,r.kind,r.value]),[
-    ["activity-context","switch",true],["activity-wake-ups","switch",true],["activity-outputs","switch",true],
-    ["activity-pictures","switch",true],["activity-sessions","switch",true],["activity-subagents","switch",true],["activity-side-chats","switch",false],
-    ["activity-processes","switch",true],
+    ["activity-sessions","switch",true],["activity-subagents","switch",true],["activity-processes","switch",true],["activity-wake-ups","switch",true],
+    ["activity-outputs","switch",true],["activity-pictures","switch",true],["activity-side-chats","switch",true],["activity-context","switch",true],
   ]);
   const side = row(shown.json,"activity-side-chats");
-  const saved = await ask("PATCH","kuvo/settings/activity",{row:side.id,was:side.revision,value:true});
+  const saved = await ask("PATCH","kuvo/settings/activity",{row:side.id,was:side.revision,value:false});
   assert.equal(saved.status,200,saved.text);
-  assert.equal(row(saved.json,"activity-side-chats").value,true);
+  assert.equal(row(saved.json,"activity-side-chats").value,false);
   const outputs = row(saved.json,"activity-outputs");
   const hidden = await ask("PATCH","kuvo/settings/activity",{row:outputs.id,was:outputs.revision,value:false});
   assert.equal(hidden.status,200,hidden.text);
-  assert.equal(row(hidden.json,"activity-side-chats").value,true,"the other choice stays");
+  assert.equal(row(hidden.json,"activity-side-chats").value,false,"the other choice stays");
   // The summarize point is a conversation's, on a computer's own page.
   assert.equal(row(hidden.json,"compaction-bots"),undefined);
-  const stale = await ask("PATCH","kuvo/settings/activity",{row:side.id,was:side.revision,value:false});
+  const stale = await ask("PATCH","kuvo/settings/activity",{row:side.id,was:side.revision,value:true});
   assert.equal(stale.status,409,stale.text);
   const invalid = await ask("PATCH","kuvo/settings/activity",{row:outputs.id,was:row(hidden.json,outputs.id).revision,value:"off"});
   assert.equal(invalid.status,400,invalid.text);
@@ -758,12 +757,12 @@ test("the activity card's sections chosen on one computer show on another in the
 
   // Chosen on the other computer, it goes to the main computer, and both show it.
   const side = row((await member("GET","kuvo/settings/activity")).json,"activity-side-chats");
-  const shown = await member("PATCH","kuvo/settings/activity",{row:side.id,was:side.revision,value:true});
-  assert.equal(shown.status,200,shown.text);
-  assert.equal(row(shown.json,"activity-side-chats").value,true,"shown at once where it was chosen");
-  await until(async()=>await shows(main,"activity-side-chats")===true,"CardStudio did not take the choice",30000,100);
+  const off = await member("PATCH","kuvo/settings/activity",{row:side.id,was:side.revision,value:false});
+  assert.equal(off.status,200,off.text);
+  assert.equal(row(off.json,"activity-side-chats").value,false,"hidden at once where it was chosen");
+  await until(async()=>await shows(main,"activity-side-chats")===false,"CardStudio did not take the choice",30000,100);
   assert.equal(await shows(main,"activity-outputs"),false,"the earlier choice stays");
-  await until(async()=>await shows(member,"activity-side-chats")===true&&await shows(member,"activity-outputs")===false,"CardLab lost a choice",30000,100);
+  await until(async()=>await shows(member,"activity-side-chats")===false&&await shows(member,"activity-outputs")===false,"CardLab lost a choice",30000,100);
 });
 
 test("Git settings retain independent revisions, clean text, and follow external edits", async t => {

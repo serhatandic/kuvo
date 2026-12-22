@@ -253,6 +253,11 @@ pub fn finished_sessions(
                 row["acknowledged"] = json!(true);
             }
             row["state"] = json!(state);
+            // (The idle time goes once the session is looked at: it last changed when it ended.)
+            let at = Some(num(ended(work, facts))).filter(|at| *at > 0.0).unwrap_or_else(|| num(&facts["updated"]));
+            if at > 0.0 {
+                row["ended"] = json!(at);
+            }
             Some(row)
         })
         .collect()

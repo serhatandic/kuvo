@@ -24,7 +24,10 @@ fn stamp(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>> {
 }
 
 /// A line of counts in pieces, drawn one right after the other (`display_words::CountPiece`).
-const COUNTS: &str = r#"{"list":{"object":{"text":"string","short?":"string","attention?":"bool"}}}"#;
+const COUNTS: &str = r#"{"list":{"object":{"text":"string","short?":"string","attention?":"bool","failed?":"bool"}}}"#;
+
+/// A section of a conversation's Activity on one line (`section_lines::SectionLine`).
+const LINE: &str = r#"{"object":{"words":{"list":{"object":{"text":"string","short?":"string","attention?":"bool","failed?":"bool"}}},"count":"number","mark?":"string"}}"#;
 
 fn item(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>> {
     for field in ["created", "updated", "removed", "lastNote"] {
@@ -138,10 +141,24 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 // The heading over them, and the one row that stands for them all.
                 add(answer, &[], "words", COUNTS)?;
                 add(answer, &[], "rowWords", COUNTS)?;
+                add(answer, &[], "line", LINE)?;
             }
             "GET kuvo/work/background/:session" | "GET kuvo/work/background/:session/events" => {
                 // The heading over its sessions (its subagents are counted in their own).
                 add(answer, &["activity"], "words", COUNTS)?;
+                // Since when each has been at work, and which computers can't be reached.
+                for rows in ["sessions", "lastSeenSessions"] {
+                    add(answer, &["activity", rows, "*"], "since", r#""number""#)?;
+                    time(answer, &["activity", rows, "*"], "sinceWords", "sinceShort")?;
+                }
+                add(answer, &["activity"], "awayWords", r#""string""#)?;
+                // Its sessions and its commands, each section on one line.
+                add(answer, &["activity"], "line", LINE)?;
+                add(answer, &[], "commandsLine", LINE)?;
+                add(answer, &["commands", "*"], "title", r#""string""#)?;
+                time(answer, &["commands", "*"], "startedWords", "startedShort")?;
+                add(answer, &["finished", "*"], "ended", r#""number""#)?;
+                time(answer, &["finished", "*"], "endedWords", "endedShort")?;
             }
             "POST kuvo/bots" | "PATCH kuvo/bots/:id" | "POST kuvo/bots/:id/arrived"
             | "POST kuvo/marketplace/agents/:id/add" => {
@@ -187,9 +204,11 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             | "POST kuvo/wakes/:session/watch" => {
                 time(answer, &["wakes", "*"], "dueWords", "dueShort")?;
                 time(answer, &["watches", "*"], "nextWords", "nextShort")?;
+                add(answer, &[], "line", LINE)?;
             }
             "GET kuvo/wakes" | "GET kuvo/wakes/events" => {
                 time(answer, &["sessions", "*"], "nextWords", "nextShort")?;
+                add(answer, &["sessions", "*"], "line", LINE)?;
                 time(
                     answer,
                     &["sessions", "*", "wakes", "*"],

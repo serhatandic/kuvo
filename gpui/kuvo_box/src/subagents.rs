@@ -5,6 +5,7 @@
 use serde::Deserialize;
 
 use crate::display_words::{self, CountPiece};
+use crate::section_lines::{self, SectionLine};
 use crate::error::Result;
 use crate::follow::{Followed, follow_lines};
 use crate::paths;
@@ -73,9 +74,21 @@ pub struct Subagents {
     /// The one row that stands for them all, worded the same way ([`Subagents::row`]).
     #[serde(default, rename = "rowWords")]
     pub row_words: Option<Vec<CountPiece>>,
+    /// All of them on one line ([`Subagents::line`]).
+    #[serde(default)]
+    line: Option<SectionLine>,
 }
 
 impl Subagents {
+    /// All of them on one line, as its box says it.
+    pub fn line(&self) -> SectionLine {
+        // COMPAT(2027-03-11): an older box says no line: worded here by the box's own rule. Goes with the app's other old-box fallbacks.
+        self.line.clone().unwrap_or_else(|| {
+            let (working, asking) = self.at_work();
+            section_lines::subagents(working, asking, self.done.len())
+        })
+    }
+
     /// The words of the heading over them: its box's, as sent.
     pub fn heading(&self) -> Vec<CountPiece> {
         // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.

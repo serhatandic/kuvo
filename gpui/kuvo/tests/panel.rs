@@ -833,7 +833,7 @@ fn a_side_chat_starts_a_session_of_its_own_beside_the_conversation(cx: &mut Test
     assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "And the bucket?");
 
     // Closed, it's put away on its box (its tab doesn't come back by itself), and it's in the
-    // conversation's Activity (Side chats chosen in it), which opens it again and brings it back.
+    // conversation's Activity, which opens it again and brings it back.
     let put_away = |stand_in: &StandIn| BoxClient::new(stand_in.clone()).side_chats("ses_signup").unwrap().sides.iter().find(|each| each.session == side).map(|each| each.archived);
     assert_eq!(put_away(&stand_in), Some(false));
     stand_in.set_activity_card(&[("side-chats", true)]);
@@ -841,6 +841,7 @@ fn a_side_chat_starts_a_session_of_its_own_beside_the_conversation(cx: &mut Test
     click(cx, &format!("panel-tab-close-{tab}"));
     assert_eq!(put_away(&stand_in), Some(true));
     click(cx, "conversation-activity-button");
+    click(cx, "activity-side-chats");
     click(cx, &format!("activity-side-chat-{side}"));
     assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(Some(side.clone()))));
     assert_eq!(put_away(&stand_in), Some(false));
@@ -899,8 +900,8 @@ fn a_conversations_side_chats_come_back_as_tabs_when_it_opens(cx: &mut TestAppCo
     assert_eq!(tab_of(&workspace, cx, &kept), tab, "the same tab, as it was left");
     click(cx, &format!("panel-tab-{tab}"));
     assert_eq!(showing(&workspace, cx), Some(kept.clone()));
-    // Its own transcript: its agent's answer, after its steps.
-    assert!(bounds(cx, "entry-msg_side_a").is_some(), "its answer");
+    // Its own transcript: its agent's answer, a row of its own after its three steps.
+    assert!(bounds(cx, "entry-msg_side_a#3").is_some(), "its answer");
 
     // Opened by itself (a notice of what it asks, say), it opens beside its conversation, in its tab.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_limits", window, cx));
@@ -925,7 +926,7 @@ fn a_side_chat_draws_its_transcript_and_tool_rows_above_its_composer(cx: &mut Te
     let side = bounds(cx, "side-chat").expect("the side chat");
     let card = bounds(cx, "composer-card").expect("a composer");
     assert!(side.contains(&card.center()), "the side chat's own composer: {card:?} in {side:?}");
-    let answer = bounds(cx, "entry-msg_side_a").expect("its answer");
+    let answer = bounds(cx, "entry-msg_side_a#3").expect("its answer");
     assert!(side.contains(&answer.origin), "its answer in the side chat");
     assert!(answer.bottom() <= card.top() + px(1.), "the answer ends above the composer: {answer:?}, {card:?}");
 }
@@ -1163,15 +1164,16 @@ fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_ope
     click(cx, "toggle-panel");
     assert!(bounds(cx, "side-panel").is_none());
 
-    // Its activity card lists the side chat (Side chats chosen in it); a click opens it in the
+    // Its activity card lists the side chat; a click opens it in the
     // panel, the bot's conversation still there.
     stand_in.set_activity_card(&[("side-chats", true)]);
     click(cx, "conversation-activity-button");
+    click(cx, "activity-side-chats");
     click(cx, "activity-side-chat-ses_mira_side");
     assert!(bounds(cx, "side-panel").is_some(), "the side chat opens the panel");
     assert!(bounds(cx, "bot-chat-title").is_some(), "still in the bot's conversation");
     assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(Some("ses_mira_side".into()))));
-    assert!(bounds(cx, "entry-msg_side_a").is_some());
+    assert!(bounds(cx, "entry-msg_side_a#3").is_some());
 
     // Back in Sessions, its panel is still closed.
     workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Sessions, window, cx));

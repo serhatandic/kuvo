@@ -7,6 +7,7 @@ use crate::{
     error::Result,
     follow::{Followed, follow_lines},
     paths,
+    section_lines::{self, SectionLine},
     transport::Request,
 };
 
@@ -15,12 +16,28 @@ pub struct Schedule {
     pub wakes: Vec<Wake>,
     pub watches: Vec<Watch>,
     pub paused: bool,
+    /// All of them on one line ([`Schedule::line`]).
+    #[serde(default)]
+    line: Option<SectionLine>,
+}
+
+impl Schedule {
+    /// All of them on one line, as its box says it.
+    pub fn line(&self, now: f64) -> SectionLine {
+        // COMPAT(2027-03-11): an older box says no line: worded here by the box's own rule. Goes with the app's other old-box fallbacks.
+        self.line.clone().unwrap_or_else(|| {
+            let wakes: Vec<(f64, &str)> = self.wakes.iter().map(|wake| (wake.due * 1000., wake.summary.as_str())).collect();
+            let watches: Vec<&str> = self.watches.iter().map(|watch| watch.summary.as_str()).collect();
+            section_lines::wakes(&wakes, &watches, self.paused, now).0
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Wake {
     pub id: String,
+    /// Unix seconds.
     pub due: f64,
     /// When, as the box words it: "in 3h", "due now".
     #[serde(default)]

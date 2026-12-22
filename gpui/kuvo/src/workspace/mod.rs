@@ -991,7 +991,6 @@ impl Workspace {
     /// Counts the sidebar's times from `now` (shots, so they read the same each time).
     pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
         self.now = Some(now);
-        self.refresh_conversation_wakes(cx);
         if let Some(view) = self.conversation().cloned() {
             view.update(cx, |view, cx| view.set_now(now, cx));
         }

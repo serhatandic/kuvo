@@ -6,6 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use gpui::{AppContext as _, Context, Focusable as _, HeadlessAppContext, Window, px, size};
+use kuvo::activity_sections::Section;
 use kuvo::area::Area;
 use kuvo::panel::Kind;
 use kuvo_box::git::Group;
@@ -1714,14 +1715,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "ui1127-use-reset", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_use_reset) },
     Screen { slug: "small-1123-b-1-add-project", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "small-1123-b-2-search", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    // The activity card over a busy conversation: every section on, a few on, Customize open, and
-    // a section folded.
+    // The activity card over a busy conversation: every section on, a few on, and Customize open.
     Screen { slug: "activity1127-all", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-few", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-customize", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_customizing) },
     // #5505: Outputs says how many there are in all (not the page's 200), and its last picture how many more.
     Screen { slug: "outputs5505-totals", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
-    Screen { slug: "activity1127-folded", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_folded) },
     // Activity as its own column right of the chat (#5120, D1's quiet list): a busy conversation
     // and a quiet one, with the side panel closed and then open beside it.
     Screen { slug: "activity1130-busy", width: 1440., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
@@ -1731,6 +1730,34 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity1130-busy-5380", width: 1440., height: 1400., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_5380) },
     Screen { slug: "activity1130-quiet", width: 1440., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1130-quiet-panel", width: 1440., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_and_panel) },
+    // The card in each case it was drafted for (`stand_in::activity_cases`), then its lists, Customize,
+    // the rows under the pointer, and the summarize point being dragged.
+    Screen { slug: "activity-case-busy", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-case-one-command", width: 1440., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "activity-case-new", width: 1440., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "activity-case-at-rest", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-case-waiting", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-case-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-case-three", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-case-forty", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-case-long-titles", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-case-two-pictures", width: 1440., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "activity-case-thirty-pictures", width: 1440., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "activity-case-away", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-case-near-limit", width: 1440., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "activity-case-wakes-late", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_case_wakes_late) },
+    Screen { slug: "activity-case-narrow", width: 720., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-list-sessions", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-list-commands", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_commands) },
+    Screen { slug: "activity-list-wake-ups", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_wake_ups) },
+    Screen { slug: "activity-list-files", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_files) },
+    Screen { slug: "activity-list-pictures", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_pictures) },
+    Screen { slug: "activity-list-side-chats", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_side_chats) },
+    Screen { slug: "activity-list-customize", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_customize) },
+    Screen { slug: "activity-point-session", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_point_session) },
+    Screen { slug: "activity-point-line", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_point_line) },
+    Screen { slug: "activity-point-context", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_point_context) },
+    Screen { slug: "activity-point-drag", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_point_drag) },
     // The card with over two hundred of everything (`stand_in::activity_many`, #5314), at the app's
     // first size and its smallest; a bot's with as many finished.
     Screen { slug: "activity-many", width: 1240., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
@@ -1794,9 +1821,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "outputs-popover-bot", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
     // A long schedule in the same popover: a few of each, then Show All (it scrolls as one).
     Screen { slug: "outputs-popover-bot-long", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
-    // The Outputs popover (#932): every section, some folded, loading, and the side chats.
+    // The Outputs popover (#932): every section, loading, and the side chats.
     Screen { slug: "outputs-popover-full", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
-    Screen { slug: "outputs-popover-collapsed", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_folded) },
     Screen { slug: "outputs-popover-loading", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_loading) },
     Screen { slug: "stage-viewer-single", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(open_single_picture) },
     // The website's pictures (kuvo.run's landing page): one demo world (`stand_in::landing`), every
@@ -2043,7 +2069,7 @@ fn conversation_activity(workspace: &mut Workspace, _: &mut Window, cx: &mut Con
 fn activity_5380(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     open_activity(workspace, cx);
     if let Some(card) = workspace.activity().cloned() {
-        card.update(cx, |card, cx| card.point_at_session("ses_w0", cx));
+        card.update(cx, |card, cx| card.point_at("activity-session-ses_w0", cx));
     }
 }
 
@@ -2072,36 +2098,88 @@ fn conversation_activity_picking(workspace: &mut Workspace, window: &mut Window,
     activity_with(workspace, cx, |card, cx| card.edit_summary(window, cx));
 }
 
-fn conversation_activity_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let activity = workspace.conversation().expect("conversation").read(cx).bars().clone();
-    activity.update(cx, |activity, cx| {
-        activity.fold_section(kuvo::activity_sections::Section::Outputs, cx);
-        activity.fold_section(kuvo::activity_sections::Section::Processes, cx);
-    });
-    conversation_activity(workspace, window, cx);
-}
-
 fn conversation_activity_loading(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     activity_with(workspace, cx, |card, cx| card.hold_loading(cx));
 }
 
 fn conversation_activity_images(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    activity_with(workspace, cx, |card, cx| card.show_outputs(kuvo::work_bars::OutputKind::Images, window, cx));
+    activity_with(workspace, cx, |card, cx| card.show_list(Section::Pictures, window, cx));
 }
 
 /// The Activity column open on all of its commands, its smallest.
-fn activity_all_processes(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
-    activity_with(workspace, cx, |card, cx| card.list_all(true, cx));
+fn activity_all_processes(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    activity_with(workspace, cx, |card, cx| card.show_list(Section::Processes, window, cx));
 }
 
 /// The Activity column open on all of its sessions at work.
-fn activity_all_sessions(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
-    activity_with(workspace, cx, |card, cx| card.list_all(false, cx));
+fn activity_all_sessions(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    activity_with(workspace, cx, |card, cx| card.show_list(Section::Sessions, window, cx));
 }
 
 fn bot_activity(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_chat(workspace, window, cx);
     open_activity(workspace, cx);
+}
+
+/// A bot's card, with `then` done to it.
+fn bot_activity_with(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>, then: impl FnOnce(&mut kuvo::work_bars::ActivityCard, &mut Window, &mut Context<kuvo::work_bars::ActivityCard>)) {
+    bot_activity(workspace, window, cx);
+    if let Some(card) = workspace.activity().cloned() {
+        card.update(cx, |card, cx| then(card, window, cx));
+    }
+}
+
+fn activity_case_wakes_late(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, _, cx| card.hold_wakes(cx));
+}
+
+fn activity_list_sessions(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::Sessions, window, cx));
+}
+
+fn activity_list_commands(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::Processes, window, cx));
+}
+
+fn activity_list_files(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::Outputs, window, cx));
+}
+
+fn activity_list_pictures(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::Pictures, window, cx));
+}
+
+fn activity_list_side_chats(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::SideChats, window, cx));
+}
+
+/// Its wake-ups, one of them being cancelled and another pointed at.
+fn activity_list_wake_ups(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| {
+        card.show_list(Section::WakeUps, window, cx);
+        card.ask_to_cancel(kuvo_box::wakes::Cancel::Wake("case1".into()), cx);
+        card.point_at("watch-c1", cx);
+    });
+}
+
+fn activity_list_customize(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, _, cx| card.customize(cx));
+}
+
+fn activity_point_session(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, _, cx| card.point_at("activity-session-ses_case_0", cx));
+}
+
+fn activity_point_line(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, _, cx| card.point_at("activity-sessions", cx));
+}
+
+fn activity_point_context(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, _, cx| card.point_at("activity-context", cx));
+}
+
+fn activity_point_drag(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, _, cx| card.drag_summary(400_000, cx));
 }
 
 fn activity_output(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -5678,7 +5756,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 931);
+    assert_eq!(screens(&[]).count(), 955);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -5749,8 +5827,6 @@ fn main() -> anyhow::Result<()> {
             });
             // (After your settings are read: the theme named, for light and dark.)
             cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks { light: theme.map(Into::into), dark: theme.map(Into::into) }, cx));
-            // (Folds are the user's, kept for the app's life: each screen starts as a fresh app.)
-            cx.update(kuvo::work_bars::forget_folds);
             let stand_in = if screen.slug.starts_with("held-box") { StandIn::held_older(Replies::Never) } else if screen.empty { StandIn::empty(Replies::Never) } else { StandIn::at(Replies::Never, NOW) };
             // (Kept to print into a terminal once the screen has opened it.)
             let shell = stand_in.clone();
@@ -6822,6 +6898,8 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_bot("bot_ops", "Ops Watcher", json!({ "color": "orange", "shape": "capsule", "face": "bright" }));
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
             },
+            _ if screen.slug.starts_with("activity-case-") => kuvo::stand_in::activity_cases::set(&stand_in, &screen.slug["activity-case-".len()..], NOW),
+            _ if screen.slug.starts_with("activity-list-") || screen.slug.starts_with("activity-point-") => kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW),
             _ if screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW),
             _ if screen.slug.starts_with("activity-many") && !screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW),
             _ if screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-busy") => {

@@ -44,6 +44,9 @@ pub struct Command {
     pub id: String,
     pub running: bool,
     pub command: String,
+    /// What its agent said it's for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The folder it runs in.
     pub cwd: String,
     pub exit: Option<i32>,
@@ -108,6 +111,9 @@ pub struct Helper {
 pub struct Running {
     pub id: String,
     pub command: String,
+    /// What its agent said it's for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub started: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<WorkOrder>,
@@ -280,40 +286,33 @@ impl Background {
         order: WorkOrder,
         foreground: bool,
     ) -> String {
-        let id = format!("shl_{}", uuid::Uuid::new_v4().simple());
-        self.add_with_id(id, session, cwd, command, source, started, order, foreground)
-    }
-
-    /// As [`Background::add`], with an id chosen by the caller (a tool command's own id).
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_with_id(
-        &self,
-        id: String,
-        session: &str,
-        cwd: &str,
-        command: &str,
-        source: Arc<dyn CommandSource>,
-        started: u64,
-        order: WorkOrder,
-        foreground: bool,
-    ) -> String {
-        let job = Command {
-            id: id.clone(),
-            running: true,
-            command: command.to_owned(),
-            cwd: cwd.to_owned(),
-            exit: None,
-            session: session.to_owned(),
-            started,
-            order,
-            foreground,
-        };
-        self.restore(job, source);
+        let id = Self::new_id();
+        self.restore(
+            Command {
+                id: id.clone(),
+                running: true,
+                command: command.to_owned(),
+                title: None,
+                cwd: cwd.to_owned(),
+                exit: None,
+                session: session.to_owned(),
+                started,
+                order,
+                foreground,
+            },
+            source,
+        );
         id
     }
 
-    /// Rebind a running command to its adopted agent, preserving the public id.
-    pub(crate) fn restore(&self, job: Command, source: Arc<dyn CommandSource>) {
+    /// The id a command gets here where it has none of its own.
+    pub(crate) fn new_id() -> String {
+        format!("shl_{}", uuid::Uuid::new_v4().simple())
+    }
+
+    /// List a running command as it is: one with an id or a title of its own, or one whose agent
+    /// was adopted again (it keeps its public id).
+    pub fn restore(&self, job: Command, source: Arc<dyn CommandSource>) {
         self.change(|state| {
             state.commands.insert(
                 job.id.clone(),
@@ -614,6 +613,7 @@ impl Background {
                     .push(Running {
                         id: job.id,
                         command: job.command,
+                        title: job.title,
                         started: job.started,
                         order: Some(job.order),
                     });
@@ -635,6 +635,7 @@ impl Background {
                     .map(|task| Running {
                         id: agent_task_id(session, &task.helper.id),
                         command: task.command.clone(),
+                        title: None,
                         started: task.helper.since,
                         order: task.helper.order.clone(),
                     })

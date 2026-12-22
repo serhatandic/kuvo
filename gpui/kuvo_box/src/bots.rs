@@ -568,9 +568,19 @@ pub struct WorkSession {
     /// What it asks you, while it waits on you.
     #[serde(default)]
     pub asks: Option<String>,
+    /// When it ended (ms), and how long ago as its box words it: "2h".
+    #[serde(default)]
+    pub ended: Option<f64>,
+    #[serde(default, rename = "endedShort")]
+    pub ended_short: Option<String>,
 }
 
 impl WorkSession {
+    /// It failed, and nobody has opened it since.
+    pub fn failed_unseen(&self) -> bool {
+        self.state == WorkState::Failed && !self.acknowledged
+    }
+
     /// At work: working, or waiting on you.
     pub fn is_at_work(&self) -> bool {
         matches!(self.state, WorkState::Working | WorkState::Asking)

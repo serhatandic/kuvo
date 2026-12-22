@@ -22,10 +22,36 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
                 .detail("Studio")
                 .at(Some("2m ago"))
                 .trailing(Button::new("n-update", "Update").outlined().size(ButtonSize::Row)), cx),
+            section("A card that sums up what’s behind it, and a list opened in its place", summary(cx), cx),
             section("A notice in each tone: stopped, needs you, news, done", tones(cx), cx),
         ],
         cx,
     )
+}
+
+/// Lines, entries, a question and a header, as a conversation's Activity puts them together.
+fn summary(cx: &App) -> impl IntoElement {
+    use kuvo_ui::summary::{SummaryEntry, SummaryHeader, SummaryLine, SummaryQuestion, Voice};
+    let c = &cx.theme().colors;
+    let mark = |service: &str| kuvo_ui::icon::Mark::of_service(service);
+    let column = || div().w(px(316.)).p(space::S1).rounded(radius::POPOVER).border_1().border_color(c.border).bg(c.elevated).flex().flex_col();
+    let stop = |id: &'static str| Button::new(id, "Stop").ghost().size(ButtonSize::Small);
+    div().flex().items_start().gap(space::S4)
+        .child(column()
+            .child(SummaryLine::new("sum-sessions", "Sessions").lead(status_dot(c.warning)).words("1 waiting on you", Voice::Attention).words(", 1 failed", Voice::Failed).words(", 2 at work", Voice::Quiet).count(Some(64)).on_click(|_, _, _| {}))
+            .child(SummaryEntry::new("sum-asks", "Move the blog to the new CMS").lead(mark("claude")).value(Some("4m"), Voice::Quiet).dot(Some(c.warning)).on_click(|_, _, _| {}))
+            .child(SummaryEntry::new("sum-failed", "Port the limits view").lead(mark("codex")).value(Some("failed"), Voice::Failed).on_click(|_, _, _| {}))
+            .child(SummaryEntry::new("sum-work", "Fix the sign-up form").lead(mark("claude")).value(Some("24m"), Voice::Quiet).action(Some(stop("sum-work-stop"))).pointed(true).on_click(|_, _, _| {}))
+            .child(SummaryEntry::new("sum-ended", "Check rate limits").lead(mark("grok")).value(Some("ended"), Voice::Quiet).ended(true).on_click(|_, _, _| {}))
+            .child(SummaryEntry::new("sum-away", "Audit onboarding spacing").lead(mark("codex")).value(Some("away"), Voice::Quiet).away(true).on_click(|_, _, _| {}))
+            .child(SummaryLine::new("sum-commands", "Commands").words("3 running, longest 24m", Voice::Quiet).count(Some(3)).pointed(true).on_click(|_, _, _| {}))
+            .child(SummaryLine::new("sum-files", "Files").words("a-long-name-that-is-cut-where-the-line-ends.md", Voice::Quiet).count(Some(41)).on_click(|_, _, _| {}))
+            .child(SummaryLine::new("sum-wakes", "Wake-ups").words("reading…", Voice::Quiet)))
+        .child(column()
+            .child(SummaryHeader::new("sum-list", "Wake-ups", "Back to Activity", |_, _, _| {}))
+            .child(SummaryEntry::new("sum-hourly", "Look over the open issues, answer what’s been waiting since yesterday and say what’s left").listed().detail(Some("Every hour")).value(Some("in 7m"), Voice::Quiet))
+            .child(SummaryQuestion::new("sum-ask", "Cancel this wake-up?", "Check the deploy", "Cancel It"))
+            .child(SummaryEntry::new("sum-command", "Follow the merge log").listed().typed_detail(Some("tail -f merge.log")).value(Some("24m"), Voice::Quiet)))
 }
 
 fn status_rows(cx: &App) -> impl IntoElement {

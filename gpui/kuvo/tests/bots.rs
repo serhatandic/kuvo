@@ -2463,32 +2463,6 @@ fn bot_composer_uses_the_box_catalog_and_refreshes_after_credentials_change(cx: 
 }
 
 #[gpui::test]
-fn wake_chip_opens_schedule_and_cancel_requires_confirmation(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_bot_wakes("bot_mira", vec![json!({
-        "id": "at-build", "due": NOW / 1000. + 180., "summary": "Read the latest build report", "cancelKey": "build",
-    })], vec![]);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    bot(&workspace, cx, "bot_mira");
-    click(cx, "bot-chat");
-    click(cx, "conversation-activity-button");
-    assert!(shown(cx, "wake-schedule"));
-    click(cx, "cancel-entry");
-    assert!(shown(cx, "confirm-cancel-entry"));
-    assert!(stand_in.seen_at("POST", "kuvo/wakes/ses_mira/cancel").is_empty());
-    click(cx, "keep-entry");
-    assert!(!shown(cx, "confirm-cancel-entry"));
-    click(cx, "cancel-entry");
-    click(cx, "confirm-cancel-entry");
-    assert_eq!(bodies(&stand_in, "POST", "kuvo/wakes/ses_mira/cancel"), vec![json!({"wake":"build"})]);
-    assert!(shown(cx, "wake-schedule") && !shown(cx, "cancel-entry"));
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    click(cx, "bot-bot_inbox");
-    assert!(!shown(cx, "open-wake-schedule"));
-}
-
-#[gpui::test]
 fn moved_bot_wakes_come_from_this_computers_box(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -2525,9 +2499,8 @@ fn moved_bot_wakes_come_from_this_computers_box(cx: &mut TestAppContext) {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(shown(cx, "bot-avatar-wake"), "the destination's schedule marks its avatar with the clock icon");
-    assert!(!shown(cx, "open-wake-schedule"), "the Bots sidebar row must not show a wake-up pill");
 
-    // Even when a remote bot's wake-up is already due, no "Wake-up due" pill is shown in the sidebar.
+    // One already due isn't planned any more: its mark goes.
     for at in [&peer, &stand_in] {
         at.set_bot_wakes("bot_mira", vec![json!({
             "id": "at-due", "due": NOW / 1000. - 60., "summary": "Overdue check", "cancelKey": "due",
@@ -2538,13 +2511,14 @@ fn moved_bot_wakes_come_from_this_computers_box(cx: &mut TestAppContext) {
         if !shown(cx, "bot-avatar-wake") { break; }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(!shown(cx, "open-wake-schedule"), "a due wake-up must not render a Wake-up due pill in the Bots sidebar");
+    assert!(!shown(cx, "bot-avatar-wake"));
 }
 
+/// The wake-ups' list says each whole, a long one over two lines.
 #[gpui::test]
-fn wake_list_wraps_a_long_summary_and_bounds_many_entries(cx: &mut TestAppContext) {
+fn a_long_wake_up_is_told_over_two_lines(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let long = "Review the deployment across every region, compare it with previous releases, and flag anything unusual for another look before the Friday handoff.";
+    let long = "Review the deployment across every region, compare it with previous releases, and flag anything unusual for another look.";
     let wakes = (0..12).map(|index| json!({
         "id": index.to_string(), "due": NOW / 1000. + 180. + 60. * index as f64,
         "summary": if index == 0 { long } else { "Check the build" }, "cancelKey": index.to_string(),
@@ -2554,11 +2528,11 @@ fn wake_list_wraps_a_long_summary_and_bounds_many_entries(cx: &mut TestAppContex
     bot(&workspace, cx, "bot_mira");
     click(cx, "bot-chat");
     click(cx, "conversation-activity-button");
+    click(cx, "activity-wake-ups");
     let first = bounds(cx, "wake-0").unwrap();
     let second = bounds(cx, "wake-1").unwrap();
     assert!(first.size.height > second.size.height);
     assert!(second.top() >= first.bottom() - px(1.));
-    assert!(bounds(cx, "wake-entries").unwrap().size.height <= px(288.));
 }
 
 #[gpui::test]
@@ -2667,38 +2641,6 @@ fn a_bots_model_is_in_its_boxs_words_until_another_is_picked(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn wake_chip_drops_cached_activity_on_disconnect_until_a_fresh_bot_snapshot(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_bot_now("bot_mira", json!({"working":1,"asking":0,"state":"working","waking":true}));
-    let client = BoxClient::new(stand_in.clone());
-    let (workspace, cx) = open(cx, stand_in.clone());
-    bot(&workspace, cx, "bot_mira");
-    click(cx, "bot-chat");
-    click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-wake-status"));
-
-    stand_in.set_down(true);
-    workspace.update_in(cx, |workspace, _, cx| workspace.connected(client.connect(), cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "bot-chat-title"));
-    assert!(!shown(cx, "activity-wake-status"));
-
-    stand_in.set_down(false);
-    workspace.update_in(cx, |workspace, _, cx| workspace.connected(client.connect(), cx));
-    cx.run_until_parked();
-    assert!(!shown(cx, "activity-wake-status"), "the old snapshot stays stale after reconnect");
-    let bots = workspace.read_with(cx, |workspace, _| workspace.area_view(Area::Bots).unwrap().clone());
-    bots.update(cx, |bots, cx| bots.shown(cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "activity-wake-status"), "a fresh active turn can claim the chip again");
-
-    stand_in.set_bot_now("bot_mira", json!({"working":0,"asking":0,"state":"idle"}));
-    bots.update(cx, |bots, cx| bots.shown(cx));
-    cx.run_until_parked();
-    assert!(!shown(cx, "activity-wake-status"));
-}
-
-#[gpui::test]
 fn a_bot_whose_making_never_finished_says_so_offers_only_delete_and_a_refused_delete_says_why_on_its_page(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_unfinished("bot_wren");
@@ -2730,7 +2672,6 @@ fn a_bot_whose_making_never_finished_says_so_offers_only_delete_and_a_refused_de
     click(cx, "sheet-save");
     assert_eq!(stand_in.seen_at("DELETE", "kuvo/bots/bot_docs").len(), 1);
 }
-
 
 #[gpui::test]
 fn flow_edit_bot_picks_model_and_thinking_together(cx: &mut TestAppContext) {

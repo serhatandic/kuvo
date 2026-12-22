@@ -16,18 +16,18 @@ const PAGE: &str = "activity";
 /// A section of the card, in the order the card draws them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Section {
-    Context,
+    Sessions,
+    Subagents,
+    Processes,
     WakeUps,
     Outputs,
     Pictures,
-    Sessions,
-    Subagents,
     SideChats,
-    Processes,
+    Context,
 }
 
 impl Section {
-    pub const ALL: [Section; 8] = [Self::Context, Self::WakeUps, Self::Outputs, Self::Pictures, Self::Sessions, Self::Subagents, Self::SideChats, Self::Processes];
+    pub const ALL: [Section; 8] = [Self::Sessions, Self::Subagents, Self::Processes, Self::WakeUps, Self::Outputs, Self::Pictures, Self::SideChats, Self::Context];
 
     /// Its id, as the box names it (and the card's selectors).
     pub fn id(self) -> &'static str {
@@ -46,23 +46,18 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Self::Context => "Context",
-            Self::WakeUps => "Wake-ups & Watches",
-            Self::Outputs => "Outputs",
+            Self::WakeUps => "Wake-ups",
+            Self::Outputs => "Files",
             Self::Pictures => "Pictures",
             Self::Sessions => "Sessions",
             Self::Subagents => "Subagents",
             Self::SideChats => "Side chats",
-            Self::Processes => "Processes",
+            Self::Processes => "Commands",
         }
     }
 
     fn row(self) -> String {
         format!("activity-{}", self.id())
-    }
-
-    /// Shown before any choice (and where the box keeps none): what's live, and Outputs.
-    fn shown_at_first(self) -> bool {
-        self != Self::SideChats
     }
 }
 
@@ -72,9 +67,9 @@ struct Heard(HashMap<Section, bool>);
 
 impl Global for Heard {}
 
-/// Whether the card shows `section`, as last heard from its box (before then: as at first).
+/// Whether the card shows `section`, as last heard from its box (before then, and before any choice: all are; one with nothing in it isn't drawn).
 pub fn shown(section: Section, cx: &App) -> bool {
-    cx.try_global::<Heard>().and_then(|heard| heard.0.get(&section).copied()).unwrap_or(section.shown_at_first())
+    cx.try_global::<Heard>().and_then(|heard| heard.0.get(&section).copied()).unwrap_or(true)
 }
 
 /// The card's sections as its box says, followed while the card's open.

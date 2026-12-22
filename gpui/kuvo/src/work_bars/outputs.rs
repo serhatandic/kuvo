@@ -10,28 +10,18 @@ pub(super) enum Preview {
     Failed(String),
 }
 
-/// The shelf the box assigned to this output.
-pub fn output_kind(artifact: &Artifact) -> OutputKind {
-    match artifact.shelf.as_str() {
-        "images" => OutputKind::Images,
-        "data" => OutputKind::Data,
-        "code" => OutputKind::Code,
-        _ => OutputKind::Docs,
-    }
+/// Whether its box puts it among the pictures (else it's a file).
+pub(super) fn is_picture(artifact: &Artifact) -> bool {
+    artifact.shelf == "images"
 }
 
 pub(super) fn output_icon(artifact: &Artifact) -> IconName {
-    match output_kind(artifact) {
-        OutputKind::Images => IconName::Image,
-        OutputKind::Data => IconName::Chart,
-        OutputKind::Code => IconName::Terminal,
-        OutputKind::Docs | OutputKind::All => {
-            if artifact.kind == "page" {
-                IconName::Globe
-            } else {
-                IconName::File
-            }
-        }
+    match artifact.shelf.as_str() {
+        "images" => IconName::Image,
+        "data" => IconName::Chart,
+        "code" => IconName::Terminal,
+        _ if artifact.kind == "page" => IconName::Globe,
+        _ => IconName::File,
     }
 }
 
@@ -62,14 +52,6 @@ pub(super) fn telling_folders(artifacts: &[Artifact]) -> HashMap<String, String>
         }
     }
     told
-}
-
-pub(super) fn ext_tag(name: &str) -> String {
-    name.rsplit('.')
-        .next()
-        .filter(|ext| ext.len() <= 4 && *ext != name)
-        .map(|ext| ext.to_ascii_uppercase())
-        .unwrap_or_else(|| "FILE".into())
 }
 
 pub(super) fn append_outputs(outputs: &mut Outputs, page: Outputs) {

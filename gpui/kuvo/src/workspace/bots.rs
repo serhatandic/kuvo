@@ -35,7 +35,7 @@ impl Workspace {
             let live = self.live;
             let view = cx.new(|cx| ConversationView::new(client, &self.client, computer.as_deref(), session.to_owned(), composer.clone(), live, cx));
             self.wire_bars(&view, Some(bot.to_owned()), cx);
-            self.wire_wakes(&view, session, cx);
+            self.wire_worker(&view, session, cx);
             self.wire_conversation(&view, window, cx);
             self._bot_reading = Some(self.follow_reading(&view, session, cx));
             #[cfg(feature = "stand-in")]
@@ -417,7 +417,7 @@ impl Workspace {
 
     /// The box's bots were read again: follow a bot's new session or newly reported owner.
     pub(super) fn bots_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_conversation_wakes(cx);
+        self.wire_open_workers(cx);
         self.show_chief_guide(cx);
         if self.chief_when_listed && self.bots_read(cx) {
             // (Read: Chief named or not, the wait is over.)
@@ -447,25 +447,28 @@ impl Workspace {
         }
     }
 
-    pub(super) fn wire_wakes(&self, view: &Entity<ConversationView>, session: &str, cx: &mut Context<Self>) {
-        // (Its waking is only said while the box's bots are fresh.)
-        let label = self.area_view(Area::Bots).and_then(|area| {
-            let area = area.read(cx);
-            let Reading::Ready(bots) = area.bots() else { return None };
-            let bot = bots.bots.iter().find(|bot| bot.session == session)?;
-            if area.has_fresh_bots() { bot.wake_chip.clone() } else { bot.wake_scheduled.clone() }
-        });
+    /// Whose conversation it is, and where it runs, for its working line.
+    pub(super) fn wire_worker(&self, view: &Entity<ConversationView>, session: &str, cx: &mut Context<Self>) {
         let look = self.area_view(Area::Bots).and_then(|area| match area.read(cx).bots() {
             Reading::Ready(bots) => bots.bots.iter().find(|bot| bot.session == session).map(|bot| bot.look.clone())
                 .or_else(|| bots.elsewhere.iter().find(|bot| bot.session == session).and_then(|bot| bot.look.clone())),
             _ => None,
         });
         let computer = self.info.as_ref().map(|info| info.name.clone()).unwrap_or_else(|| self.box_name().into());
-        let place = self.computer_named(session, view.read(cx).computer(), cx).unwrap_or_else(|| computer.clone());
+        let place = self.computer_named(session, view.read(cx).computer(), cx).unwrap_or(computer);
         view.update(cx, |view, cx| {
-            view.set_wakes(label, computer, cx);
             view.set_worker(look, Some(place), cx);
         });
+    }
+
+    /// Whose the conversations in view are, as the bots were last read.
+    fn wire_open_workers(&self, cx: &mut Context<Self>) {
+        if let Open::Conversation { view, session } = &self.open {
+            self.wire_worker(view, session, cx);
+        }
+        if let Some(chat) = &self.bot_chat {
+            self.wire_worker(&chat.view, &chat.session, cx);
+        }
     }
 
     pub(super) fn tick_wake_labels(&self, cx: &mut Context<Self>) {
@@ -478,15 +481,6 @@ impl Workspace {
         }
         if self.area == Area::Bots && let Some(area) = self.area_view(Area::Bots) {
             area.update(cx, |_, cx| cx.notify());
-        }
-    }
-
-    pub(super) fn refresh_conversation_wakes(&self, cx: &mut Context<Self>) {
-        if let Open::Conversation { view, session } = &self.open {
-            self.wire_wakes(view, session, cx);
-        }
-        if let Some(chat) = &self.bot_chat {
-            self.wire_wakes(&chat.view, &chat.session, cx);
         }
     }
 

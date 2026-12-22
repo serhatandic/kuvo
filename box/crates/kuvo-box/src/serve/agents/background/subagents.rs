@@ -13,13 +13,15 @@
 //! Commands a conversation or a subagent left running are never subagents: they're Processes.
 use super::Listed;
 use kuvo_agents::background::AT_WORK_LIMIT;
-use kuvo_protocol::display_words::{self, CountPiece};
+use kuvo_protocol::{display_words::{self, CountPiece}, section_lines::{self, SectionLine}};
 use kuvo_protocol::routes::{
     get_kuvo_work_subagents_session as panel,
     types::{
         GetKuvoWorkSubagentsSessionStatus200ActiveItem as Active,
         GetKuvoWorkSubagentsSessionStatus200DoneItem as Done,
         GetKuvoWorkSubagentsSessionStatus200DoneItemState as State,
+        GetKuvoWorkSubagentsSessionStatus200Line as Line,
+        GetKuvoWorkSubagentsSessionStatus200LineWordsItem as LinePiece,
         GetKuvoWorkSubagentsSessionStatus200WordsItem as Piece,
     },
 };
@@ -340,11 +342,21 @@ fn listed(
             .then_with(|| b.session.cmp(&a.session))
     });
     done.truncate(DONE_MOST);
-    (panel::Status200 { active, done, words: None, row_words: None }, due)
+    (panel::Status200 { active, done, words: None, row_words: None, line: None }, due)
 }
 
 fn pieces(pieces: Vec<CountPiece>) -> Option<Vec<Piece>> {
-    Some(pieces.into_iter().map(|piece| Piece { text: piece.text, short: piece.short, attention: piece.attention.then_some(true) }).collect())
+    Some(pieces.into_iter().map(|piece| Piece { text: piece.text, short: piece.short, attention: piece.attention.then_some(true), failed: piece.failed.then_some(true) }).collect())
+}
+
+fn line(line: SectionLine) -> Line {
+    let words = line.words.into_iter().map(|piece| LinePiece {
+        text: piece.text,
+        short: piece.short,
+        attention: piece.attention.then_some(true),
+        failed: piece.failed.then_some(true),
+    });
+    Line { words: words.collect(), count: line.count.into(), mark: line.mark }
 }
 
 /// Only the client's read needs the words and their deadline; at-work decisions do not.
@@ -358,6 +370,7 @@ fn worded(mut panel: panel::Status200, mut due: Option<u64>, now: u64) -> (panel
     let (working, done) = (panel.active.len() - asking, panel.done.len());
     panel.words = pieces(display_words::at_work(working, asking));
     panel.row_words = pieces(display_words::subagents_row(working, asking, done));
+    panel.line = Some(line(section_lines::subagents(working, asking, done)));
     for row in &mut panel.active {
         if let Some(said) = age(&row.since) {
             row.since_words = Some(said.words);

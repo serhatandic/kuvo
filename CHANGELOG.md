@@ -24,6 +24,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a bot wants to make a project or use a limit reset, its question now shows in the conversation and in your notifications. The bot keeps working and answering while you decide, also after a restart. If you haven’t picked a folder for new projects yet, you can choose it right there.
 - A bot’s reply in a group chat no longer goes missing when you answer it, or give it a Vault item, while it’s still working.
 - A question a bot asks in a group chat stays the group’s after the bot’s turn ends, and the group always says once it’s answered.
+- **Activity** says what’s going on in one line each: who is at work and who waits on you, the longest command, the next wake-up, the newest file and picture, and how full the context is. Click a line for the whole list. An open card holds still: nothing moves under your pointer as sessions start and end.
+- Sessions on a computer that can’t be reached stay in Activity as “away”, with when it was last seen, instead of disappearing as if they had finished.
+- The dot on the Activity button turns amber when something waits on you.
+- Cancelling a wake-up from Activity asks first, in its own row. Wake-ups are now only in Activity, no longer above the message box.
 - The usage cards beside the sidebar are quieter and all alike: each limit is one row with its name, when it resets and how much is used, and one line at the foot says when that was read. Point at a limit’s bar to see or drag its pause; nothing moves while you do.
 - Usage says when a limit is paused, when its account couldn’t be read, and which limits an account has before its first session.
 - An OpenCode Go subscription you use with both a key and a website sign-in is listed once, in the usage cards and in the menu, and a pause on it holds for both.
