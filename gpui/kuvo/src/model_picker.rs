@@ -8,7 +8,9 @@
 //! - along the bottom, where they apply (the composer's), Standard | Fast for a provider with a fast
 //!   mode, and the conversation's permissions.
 //!
-//! Under the list, when it was last checked, with a refresh ([`look`]).
+//! At the search's end, a refresh that asks for the list's models again; at the foot, what the
+//! person can act on ([`look`]). The picker keeps its height while it's open: the list fills it,
+//! and gives up a line's room for that.
 //!
 //! What it offers, your favourites, the speeds and the modes' words are the box's
 //! (`kuvo/models/offered`, `kuvo/models/starred`, `kuvo/models/speed`, the approval's `options`):
@@ -39,7 +41,7 @@ use kuvo_box::{
 };
 use kuvo_ui::{
     Button, ButtonSize, PickerItem, PickerList,
-    picker::picker_header,
+    picker::{self, picker_header},
     icon::{Icon, IconName, IconSize},
     text_field::{TextField, TextFieldEvent},
     theme::{
@@ -48,7 +50,7 @@ use kuvo_ui::{
     },
 };
 
-actions!(model_picker, [Next, Previous, ToReasoning, ToModels, Pick, Close, NextRail, PreviousRail, Row1, Row2, Row3, Row4, Row5, Row6, Row7, Row8, Row9]);
+actions!(model_picker, [Next, Previous, ToReasoning, ToModels, Pick, Close, NextRail, PreviousRail, LookAgain, Row1, Row2, Row3, Row4, Row5, Row6, Row7, Row8, Row9]);
 
 const CONTEXT: &str = "ModelPicker";
 
@@ -66,6 +68,7 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("escape", Close, c),
             KeyBinding::new("alt-down", NextRail, c),
             KeyBinding::new("alt-up", PreviousRail, c),
+            KeyBinding::new("cmd-r", LookAgain, c),
             KeyBinding::new("cmd-1", Row1, c),
             KeyBinding::new("cmd-2", Row2, c),
             KeyBinding::new("cmd-3", Row3, c),
@@ -129,6 +132,9 @@ pub struct Entry {
     pub agent: bool,
     /// Its place in the rail.
     pub rail: usize,
+    /// Its name where its agent is said beside it or over it: "Claude Opus 5.5" for Antigravity's
+    /// "Claude Opus 5.5 (Antigravity)".
+    pub own_name: SharedString,
     pub efforts: Vec<String>,
     /// The speeds it runs at besides Standard, as the box offers them.
     pub speeds: Vec<Speed>,
@@ -314,6 +320,7 @@ impl Catalog {
             catalog.entries.push(Entry {
                 reference: model.reference(),
                 name_key: model.name.to_lowercase(),
+                own_name: model.name.clone().into(),
                 name: model.name.clone().into(),
                 line: line.into(),
                 detail: None,
@@ -358,6 +365,9 @@ impl Catalog {
                 detail = Some(detail.map_or_else(|| "Free".to_owned(), |detail| format!("{detail} · Free")));
             }
             entry.detail = detail.map(Into::into);
+            if let Some(own) = entry.name.strip_suffix(&format!(" ({})", rail.name)) {
+                entry.own_name = own.to_owned().into();
+            }
             let model = &entry.reference;
             entry.rest_key = format!("{} {} {} {}", model.id, model.provider_id, entry.line, entry.aliases.join(" ")).to_lowercase();
         }
@@ -533,7 +543,7 @@ pub struct ModelPicker {
     /// A search on its way, dropped (and stopped, `cancel`) as a newer one starts.
     searching: Option<Task<()>>,
     model_events: Vec<Task<()>>,
-    /// The line under the list, from a box that looks for new models.
+    /// How its lists stand, from a box that looks for new models.
     look: Option<look::Looking>,
     cancel: Arc<AtomicBool>,
     /// Return (or a ⌘ number: which row) was pressed before the search was found: that row of what
@@ -1574,7 +1584,10 @@ impl ModelPicker {
                         } else {
                             entry.detail.clone().filter(|_| !(switched && entry.switched)).or_else(|| mixed.then(|| rail.name.clone()))
                         };
-                        (format!("model-row-{}/{}", entry.reference.provider_id, entry.reference.id), entry.name.clone(), detail, Some((rail.mark, rail.color)), current, star, entry.switched)
+                        // (Its agent said once: by its own list, or by the words after its name.)
+                        let said = !mixed || detail.as_ref().is_some_and(|detail| detail.contains(rail.name.as_ref()));
+                        let name = if said { entry.own_name.clone() } else { entry.name.clone() };
+                        (format!("model-row-{}/{}", entry.reference.provider_id, entry.reference.id), name, detail, Some((rail.mark, rail.color)), current, star, entry.switched)
                     }
                     Row::More => unreachable!(),
                 };
@@ -2046,24 +2059,31 @@ impl Render for ModelPicker {
         // (Tall enough for Reasoning's efforts too.)
         let rows_tall = if self.reasoning_shown().is_some() { (self.height - 8.).max(6. * ROW) + 8. } else { self.height };
         let height = scaled(px(rows_tall));
+        let look_line = self.look_line(cx);
+        // (The rail can make the picker taller than this: the list fills it.)
+        let list_height = if look_line.is_some() { height - scaled(picker::PICKER_HEADER) } else { height };
         let rows = if self.notice.is_some() { 0 } else { self.rows.len() };
         let signed_out = self.signed_out_line(cx);
         let list = if rows == 0 && signed_out.is_some() {
             // (Its line says it: nothing more where the models would be.)
-            div().h(height - scaled(px(ROW + 8.))).into_any_element()
+            div().into_any_element()
         } else if rows == 0 {
-            div().h(height).p(space::S2).child(kuvo_ui::Empty::new("model-picker-empty", self.empty_words()).dense()).into_any_element()
+            div().p(space::S2).child(kuvo_ui::Empty::new("model-picker-empty", self.empty_words()).dense()).into_any_element()
         } else {
             uniform_list("model-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.rows_in(range, cx)))
                 .track_scroll(&self.scroll)
-                .w_full()
-                .h(height)
+                .size_full()
                 .p(popover::CARD_INSET)
                 .into_any_element()
         };
+        let list_height = if rows == 0 && signed_out.is_some() { list_height - scaled(px(ROW + 8.)) } else { list_height };
         let searching = !self.query.trim().is_empty();
         // (The line in the accent while it's searching every provider's.)
         let search = kuvo_ui::SearchField::new("model-picker-search", &self.field).bare().header().accented(searching);
+        let search = match self.look_refresh(cx) {
+            Some(refresh) => search.trailing(refresh),
+            None => search,
+        };
         let heading = match self.shown {
             Shown::Rail(ix) if !searching && rows > 0 => self.catalog.rails.get(ix).and_then(|rail| rail.group.as_ref()).map(|group| {
                 let selector = format!("model-heading-{}", group.heading);
@@ -2091,12 +2111,12 @@ impl Render for ModelPicker {
             .children(heading)
             .children(self.account_switch(cx))
             .children(signed_out)
-            .child(div().relative().child(list).children(self.account_list(cx)))
+            .child(div().debug_selector(|| "model-list".into()).relative().flex_grow(1.).flex_shrink_0().flex_basis(list_height).min_h_0().child(div().absolute().inset_0().child(list)).children(self.account_list(cx)))
             .children(self.problem.clone().map(|problem| div().px(popover::content_side()).pb(space::S1).child(kuvo_ui::Notice::said("model-picker-problem", kuvo_ui::Tone::Warning, problem))))
             .children(self.catalog_note.clone().or_else(|| self.note.clone()).map(|note| {
                 div().flex().flex_col().child(kuvo_ui::Divider::horizontal().strong().mx(popover::content_side())).child(div().px(popover::content_side()).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))
             }))
-            .children(self.look_line(cx));
+            .children(look_line);
         let reasoning = self.reasoning_column(cx);
         let width = RAIL + MIDDLE + if reasoning.is_some() { RIGHT } else { 0. };
         let speed = self.speed_switch(cx);
@@ -2128,6 +2148,7 @@ impl Render for ModelPicker {
             }))
             .on_action(cx.listener(|this, _: &Pick, window, cx| this.pick(window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close(window, cx)))
+            .on_action(cx.listener(|this, _: &LookAgain, _, cx| this.look_again(cx)))
             .on_action(cx.listener(|this, _: &Row1, window, cx| this.pick_number(0, window, cx)))
             .on_action(cx.listener(|this, _: &Row2, window, cx| this.pick_number(1, window, cx)))
             .on_action(cx.listener(|this, _: &Row3, window, cx| this.pick_number(2, window, cx)))
@@ -2399,6 +2420,24 @@ mod tests {
         assert_eq!(codex.entries.len(), catalog().entries.len());
         let rail = codex.rails.last().unwrap();
         assert_eq!((rail.id.as_ref(), rail.name.as_ref(), rail.mark.is_some()), ("codex", "Codex", true));
+    }
+
+    /// An agent's name at the end of its model's is left off only where the agent is said anyway.
+    #[test]
+    fn a_models_own_name_leaves_out_its_agents() {
+        let offered: Offered = serde_json::from_value(json!({
+            "models": [
+                { "providerID": "antigravity", "id": "carbon", "name": "Orchestrator (Carbon) (Antigravity)", "side": "agents", "efforts": [], "aliases": [] },
+                { "providerID": "antigravity", "id": "neon", "name": "Gemini Neon", "side": "agents", "efforts": [], "aliases": [] },
+                { "providerID": "claude-code", "id": "opus", "name": "Opus (Antigravity)", "side": "agents", "efforts": [], "aliases": [] }
+            ],
+            "providers": [{ "id": "antigravity", "name": "Antigravity" }, { "id": "claude-code", "name": "Claude Code" }],
+            "known": { "engine": true, "agents": true }
+        })).unwrap();
+        let catalog = Catalog::new(&offered, |_| true);
+        assert_eq!(catalog.entries.iter().map(|entry| entry.own_name.to_string()).collect::<Vec<_>>(), ["Orchestrator (Carbon)", "Gemini Neon", "Opus (Antigravity)"]);
+        assert_eq!(catalog.entries[0].name.as_ref(), "Orchestrator (Carbon) (Antigravity)");
+        assert_eq!(matching(&catalog, "antigravity", &AtomicBool::new(false)).unwrap().len(), 3);
     }
 
     #[test]

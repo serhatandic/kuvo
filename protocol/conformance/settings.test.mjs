@@ -1451,7 +1451,7 @@ test("a sign-in turned down on its page, or cancelled, leaves Sign In on the ser
   const flow=item((await add()).json,"server-Cloudflare-MCP").flow;
   await fetch(await server.browse(flow.opens,{deny:true}));
   const failed=await shown("The turned-down sign-in never said so",s=>s?.flow?.state==="failed");
-  assert.equal(failed.flow.line,"The sign-in was turned down on its page. Try again to sign in.");
+  assert.equal(failed.flow.line,"The sign-in was turned down on its page.");
   assert.deepEqual(failed.flow.actions.map(a=>[a.id,a.title]),[["sign-in","Try Again"],["dismiss","OK"]]);
   // Put away: the row offers to sign in.
   const seen=await act(failed,"dismiss");

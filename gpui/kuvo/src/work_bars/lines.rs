@@ -44,7 +44,7 @@ impl ActivityCard {
                     Some("working") => Some(Dot::AtWork.row(cx)),
                     _ => None,
                 };
-                (line.count > 0).then(|| self.said(blank(), &line)).map(|said| match dot {
+                (line.count > 0).then(|| self.said(blank(), &line).at_least(bars.ended().1)).map(|said| match dot {
                     Some(dot) => said.lead(dot),
                     None => said,
                 })
@@ -56,7 +56,7 @@ impl ActivityCard {
             Section::Subagents => match read(&self.subagents, blank) {
                 Ok(list) => {
                     let line = list.line();
-                    (line.count > 0).then(|| self.said(blank(), &line).lead(subagent_marks(list, cx)))
+                    (line.count > 0).then(|| self.said(blank(), &line).at_least(crate::panel::subagents::is_cut(list, &self.client)).lead(subagent_marks(list, cx)))
                 }
                 Err(line) => line,
             },

@@ -13,9 +13,10 @@ use std::error::Error;
 /// provider (OpenCode's), and `all` the one for a list with several agents' models. `rest` is what
 /// a line says at rest; `news` what the last look or update says over it, until a list opened
 /// after `newsAt` (absent: as long as it's there). `{ago}` in a line's words is how long ago
-/// `since` (ms) is, on the client's clock from `at`, the box's. A `tone` or an action's `id` a
-/// client doesn't know is drawn as plain words. `new`: the models listed since this box started
-/// that weren't before.
+/// `since` (ms) is, on the client's clock from `at`, the box's. `short` is a line's title in two or
+/// three words, where there's nothing to act on. An action's `id` `look` asks again. A `tone` or an
+/// action's `id` a client doesn't know is drawn as plain words. `new`: the models listed since this
+/// box started that weren't before.
 ///
 /// POST kuvo/agents/check-updates {provider?}: asks for the newest version alone, and each
 /// account row's `metadata.updateCheck` says how that goes.
@@ -31,6 +32,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let line = serde_json::json!({"object": {
         "tone": "string",
         "title": "string",
+        "short?": "string",
         "detail?": "string",
         "since?": "number",
         "action?": {"object": {"id": "string", "label": "string", "providers": {"list": "string"}}}

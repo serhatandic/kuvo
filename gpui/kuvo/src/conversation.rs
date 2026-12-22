@@ -2431,6 +2431,10 @@ impl ConversationView {
         if !self.open.remove(&fold) {
             self.open.insert(fold.clone());
         }
+        // (A turn's steps open above the count that was pressed.)
+        if matches!(fold, Fold::Turn(_)) && let Some(count) = self.entries.iter().rposition(|entry| entry.holds(&fold)) {
+            self.list.hold(count);
+        }
         self.fold_changed(&fold);
         // (A step opened shows what it brought back for itself.)
         self.find_pictures();
