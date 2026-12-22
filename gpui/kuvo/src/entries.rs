@@ -55,7 +55,9 @@ pub enum Entry {
     /// What the agent did between its words, one after another across its steps: tool steps and
     /// thinking, each by its step and where it is in it. Folded, they take no room: `turn`'s count
     /// opens them all.
-    Steps { key: String, items: Vec<(Rc<Step>, usize)>, ends_turn: bool, turn: String, joined: bool },
+    /// `ended_on`: the one of `items` that failed and that the turn ended on, so nothing after it
+    /// says what went wrong: it stays in the chat.
+    Steps { key: String, items: Vec<(Rc<Step>, usize)>, ends_turn: bool, turn: String, joined: bool, ended_on: Option<usize> },
     /// Words this agent sent elsewhere (`send_message`, or a session it started with a task, as its
     /// box names it), standing on their own in the conversation in order with the words and steps
     /// around them.
@@ -146,11 +148,11 @@ impl Entry {
     }
 
     /// How it stands with the rows around it, which can change while what it says doesn't.
-    pub(crate) fn layout(&self) -> (bool, &str) {
+    pub(crate) fn layout(&self) -> (bool, &str, Option<usize>) {
         match self {
-            Entry::Words { joined, .. } => (*joined, ""),
-            Entry::Steps { joined, turn, .. } => (*joined, turn),
-            _ => (false, ""),
+            Entry::Words { joined, .. } => (*joined, "", None),
+            Entry::Steps { joined, turn, ended_on, .. } => (*joined, turn, *ended_on),
+            _ => (false, "", None),
         }
     }
 
@@ -218,7 +220,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             if let Some(Entry::Words { ends_turn, .. } | Entry::Steps { ends_turn, .. } | Entry::Sent { ends_turn, .. }) = rows.last_mut() {
                 *ends_turn = true;
             }
-            turn.close(&mut rows, &mut revisions);
+            turn.close(says_why(&message), &mut rows, &mut revisions);
         }
         if let Message::Assistant(mut step) = message {
             for n in step.limit_words() {
@@ -235,7 +237,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
         // (A turn whose end its agent never said ends where you write again.)
         if turn.over && matches!(&message, Message::User(_)) {
             group = None;
-            turn.close(&mut rows, &mut revisions);
+            turn.close(false, &mut rows, &mut revisions);
         }
         let row = match &message {
             // Keep cards from other sessions and wake-ups. Notes for the agent stay hidden.
@@ -274,7 +276,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
         }
     }
     if !conversation.running {
-        turn.close(&mut rows, &mut revisions);
+        turn.close(false, &mut rows, &mut revisions);
         return (rows, revisions);
     }
     let (steps, id) = turn.settle(&mut rows);
@@ -298,9 +300,13 @@ struct Turn {
 }
 
 impl Turn {
-    /// Ends the turn at the rows so far: how many steps it took, after what it said last.
-    fn close(&mut self, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>) {
+    /// Ends the turn at the rows so far: how many steps it took, after what it said last. One that
+    /// ended on a step that failed keeps that step in the chat, unless its end `says_why`.
+    fn close(&mut self, says_why: bool, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>) {
         let (steps, turn) = self.settle(rows);
+        if !says_why && let Some(Entry::Steps { items, ended_on, .. }) = rows[self.start..].last_mut() {
+            *ended_on = failed_last(items);
+        }
         if let Some(turn) = turn {
             let revision = revisions[self.start..].iter().copied().max().unwrap_or(0);
             let changed = changed_files(&rows[self.start..]);
@@ -342,6 +348,20 @@ impl Turn {
         }
         (self.whole.then_some(steps), id)
     }
+}
+
+/// Whether how a turn ended (its Idle) already says why it did: stopped by you, or at its limit.
+/// (That it failed says only that.)
+fn says_why(idle: &Message) -> bool {
+    let Message::Idle { end: Some(end), .. } = idle else { return false };
+    end.limit.is_some() || end.line.is_some() && end.tone.as_deref() != Some("danger")
+}
+
+/// The last tool step of `items`, where it didn't work: its agent said and did nothing after it.
+fn failed_last(items: &[(Rc<Step>, usize)]) -> Option<usize> {
+    let last = items.iter().rposition(|(step, n)| matches!(step.content[*n], Content::Tool { .. }))?;
+    let (step, n) = &items[last];
+    (step_failed(&step.content[*n]) || refused(&step.content[*n]).is_some()).then_some(last)
 }
 
 /// Whether `step` is the last of its turn, as it says: nothing it asked for is still to come.
@@ -437,7 +457,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                     }
                     None => {
                         *group = Some(rows.len());
-                        rows.push(Entry::Steps { key: key(n), items: vec![(step.clone(), n)], ends_turn: false, turn: String::new(), joined: false });
+                        rows.push(Entry::Steps { key: key(n), items: vec![(step.clone(), n)], ends_turn: false, turn: String::new(), joined: false, ended_on: None });
                         revisions.push(revision);
                     }
                 }
@@ -623,9 +643,9 @@ pub fn render(
                 None => words(step, parts, *error, &sel, looks),
             }
         }
-        Entry::Steps { key, items, turn, .. } => {
+        Entry::Steps { key, items, turn, ended_on, .. } => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
-            match steps(items, open.contains(&Fold::Turn(turn.clone())), open, toggle, around, &sel, looks, cx) {
+            match steps(items, open.contains(&Fold::Turn(turn.clone())), *ended_on, open, toggle, around, &sel, looks, cx) {
                 Some(steps) => steps,
                 // (Its place, for what's above and under it, and nothing to see.)
                 None => {
@@ -905,6 +925,10 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
         },
         Entry::Steps { items, turn, .. } if open.contains(&Fold::Turn(turn.clone())) => {
             items.iter().enumerate().flat_map(|(at, (step, n))| content_units(step, *n, at as u32, open)).collect()
+        }
+        Entry::Steps { items, ended_on: Some(at), .. } => {
+            let (step, n) = &items[*at];
+            content_units(step, *n, *at as u32, open)
         }
         Entry::Sent { key, step, part, .. } => sent_letters(step, *part)
             .iter()
@@ -1843,19 +1867,27 @@ fn last_running_tool(items: &[(Rc<Step>, usize)]) -> Option<usize> {
 }
 
 /// What the agent did between its words. Folded, only what's for you: what it showed or made, the
-/// step it waits on you for, and a service to sign in to again; none where there's nothing of it.
+/// step it waits on you for, the failed one its turn ended on (`ended_on`), and a service to sign in
+/// to again; none where there's nothing of it.
 /// `opened`: each step, along a line, in its place under the words it came after.
 #[allow(clippy::too_many_arguments)]
-fn steps(items: &[(Rc<Step>, usize)], opened: bool, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> Option<AnyElement> {
+fn steps(items: &[(Rc<Step>, usize)], opened: bool, ended_on: Option<usize>, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> Option<AnyElement> {
     let c = &cx.theme().colors;
     let waits_at = around.waiting.then(|| last_running_tool(items)).flatten();
     let mut files: Vec<crate::shown_files::ViewModel> = Vec::new();
     let mut did: Vec<AnyElement> = Vec::new();
-    let mut signed = HashSet::new();
+    // (Each service once: under the step shown, where it's that one's.)
+    let mut signed: HashSet<&String> = ended_on
+        .and_then(|at| match &items[at].0.content[items[at].1] {
+            Content::Tool { integration, .. } => integration.as_ref(),
+            _ => None,
+        })
+        .into_iter()
+        .collect();
     for (at, (step, n)) in items.iter().enumerate() {
         if let Some(file) = rendered_shown_file(step, *n, looks) {
             files.push(file.clone());
-        } else if opened || waits_at == Some(at) {
+        } else if opened || waits_at == Some(at) || ended_on == Some(at) {
             did.extend(content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), around, sel, looks, cx));
         } else {
             let content = &step.content[*n];
@@ -2931,6 +2963,33 @@ mod tests {
         assert_eq!((live(&rows).turn.as_deref(), live(&rows).steps), (Some("a"), Some(5)));
         let opened = Fold::Turn("a".into());
         assert_eq!(rows.iter().filter(|row| row.holds(&opened)).map(Entry::key).collect::<Vec<_>>(), ["a", "w2#1", "working"], "one press opens each in its place");
+    }
+
+    /// A step that failed stays in the chat where its turn ended on it, with nothing after it to say
+    /// so: not while the agent may go on, nor where it did, nor where the turn's end says why.
+    #[test]
+    fn only_a_failed_step_its_turn_ended_on_stays_in_the_chat() {
+        let failed = |id: &str| json!({ "type": "tool", "id": id, "name": "shell", "state": { "status": "error", "input": { "command": "tsc" }, "error": "1 error" } });
+        let idle = |outcome: &str, line: Value, tone: Value| json!({ "type": "idle", "id": "i1", "time": { "created": 9 }, "outcome": outcome, "line": line, "tone": tone });
+        let stays = |after: Vec<Value>, running: bool| {
+            let mut messages = vec![
+                json!({ "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Go" }),
+                step("a", 2.0, json!([failed("c1"), failed("c2"), { "type": "reasoning", "text": "hm", "time": { "completed": 3 } }])),
+            ];
+            messages.extend(after);
+            let (rows, _) = entries(conversation(Value::Array(messages), running, None));
+            rows.iter().find_map(|row| match row {
+                Entry::Steps { ended_on, .. } => Some(*ended_on),
+                _ => None,
+            }).expect("its steps")
+        };
+        assert_eq!(stays(vec![], false), Some(1), "the last one, whatever it thought after");
+        assert_eq!(stays(vec![idle("failed", json!("The turn didn’t finish"), json!("danger"))], false), Some(1));
+        assert_eq!(stays(vec![idle("succeeded", Value::Null, Value::Null)], false), Some(1));
+        assert_eq!(stays(vec![], true), None, "it may still go on");
+        assert_eq!(stays(vec![step("b", 4.0, json!([{ "type": "text", "text": "Fixed another way." }]))], false), None);
+        assert_eq!(stays(vec![step("b", 4.0, json!([tool_part("c3", "shell", "completed", json!({ "command": "ls" }))]))], false), None);
+        assert_eq!(stays(vec![idle("interrupted", json!("Stopped"), json!("quiet"))], false), None, "you stopped it");
     }
 
     /// A turn that ended says how many files it changed once, whatever its steps did to each.
