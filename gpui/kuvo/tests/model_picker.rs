@@ -581,7 +581,7 @@ fn a_picker_opened_before_its_conversation_is_found_lists_the_models_once_it_is(
 fn a_picker_whose_conversation_cant_be_found_says_why_in_its_boxs_words(cx: &mut TestAppContext) {
     let (view, cx) = opened_before_its_found(cx);
     let words = "mini-local isn’t answering. Kuvo Code shows its conversations again when it’s back.";
-    let refusal = kuvo_box::Refusal { status: 503, message: words.into(), title: None, reason: None, older_box: false, action: None };
+    let refusal = kuvo_box::Refusal { status: 503, message: words.into(), title: None, reason: None, older_box: false, action: None, until: None };
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Failed(kuvo_box::Error::Refused(refusal)), cx));
     cx.run_until_parked();
     assert_eq!(empty_words(cx, &view).as_deref(), Some(words), "its box's words, not that it's still being found");

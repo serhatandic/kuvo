@@ -93,6 +93,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_wait_is_never_said_to_end_too_early() {
+        let minute = 1_794_622_380_000.;
+        assert_eq!(clock_after(minute), clock(minute));
+        assert_eq!(clock_after(minute + 1.), clock(minute + 60_000.));
+    }
+
+    #[test]
     fn a_due_day_reads_from_today() {
         // 2026-11-14T02:13:20Z; a clock three hours behind UTC still shows the 13th.
         let ms = 1_794_622_400_000.0;
@@ -110,6 +117,12 @@ pub fn clock(ms: f64) -> String {
     let seconds = (ms / 1000.) as i64;
     let of_day = (seconds + crate::pasted::utc_offset(seconds)).rem_euclid(86_400);
     format!("{:02}:{:02}", of_day / 3600, of_day % 3600 / 60)
+}
+
+/// The time of day something ends, for a wait ("It goes on at 14:06."): the minute after `ms`, so
+/// it's never said too early.
+pub fn clock_after(ms: f64) -> String {
+    clock((ms / 60_000.).ceil() * 60_000.)
 }
 
 /// When `ms` was, as a message's card says it at `now`: the time of day on the same day, with its

@@ -1,6 +1,6 @@
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, StyledImage as _, Window, div};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, CouldntLoad, Empty, IconName, ListHeader, ListRow, LoadingLabel, StyledType, TypeSize,
+    ActiveTheme, AnswerKind, AnswerLine, Button, ButtonSize, CouldntLoad, Empty, IconName, ListHeader, ListRow, LoadingLabel, LoadingRows, PageLine, RowShape, StyledType, TypeSize,
     theme::space,
 };
 
@@ -12,6 +12,9 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
         "What a list or a page says while its data is on its way, when it couldn’t be read, and when there’s nothing in it. Never a blank or a 0 for what isn’t known yet.",
         vec![
             section("Loading: a region, and one row", loading(cx), cx),
+            section("A list: being read, read, couldn’t be read, trying again. Nothing moves between them", list_places(cx), cx),
+            section("Under a page’s title: what it’s for, or what’s late, in one place", page_lines(cx), cx),
+            section("What came of a press: one held line, under a field or on its own", answers(cx), cx),
             section("Couldn’t load: beside the words, in a card, after a failed try, while it runs", failed_rows(cx), cx),
             section("Couldn’t load: data from before, under a page title and on one part of a page", stale(cx), cx),
             section("Couldn’t load: a list with nothing read, and a whole view", failed_whole(cx), cx),
@@ -45,6 +48,65 @@ fn loading(cx: &App) -> impl IntoElement {
         [
             ("A region being read (appears after 200 ms, pulsing)", LoadingLabel::new("g-loading", "Loading sessions…").into_any_element()),
             ("One row of a list", div().flex().flex_col().child(row("g-loading-row-1", "Fix sign-up form", true)).child(ListRow::new("g-loading-row-2", "").body(LoadingLabel::new("g-loading-compact", "Loading more…").compact()).in_card(false, true)).into_any_element()),
+        ],
+    )
+}
+
+/// One list's place, in each state it can be in.
+fn list_places(cx: &App) -> impl IntoElement {
+    let noop = |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {};
+    let shape = RowShape::new(gpui::px(32.)).end(gpui::px(30.));
+    let tile = || div().size(gpui::px(32.)).rounded(kuvo_ui::theme::radius::NAV).bg(cx.theme().colors.sunken);
+    let failed = |id: &'static str| CouldntLoad::new(id, "Couldn’t load your skills.").then("studio-mini didn’t answer.").on_retry(noop);
+    column(
+        cx,
+        [
+            ("Being read (its rows’ shapes, after 200 ms, still; as many as last time)", LoadingRows::new("g-rows-loading", "Loading skills", shape).count(3).into_any_element()),
+            (
+                "Read",
+                div()
+                    .flex()
+                    .flex_col()
+                    .children([("g-rows-1", "Release notes", "Writes them from what changed since the last one."), ("g-rows-2", "Code review", "Reads a change and says what could break."), ("g-rows-3", "Meeting notes", "Turns a recording into decisions and tasks.")].map(|(id, title, words)| {
+                        ListRow::new(id, title).description(words).start_slot(tile()).end_slot(kuvo_ui::small::Switch::new(gpui::SharedString::from(format!("{id}-on")), true))
+                    }))
+                    .into_any_element(),
+            ),
+            ("Couldn’t be read: one row like them", failed("g-rows-failed").like_rows(shape).into_any_element()),
+            ("Trying again: the button turns in its place", failed("g-rows-again").retrying(true).like_rows(shape).into_any_element()),
+            ("It tries again by itself: nothing to press", CouldntLoad::new("g-rows-itself", "Couldn’t load your skills.").then("studio-mini is offline. They load when it’s back.").like_rows(shape).into_any_element()),
+        ],
+    )
+}
+
+fn page_lines(cx: &App) -> impl IntoElement {
+    let noop = |_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {};
+    let page = |line: PageLine| {
+        div().flex().flex_col().child(div().text_ui(TypeSize::Title).medium().child("Skills")).child(line).into_any_element()
+    };
+    let line = |id: &'static str| PageLine::new(id, "What your agents know how to do, on every computer.");
+    let late = Some("studio-mini is offline. What’s here is from 10:42.");
+    column(
+        cx,
+        [
+            ("What the page is for", page(line("g-line-rest"))),
+            ("Something’s late, and it goes on by itself", page(line("g-line-late").late(late))),
+            ("Trying now could help", page(line("g-line-retry").late(late).on_retry("Try Again", false, noop))),
+            ("Trying again", page(line("g-line-trying").late(late).on_retry("Try Again", true, noop))),
+        ],
+    )
+}
+
+fn answers(cx: &App) -> impl IntoElement {
+    let line = |piece: AnswerLine| div().w(gpui::px(420.)).child(piece).into_any_element();
+    column(
+        cx,
+        [
+            ("At rest", line(AnswerLine::new("g-answer-hint", AnswerKind::Hint, "A GitHub link, a repository’s name or an npx line."))),
+            ("Longer than 5 seconds (the button turns)", line(AnswerLine::new("g-answer-busy", AnswerKind::Busy, "Still reading from GitHub…"))),
+            ("It goes on by itself", line(AnswerLine::new("g-answer-waiting", AnswerKind::Waiting, "GitHub takes no more requests until 14:32. It goes on by itself."))),
+            ("Pressing again may help", line(AnswerLine::new("g-answer-failed", AnswerKind::Failed, "Couldn’t reach GitHub. Check the connection."))),
+            ("What was typed has to change", line(AnswerLine::new("g-answer-wrong", AnswerKind::Wrong, "There’s no SKILL.md at this link."))),
         ],
     )
 }
