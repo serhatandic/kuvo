@@ -43,6 +43,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A message an agent couldn’t deliver says so once, with one red icon.
 - A bot’s main memory file is called **Main notes**, with its file name beside it. A bot’s row says what waits on you first, as its page does.
 - Faint text is darker in Kuvo Light, so it’s easier to read. Marketplace and Insights have the same page colour as Settings.
+- The cloud icon in the sidebar is the same size as the icons around it.
 - On a session’s card, every label fits on one line, and checks that are still running are grey instead of amber.
 
 - In group chats, messages and the written result show bold text, lists, code, tables and links as other chats do. Copy across messages to keep the Markdown, or select text and choose **Quote** to reply to it.
