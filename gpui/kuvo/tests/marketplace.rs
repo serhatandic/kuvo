@@ -12,7 +12,7 @@ use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
 use kuvo_box::areas::Look;
 use kuvo_ui::{Appearance, Theme};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// 2026-11-14, 09:53 UTC.
 const NOW: f64 = 1_794_650_000_000.0;
@@ -796,7 +796,7 @@ fn a_failed_call_offers_sign_in_only_for_its_computers_missing_sign_in(cx: &mut 
         "content":[{"type":"tool", "id":"call", "name":"kuvo_integration_call", "integration":"linear",
             "state":{"status":"error", "error":"Call failed", "input":{}}}]
     });
-    peer.add_message("ses_releases", failed("remote"));
+    peer.add_message("ses_invoices", failed("remote"));
     here.add_message("ses_dark", failed("local"));
     here.marketplace_sign_in_done("linear", "key_stand_in");
     workspace.update_in(cx, |w, _, cx| w.read_at_once(cx));
@@ -806,7 +806,7 @@ fn a_failed_call_offers_sign_in_only_for_its_computers_missing_sign_in(cx: &mut 
     };
     open(cx, "ses_dark");
     assert!(shown(cx, "tool-local:0") && !shown(cx, "integration-sign-in-local:0"));
-    open(cx, "ses_releases");
+    open(cx, "ses_invoices");
     let button = "integration-sign-in-remote:0";
     assert!(bounds(cx, button).unwrap().top() >= bounds(cx, "tool-remote:0").unwrap().bottom());
     click(cx, button);
@@ -818,21 +818,61 @@ fn a_failed_call_offers_sign_in_only_for_its_computers_missing_sign_in(cx: &mut 
     assert!(cx.opened_url().is_some_and(|url| url.starts_with("https://auth.example.com/linear/")));
     here.marketplace_sign_in_done("linear", "key_devbox");
     follow(cx);
-    open(cx, "ses_releases");
+    open(cx, "ses_invoices");
     assert!(shown(cx, "tool-remote:0") && !shown(cx, button));
     here.marketplace_sign_in_refused("linear", "key_devbox");
     open(cx, "ses_dark");
-    open(cx, "ses_releases");
+    open(cx, "ses_invoices");
     assert!(shown(cx, button));
     here.marketplace_computer_away("key_devbox", true);
     open(cx, "ses_dark");
-    open(cx, "ses_releases");
+    open(cx, "ses_invoices");
     assert!(shown(cx, "tool-remote:0") && !shown(cx, button));
     here.marketplace_sign_in_refused("linear", "key_stand_in");
     open(cx, "ses_dark");
     click(cx, "integration-sign-in-local:0");
     assert_eq!(focused(&words(&workspace, cx)), ["key_stand_in"]);
     assert!(shown(cx, "market-signin-key_stand_in-try-again"));
+}
+
+/// The agent said something after the failed call, so the call is only counted: its computer's
+/// missing sign-in is still offered in the chat, with the count closed. So it is while the agent
+/// may still go on.
+#[gpui::test]
+fn a_failed_call_the_agent_carried_on_from_still_offers_its_sign_in(cx: &mut TestAppContext) {
+    let (here, workspace, cx) = open_fleet(cx, Layout::Setup);
+    here.share_setup_lists();
+    let peer = here.peer_box("key_devbox").unwrap();
+    let step = |id: &str, finish: &str, content: Value| json!({
+        "type":"assistant", "id":id, "time":{"created":NOW, "completed":NOW}, "agent":"build", "finish":finish, "content":[content]
+    });
+    let failed = json!({"type":"tool", "id":"call", "name":"kuvo_integration_call", "integration":"linear",
+        "state":{"status":"error", "error":"Call failed", "input":{}}});
+    let said = json!({"type":"text", "text":"I went on without Linear."});
+    peer.add_message("ses_invoices", step("remote", "tool-calls", failed.clone()));
+    peer.add_message("ses_invoices", step("remote-said", "stop", said.clone()));
+    peer.add_message("ses_releases", step("running", "tool-calls", failed.clone()));
+    here.add_message("ses_dark", step("local", "tool-calls", failed));
+    here.add_message("ses_dark", step("local-said", "stop", said));
+    here.marketplace_sign_in_done("linear", "key_stand_in");
+    workspace.update_in(cx, |w, _, cx| w.read_at_once(cx));
+    let open = |cx: &mut Cx, session: &str| {
+        workspace.update_in(cx, |w, window, cx| w.open_read_at_once(session, window, cx));
+        cx.run_until_parked();
+    };
+    open(cx, "ses_dark");
+    assert!(!shown(cx, "tool-local:0") && !shown(cx, "integration-sign-in-local:0"), "signed in: nothing to ask");
+    open(cx, "ses_releases");
+    assert!(!shown(cx, "tool-running:0") && shown(cx, "integration-sign-in-running:0"), "under way");
+    open(cx, "ses_invoices");
+    let button = "integration-sign-in-remote:0";
+    assert!(!shown(cx, "tool-remote:0") && shown(cx, button), "the button without its step");
+    click(cx, button);
+    assert_eq!(focused(&words(&workspace, cx)), ["key_devbox"]);
+    here.marketplace_sign_in_done("linear", "key_devbox");
+    open(cx, "ses_dark");
+    open(cx, "ses_invoices");
+    assert!(!shown(cx, button), "signed in since");
 }
 
 /// An integration's sheet opened for one computer's sign-in, as a row elsewhere in the app opens it.
