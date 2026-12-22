@@ -6,6 +6,7 @@
 //! "2 of 3" pages through them; the one shown stays while others come and go (KuvoClient's
 //! `AskPlace`).
 
+mod folder;
 mod integration;
 mod key;
 mod stack;
@@ -174,6 +175,8 @@ pub struct AskCard {
     /// own answer. Open while it shows.
     words: Entity<TextField>,
     key: Option<key::KeyFields>,
+    /// The folder a permission asks for, as it's edited.
+    folder: Option<Entity<TextField>>,
     saved: vault::Saved,
     controls: Vec<integration::Control>,
     // A press belongs to one presentation, even when a replacement
@@ -264,6 +267,7 @@ impl AskCard {
             drafts: HashMap::new(),
             words,
             key: None,
+            folder: None,
             saved: vault::Saved::default(),
             controls: Vec::new(),
             presentation: 0,
@@ -312,6 +316,7 @@ impl AskCard {
         let before = self.place.shown().map(str::to_owned);
         let old_request = self.integration_request().cloned();
         let old_offer = self.key_offer();
+        let old_folder = self.folder_asked().cloned();
         let previous = self.shown_prefix().map(str::to_owned);
         // A group shows only its own turns. Reconcile drafts against the full list first.
         self.prefixes = asks.asks.iter().filter_map(|ask| match ask {
@@ -337,7 +342,7 @@ impl AskCard {
         self.as_told = self.asks.len() == told;
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
         if !self.can_fold() || self.place.shown() != before.as_deref() { self.expanded = None; }
-        if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer || self.integration_request() != old_request.as_ref() {
+        if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer || self.folder_asked() != old_folder.as_ref() || self.integration_request() != old_request.as_ref() {
             self.reset(cx);
         }
         cx.notify();
@@ -359,6 +364,7 @@ impl AskCard {
         self.asks.iter().any(|ask| match ask {
             Ask::Question(q) => !q.posted,
             Ask::Vault(vault) => !vault.posted,
+            Ask::Permission(permission) => !permission.posted,
             _ => true,
         })
     }
@@ -413,6 +419,7 @@ impl AskCard {
         self.saved = vault::Saved::default();
         self.controls = self.integration_controls(cx);
         self.key = self.key_offer().filter(|_| self.client.local_vault().is_some()).map(|offer| key::KeyFields::new(&offer, cx));
+        self.folder = self.folder_field(cx);
         self.quiet_since = Some(cx.background_executor().now());
         self.question = 0;
         self.drafts.clear();
@@ -530,7 +537,7 @@ impl AskCard {
             cx.notify();
             return;
         }
-        let answer = Answer::choice(choice);
+        let Some(answer) = self.with_folder(Answer::choice(choice), cx) else { return };
         if choice.confirm {
             return self.answer_once_its_you(answer, grant_reason(choice), cx);
         }
@@ -676,12 +683,14 @@ impl AskCard {
         self.focus.clone()
     }
 
-    /// Questions, Vault item requests and asks this app can't answer leave the composer usable.
+    /// Questions, Vault item requests, what an agent asked and went on from, and asks this app
+    /// can't answer leave the composer usable.
     pub fn leaves_composer(&self) -> bool {
         match self.shown() {
             Some(ask) if Self::foldable(ask) => true,
             Some(Ask::Other { .. }) => true,
             Some(Ask::Vault(vault)) => vault.choices.is_empty(),
+            Some(Ask::Permission(permission)) => permission.posted,
             _ => false,
         }
     }
@@ -712,7 +721,7 @@ impl AskCard {
         let key = event.keystroke.key.as_str();
         let modified = event.keystroke.modifiers.modified();
         // What's typed in the card's line is words, never an answer.
-        if modified || self.integration_request().is_some() || self.words.focus_handle(cx).is_focused(window) || self.key.as_ref().is_some_and(|fields| fields.focused(window, cx)) {
+        if modified || self.integration_request().is_some() || self.words.focus_handle(cx).is_focused(window) || self.key.as_ref().is_some_and(|fields| fields.focused(window, cx)) || self.folder.as_ref().is_some_and(|field| field.focus_handle(cx).is_focused(window)) {
             return;
         }
         let answers = key == "enter" || key == "escape" || (key.len() == 1 && key.as_bytes()[0].is_ascii_digit());
@@ -880,6 +889,7 @@ impl AskCard {
         } else if !permission.resources.is_empty() {
             parts.push(OutputWell::new(SharedString::from(format!("ask-resources-{}", permission.id)), permission.resources.join("\n")).into_any_element());
         }
+        parts.extend(self.folder_row(permission, cx));
         let mut choices: Vec<AnyElement> = Vec::new();
         for (at, choice) in permission.choices.iter().enumerate() {
             if choice.answer == "instead" && self.instead {

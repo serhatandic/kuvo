@@ -1,13 +1,12 @@
 //! list_sessions, for the caller's sessions here and on your other computers, and
 //! make_project: a new project, made once the user allows it (at once for a bot they said Always
-//! to), its tool waiting for their answer a while.
+//! to). It, and use_limit_reset, ask and return: the answer comes as a message (`session_asks`).
 
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 use kuvo_engine::BotEngine;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio_util::sync::CancellationToken;
 
 use super::{
     Caller, Said,
@@ -17,8 +16,9 @@ use super::{
 };
 use crate::work::{
     Work,
-    asks::{asks_in, folder_name, project_place},
+    asks::{folder_name, project_place},
     projects::{cloneable, named_place, shown_path, taken},
+    session_asks::{is_reset, reset_prefix},
 };
 
 /// A count as the app writes it, with commas.
@@ -423,8 +423,8 @@ impl Work {
     }
 
     /// make_project: a new project, in the projects folder the user picked (or the folder named
-    /// for it), made once they allow it. Waits for their answer a while (not on Autopilot); after
-    /// that it stays asked, and the conversation is told when they answer.
+    /// for it), made once they allow it. It asks and returns: the conversation is told when they
+    /// answer.
     pub async fn make_project_tool(&self, caller: &Caller, args: &Map<String, Value>) -> Said {
         let text = |field: &str| {
             args.get(field)
@@ -513,37 +513,18 @@ impl Work {
                 };
             }
         }
-        let Ok(id) = self.ask_work(ask, clone, named.as_deref(), root.as_deref()) else {
+        if self.ask_work(ask, clone, named.as_deref(), root.as_deref()).await.is_err() {
             return refused("Couldn't ask the user: this computer couldn't keep the ask.");
-        };
-        let wait = {
-            let given = std::env::var("KUVO_WORK_ASK_WAIT")
-                .ok()
-                .and_then(|wait| wait.parse().ok());
-            Duration::from_millis(given.filter(|wait| *wait > 0).unwrap_or(600_000))
-        };
-        match self.answer_of(&id, wait).await {
-            Some(answer) => Said {
-                text: answer["text"].as_str().unwrap_or_default().to_owned(),
-                refused: answer["isError"] == true,
-                delivery: None,
-                started_session: None,
-                answered_session: None,
-                wake: Default::default(),
-                send_result: None,
-            },
-            None => said(format!(
-                "The user hasn't answered yet: it stays asked on {}, and you'll hear when they answer. Carry on with what you can meanwhile.",
-                self.settings.here()
-            )),
         }
+        said(format!(
+            "Asked the user, on a card in this conversation. {name} isn't made yet: you'll get their answer here as a message. Carry on with what you can meanwhile, or end your turn; don't ask again."
+        ))
     }
 
     pub(super) async fn use_reset(
         &self,
         caller: Option<&Caller>,
         args: &Map<String, Value>,
-        cancel: &CancellationToken,
     ) -> Said {
         let Some(caller) = caller else {
             return refused("Only a conversation on this computer can use a reset from here.");
@@ -559,13 +540,13 @@ impl Work {
         if args.get("withdraw") == Some(&Value::Bool(true)) {
             // A saved row ID still works after an account disappears. If given a short
             // account name instead, resolve it exactly as the original reset request does.
-            let mut withdrawn = self.reset_asks.withdraw(&caller.session, wanted);
+            let mut withdrawn = self.withdraw_reset(&caller.session, wanted);
             if !withdrawn
                 && let Some(resets) = &self.resets
                 && let Ok(row) = resets.find(wanted).await
                 && let Some(id) = row["id"].as_str()
             {
-                withdrawn = self.reset_asks.withdraw(&caller.session, id);
+                withdrawn = self.withdraw_reset(&caller.session, id);
             }
             return if withdrawn {
                 said("The pending reset ask was withdrawn.")
@@ -608,42 +589,82 @@ impl Work {
         if let Some(refills) = offer.get("refills") {
             reset["refills"] = refills.clone();
         }
-        let bot = caller.works_for();
-        let wait = Duration::from_millis(
-            std::env::var("KUVO_WORK_ASK_WAIT").ok().and_then(|s| s.parse().ok())
-                .filter(|n| *n > 0).unwrap_or(600_000),
-        );
-        let (text, error) = self.reset_asks.ask(&caller.session, &caller.name,
-            bot.as_ref().map(|bot| bot.bot.as_str()), reset, wait, cancel).await;
-        if error { refused(text) } else { said(text) }
+        let (asker, count) = (&caller.name, &offer["count"]);
+        let mut ask = json!({
+            "action": "resetLimits", "session": caller.session, "name": asker, "project": name,
+            "folderName": "", "reset": reset,
+            "words": {
+                "title": format!("{asker} asks to use a reset"),
+                "body": format!("Use 1 of {name}'s {count} available rate-limit resets."),
+            },
+        });
+        if let Some(bot) = caller.works_for() {
+            ask["bot"] = json!(bot.bot);
+        }
+        if self.ask_work(ask, None, None, None).await.is_err() {
+            return refused("Couldn't ask the user for a reset: this computer couldn't keep the ask.");
+        }
+        said(format!(
+            "Asked the user to use one of {name}'s resets, on a card in this conversation. None is used yet: you'll get their answer here as a message. Carry on with what you can meanwhile, or end your turn; withdraw takes the ask back."
+        ))
+    }
+
+    /// This conversation's open ask for `account`'s reset (its id or name), taken back; whether
+    /// there was one.
+    fn withdraw_reset(&self, session: &str, account: &str) -> bool {
+        let named = |ask: &Value| {
+            ask["reset"]["row"] == account
+                || ask["reset"]["account"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(account))
+        };
+        self.change_asks(|asks| {
+            let before = asks.len();
+            asks.retain(|ask| {
+                !(is_reset(ask)
+                    && ask["session"] == session
+                    && !ask["answered"].is_object()
+                    && !ask["answering"].is_number()
+                    && named(ask))
+            });
+            before != asks.len()
+        })
+        .unwrap_or(false)
     }
 
     /// What's asked, kept for the user to answer (one open card a conversation for each
-    /// project): its id.
-    fn ask_work(
+    /// project or account), its answer to be told as a message.
+    async fn ask_work(
         &self,
         mut ask: Value,
         clone: Option<&str>,
         named: Option<&Path>,
         root: Option<&Path>,
-    ) -> Result<String, (u16, String)> {
+    ) -> Result<(), (u16, String)> {
+        // (Asked in a group chat's turn: that group's, shown and answered there too.)
+        if let Some(session) = ask["session"].as_str()
+            && let Some(group) = self.list.engine().turn_group(session).await
+        {
+            ask["group"] = json!(group.id);
+            ask["groupName"] = json!(group.name);
+        }
         let project = ask["project"].as_str().unwrap_or_default().to_owned();
         let folder = named
             .map(Path::to_path_buf)
             .or_else(|| project_place(&project, root));
-        let id = self.change_asks(|asks| {
+        self.change_asks(|asks| {
             let same = asks.iter_mut().find(|each| {
                 !each["answered"].is_object()
+                    && !each["answering"].is_number()
+                    && each["reset"]["row"] == ask["reset"]["row"]
                     && each["session"] == ask["session"]
                     && each["action"] == ask["action"]
                     && each["project"].as_str().unwrap_or_default().to_lowercase()
                         == project.to_lowercase()
             });
             if let Some(same) = same {
-                same.as_object_mut().map(|same| same.shift_remove("late"));
+                same["late"] = json!(true);
                 // (Asked again now: what its late answer answers was asked now, too.)
                 same["lastAsked"] = json!(kuvo_store::now_ms());
-                return same["id"].as_str().unwrap_or_default().to_owned();
+                return;
             }
             let mut bytes = [0u8; 12];
             let _ = getrandom::fill(&mut bytes);
@@ -652,94 +673,29 @@ impl Work {
                 .iter()
                 .map(|byte| letters[usize::from(*byte) % 62] as char)
                 .collect();
-            let id = format!("wak_{id}");
+            let prefix = if is_reset(&ask) { reset_prefix() } else { "wak_" };
+            ask["id"] = json!(format!("{prefix}{id}"));
+            ask["late"] = json!(true);
             let base = named
                 .and_then(Path::file_name)
                 .map(|base| base.to_string_lossy().into_owned());
-            ask["id"] = json!(id);
             if let Some(clone) = clone {
                 ask["clone"] = json!(clone);
             }
-            ask["folderName"] = json!(
-                base.or_else(|| folder_name(&project))
-                    .unwrap_or(project.clone())
-            );
-            ask["folder"] = json!(folder);
+            if !is_reset(&ask) {
+                ask["folderName"] = json!(
+                    base.or_else(|| folder_name(&project))
+                        .unwrap_or(project.clone())
+                );
+                ask["folder"] = json!(folder);
+            }
             ask["at"] = json!(kuvo_store::now_ms());
             asks.push(ask.clone());
-            id
         })?;
         if let Some(bot) = ask["bot"].as_str() {
             self.records.note_changed(bot);
         }
-        Ok(id)
-    }
-
-    /// The answer to ask `id`, once the user gives it, until `wait` goes by: none then, and it
-    /// stays asked (its conversation is told when they answer).
-    async fn answer_of(&self, id: &str, wait: Duration) -> Option<Value> {
-        match answered(&self.asks_file(), &self.bots, id, wait).await {
-            Waited::Answered(answer) => return Some(answer),
-            Waited::Gone => return None,
-            Waited::TooLong => {}
-        }
-        // No longer waited for: told to its conversation once answered; one answered just now, here.
-        self.change_asks(|asks| {
-            let ask = asks.iter_mut().find(|each| each["id"] == id)?;
-            if ask["answered"].is_object() {
-                return Some(ask["answered"].clone());
-            }
-            ask["late"] = json!(true);
-            None
-        })
-        .ok()
-        .flatten()
-    }
-}
-
-/// How a wait for an ask's answer ended.
-#[derive(Debug, PartialEq)]
-enum Waited {
-    /// The user answered: their answer.
-    Answered(Value),
-    /// It isn't asked any more, or its bot is gone: there's no one to answer for.
-    Gone,
-    /// Its wait went by unanswered.
-    TooLong,
-}
-
-/// The answer to ask `id` kept in `asks` (`asks.json`), as it's written there, until `wait` goes
-/// by. Its bot's files in `bots` are watched too: a bot removed meanwhile ends it.
-async fn answered(asks: &Path, bots: &Path, id: &str, wait: Duration) -> Waited {
-    let until = tokio::time::Instant::now() + wait;
-    // (Watched before each look: what's written in between is still heard of.)
-    let mut told = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-    let mut watched = vec![asks.to_owned()];
-    told.set_files(watched.clone());
-    loop {
-        let kept = asks_in(asks);
-        let Some(ask) = kept.iter().find(|each| each["id"] == id) else {
-            return Waited::Gone;
-        };
-        if let Some(bot) = ask["bot"].as_str() {
-            let files = [bots.join(bot).join("bot.json"), bots.join(bot).join("session")];
-            if !watched.contains(&files[0]) {
-                watched.extend(files);
-                // (From the bots' folder: a watch held inside a bot's own would keep it from
-                // being removed on Windows.)
-                told.set_files_at_roots(watched.clone(), vec![bots.to_owned()]);
-            }
-            if crate::bots::here::BotHere::read(bots, bot).is_none() {
-                return Waited::Gone;
-            }
-        }
-        if ask["answered"].is_object() {
-            return Waited::Answered(ask["answered"].clone());
-        }
-        tokio::select! {
-            () = told.changed() => {}
-            () = tokio::time::sleep_until(until) => return Waited::TooLong,
-        }
+        Ok(())
     }
 }
 
@@ -769,101 +725,5 @@ mod weigh_tests {
         // (Another computer's row kept from before tells when it began, not when it was active.)
         let kept = json!({"state": "idle", "started": now - 60_000});
         assert_eq!(weigh(&kept, now), (true, true));
-    }
-}
-
-#[cfg(test)]
-mod answer_tests {
-    //! A tool's wait for the user's answer to what a bot asks, as `asks.json` keeps it (the test
-    //! writes it as the box's routes do) with the bot's own files. Real files and folder watch.
-
-    use std::{path::Path, time::Duration};
-
-    use serde_json::{Value, json};
-    use tokio::time::Instant;
-
-    use super::{Waited, answered};
-
-    const ID: &str = "wak_askedHere";
-    /// Well under the second the tool once waited between looks.
-    const AT_ONCE: Duration = Duration::from_millis(900);
-    const BOT: &str = "bot_asking";
-
-    /// Once the wait's watches are in place (the asks' folder and the bots'): what's written then
-    /// is heard of as it's written, not by the look the watches take as they start.
-    async fn watching() {
-        let hub = kuvo_os::watch::WatchHub::default();
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while hub.watched_folders().await.unwrap_or(0) < 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the wait never watched its files");
-    }
-
-    fn keep(asks: &Path, ask: Value) {
-        std::fs::write(asks, json!({"asks": [ask]}).to_string()).unwrap();
-    }
-
-    fn asked() -> Value {
-        json!({"id": ID, "action": "makeProject", "project": "Notes", "bot": BOT, "session": "ses_bot"})
-    }
-
-    fn a_bot_here(bots: &Path) {
-        let folder = bots.join(BOT);
-        std::fs::create_dir_all(&folder).unwrap();
-        let described = json!({"kuvo": crate::bots::here::DESCRIPTION, "id": BOT, "name": "Helper"});
-        std::fs::write(folder.join("bot.json"), described.to_string()).unwrap();
-        std::fs::write(folder.join("session"), "ses_bot").unwrap();
-    }
-
-    /// The user's answer is taken as it's kept, not on a later look (the tool once looked each
-    /// second).
-    #[tokio::test]
-    async fn an_answer_is_taken_as_its_kept() {
-        let home = tempfile::tempdir().unwrap();
-        let (asks, bots) = (home.path().join("asks.json"), home.path().join("bots"));
-        a_bot_here(&bots);
-        keep(&asks, asked());
-        let mut began = Instant::now();
-        let (waited, ()) = tokio::join!(answered(&asks, &bots, ID, Duration::from_secs(60)), async {
-            watching().await;
-            began = Instant::now();
-            let mut answer = asked();
-            answer["answered"] = json!({"allow": true, "at": 5});
-            keep(&asks, answer);
-        });
-        assert_eq!(waited, Waited::Answered(json!({"allow": true, "at": 5})));
-        assert!(began.elapsed() < AT_ONCE, "taken after {:?}", began.elapsed());
-    }
-
-    /// Its bot removed while it waits: there's no one to answer for, and the wait ends then.
-    #[tokio::test]
-    async fn the_wait_ends_as_its_bot_is_removed() {
-        let home = tempfile::tempdir().unwrap();
-        let (asks, bots) = (home.path().join("asks.json"), home.path().join("bots"));
-        a_bot_here(&bots);
-        keep(&asks, asked());
-        let mut began = Instant::now();
-        let (waited, ()) = tokio::join!(answered(&asks, &bots, ID, Duration::from_secs(60)), async {
-            watching().await;
-            began = Instant::now();
-            std::fs::remove_dir_all(bots.join(BOT)).unwrap();
-        });
-        assert_eq!(waited, Waited::Gone);
-        assert!(began.elapsed() < AT_ONCE, "ended after {:?}", began.elapsed());
-    }
-
-    /// Unanswered, it ends at its deadline.
-    #[tokio::test]
-    async fn an_unanswered_ask_ends_at_its_deadline() {
-        let home = tempfile::tempdir().unwrap();
-        let (asks, bots) = (home.path().join("asks.json"), home.path().join("bots"));
-        a_bot_here(&bots);
-        keep(&asks, asked());
-        let began = Instant::now();
-        assert_eq!(answered(&asks, &bots, ID, Duration::from_millis(300)).await, Waited::TooLong);
-        assert!(began.elapsed() >= Duration::from_millis(300));
     }
 }

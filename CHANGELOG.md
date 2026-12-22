@@ -12,6 +12,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On Windows, clock times are your PC’s own, summer time included. They used to be in UTC.
 
 - When a session finishes, the bot that started it now reads the report right away. Before, the report sat in the chat for up to 45 seconds first. Scheduled wake-ups and watches still share a turn.
+- When a bot wants to make a project or use a limit reset, its question now shows in the conversation and in your notifications. The bot keeps working and answering while you decide, also after a restart. If you haven’t picked a folder for new projects yet, you can choose it right there.
+- A bot’s reply in a group chat no longer goes missing when you answer it, or give it a Vault item, while it’s still working.
+- A question a bot asks in a group chat stays the group’s after the bot’s turn ends, and the group always says once it’s answered.
 - In group chats, messages and the written result show bold text, lists, code, tables and links as other chats do. Copy across messages to keep the Markdown, or select text and choose **Quote** to reply to it.
 - If a Mac update can’t read the keys Kuvo keeps in your Keychain, Kuvo goes back to the version you had by itself and says why in Settings. Your keys and conversations stay as they were.
 - If the new Kuvo Helper can’t start after a Mac update, Kuvo goes back to the version you had by itself, and later updates still install.

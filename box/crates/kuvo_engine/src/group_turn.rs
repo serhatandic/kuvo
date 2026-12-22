@@ -41,6 +41,22 @@ fn start_row(rows: &[Value]) -> Option<&Value> {
     start
 }
 
+/// The first message of the turn under way at `at` (ms) in `rows` (newest first): the turns that
+/// ended before it, and those begun after its end, aren't it. None when its start is out of reach.
+fn start_at(rows: &[Value], at: u64, whole: bool) -> Option<&Value> {
+    let mut start = None;
+    for row in rows {
+        match row["type"].as_str() {
+            // (It ended after: the turn before this end is the one, or an earlier one.)
+            Some("idle") if row["time"]["created"].as_u64().is_some_and(|ended| ended >= at) => start = None,
+            Some("idle") => return start,
+            Some("user") if row["delivery"] != "queue" => start = Some(row),
+            _ => {}
+        }
+    }
+    start.filter(|_| whole)
+}
+
 /// The group chat whose message began the current turn, if it was a group message.
 pub fn of_turn(rows: &[Value]) -> Option<TurnGroup> {
     group_of_row(start_row(rows)?)
@@ -56,6 +72,20 @@ fn group_of_row(row: &Value) -> Option<TurnGroup> {
     let name = kuvo["news"].as_array().into_iter().flatten().find_map(|card| card["title"].as_str())
         .map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
     Some(TurnGroup { id: id.to_owned(), name })
+}
+
+/// Whether `row` is your answer to what the turn that read `prompt` asked for its group (a
+/// question, a Vault item, a project): part of that turn, where any other message is something
+/// else to answer.
+pub fn answers_turn(row: &Value, prompt: &Value) -> bool {
+    let kuvo = &row["metadata"]["kuvo"];
+    if row["type"] == "user" && prompt["id"].is_string() && kuvo["questionAnswer"]["turn"] == prompt["id"] {
+        return true;
+    }
+    // (A group's own message, or work it hands out, begins a turn; it names its group too.)
+    let begins = kuvo["news"].is_array() || kuvo["groupChatGrant"].is_object() || kuvo["groupWork"] == true;
+    row["type"] == "user" && !begins
+        && kuvo["groupCard"].as_str().is_some_and(|id| group_of_row(prompt).is_some_and(|group| group.id == id))
 }
 
 fn group_id(id: &str) -> bool {
@@ -267,6 +297,38 @@ impl Engine {
         let (source, _) = self.agent_session(session).await.ok()??;
         read_from(source.as_ref(), session).await.ok().flatten()
     }
+
+    /// The group chat whose turn in `session` asked something at `at` (ms; 0: not known).
+    pub async fn asked_group(&self, session: &str, at: u64) -> Option<TurnGroup> {
+        let (source, _) = self.agent_session(session).await.ok()??;
+        asked_in(source.as_ref(), session, at).await.ok().flatten()
+    }
+}
+
+/// How many pages back the turn an ask was asked in is looked for.
+const PAGES: usize = 10;
+
+/// The group chat whose turn asked something at `at` (ms): the ask can outlive that turn, and
+/// others can follow it before you answer. The current turn's where the time isn't known.
+pub(crate) async fn asked_in(source: &dyn crate::AgentSessionSource, session: &str, at: u64) -> std::io::Result<Option<TurnGroup>> {
+    if at == 0 {
+        return read_from(source, session).await;
+    }
+    let mut rows = source.recent(session, READ).await?;
+    let mut page = rows.len();
+    for _ in 1..PAGES {
+        let whole = page < READ as usize;
+        if let Some(start) = start_at(&rows, at, whole) {
+            return Ok(group_of_row(start));
+        }
+        let Some(before) = rows.last().and_then(|row| row["id"].as_str()).filter(|_| !whole).map(str::to_owned) else {
+            break;
+        };
+        let Some(earlier) = source.before(session, &before, READ).await? else { break };
+        page = earlier.len();
+        rows.extend(earlier);
+    }
+    Ok(None)
 }
 
 /// For callers that already found the session and need to distinguish a failed read.
@@ -317,5 +379,35 @@ mod tests {
         assert_eq!(of_turn(&[queued, step, own, idle]), None);
         let marked = json!({ "type": "user", "metadata": { "kuvo": { "groupCard": "grp_old" } } });
         assert_eq!(team(&[marked]), Some(("grp_old".into(), None)));
+    }
+
+    #[test]
+    fn what_a_group_s_turn_asked_stays_that_group_s_after_the_turn() {
+        let group = json!({ "id": "msg_1", "type": "user", "metadata": { "kuvo": { "news": [{ "title": "Team", "group": "grp_team" }] } } });
+        let own = json!({ "id": "msg_2", "type": "user", "text": "[Wake-up] Check the build" });
+        let idle = |at: u64| json!({ "type": "idle", "time": { "created": at } });
+        let step = json!({ "type": "assistant" });
+        let asked = |rows: &[serde_json::Value], at| super::start_at(rows, at, true).and_then(super::group_of_row).map(|group| group.id);
+        let team = Some("grp_team".to_owned());
+        // Asked at 50 in the group's turn: while it runs, once it's over, and in a later turn.
+        assert_eq!(asked(&[step.clone(), group.clone(), idle(10)], 50), team);
+        let over = [idle(60), step.clone(), group.clone(), idle(10)];
+        assert_eq!(asked(&over, 50), team);
+        assert_eq!(of_turn(&over), None, "it's no turn's now");
+        let later = [step.clone(), own.clone(), idle(60), step.clone(), group.clone(), idle(10)];
+        assert_eq!(asked(&later, 50), team);
+        // What the later turn asks is its own, and so is what an earlier one asked.
+        assert_eq!(asked(&later, 70), None);
+        assert_eq!(asked(&[idle(60), group.clone(), idle(40), own.clone(), idle(10)], 30), None);
+        // Its start further back than what was read.
+        assert!(super::start_at(&[idle(60), step], 50, false).is_none());
+    }
+
+    #[test]
+    fn an_answer_to_the_turn_s_own_question_is_part_of_it() {
+        let prompt = json!({ "id": "msg_1", "type": "user", "metadata": { "kuvo": { "news": [{ "group": "grp_team" }] } } });
+        let answer = |turn: &str| json!({ "type": "user", "metadata": { "kuvo": { "note": "askAnswer", "questionAnswer": { "turn": turn } } } });
+        assert!(super::answers_turn(&answer("msg_1"), &prompt));
+        assert!(!super::answers_turn(&answer("msg_0"), &prompt));
     }
 }

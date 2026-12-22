@@ -126,6 +126,8 @@ impl ToolWords {
                     Some(input) => Some(own_words(kuvo_store::own_tools::FIND, input)),
                     None => servers.words(name, &state["input"], &state["metadata"]),
                 };
+                // (One that waits on you hasn't done it: its answer comes as a message.)
+                let words = asked_words(name, state).map(|said| (said.clone().into(), said.into())).or(words);
                 let details = lookup.map(|input| lookup_details(input, state));
                 // Even an empty result is authoritative (refusal or no number yet).
                 let (wake_at, (cancel_summary, queue_number)) = match step["id"].as_str().and_then(|id| results.get(id)) {
@@ -502,6 +504,21 @@ fn printed(state: &Value) -> String {
         .filter_map(|block| block["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// What a tool that asks you and goes on is called once it asked, as it says so itself.
+fn asked_words(name: &str, state: &Value) -> Option<String> {
+    if state["status"] != "completed" || !printed(state).starts_with("Asked the user") {
+        return None;
+    }
+    if own(name, "make_project") {
+        let project = state["input"]["name"].as_str().and_then(target_name);
+        return Some(project.map_or_else(
+            || "Asked to make a project".to_owned(),
+            |project| format!("Asked to make the project {project}"),
+        ));
+    }
+    own(name, "use_limit_reset").then(|| "Asked to use a limit reset".to_owned())
 }
 
 type Words = (Cow<'static, str>, Cow<'static, str>);
@@ -1039,6 +1056,26 @@ mod send_result_tests {
         assert_eq!(content[0]["state"]["toolLookup"], json!({"answer":miss}));
         assert_eq!(content[1]["state"]["toolLookup"], json!({"answer":list}));
         assert!(content[3]["state"].get("toolLookup").is_none());
+    }
+
+    /// A project only asked for isn't said to be made.
+    #[tokio::test]
+    async fn a_step_that_asked_you_says_so_until_its_done() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let step = |id: &str, name: &str, said: &str| json!({
+            "type":"tool","id":id,"name":name,
+            "state":{"status":"completed","input":{"name":"Tidepool"},"content":[{"type":"text","text":said}]}
+        });
+        let rows = engine.shown_rows("ses_asks", vec![json!({
+            "type":"assistant","id":"msg_asks","content":[
+                step("call_1", "mcp__kuvo__make_project", "Asked the user, on a card in this conversation."),
+                step("call_2", "mcp__kuvo__make_project", "Made Tidepool at ~/Projects/tidepool."),
+                step("call_3", "kuvo_use_limit_reset", "Asked the user to use one of Codex's resets."),
+            ]
+        })]).await;
+        let titles: Vec<_> = rows[0]["content"].as_array().unwrap().iter().map(|step| step["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["Asked to make the project Tidepool", "Made the project Tidepool", "Asked to use a limit reset"]);
     }
 
     #[tokio::test]

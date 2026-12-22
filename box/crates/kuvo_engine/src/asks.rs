@@ -774,6 +774,7 @@ async fn found_on(
             let kind = match &ask.card {
                 ExternalCard::Vault(_) => ExternalAskKind::Vault,
                 ExternalCard::Reset(_) => ExternalAskKind::Reset,
+                ExternalCard::Project(_) => ExternalAskKind::Project,
                 ExternalCard::Browser(_) | ExternalCard::SignIn(_) => ExternalAskKind::Browser,
             };
             found.push(Ask {
@@ -789,20 +790,16 @@ async fn found_on(
     // (Asked in a turn a group chat began: that group's, shown and answered there too.)
     // Group identity is part of a question's draft key. Never publish it as an
     // ungrouped replacement when its turn couldn't be read.
-    let group = if found.is_empty() {
-        None
-    } else {
-        match crate::group_turn::read_from(agents.as_ref(), session).await {
-            Ok(group) => group,
-            Err(_) if found.iter().any(|ask| matches!(ask.answer, Answer::Questions(..))) => return Err(unavailable()),
-            Err(_) => None,
-        }
-    };
-    if let Some(group) = group {
-        for ask in &mut found {
-            // The vault and browser keep which turn asked, even when that turn's long gone.
-            if matches!(ask.answer, Answer::External(ExternalAskKind::Vault | ExternalAskKind::Browser)) { continue; }
-            ask.card["group"] = json!(group.id);
+    let questions = found.iter().any(|ask| matches!(ask.answer, Answer::Questions(..)));
+    for ask in &mut found {
+        // (These keep which turn asked.)
+        if matches!(ask.answer, Answer::External(_)) { continue; }
+        // (By when it asked: a question stays up after its turn, and other turns can follow.)
+        match crate::group_turn::asked_in(agents.as_ref(), session, ask.at).await {
+            Ok(Some(group)) => ask.card["group"] = json!(group.id),
+            Ok(None) => {}
+            Err(_) if questions => return Err(unavailable()),
+            Err(_) => {}
         }
     }
     found.sort_by_key(|ask| {
@@ -1114,7 +1111,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                         return Err(invalid(message));
                     }
                 };
-                source.reply(ExternalReply { kind, session: &found.session, id: &ask, decision, item,
+                source.reply(ExternalReply { kind, session: &found.session, id: &ask, decision, item, folder: given.get("folder"),
                     sign_in: private.then_some(&given["answers"]),
                     request: &call.request, cancel: &call.cancel }).await?;
                 let named = choices.iter().find(|choice| choice["answer"].as_str() == answer && choice["item"].as_str() == item)
@@ -1219,6 +1216,7 @@ pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting])
         let (kind, summary) = match ask.kind {
             ExternalAskKind::Vault => ("vault", "asks for something from the vault"),
             ExternalAskKind::Reset => ("permission", "asks to use a plan reset"),
+            ExternalAskKind::Project => ("permission", "asks to make a project"),
             ExternalAskKind::Browser => ("permission", "asks for help signing in"),
         };
         book.insert(

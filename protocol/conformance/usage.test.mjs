@@ -696,7 +696,9 @@ test('an agent has to ask before spending a reset, and Always Allow is account-s
   const limits=await tool('plan_limits');
   assert.match(limits.json.text,/rate-limit resets: 2 available/);
   const ask=async(answer)=>{
-    const call=tool('use_limit_reset',{account:row.id});
+    // It asks and returns: nothing is spent, and the answer comes later.
+    const asked=await tool('use_limit_reset',{account:row.id});
+    assert.equal(asked.json.isError,false,asked.text);
     const card=await until(async()=>{
       const reply=await request(listener,'GET','kuvo/work/asks');
       const list=reply.json.asks??reply.json.data??[];
@@ -711,7 +713,7 @@ test('an agent has to ask before spending a reset, and Always Allow is account-s
     assert.equal(codex.sent('account/rateLimitResetCredit/consume').length,0);
     const answered=await request(listener,'POST','kuvo/work/asks/'+card.id,{answer},{'x-kuvo-from':'app'},20000);
     assert.equal(answered.status,200,answered.text);
-    return call;
+    return answered;
   };
   const denied=await ask('deny');
   assert.equal(denied.json.isError,true);
@@ -730,7 +732,7 @@ test('an agent has to ask before spending a reset, and Always Allow is account-s
   assert.equal(codex.sent('account/rateLimitResetCredit/consume').length,1);
 });
 
-test('a bot reset appears in another computer’s conversation asks, and can be answered, withdrawn or expired', {timeout:90000}, async t => {
+test('what a bot asks appears in another computer’s conversation asks, and can be answered, withdrawn or expired', {timeout:90000}, async t => {
   const { computer, leases, relay } = await bench(t);
   const main = await computer('Main', undefined, isolated);
   const other = await computer('Lab', undefined, folder => {
@@ -738,7 +740,7 @@ test('a bot reset appears in another computer’s conversation asks, and can be 
     const bin = standInCodex(root);
     const system = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32') : '/usr/bin:/bin';
     return {...isolated(folder), CODEX_HOME:path.join(root,'.codex'), KUVO_CODEX_ROOT:root,
-      PATH:[bin,system].join(path.delimiter), KUVO_WORK_ASK_WAIT:'30000'};
+      PATH:[bin,system].join(path.delimiter)};
   });
   const mainListener=await main.start().ready();
   const primary = main.connect(mainListener);
@@ -787,7 +789,8 @@ test('a bot reset appears in another computer’s conversation asks, and can be 
     }
   };
   const open=async()=>{
-    const call=tool();
+    const asked=await tool();
+    assert.equal(asked.json.isError,false,asked.text);
     const posted=await nextCard(asks=>asks.some(a=>a.kind==='permission'&&a.title.includes('reset')));
     const card=await until(async()=>{
       const r=await primary('GET',far,undefined,desktop);
@@ -797,7 +800,8 @@ test('a bot reset appears in another computer’s conversation asks, and can be 
     assert.equal(card.session,session);
     assert.match(card.message,/Codex/i);
     assert.deepEqual(card.choices.map(c=>c.answer),['once','reject']);
-    return {call,card};
+    assert.equal(card.posted,true);
+    return {card};
   };
   const answer=async(card,answer)=>{
     const r=await app.post(asks+'/'+card.id,{answer});
@@ -811,18 +815,26 @@ test('a bot reset appears in another computer’s conversation asks, and can be 
   };
   const denied=await open();
   await answer(denied.card,'reject');
-  assert.equal((await denied.call).json.isError,true);
   await gone(denied.card);
   const withdrawn=await open();
   assert.equal((await tool({account:'Codex',withdraw:true})).json.isError,false);
-  assert.equal((await withdrawn.call).json.isError,true);
   await gone(withdrawn.card);
   const approved=await open();
   await answer(approved.card,'once');
-  assert.equal((await approved.call).json.isError,false);
   await gone(approved.card);
   const sent=()=>fs.readFileSync(path.join(root,'codex-heard.jsonl'),'utf8').split('\n').filter(Boolean).map(JSON.parse).filter(r=>r.message?.method==='account/rateLimitResetCredit/consume').length;
-  assert.equal(sent(),1);
+  await until(()=>sent()===1,'The allowed reset must be used');
+  // A project, asked for here and allowed there, in the folder picked there.
+  const wanted=await local('POST','kuvo/agent-tools',{name:'make_project',arguments:{name:'Tide Pool'},session});
+  assert.equal(wanted.json.isError,false,wanted.text);
+  const project=(await nextCard(asks=>asks.some(a=>a.title.includes('Tide Pool'))))[0];
+  assert.deepEqual([project.kind,project.posted],['permission',true]);
+  const work=path.join(other.home,'..','Work');
+  fs.mkdirSync(work,{recursive:true});
+  const allowed=await app.post(asks+'/'+project.id,{answer:'once',folder:work});
+  assert.equal(allowed.status,200,allowed.text);
+  await gone(project);
+  await until(()=>fs.existsSync(path.join(work,'tide-pool')),'The allowed project must be made on its own computer');
   events.close();
   await resident.stop();
   resident=other.start(boxBinary(),{KUVO_WORK_ASK_WAIT:'1000'});
@@ -833,12 +845,9 @@ test('a bot reset appears in another computer’s conversation asks, and can be 
   assert.equal(expiryEvents.status,200);
   const expiryStream=expiryEvents.frames();
   assert.deepEqual((await expiryStream.next()).value.asks,[]);
-  const pending=tool();
+  assert.equal((await tool()).json.isError,false);
   const expiryCard=(await expiryStream.next()).value.asks[0];
   assert.ok(expiryCard.id);
-  const expired=await pending;
-  assert.equal(expired.json.isError,true,expired.text);
-  assert.match(expired.json.text,/expired/i);
   assert.deepEqual((await expiryStream.next()).value.asks,[]);
   const late=await local('POST',asks+'/'+expiryCard.id,{answer:'once'},desktop);
   assert.equal(late.status,404,late.text);

@@ -319,7 +319,9 @@ pub async fn run(
     ));
     let peer_waiting_source = tokio::spawn(publish_peer_waiting(peers.reader(), peer_waiting));
     let browser_asks = kuvo_services::browser::manager::BrowserAsks::for_home(home);
-    let reset_asks = kuvo_work::work::reset_asks::ResetAsks::default();
+    let work_settings =
+        kuvo_work::work::WorkSettings::new(home, &account, kind == ComputerKind::Mac);
+    let work_asks = kuvo_work::work::session_asks::WorkAsks::new(home, work_settings.clone());
     let engine = engine
         .with_session_ownership(Arc::new(super::session_ownership::OwnerPort(
             owners.clone(),
@@ -338,7 +340,7 @@ pub async fn run(
     // The answer's wake-up must use the ownership fence as other box messages do.
     // Attach before the external ask holder to avoid a resident/engine cycle.
     vault.attach_engine(engine.clone());
-    let engine = engine.with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), reset_asks.clone(), browser_asks.clone())));
+    let engine = engine.with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), work_asks.clone(), browser_asks.clone())));
     // (OpenCode's models and sign-ins read on its one server, the agent's.)
     let engine = match opencode.clone() {
         Some(server) => engine.with_opencode_server(Arc::new(agents::OpenCodePort(server))),
@@ -450,7 +452,7 @@ pub async fn run(
         peers
             .follow_notice_asks(
                 runs.notice_requests()
-                    .with_more(super::vault_asks::live_requests(&vault))
+                    .with_more(super::vault_asks::live_requests(&vault, &work_asks))
                     .with_unreadable(vault.requests_unreadable()),
             )
             .await?;
@@ -933,8 +935,6 @@ pub async fn run(
     );
     approvals.register(&mut routes);
     let approvals_kept = approvals.keep();
-    let work_settings =
-        kuvo_work::work::WorkSettings::new(home, &account, kind == ComputerKind::Mac);
     let kept_awake = work_settings.keep_awake(sessions.clone());
     let engine_reader = usage::engine_reader(home, &account);
     let mut resets = kuvo_services::usage::resets::Resets::new(
@@ -967,12 +967,14 @@ pub async fn run(
     .with_notices(skill_notices)
     .with_background(agent_background.clone())
     .with_limits(limits.clone())
-    .with_reset_asks(reset_asks)
+    .with_work_asks(work_asks)
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
     bots.set_notices(work.notices.clone());
     // (A bot's Vault ask is told as the agents' asks are, and leaves the bell as they do.)
     let _vault_news = work.follow_vault_asks(vault.session_waiting());
+    let _work_news = work.follow_work_asks();
+    let _work_answers = work.answer_work_asks();
     if let Some(native) = browser_tools.as_ref() {
         native.set_bots(Arc::new(work.clone()));
         native.set_approval(Arc::new(work.clone()));

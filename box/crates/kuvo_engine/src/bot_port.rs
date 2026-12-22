@@ -145,6 +145,11 @@ impl BotEngine {
         self.engine.turn_group(session).await
     }
 
+    /// The group chat whose turn in `session` asked something at `at` ([`Engine::asked_group`]).
+    pub async fn asked_group(&self, session: &str, at: u64) -> Option<crate::group_turn::TurnGroup> {
+        self.engine.asked_group(session, at).await
+    }
+
     /// A conversation's last `limit` rows, newest first; none where it isn't here.
     pub async fn agent_recent(&self, session: &str, limit: u32) -> Option<Vec<Value>> {
         let (source, _) = self.engine.agent_session(session).await.ok()??;

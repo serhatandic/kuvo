@@ -82,6 +82,11 @@ impl WorkSettings {
             .find(|folder| is_folder(folder))
     }
 
+    /// The folder to offer: that one, or `~/Projects`, made once you allow it.
+    pub fn offered(&self) -> PathBuf {
+        self.suggested().unwrap_or_else(|| self.account.join("Projects"))
+    }
+
     pub(super) fn follow_paths(&self) -> Vec<PathBuf> {
         let mut paths = vec![self.file.clone()];
         if let Some(path) = self.kept().get("projectsFolder").and_then(Value::as_str).map(PathBuf::from)
