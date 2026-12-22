@@ -141,7 +141,7 @@ pub enum Go {
     Reinstall,
     /// Back, as the window's Back button (New Bot's Cancel).
     Back,
-    /// Marketplace › Integrations with an integration's sheet open, by its id, at one computer's
+    /// Marketplace with an integration's sheet open, by its id, at one computer's
     /// row (from its token's row in the Vault, #5638).
     Integration(String, Option<String>),
     /// A place in Settings or in a computer's settings (`yours/…`, `box/…`) picked from the other.
@@ -1413,13 +1413,13 @@ impl AreaView {
     fn new_bot_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let imports = self.client.imports_bots();
         let on_page = self.is_selected("new") || self.is_selected(crate::workspace::IMPORT_PAGE);
-        let label = if imports { "Add a Bot" } else { "New Bot" };
-        let button = Button::icon_only("new-bot", kuvo_ui::IconName::Plus, label)
-            .ghost()
-            .size(ButtonSize::Small)
-            .icon_size(kuvo_ui::IconSize::Medium)
-            .selected(on_page)
-            .tooltip(label);
+        // (Each label is written where it's used: Help reads them from here.)
+        let button = if imports {
+            Button::icon_only("new-bot", kuvo_ui::IconName::Plus, "Add a Bot").tooltip("Add a Bot")
+        } else {
+            Button::icon_only("new-bot", kuvo_ui::IconName::Plus, "New Bot").tooltip("New Bot")
+        };
+        let button = button.ghost().size(ButtonSize::Small).icon_size(kuvo_ui::IconSize::Medium).selected(on_page);
         let held = self.client.gate().is_held();
         if held || !imports {
             return button.disabled(held).on_click(self.row_click("new".into(), cx)).into_any_element();
