@@ -80,6 +80,8 @@ test("the subagent panel lists active and finished work and follows it as a chil
     ],
     // The Activity card's heading over them and its one row.
     words: [{ text: "1 at work" }], rowWords: [{ text: "4 done" }],
+    // Its one line in Activity: all it opens, those done too.
+    line: { words: [{ text: "1 at work" }], count: 5, mark: "working" },
   };
   const reply = await request(record, "GET", route, undefined, headers);
   assert.equal(reply.status, 200, reply.text);
@@ -100,6 +102,7 @@ test("the subagent panel lists active and finished work and follows it as a chil
     assert.ok(ended >= final.at(-1).time.created);
     assert.deepEqual(line.done[0], { session: active, title: "Write the migration", started: child.time.created, startedWords: "just now", startedShort: "now", ended, endedWords: "just now", endedShort: "now", state: "finished", model: "Sonnet", provider: "claude" });
     assert.deepEqual([line.words, line.rowWords], [[], [{ text: "5 done" }]]);
+    assert.deepEqual(line.line, { words: [{ text: "all done" }], count: 5 });
     return;
   }
   assert.fail("The followed panel closed before the child ended");
