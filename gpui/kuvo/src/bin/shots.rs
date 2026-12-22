@@ -810,6 +810,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(text_overflow_open) },
     Screen { slug: "work-item-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "reply-items", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_reply) },
+    // Items named in bold, italic and struck words, in a paragraph and a table.
+    Screen { slug: "reply-items-formatted", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_formatted) },
     // (#5528) A window so narrow an item's chip is wider than the line: a box on each line it's on.
     Screen { slug: "reply-items-narrow", width: 400., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // The same, the pointer on the chip in its words: the item's hover card.
@@ -5084,6 +5086,32 @@ fn stage_work_item_hover(stand_in: &StandIn) {
     }));
 }
 
+/// A reply naming items inside formatted words: ending and starting bold, italic and struck
+/// stretches, in a paragraph and a table's cells, the words round each chip still formatted.
+fn stage_reply_formatted(stand_in: &StandIn) {
+    use serde_json::json;
+    let reply = "**Next: the bot page (#607)**\n\nThen **the sidebar arrow #811**, *#481 comes after* and ~~the old switch #613~~.\n\n\
+        | Item | What's wrong |\n|---|---|\n\
+        | **Work Queue CPU (#615)** | It keeps a core busy while nothing changes. |\n\
+        | **Bot page #607** | Its settings open empty the first time. |\n\
+        | **Sidebar arrow (#811)** | It points the wrong way once opened. |\n\
+        | **Failed steps** | They don't say why they failed. |";
+    // (Items the stand-in has, renumbered.)
+    for (id, number, title, status) in [("wqi_234", 607, "Rebuild the bot page", "in-progress"), ("wqi_235", 811, "Fix the sidebar arrow", "todo"), ("wqi_236", 481, "Suggest the next message", "todo"), ("wqi_237", 613, "Switch browsers", "canceled"), ("wqi_238", 615, "Work Queue CPU", "in-progress")] {
+        stand_in.work_item_fixture(id, json!({ "owner": "ses_dark", "number": number, "title": title, "status": status }), None);
+    }
+    let mentions: Vec<_> = reply.match_indices('#').map(|(start, _)| {
+        let number: u64 = reply[start + 1..start + 4].parse().expect("a three-figure item");
+        json!({ "start": start, "end": start + 4, "number": number })
+    }).collect();
+    stand_in.work_queue_mention_fixture(reply, json!(mentions));
+    stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_rf_u1", "time": { "created": NOW - 60_000.0 }, "text": "What's left?" }));
+    stand_in.add_message("ses_dark", json!({
+        "type": "assistant", "id": "msg_rf_a1", "time": { "created": NOW - 50_000.0, "completed": NOW - 30_000.0 },
+        "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": reply }]
+    }));
+}
+
 /// A reply naming Work Queue items: in its words (a chip where it's written) and in a Work Queue
 /// step's row, its words in two parts around what it did, the pointer on its first part (its one
 /// time, Copy and Quote at its end).
@@ -5123,6 +5151,13 @@ fn stage_reply_items(stand_in: &StandIn) {
 fn hover_reply(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
         view.update(cx, |view, cx| view.hover_row("msg_ri_a1", cx));
+    }
+}
+
+/// The pointer on that reply: its time, Copy and Quote at its end.
+fn hover_formatted(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.hover_row("msg_rf_a1", cx));
     }
 }
 
@@ -7318,6 +7353,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_q_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
             },
             "reply-items" | "reply-items-hover" | "reply-items-narrow" => stage_reply_items(&stand_in),
+            "reply-items-formatted" => stage_reply_formatted(&stand_in),
             // A message sent whose delivery its box couldn't confirm (#5347).
             "send-unconfirmed-full" => {
                 use serde_json::json;
