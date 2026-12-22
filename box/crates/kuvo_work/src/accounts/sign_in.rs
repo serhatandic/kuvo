@@ -383,7 +383,7 @@ impl SignIn {
                         (false, _) => "providers",
                     };
                     facts["name"] = account["name"].clone();
-                    facts["metadata"] = shown_metadata(&account["metadata"]);
+                    facts["metadata"] = kuvo_protocol::settings_pages::accounts::shown_metadata(&account["metadata"]);
                     facts["section"] = section.into();
                     facts
                 })
@@ -617,32 +617,6 @@ pub(crate) fn owner(caller: &Caller, headers: &HeaderMap) -> Option<String> {
         return Some(format!("client:{client}"));
     }
     local_work_queue_app(caller).then(|| "local".to_owned())
-}
-
-/// Only an account's display fields: its connections and metadata can carry more.
-fn shown_metadata(metadata: &Value) -> Value {
-    let mut shown = serde_json::Map::new();
-    for key in ["accountLabel", "accountName", "accountShortName", "plan", "version"] {
-        if let Some(text) = metadata[key].as_str() {
-            shown.insert(key.into(), text.into());
-        }
-    }
-    if metadata["settingsDeferred"] == true {
-        for key in ["versionChecked", "unchecked"] {
-            if let Some(value) = metadata[key].as_bool() { shown.insert(key.into(), value.into()); }
-        }
-    }
-    let update = &metadata["programUpdate"];
-    if let Some(state) = update["state"].as_str() {
-        let mut kept = json!({ "state": state });
-        for key in ["version", "message", "reason"] {
-            if let Some(text) = update[key].as_str() {
-                kept[key] = text.into();
-            }
-        }
-        shown.insert("programUpdate".into(), kept);
-    }
-    Value::Object(shown)
 }
 
 /// What a reply said: its status and its JSON.

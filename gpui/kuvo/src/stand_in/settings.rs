@@ -736,24 +736,9 @@ impl Settings {
                         let account = raw.iter().find(|each| each["id"] == row["id"])?;
                         let mut row = row.clone();
                         row["name"] = account["name"].clone();
-                        // Only what the catalog says of an account: its label, version and update.
-                        let said = &account["metadata"];
-                        let mut metadata = json!({});
-                        for name in ["accountLabel", "accountShortName", "plan", "version", "latestVersion"] {
-                            if said[name].is_string() {
-                                metadata[name] = said[name].clone();
-                            }
-                        }
-                        for name in ["outdated", "updateAll", "updateCheck"] {
-                            if !said[name].is_null() {
-                                metadata[name] = said[name].clone();
-                            }
-                        }
-                        if let Some(update) = said["programUpdate"].as_object() {
-                            metadata["programUpdate"] = update.iter().filter(|(name, _)| matches!(name.as_str(), "state" | "version" | "message" | "reason")).map(|(name, value)| (name.clone(), value.clone())).collect::<Map<_, _>>().into();
-                        }
-                        row["metadata"] = metadata;
-                        row["section"] = json!(if agents && said["removed"] == true { "addCodingAgent" } else if agents { "codingAgents" } else if row["state"] == "signedOut" { "addProvider" } else { "providers" });
+                        // Only what the catalog says of an account, as the box picks it.
+                        row["metadata"] = kuvo_protocol::settings_pages::accounts::shown_metadata(&account["metadata"]);
+                        row["section"] = json!(if agents && account["metadata"]["removed"] == true { "addCodingAgent" } else if agents { "codingAgents" } else if row["state"] == "signedOut" { "addProvider" } else { "providers" });
                         Some(row)
                     }).collect();
                     catalog[key] = json!(rows);
