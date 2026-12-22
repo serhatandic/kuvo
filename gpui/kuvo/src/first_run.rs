@@ -69,6 +69,26 @@ pub enum ComputerRow {
 /// The workspace can open once the last step finishes.
 pub struct Finished;
 
+/// How far one account's button has got. Each account has its own, and its own Cancel: starting
+/// or giving up one leaves the others going.
+enum Attempt {
+    /// The box installs its program. The installer is the box's: dropping the task drops only
+    /// what would follow it here.
+    Installing(Option<Task<()>>),
+    /// Installed: its sign-in opens as soon as the box's accounts offer it.
+    Installed,
+    SignIn { sheet: Entity<SignIn>, _watch: [Subscription; 2] },
+}
+
+impl Attempt {
+    fn sheet(&self) -> Option<&Entity<SignIn>> {
+        match self {
+            Attempt::SignIn { sheet, .. } => Some(sheet),
+            Attempt::Installing(_) | Attempt::Installed => None,
+        }
+    }
+}
+
 pub struct FirstRun {
     client: BoxClient,
     live: bool,
@@ -89,13 +109,9 @@ pub struct FirstRun {
     starting_agents: bool,
     /// The accounts just signed in to, until the box has said how they stand now.
     checking: HashSet<String>,
-    /// A sign-in under way in place: its account's key, and the sign-in.
-    sign_in: Option<(String, Entity<SignIn>)>,
-    sign_in_watch: Vec<Subscription>,
-    /// Only one attempt at a time, keyed by account even for a shared installer.
-    installing: Option<String>,
-    install_task: Option<Task<()>>,
-    after_install: Option<String>,
+    /// The installs and sign-ins under way in place, by their account's key.
+    attempts: HashMap<String, Attempt>,
+    /// Why an account's last attempt came to nothing, said in its row until it's tried again.
     problems: HashMap<String, String>,
     /// What macOS allows this Mac's agents, as the window's own reads it (none: not asked).
     permissions: Option<Entity<crate::permissions::HeadsUp>>,
@@ -116,6 +132,8 @@ pub struct FirstRun {
     _import_follow_task: Option<Task<()>>,
     focus: FocusHandle,
     wants_focus: bool,
+    /// A sign-in was just opened by its button: the keyboard is its own, whatever had it.
+    pressed: bool,
     scroll: ScrollHandle,
     tasks: Vec<Task<()>>,
     _permissions: Option<Subscription>,
@@ -145,11 +163,7 @@ impl FirstRun {
             providers_tries: 0,
             starting_agents: false,
             checking: HashSet::new(),
-            sign_in: None,
-            sign_in_watch: Vec::new(),
-            installing: None,
-            install_task: None,
-            after_install: None,
+            attempts: HashMap::new(),
             problems: HashMap::new(),
             permissions: None,
             allow_shown: false,
@@ -164,6 +178,7 @@ impl FirstRun {
             _import_follow_task: None,
             focus: cx.focus_handle(),
             wants_focus: true,
+            pressed: false,
             scroll: ScrollHandle::new(),
             tasks: Vec::new(),
             _permissions: None,
@@ -206,9 +221,9 @@ impl FirstRun {
         })
     }
 
-    /// The sign-in under way in place, and whose it is (its account's key).
-    pub fn sign_in(&self) -> Option<(&str, &Entity<SignIn>)> {
-        self.sign_in.as_ref().map(|(key, sheet)| (key.as_str(), sheet))
+    /// An account's sign-in under way in place (by its key).
+    pub fn sign_in(&self, key: &str) -> Option<&Entity<SignIn>> {
+        self.attempts.get(key)?.sheet()
     }
 
     /// How the box stands with this window, and its name, as the window says them.
@@ -224,8 +239,12 @@ impl FirstRun {
         if reached {
             self.accounts = Reading::NotYet;
             self.read(cx);
-        } else if self.box_state != BoxState::Connected && self.active_key().is_some() {
-            self.close_sign_in(cx);
+        } else if self.box_state != BoxState::Connected && !self.attempts.is_empty() {
+            let cut_off = format!("Kuvo lost touch with {} before this finished.", Self::in_a_sentence(&self.box_name));
+            for key in self.attempts.keys().cloned().collect::<Vec<_>>() {
+                self.close_attempt(&key, cx);
+                self.problems.insert(key, cut_off.clone());
+            }
         }
     }
 
@@ -270,7 +289,7 @@ impl FirstRun {
 
     /// Bring Them Over, on the welcome's offer: stays inside the Welcome card (draft 09b).
     pub fn take_offer(&mut self, cx: &mut Context<Self>) {
-        self.close_sign_in(cx);
+        self.close_sign_ins(cx);
         self.import_problem = None;
         self.import_run = None;
         self.import_starting = false;
@@ -482,27 +501,60 @@ impl FirstRun {
                 if asked != this.accounts_asked {
                     return;
                 }
-                this.checking.clear();
                 this.accounts = match read {
                     Ok(accounts) => Reading::Ready(accounts),
-                    Err(error) => {
-                        this.after_install = None;
-                        Reading::Failed(said(&error))
-                    }
+                    Err(error) => Reading::Failed(said(&error)),
                 };
                 this.ask_again(cx);
-                if let Some(key) = this.after_install.take() {
-                    if let Some(entry) = this.entry(&key).cloned()
-                        && entry.state != State::SignedIn
-                        && this.offer(&entry).is_some_and(|action| action.signs_in()) {
-                        this.open_sign_in(&entry, cx);
-                    } else if matches!(&this.accounts, Reading::Ready(accounts) if accounts.providers_reading() || accounts.agents_down.as_ref().is_some_and(kuvo_box::Refusal::agents_restarting)) {
-                        this.after_install = Some(key);
-                    }
-                }
+                this.settle(cx);
             },
             cx,
         );
+    }
+
+    /// Whether the accounts as read can say how each one stands: not while they couldn't be read,
+    /// nor while the box's coding agents restart or its providers are still being read. They're
+    /// read again then.
+    fn accounts_settled(&self) -> bool {
+        matches!(&self.accounts, Reading::Ready(accounts)
+            if !accounts.providers_reading() && !accounts.agents_down.as_ref().is_some_and(kuvo_box::Refusal::agents_restarting))
+    }
+
+    /// The accounts read again: what waited for the box's word goes on by it, or its row says why
+    /// it can't. Nothing goes back to its button without a reason.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        let settled = self.accounts_settled();
+        let installed: Vec<String> = self.attempts.iter().filter(|(_, attempt)| matches!(attempt, Attempt::Installed)).map(|(key, _)| key.clone()).collect();
+        for key in installed {
+            let entry = self.entry(&key).cloned();
+            match entry {
+                Some(entry) if entry.state == State::SignedIn => {
+                    self.attempts.remove(&key);
+                }
+                Some(entry) if self.offer(&entry).is_some_and(|action| action.signs_in()) => self.open_sign_in(&entry, false, cx),
+                _ if !settled => {}
+                entry => {
+                    self.attempts.remove(&key);
+                    let why = entry.filter(|entry| entry.state == State::NotInstalled).map_or("It installed, but Kuvo can’t start its sign-in yet.", |_| "The installer finished, but Kuvo can’t find the program.");
+                    self.problems.insert(key, why.into());
+                }
+            }
+        }
+        for key in self.checking.clone() {
+            let state = self.entry(&key).map(|entry| entry.state);
+            if !settled && state != Some(State::SignedIn) {
+                continue;
+            }
+            self.checking.remove(&key);
+            // (Ended, a problem or unchecked: its row says that in the box's words.)
+            if matches!(state, Some(State::SignedOut | State::NotInstalled)) {
+                self.problems.insert(key, "The sign-in finished, but this account still shows as signed out.".into());
+            }
+        }
+        let Reading::Ready(accounts) = &self.accounts else { return };
+        for entry in accounts.agents.iter().chain(&accounts.engine).filter(|entry| entry.state == State::SignedIn) {
+            self.problems.remove(&key_of(entry));
+        }
     }
 
     /// As the accounts shown are: while the box says its coding agents restart, read again a
@@ -541,15 +593,16 @@ impl FirstRun {
         self.rows().into_iter().filter(|(_, row)| row.placement == Placement::Keys).map(|(entry, _)| entry).collect()
     }
 
-    fn active_key(&self) -> Option<&String> {
-        self.sign_in.as_ref().map(|(key, _)| key).or(self.installing.as_ref()).or(self.after_install.as_ref())
+    /// Whether an install or a sign-in is still going (one that failed only waits to be tried again).
+    fn under_way(&self, cx: &App) -> bool {
+        self.attempts.values().any(|attempt| attempt.sheet().is_none_or(|sheet| !matches!(sheet.read(cx).step(), sign_in::Step::Failed(_))))
     }
 
     pub fn toggle_more(&mut self, cx: &mut Context<Self>) {
         if self.more {
-            let active = self.active_key();
-            if self.rows().iter().any(|(entry, row)| matches!(row.placement, Placement::More(_)) && active == Some(&key_of(entry))) {
-                self.close_sign_in(cx);
+            let folded: Vec<String> = self.rows().iter().filter(|(_, row)| matches!(row.placement, Placement::More(_))).map(|(entry, _)| key_of(entry)).collect();
+            for key in folded.iter().filter(|key| self.attempts.contains_key(*key)).cloned().collect::<Vec<_>>() {
+                self.close_attempt(&key, cx);
             }
         }
         self.more = !self.more;
@@ -603,14 +656,14 @@ impl FirstRun {
             Step::Welcome => self.leave_accounts(cx),
             Step::Allow => cx.emit(Finished),
             Step::Keys => {
-                self.close_sign_in(cx);
+                self.close_sign_ins(cx);
                 self.show(Step::Welcome, cx);
             }
         }
     }
 
     fn leave_accounts(&mut self, cx: &mut Context<Self>) {
-        self.close_sign_in(cx);
+        self.close_sign_ins(cx);
         if self.allows(cx) {
             self.show(Step::Allow, cx);
         } else {
@@ -624,14 +677,14 @@ impl FirstRun {
             return;
         }
         match self.step {
-            Step::Welcome => self.close_sign_in(cx),
+            Step::Welcome => self.close_sign_ins(cx),
             Step::Import => {
                 if self.import_run.is_none() {
                     self.skip_offer(cx);
                 }
             }
             Step::Keys => {
-                self.close_sign_in(cx);
+                self.close_sign_ins(cx);
                 self.show(Step::Welcome, cx);
             }
             Step::Allow => self.show(Step::Welcome, cx),
@@ -664,7 +717,7 @@ impl FirstRun {
     }
 
     pub fn show_keys(&mut self, cx: &mut Context<Self>) {
-        self.close_sign_in(cx);
+        self.close_sign_ins(cx);
         self.show(Step::Keys, cx);
     }
 
@@ -685,51 +738,60 @@ impl FirstRun {
     pub fn act(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(entry) = self.entry(key).cloned() else { return };
         if self.offer(&entry).is_none() { return; }
-        self.close_sign_in(cx);
-        self.problems.remove(key);
+        self.close_attempt(key, cx);
         let Some(row) = welcome::row(entry.side == Side::Agents, &entry.integration.id, &entry.integration.name, entry.plan) else { return };
         let Reading::Ready(accounts) = &self.accounts else { return };
         if let Some(program) = accounts.find(Side::Agents, row.program).filter(|program| self.offer(program).is_some_and(|action| action.id == "install")).cloned() {
             self.install(key.to_owned(), &program, cx);
         } else {
-            self.open_sign_in(&entry, cx);
+            self.open_sign_in(&entry, true, cx);
         }
         cx.notify();
     }
 
     fn install(&mut self, key: String, program: &AccountEntry, cx: &mut Context<Self>) {
-        self.installing = Some(key.clone());
+        self.attempts.insert(key.clone(), Attempt::Installing(None));
         let account = program.integration.id.clone();
         let name = program.integration.name.clone();
         let client = self.client.clone();
-        // The installer belongs to the box. Dropping this task on Skip also drops
-        // the continuation that would read the account and open the browser.
-        self.install_task = crate::live::run(self, self.live, cx,
+        let installs = key.clone();
+        let task = crate::live::run(self, self.live, cx,
             move || client.install_agent(&account),
             move |this, done, cx| {
-                this.installing = None;
                 match done {
                     Ok(installed) if installed.installed => {
-                        this.after_install = Some(key);
+                        this.attempts.insert(key, Attempt::Installed);
                         this.read_accounts(cx);
                     }
                     Ok(installed) => {
+                        this.attempts.remove(&key);
                         this.problems.insert(key, installed.message.unwrap_or_else(|| format!("Couldn’t install {name}.")));
                     }
                     Err(error) => {
+                        this.attempts.remove(&key);
                         this.problems.insert(key, format!("Couldn’t install {name}. {}", said(&error)));
                     }
                 }
                 cx.notify();
             }
         ).into_task();
+        // (Without a live box it has finished by now.)
+        if let Some(Attempt::Installing(waits)) = self.attempts.get_mut(&installs) {
+            *waits = task;
+        }
     }
 
-    /// Opens an account's sign-in under its row (one at a time: another under way is given up).
-    fn open_sign_in(&mut self, entry: &AccountEntry, cx: &mut Context<Self>) {
+    /// Opens an account's sign-in under its row, beside any other under way. `pressed`: by its
+    /// button, so it gets the keyboard even from a field another one has in use.
+    fn open_sign_in(&mut self, entry: &AccountEntry, pressed: bool, cx: &mut Context<Self>) {
         let key = key_of(entry);
-        let sheet = cx.new(|cx| SignIn::new(self.client.clone(), self.live, entry.side, &entry.integration.id, &entry.integration.name, cx).in_place());
-        self.sign_in_watch = vec![
+        self.problems.remove(&key);
+        self.pressed |= pressed;
+        // (Opened after its install: the button that had the keyboard is gone.)
+        self.wants_focus = true;
+        let base = self.focus.clone();
+        let sheet = cx.new(|cx| SignIn::new(self.client.clone(), self.live, entry.side, &entry.integration.id, &entry.integration.name, cx).in_place(base));
+        let watch = [
             // Signed in: its row says so (the accounts are read again as it closes).
             cx.observe(&sheet, |_: &mut FirstRun, sheet, cx| {
                 cx.notify();
@@ -738,14 +800,14 @@ impl FirstRun {
                 }
             }),
             cx.subscribe(&sheet, |this: &mut FirstRun, sheet, closed: &sign_in::Closed, cx| {
-                if let Some((key, _)) = this.sign_in.as_ref().filter(|(_, open)| *open == sheet) {
+                let key = this.attempts.iter().find(|(_, attempt)| attempt.sheet() == Some(&sheet)).map(|(key, _)| key.clone());
+                if let Some(key) = key {
+                    this.attempts.remove(&key);
+                    this.wants_focus = true;
                     // Signed in: its row waits for the box's word on it, offering nothing.
                     if closed.signed_in {
-                        this.checking.insert(key.clone());
+                        this.checking.insert(key);
                     }
-                    this.sign_in = None;
-                    this.sign_in_watch.clear();
-                    this.wants_focus = true;
                 }
                 // However it ended (a key may have gone in as it closed): read again.
                 this.read_accounts(cx);
@@ -753,14 +815,14 @@ impl FirstRun {
             }),
         ];
         sheet.update(cx, |sheet, cx| sheet.start(cx));
-        self.sign_in = Some((key, sheet));
+        self.attempts.insert(key, Attempt::SignIn { sheet, _watch: watch });
         cx.notify();
     }
 
     /// Draws an account as its agent's installer runs (shots, which run no clock).
     #[cfg(feature = "stand-in")]
     pub fn show_installing(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.installing = Some(key.to_owned());
+        self.attempts.insert(key.to_owned(), Attempt::Installing(None));
         cx.notify();
     }
 
@@ -769,15 +831,21 @@ impl FirstRun {
         self.problems.get(&format!("agent-{id}")).map(String::as_str)
     }
 
-    /// Give up both parts of a single attempt, including a pending catalog refresh.
-    pub fn close_sign_in(&mut self, cx: &mut Context<Self>) {
-        self.install_task = None;
-        self.after_install = None;
-        self.installing = None;
-        if let Some((_, sheet)) = self.sign_in.take() {
-            self.sign_in_watch.clear();
+    /// Gives up one account's install or sign-in, its Cancel, and what was said of an earlier one.
+    pub fn close_attempt(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.problems.remove(key);
+        if let Some(Attempt::SignIn { sheet, _watch }) = self.attempts.remove(key) {
+            drop(_watch);
             self.wants_focus = true;
             sheet.update(cx, |sheet, cx| sheet.close(cx));
+        }
+        cx.notify();
+    }
+
+    /// Gives up every one under way: these accounts are left behind.
+    pub fn close_sign_ins(&mut self, cx: &mut Context<Self>) {
+        for key in self.attempts.keys().cloned().collect::<Vec<_>>() {
+            self.close_attempt(&key, cx);
         }
         cx.notify();
     }
@@ -1140,7 +1208,7 @@ impl FirstRun {
             .child(actions().ml_auto()
                 .child(Button::new("first-run-next", "Skip for now").ghost().quiet().size(ButtonSize::Row).disabled(!self.can_go_on(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.go_on(cx))))
-                .when(signed_in && self.active_key().is_none(), |d| d.child(Button::new("first-run-continue", "Continue").primary().shortcut("↵")
+                .when(signed_in && !self.under_way(cx), |d| d.child(Button::new("first-run-continue", "Continue").primary().shortcut("↵")
                     .on_click(cx.listener(|this, _, _, cx| this.go_on(cx))))));
         vec![heading("Welcome to Kuvo", Some("Sign in with an account you already use."), cx), self.body(body), footer.into_any_element()]
     }
@@ -1158,10 +1226,9 @@ impl FirstRun {
             .selector(selector)
             .start_slot(AvatarFrame::new(space::S5).child(mark.size(space::S5)))
             .spacing(RowSpacing::Dense);
-        if let Some((_, sheet)) = self.sign_in.as_ref().filter(|(open, _)| *open == key) {
+        if let Some(sheet) = self.sign_in(&key) {
+            let cancel = self.cancel(&key, cx);
             let sign_in = sheet.read(cx);
-            let cancel = Button::new(format!("first-run-{key}-cancel"), "Cancel").size(ButtonSize::Small).ghost().quiet()
-                .on_click(cx.listener(|this, _, _, cx| this.close_sign_in(cx)));
             return match sign_in.step() {
                 sign_in::Step::Failed(why) => row
                     .description_element(div().debug_selector(|| "sign-in-failure".into()).text_ui(TypeSize::Small).text_color(c.danger).child(why.clone()))
@@ -1221,10 +1288,17 @@ impl FirstRun {
             .into_any_element()
     }
 
+    /// An account's own Cancel: the others go on.
+    fn cancel(&self, key: &str, cx: &mut Context<Self>) -> Button {
+        let gives_up = key.to_owned();
+        Button::new(format!("first-run-{key}-cancel"), "Cancel").size(ButtonSize::Small).ghost().quiet()
+            .on_click(cx.listener(move |this, _, _, cx| this.close_attempt(&gives_up, cx)))
+    }
+
     fn row_end(&self, entry: &AccountEntry, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let key = key_of(entry);
-        if self.installing.as_ref() == Some(&key) {
+        if matches!(self.attempts.get(&key), Some(Attempt::Installing(_))) {
             return div()
                 .debug_selector({
                     let key = key.clone();
@@ -1238,9 +1312,11 @@ impl FirstRun {
                 .text_color(c.text_muted)
                 .child(spinner(SharedString::from(format!("installing-{key}")), IconSize::Nav, c.text_muted))
                 .child("Installing…")
+                .child(self.cancel(&key, cx))
                 .into_any_element();
         }
-        if (self.checking.contains(&key) || self.after_install.as_ref() == Some(&key)) && entry.state != State::SignedIn {
+        let installed = matches!(self.attempts.get(&key), Some(Attempt::Installed));
+        if (self.checking.contains(&key) || installed) && entry.state != State::SignedIn {
             return div()
                 .debug_selector({
                     let key = key.clone();
@@ -1254,6 +1330,8 @@ impl FirstRun {
                 .text_color(c.text_muted)
                 .child(spinner(SharedString::from(format!("checking-{key}")), IconSize::Nav, c.text_muted))
                 .child("Checking…")
+                // (Signed in already, there's nothing left to give up.)
+                .when(installed, |d| d.child(self.cancel(&key, cx)))
                 .into_any_element();
         }
         if entry.state == State::SignedIn {
@@ -1355,7 +1433,10 @@ pub(crate) fn step_dots(at: usize, of: usize, cx: &App) -> AnyElement {
 
 impl Render for FirstRun {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.wants_focus) {
+        // (Not from a field another account's sign-in has in use, unless a button was pressed.)
+        let pressed = std::mem::take(&mut self.pressed);
+        let wanted = std::mem::take(&mut self.wants_focus);
+        if pressed || wanted && !self.attempts.values().filter_map(Attempt::sheet).any(|sheet| sheet.read(cx).has_keyboard(window, cx)) {
             window.focus(&self.focus, cx);
         }
         let held = self.client.gate().is_held();
@@ -1389,7 +1470,7 @@ impl Render for FirstRun {
                 match event.keystroke.key.as_str() {
                     // (With a sign-in open under a row, Return isn't the way on: what's typed
                     // there would be lost.)
-                    "enter" if !event.keystroke.modifiers.modified() && this.active_key().is_none() => this.go_on(cx),
+                    "enter" if !event.keystroke.modifiers.modified() && !this.under_way(cx) => this.go_on(cx),
                     "escape" => this.go_back(cx),
                     _ => {}
                 }

@@ -94,6 +94,9 @@ pub struct SignIn {
     /// Drawn in place, under its account's row (the first run), rather than as a sheet: no card
     /// or title of its own.
     in_place: bool,
+    /// What holds it in place, beside other accounts' sign-ins: it takes the keyboard from this,
+    /// never from a field another one has in use.
+    beside: Option<FocusHandle>,
     /// Its agent's mark, by the box's service id, beside the title.
     mark: Option<String>,
     /// Searches the accounts to choose from, where the box offers some (`Ways::choices`).
@@ -171,6 +174,7 @@ impl SignIn {
             misses: 0,
             wants_focus: true,
             in_place: false,
+            beside: None,
             mark: None,
             search,
             chosen_from: None,
@@ -193,9 +197,19 @@ impl SignIn {
         self
     }
 
-    pub fn in_place(mut self) -> SignIn {
+    pub fn in_place(mut self, beside: FocusHandle) -> SignIn {
         self.in_place = true;
+        self.beside = Some(beside);
         self
+    }
+
+    /// Whether the keyboard is in it.
+    pub(crate) fn has_keyboard(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    fn may_take_keyboard(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.beside.as_ref().is_none_or(|beside| beside.is_focused(window) || self.has_keyboard(window, cx) || window.focused(cx).is_none())
     }
 
     pub fn title(&self) -> String {
@@ -695,7 +709,7 @@ fn kind_icon(kind: &str) -> IconName {
 impl Render for SignIn {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
-        if std::mem::take(&mut self.wants_focus) {
+        if std::mem::take(&mut self.wants_focus) && self.may_take_keyboard(window, cx) {
             match &self.step {
                 Step::Key(_) => window.focus(&self.key.focus_handle(cx), cx),
                 Step::Form(_) => {

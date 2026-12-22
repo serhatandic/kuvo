@@ -97,7 +97,9 @@ pub(crate) fn register(
             // `fresh`: asked anew (you refreshed, or came back to the app).
             let fresh = query(&call.request.path, "fresh") == Some("1");
             let passive = query(&call.request.path, "passive") == Some("1");
-            if fresh && !passive {
+            // On Windows that's one read of the registry, and an installer that ran after Kuvo
+            // started has changed only what's there, so every listing takes it.
+            if (fresh || cfg!(windows)) && !passive {
                 kuvo_agents::login_path::refresh(&home).await;
             }
             let data = if passive {

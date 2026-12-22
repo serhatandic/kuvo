@@ -709,6 +709,20 @@ fn codex_from_its_own_installer_is_staged_with_every_program_its_release_has() {
     assert!(newer.executable.with_file_name("codex-code-mode-host").is_file());
 }
 
+/// Codex's desktop app on Windows keeps its program beside the ones it runs, with no manifest.
+#[test]
+fn a_windows_program_is_staged_with_the_helpers_named_after_it() {
+    let home = tempfile::tempdir().unwrap();
+    let copy = home.path().join("app/OpenAI/Codex/bin/0a1b2c");
+    put(&copy, "codex.exe", "codex");
+    put(&copy, "codex-windows-sandbox-setup.exe", "helper");
+    put(&copy, "rg.exe", "another program");
+    let staged = store::prepare(home.path(), "codex", &copy.join("codex.exe"), Some("@openai/codex")).unwrap();
+    let dir = staged.version_dir.clone().unwrap();
+    assert_eq!(staged.executable, dir.join("codex.exe"));
+    assert_eq!(staged_files(&dir), ["codex-windows-sandbox-setup.exe", "codex.exe"]);
+}
+
 /// Claude Code's, Grok's and Antigravity's own installers put each version in one file, beside
 /// older ones: only the one it runs is staged.
 #[cfg(unix)]
