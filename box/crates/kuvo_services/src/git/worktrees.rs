@@ -1,4 +1,14 @@
 //! The checkout records and their Settings routes. All mutations read the record again under its lock.
+pub(crate) mod auto;
+pub(crate) mod look;
+mod room;
+#[cfg(all(test, unix))]
+mod room_tests;
+#[cfg(all(test, unix))]
+mod auto_tests;
+#[cfg(all(test, unix))]
+mod look_tests;
+
 use super::{
     projects::WORKTREE_RECORDS,
     safe::{self, Intent},
@@ -31,6 +41,9 @@ struct Tree {
     used: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     restored: Option<bool>,
+    /// On a commit by itself, not on `branch`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detached: Option<bool>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -61,6 +74,15 @@ struct Saved {
     head: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<String>,
+    /// What Git doesn't hold of it is in `box/put-away/<id>`. None for one an older Kuvo put away.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    /// When it was put away.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<u64>,
+    /// What it took on the disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -73,6 +95,9 @@ struct Records {
     restorable: Vec<Saved>,
     #[serde(default, rename = "handedOver", skip_serializing_if = "Map::is_empty")]
     handed_over: Map<String, Value>,
+    /// Those being put away or brought back now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moving: Vec<room::Moving>,
 }
 
 fn refusal(status: StatusCode, message: impl Into<String>) -> Refusal {
@@ -134,6 +159,7 @@ fn read(home: &Path) -> Result<Records, Refusal> {
     Ok(Records {
         worktrees: rows(&fields, "worktrees"),
         restorable: rows(&fields, "restorable"),
+        moving: rows(&fields, "moving"),
         removed: fields
             .get("removed")
             .and_then(Value::as_object)
@@ -286,63 +312,6 @@ async fn drop_snapshot(tree: &Tree, commit: &str) {
         &["update-ref", "-d", &snapshot_ref(tree, commit), commit],
     )
     .await;
-}
-
-// Keep the combined staged and unstaged contents in a separate index, without
-// moving HEAD or changing what is staged in the checkout.
-async fn snapshot(home: &Path, tree: &Tree) -> Result<Option<String>, ()> {
-    let status = git(
-        &tree.root,
-        &[
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            "--ignore-submodules=none",
-        ],
-    )
-    .await
-    .ok_or(())?;
-    if status.is_empty() {
-        return Ok(None);
-    }
-    let dir = tempfile::tempdir_in(home.join("run")).map_err(|_| ())?;
-    let index = dir.path().join("index");
-    let index = index.to_str().ok_or(())?;
-    let env = [("GIT_INDEX_FILE", index)];
-    git_with(&tree.root, &["read-tree", "HEAD"], Intent::Asked, &env)
-        .await
-        .ok_or(())?;
-    git_with(&tree.root, &["add", "-A"], Intent::Asked, &env)
-        .await
-        .ok_or(())?;
-    let contents = git_with(&tree.root, &["write-tree"], Intent::Own, &env)
-        .await
-        .ok_or(())?;
-    let commit = git_with(
-        &tree.root,
-        &[
-            "commit-tree",
-            &contents,
-            "-p",
-            "HEAD",
-            "-m",
-            &format!(
-                "What wasn't committed in {} when its worktree was removed",
-                tree.branch
-            ),
-        ],
-        Intent::Own,
-        BY_KUVO,
-    )
-    .await
-    .ok_or(())?;
-    git(
-        &tree.root,
-        &["update-ref", &snapshot_ref(tree, &commit), &commit],
-    )
-    .await
-    .ok_or(())?;
-    Ok(Some(commit))
 }
 
 fn slug(title: &str) -> String {
@@ -503,133 +472,59 @@ async fn listed_saved(saved: &Saved) -> Value {
     row
 }
 
-/// Projects and Storage share one bounded Git scan. The settings streams wake when
-/// it finishes. Replacing the records drops the receiver and cancels the old scan.
-#[derive(Default)]
-pub(crate) struct Checks {
-    scan: std::sync::Mutex<Option<Scan>>,
-    pub(crate) changed: tokio::sync::watch::Sender<()>,
-}
-
-#[derive(Default)]
-struct Status {
-    uncommitted: Option<bool>,
-    ahead: Option<u64>,
-}
-
-impl Status {
-    async fn read(tree: Tree) -> Self {
-        if !tree.root.exists() {
-            return Self::default();
-        }
-        Self {
-            uncommitted: dirty(&tree).await,
-            ahead: ahead(&tree).await,
-        }
-    }
-
-    fn apply(&self, view: &mut Value) {
-        if let Some(value) = self.uncommitted {
-            view["uncommitted"] = json!(value);
-        }
-        if let Some(value) = self.ahead {
-            view["ahead"] = json!(value);
-        }
-    }
-}
-
-async fn check(trees: Vec<Tree>) -> Vec<Status> {
-    use futures_util::{StreamExt, stream};
-    stream::iter(trees)
-        .map(Status::read)
-        .buffered(2)
-        .collect()
-        .await
-}
-
-struct Scan {
-    trees: Vec<Tree>,
-    result: tokio::sync::watch::Receiver<Option<(std::time::Instant, Vec<Status>)>>,
-}
-
-impl Checks {
-    pub(crate) async fn list(
-        &self,
-        home: &Path,
-        engine: &Engine,
-        whole_tab: bool,
-    ) -> Result<(Value, Value), Refusal> {
-        let records = WORKTREE_RECORDS
-            .read(&home.join("box/worktrees.json"))
-            .map_err(super::unsupported)?
-            .map(|record| record.fields)
-            .unwrap_or_default();
-        let trees: Vec<Tree> = records
-            .get("worktrees")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(storage)?
-            .unwrap_or_default();
-        let rows = match trees.first() {
-            Some(first) => engine
-                .worktree_sessions()
-                .await
-                .map_err(|error| inventory_unknown(first, error))?,
-            None => Vec::new(),
-        };
-        let mut views: Vec<_> = trees.iter().map(|tree| tree.view(&rows)).collect();
-        // Only a tab can use the background scan. Actions must recheck every row
-        // before accepting a revision, and older section readers expect a complete page.
-        let checking = if whole_tab {
-            !trees.is_empty() && !self.apply(trees, &mut views)
-        } else {
-            for (view, status) in views.iter_mut().zip(check(trees).await) {
-                status.apply(view);
-            }
-            false
-        };
-        Ok((
-            json!({"worktrees":views,"checking":checking}),
-            Value::Object(records),
-        ))
-    }
-
-    fn apply(&self, trees: Vec<Tree>, views: &mut [Value]) -> bool {
-        let mut current = self.scan.lock().expect("worktree checks");
-        if let Some(scan) = current.as_ref().filter(|scan| scan.trees == trees) {
-            let result = scan.result.borrow();
-            let Some((at, values)) = result.as_ref() else {
-                return false;
-            };
-            if at.elapsed() < Duration::from_secs(60) {
-                for (view, status) in views.iter_mut().zip(values) {
-                    status.apply(view);
-                }
-                return true;
-            }
-        }
-        let (send, result) = tokio::sync::watch::channel(None);
-        *current = Some(Scan {
-            trees: trees.clone(),
-            result,
-        });
-        let changed = self.changed.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = send.closed() => (),
-                values = check(trees) => if send.send(Some((std::time::Instant::now(), values))).is_ok() { changed.send_replace(()); }
-            }
-        });
-        false
-    }
-}
-
+/// This computer's worktrees: making them, putting them away and bringing them back.
 #[derive(Clone)]
-struct Owner {
+pub struct Owner {
     engine: Engine,
     home: PathBuf,
     turn: Arc<tokio::sync::Mutex<()>>,
+    /// One is put away at a time.
+    away: Arc<tokio::sync::Mutex<()>>,
+    /// Those coming back now, each once.
+    coming: Arc<std::sync::Mutex<std::collections::BTreeMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>,
+    recovered: Arc<tokio::sync::OnceCell<()>>,
+    /// Those that stay until something about them changes, as last looked at.
+    stays: Arc<std::sync::Mutex<std::collections::BTreeMap<PathBuf, (std::time::Instant, super::put_away::Stays)>>>,
+    /// What the Storage page asked for: as far as it is, and what's still to do.
+    job: Arc<tokio::sync::watch::Sender<auto::Job>>,
+    wanted: Arc<std::sync::Mutex<auto::Wanted>>,
+    pub(crate) merges: Arc<auto::Merges>,
+    #[cfg(test)]
+    steps: Steps,
+}
+
+/// Where a test has a step wait for good, as a computer that stops there.
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct Steps(Arc<std::sync::Mutex<Option<Box<dyn Fn(room::Step) -> bool + Send>>>>);
+
+impl Owner {
+    pub fn new(engine: Engine, home: PathBuf) -> Self {
+        Self {
+            engine,
+            home,
+            turn: Arc::default(),
+            away: Arc::default(),
+            coming: Arc::default(),
+            recovered: Arc::default(),
+            stays: Arc::default(),
+            job: Arc::new(tokio::sync::watch::channel(auto::Job::default()).0),
+            wanted: Arc::default(),
+            merges: Arc::default(),
+            #[cfg(test)]
+            steps: Steps::default(),
+        }
+    }
+
+    async fn at(&self, _step: room::Step) {
+        #[cfg(test)]
+        {
+            let stops = self.steps.0.lock().expect("steps").as_ref().is_some_and(|stops| stops(_step));
+            if stops {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
 }
 
 impl Owner {
@@ -750,6 +645,7 @@ impl Owner {
                 prefix: None,
                 used: None,
                 restored: None,
+                detached: None,
                 extra: Map::new(),
             };
             change(&self.home, |records| {
@@ -762,279 +658,13 @@ impl Owner {
         Ok(json!({}))
     }
 
-    async fn remove(&self, body: &Value) -> Result<Value, Refusal> {
-        let _turn = self.turn.lock().await;
-        let tree = read(&self.home)?
-            .worktrees
-            .into_iter()
-            .find(|tree| {
-                body["path"]
-                    .as_str()
-                    .is_some_and(|p| Path::new(p) == tree.root)
-            })
-            .ok_or_else(missing)?;
-        let rows = self.engine.worktree_sessions().await
-            .map_err(|error| inventory_unknown(&tree, error))?;
-        if let Some(was) = body.get("was") {
-            let mut now = json!({"record":tree});
-            if let Some(value) = dirty(&tree).await {
-                now["uncommitted"] = json!(value);
-            }
-            if let Some(value) = ahead(&tree).await {
-                now["ahead"] = json!(value);
-            }
-            if &now != was {
-                return Err(conflict(crate::config::CHANGED_SINCE));
-            }
-        }
-        let discard = body["discard"] != false;
-        let forget = body["forget"] == true;
-        self.remove_tree(tree, discard, forget, false, &rows, None)
-            .await?;
-        Ok(json!({}))
-    }
-
-    async fn remove_tree(
-        &self,
-        tree: Tree,
-        discard: bool,
-        forget: bool,
-        keep: bool,
-        rows: &[WorktreeConversation],
-        sweep: Option<&tokio::sync::watch::Receiver<()>>,
-    ) -> Result<(), Refusal> {
-        if rows.iter().any(|row| tree.contains(row) && row.running) {
-            return Err(conflict(format!(
-                "An agent is still working in the worktree of {}, so it stays. Stop it first, then remove the worktree.",
-                tree.branch
-            )));
-        }
-        if forget && rows.iter().any(|row| tree.contains(row)) {
-            return Err(conflict(format!(
-                "A session works in the worktree of {}, so it stays. Remove it with the session, or under Projects in this computer’s settings.",
-                tree.branch
-            )));
-        }
-        let gone = !tree.root.exists();
-        if !discard && !keep && !gone && dirty(&tree).await != Some(false) {
-            return Err(conflict(format!(
-                "The worktree of {} has changes that aren’t committed, so it stays. Commit them, or remove it under Projects in this computer’s settings, which throws them away.",
-                tree.branch
-            )));
-        }
-        let head = if gone {
-            git(
-                &tree.project,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/heads/{}", tree.branch),
-                ],
-            )
-            .await
-        } else {
-            git(&tree.root, &["rev-parse", "--verify", "--quiet", "HEAD"]).await
-        };
-        // Do not remove a checkout with commits on no branch until those commits have a branch.
-        let mut saved_tree = tree.clone();
-        if !gone
-            && git(&tree.root, &["symbolic-ref", "--quiet", "HEAD"])
-                .await
-                .is_none()
-            && let Some(head) = &head
-            && git(
-                &tree.root,
-                &[
-                    "for-each-ref",
-                    "--contains",
-                    head,
-                    "--format=%(refname)",
-                    "refs/heads",
-                ],
-            )
-            .await
-            .is_some_and(|s| s.is_empty())
-        {
-            let kept = free_branch(&tree.root, &format!("{}-kept",tree.branch)).await.ok_or_else(|| conflict(format!("The worktree of {} has commits on no branch, and they couldn’t be kept on one, so it stays.",tree.branch)))?;
-            if git(&tree.root, &["branch", &kept, head]).await.is_none() {
-                return Err(conflict(format!(
-                    "The worktree of {} has commits on no branch, and they couldn’t be kept on one, so it stays.",
-                    tree.branch
-                )));
-            }
-            saved_tree.branch = kept;
-        }
-        let saved = if keep && !gone {
-            snapshot(&self.home, &tree).await.map_err(|_| {
-                conflict(format!(
-                    "What isn’t committed in the worktree of {} couldn’t be kept, so it stays.",
-                    tree.branch
-                ))
-            })?
-        } else {
-            None
-        };
-        let removed: Result<(), Refusal> = async {
-            // A sweep shares one inventory. If a conversation changed during Git's
-            // preparatory work, leave the checkout for the next sweep.
-            let running = self.engine.running_sessions();
-            if sweep.is_some_and(|due| due.has_changed().unwrap_or(true))
-                || rows.iter().any(|row| tree.contains(row) && running.contains(&row.session))
-            {
-                return Err(conflict(crate::config::CHANGED_SINCE));
-            }
-            if gone {
-                let _ = git(&tree.project, &["worktree", "prune"]).await;
-            } else {
-                let root = tree.root.to_string_lossy();
-                let mut args = vec!["worktree", "remove"];
-                if discard || keep {
-                    args.push("--force");
-                }
-                args.push(&root);
-                asked(&tree.project, &args).await.ok_or_else(|| {
-                    refusal(StatusCode::BAD_GATEWAY, "Its folder couldn't be removed.")
-                })?;
-            }
-            Ok(())
-        }
-        .await;
-        if let Err(error) = removed {
-            if let Some(commit) = &saved {
-                drop_snapshot(&tree, commit).await;
-            }
-            return Err(error);
-        }
-        let _ = git(
-            &tree.project,
-            &[
-                "branch",
-                if forget { "-D" } else { "-d" },
-                "--",
-                &tree.branch,
-            ],
-        )
-        .await;
-        change(&self.home, |records| {
-            records.worktrees.retain(|old| old.root != tree.root);
-            let folder = tree.folder().to_string_lossy().into_owned();
-            records.removed.shift_remove(&folder);
-            records.removed.insert(folder, json!(tree.project));
-            while records.removed.len() > 200 {
-                if let Some(first) = records.removed.keys().next().cloned() {
-                    records.removed.shift_remove(&first);
-                }
-            }
-            records.restorable.retain(|old| old.tree.root != tree.root);
-            if !forget && let Some(head) = head {
-                records.restorable.push(Saved {
-                    tree: saved_tree,
-                    head,
-                    snapshot: saved,
-                });
-            }
-        })
-        .await
-    }
-
+    /// Brings one back, also with none of its sessions going on.
     async fn restore(&self, body: &Value) -> Result<Value, Refusal> {
-        let _turn = self.turn.lock().await;
-        let saved = read(&self.home)?
-            .restorable
-            .into_iter()
-            .find(|saved| {
-                body["folder"].as_str().is_some_and(|p| {
-                    Path::new(p) == saved.tree.root || Path::new(p) == saved.tree.folder()
-                })
-            })
-            .ok_or_else(not_restorable)?;
-        let mut tree = saved.tree;
-        if !tree.project.exists() {
-            return Err(conflict("Its project folder is gone."));
-        }
-        if tree.root.exists()
-            && std::fs::read_dir(&tree.root).map_or(true, |mut entries| entries.next().is_some())
-        {
-            return Err(conflict("Something else is in its folder now."));
-        }
-        let snapshot = if let Some(commit) = saved.snapshot.as_deref() {
-            git(
-                &tree.project,
-                &["cat-file", "-e", &format!("{commit}^{{commit}}")],
-            )
-            .await
-            .map(|_| commit)
-        } else {
-            None
-        };
-        let branch = branch_exists(&tree).await;
-        if !branch
-            && git(
-                &tree.project,
-                &["cat-file", "-e", &format!("{}^{{commit}}", saved.head)],
-            )
-            .await
-            .is_none()
-        {
-            return Err(conflict("Its work is gone, so it can’t come back."));
-        }
-        let _ = git(&tree.project, &["worktree", "prune"]).await;
-        let root = tree.root.to_string_lossy();
-        let args = if branch {
-            vec!["worktree", "add", &root, &tree.branch]
-        } else {
-            vec!["worktree", "add", "-b", &tree.branch, &root, &saved.head]
-        };
-        asked(&tree.project, &args)
-            .await
-            .ok_or_else(|| conflict("Its folder couldn’t be made again."))?;
-        if let Some(commit) = snapshot {
-            let onto = git(&tree.root, &["rev-parse", "HEAD"]).await;
-            let parent = git(&tree.root, &["rev-parse", &format!("{commit}^")]).await;
-            let back = if onto.is_some() && onto == parent {
-                asked(&tree.root, &["read-tree", "-m", "-u", "HEAD", commit]).await
-            } else {
-                git_with(
-                    &tree.root,
-                    &["cherry-pick", "--no-commit", commit],
-                    Intent::Asked,
-                    BY_KUVO,
-                )
-                .await
-            };
-            if back.is_none() {
-                let _ = asked(&tree.root, &["cherry-pick", "--abort"]).await;
-                let _ = asked(&tree.project, &["worktree", "remove", "--force", &root]).await;
-                if !branch {
-                    let _ = git(&tree.project, &["branch", "-D", "--", &tree.branch]).await;
-                }
-                return Err(conflict(format!(
-                    "Its saved changes clash with newer work on {}.",
-                    tree.branch
-                )));
-            }
-            let _ = asked(&tree.root, &["reset", "--quiet"]).await;
-        }
-        tree.made = None;
-        tree.prefix = None;
-        tree.used = Some(false);
-        tree.restored = Some(true);
-        change(&self.home, |records| {
-            records.restorable.retain(|old| old.tree.root != tree.root);
-            records.worktrees.retain(|old| old.root != tree.root);
-            records.worktrees.push(tree.clone());
-        })
-        .await?;
-        if let Some(commit) = snapshot {
-            drop_snapshot(&tree, commit).await;
-        }
-        if let Ok(rows) = self.engine.worktree_sessions().await {
-            for row in rows.iter().filter(|row| tree.contains(row)) {
-                let _ = self.engine.tell_worktree(&row.session).await;
-            }
-        }
-        Ok(json!(tree))
+        let folder = body["folder"].as_str().map(PathBuf::from).ok_or_else(not_restorable)?;
+        // (One that's just being put away is waited for, and comes back.)
+        let _inside = self.engine.folders().enter(&folder).await.map_err(|error| conflict(error.to_string()))?;
+        let back = read(&self.home)?.worktrees.into_iter().find(|tree| tree.root == folder || tree.folder() == folder);
+        back.map(|tree| json!(tree)).ok_or_else(not_restorable)
     }
 
     async fn name_due(
@@ -1155,13 +785,18 @@ impl Owner {
                 continue;
             }
             let keep = rows.iter().any(|row| row.independent && tree.contains(row));
-            let _ = self.remove_tree(tree, !keep, false, keep, &rows, Some(due)).await;
+            if self.stays_because(&tree.root).is_some() {
+                continue;
+            }
+            let rule = room::Rule { keep, unused: None, now: std::time::SystemTime::now(), low: true };
+            let _ = self.put_away_noted(&tree.root, &rows, rule).await;
         }
         // The complete inventory also identifies saved checkouts whose last session is gone.
         if due.has_changed().unwrap_or(true) {
             return Ok(());
         }
-        let orphans: Vec<_> = read(&self.home)?
+        // (Only those kept before it was read: one put away since can have a session it doesn't.)
+        let orphans: Vec<_> = records
             .restorable
             .into_iter()
             .filter(|saved| {
@@ -1174,9 +809,7 @@ impl Owner {
             if due.has_changed().unwrap_or(true) {
                 break;
             }
-            if let Some(commit) = &saved.snapshot {
-                drop_snapshot(&saved.tree, commit).await;
-            }
+            self.forget(saved).await;
             removed.push(saved);
         }
         if !removed.is_empty() {
@@ -1339,16 +972,18 @@ impl Owner {
     }
 }
 
-pub(super) fn register(registry: &mut Registry, home: PathBuf, engine: Engine) {
+pub(super) fn register(registry: &mut Registry, owner: Owner, account: &Path) {
     use kuvo_protocol::routes::*;
-    let owner = Owner {
-        engine,
-        home,
-        turn: Arc::default(),
-    };
+    let keeper: Arc<dyn kuvo_store::folders::Keeper> = Arc::new(owner.clone());
+    owner.engine.folders().kept_by(&keeper);
     watch(owner.clone());
+    if auto::by_itself(&owner.home, account) {
+        auto::watch(owner.clone());
+    }
     let listed = owner.clone();
     registry.register::<get_kuvo_worktrees::Spec, _, _>(Access::Any, move |call| {
+        // (The folders hold their keeper weakly: it lives as long as the routes do.)
+        let _ = &keeper;
         let owner = listed.clone();
         async move {
             let asked = |key: &str, value: &str| call.request.path.split_once('?').is_some_and(|(_, query)| {
@@ -1402,7 +1037,6 @@ pub(super) fn register(registry: &mut Registry, home: PathBuf, engine: Engine) {
     }
     route!(post_kuvo_worktrees, create);
     route!(post_kuvo_worktrees_record, record);
-    route!(post_kuvo_worktrees_remove, remove);
     route!(post_kuvo_worktrees_restore, restore);
 }
 
@@ -1441,16 +1075,17 @@ mod sweep_tests {
             prefix: None,
             used: Some(true),
             restored: None,
+            detached: None,
             extra: Map::new(),
         };
         let saved = change(home.path(), |records| {
             records.worktrees = vec![gone("one"), gone("two")];
             records.restorable =
-                vec![Saved { tree: gone("three"), head: "0".repeat(40), snapshot: None }];
+                vec![Saved { tree: gone("three"), head: "0".repeat(40), snapshot: None, id: None, at: None, bytes: None }];
         })
         .await;
         assert!(saved.is_ok(), "records kept");
-        let owner = Owner { engine, home: home.path().to_owned(), turn: Arc::default() };
+        let owner = Owner::new(engine, home.path().to_owned());
         let (_due, mut sweeps) = tokio::sync::watch::channel(());
         assert!(owner.sweep(&mut sweeps).await.is_ok(), "swept");
         let Ok(records) = read(home.path()) else { panic!("records read") };

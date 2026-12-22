@@ -500,8 +500,8 @@
       "Sidebar",
       "Settings",
       "{computer}",
-      "Projects",
-      "Worktree folder"
+      "Storage",
+      "New worktrees go in"
     ],
     "platforms": [
       "mac",
@@ -651,7 +651,7 @@
       "Settings",
       "{computer}",
       "Storage",
-      "Older versions"
+      "Older versions of files agents changed"
     ],
     "platforms": [
       "mac",
@@ -660,13 +660,12 @@
     ]
   },
   {
-    "question": "Where is the older versions storage budget?",
+    "question": "How do I make room on a full disk?",
     "path": [
       "Sidebar",
       "Settings",
       "{computer}",
-      "Storage",
-      "Keep older versions up to"
+      "Storage"
     ],
     "platforms": [
       "mac",

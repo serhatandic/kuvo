@@ -2,7 +2,7 @@
 
 use std::fs::{File, Metadata};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Each extension a viewer knows, and the type it's sent as; any other is
 /// `application/octet-stream`.
@@ -95,6 +95,8 @@ pub(crate) enum Unopened {
     Missing,
     /// There but not to be read here (permissions, a loop of links).
     Refused,
+    /// Kept of a worktree that's put away, and larger than anything shown here.
+    TooLarge,
 }
 
 impl From<io::Error> for Unopened {
@@ -110,6 +112,10 @@ impl From<io::Error> for Unopened {
 pub(crate) struct Opened {
     pub(crate) file: File,
     pub(crate) metadata: Metadata,
+    /// Where it was opened.
+    pub(crate) path: PathBuf,
+    /// Only made to be looked at: it goes with this.
+    pub(crate) copy: Option<tempfile::TempPath>,
 }
 
 /// Opens a regular file without opening a folder or a special file (a pipe would block): checked
@@ -123,7 +129,7 @@ pub(crate) fn open_regular(path: &Path) -> Result<Opened, Unopened> {
     if !metadata.is_file() {
         return Err(Unopened::Missing);
     }
-    Ok(Opened { file, metadata })
+    Ok(Opened { file, metadata, path: path.to_owned(), copy: None })
 }
 
 #[cfg(test)]

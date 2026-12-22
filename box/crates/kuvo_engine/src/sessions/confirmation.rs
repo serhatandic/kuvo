@@ -2,6 +2,7 @@
 
 use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 
+use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream};
 use http::StatusCode;
 use kuvo_server::Refusal;
 use serde::Serialize;
@@ -82,14 +83,74 @@ pub(super) fn as_read(session: &Session, confirm: &Confirmation, running: bool, 
     was
 }
 
-/// Whether each worktree has nothing uncommitted, asked of git once for one answer.
-type Clean = BTreeMap<String, bool>;
+/// What only a worktree has, by its folder.
+type Clean = BTreeMap<String, Only>;
+
+/// What's nowhere else once a worktree is gone. (Its branch stays.)
+#[derive(Clone, Copy, Default)]
+struct Only {
+    uncommitted: bool,
+    /// It's on commits that no branch has.
+    loose: bool,
+}
+
+impl Only {
+    fn with(self, other: Self) -> Self {
+        Self { uncommitted: self.uncommitted || other.uncommitted, loose: self.loose || other.loose }
+    }
+
+    /// The commit `head` is on no branch, here or as last heard from elsewhere, and has no tag.
+    async fn loose(folder: &str, head: &str) -> bool {
+        let only = ["rev-list", "--max-count=1", head, "--not", "--branches", "--remotes", "--tags"];
+        crate::start_session::git(Path::new(folder), &only).await.is_some_and(|commit| !commit.is_empty())
+    }
+
+    async fn live(root: &str) -> Self {
+        let status = ["status", "--porcelain", "--untracked-files=normal"];
+        let status = crate::start_session::git(Path::new(root), &status).await;
+        Self { uncommitted: status.is_none_or(|status| !status.is_empty()), loose: Self::loose(root, "HEAD").await }
+    }
+
+    /// Of one put away.
+    async fn kept(tree: &worktree_notes::Worktree) -> Self {
+        let Some(snapshot) = tree.snapshot.as_deref().filter(|commit| !commit.is_empty()) else { return Self::default() };
+        let (Some(_), Some(head)) = (&tree.id, &tree.head) else { return Self { uncommitted: true, loose: false } };
+        // (Staged and then put back as it was: that's a change too.)
+        let files = [head, snapshot, &format!("{snapshot}^2")].map(|commit| format!("{commit}^{{tree}}"));
+        let files = crate::start_session::git(Path::new(&tree.project), &["rev-parse", &files[0], &files[1], &files[2]]).await;
+        let same = files.is_some_and(|files| {
+            let files: Vec<_> = files.lines().collect();
+            files.len() == 3 && files.iter().all(|tree| *tree == files[0])
+        });
+        Self { uncommitted: !same, loose: Self::loose(&tree.project, head).await }
+    }
+
+    /// Of every worktree `sessions` are in, several at a time: there can be a hundred.
+    async fn of_all(sessions: &[&Session], records: &Records) -> Clean {
+        let mut asks: BTreeMap<&str, BoxFuture<'_, (String, Self)>> = BTreeMap::new();
+        for (tree, at) in sessions.iter().filter_map(|session| records.at(session.directory())) {
+            asks.entry(&tree.root).or_insert_with(|| {
+                async move {
+                    let only = match at {
+                        Location::Removed => Self::kept(tree).await,
+                        Location::Live if Path::new(&tree.root).exists() => Self::live(&tree.root).await,
+                        Location::Live => Self::default(),
+                    };
+                    (tree.root.clone(), only)
+                }
+                .boxed()
+            });
+        }
+        stream::iter(asks.into_values().collect::<Vec<_>>()).buffer_unordered(8).collect().await
+    }
+}
 
 #[derive(Default)]
 struct Worktrees {
     live: usize,
-    uncommitted: bool,
+    lost: Only,
     kept: usize,
+    kept_lost: Only,
 }
 
 fn title(session: &Session) -> String {
@@ -108,7 +169,8 @@ pub(super) async fn one(engine: &Engine, session: &Session) -> Result<Confirmati
         Some(_) => agent_rows(engine).await.unwrap_or_default(),
         None => Vec::new(),
     };
-    Ok(describe(&[session], 1, &rows, &records, &mut Clean::new()).await)
+    let clean = Only::of_all(&[session], &records).await;
+    Ok(describe(&[session], 1, &rows, &records, &clean))
 }
 
 /// What deleting the sessions `ids` takes with them. `each`: each one as it was read too (`Each`),
@@ -137,13 +199,13 @@ pub(super) async fn many(engine: &Engine, mut ids: BTreeSet<&str>, each: bool) -
         return Err(Refusal::new(StatusCode::NOT_FOUND, "None of them is here."));
     }
     let records = records(engine).await?;
-    let mut clean = Clean::new();
+    let clean = Only::of_all(&deleting, &records).await;
     let mut own = None;
     if each {
         count = deleting.len();
         let mut words = BTreeMap::new();
         for session in &deleting {
-            let confirm = describe(&[*session], 1, &rows, &records, &mut clean).await;
+            let confirm = describe(&[*session], 1, &rows, &records, &clean);
             let beside = Beside::of(&rows, &session.id);
             let was = as_read(session, &confirm, working.contains(session.id.as_str()), &beside);
             let used = beside.used.iter().copied().chain([session.used()]).collect::<Option<Vec<_>>>()
@@ -152,7 +214,7 @@ pub(super) async fn many(engine: &Engine, mut ids: BTreeSet<&str>, each: bool) -
         }
         own = Some(words);
     }
-    Ok(Several { all: describe(&deleting, count, &rows, &records, &mut clean).await, each: own })
+    Ok(Several { all: describe(&deleting, count, &rows, &records, &clean), each: own })
 }
 
 async fn records(engine: &Engine) -> Result<Records, Refusal> {
@@ -161,12 +223,12 @@ async fn records(engine: &Engine) -> Result<Records, Refusal> {
         .map_err(|error| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))
 }
 
-async fn describe(
+fn describe(
     deleting: &[&Session],
     count: usize,
     rows: &[Observed],
     records: &Records,
-    clean: &mut Clean,
+    clean: &Clean,
 ) -> Confirmation {
     let asked = deleting
         .iter()
@@ -190,35 +252,26 @@ async fn describe(
             .filter(|row| !asked.contains(row.session.id.as_str()));
         match location {
             Location::Removed => {
-                if tree
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|commit| !commit.is_empty())
-                    && others.count() == 0
-                {
+                if others.count() != 0 {
+                    continue;
+                }
+                let only = clean.get(&tree.root).copied().unwrap_or_default();
+                if only.uncommitted || only.loose {
                     worktrees.kept += 1;
+                    worktrees.kept_lost = worktrees.kept_lost.with(only);
                 }
             }
+            // (Its folder is gone already: nothing goes with the session.)
+            Location::Live if !Path::new(&tree.root).exists() => {}
             Location::Live => {
                 if others.clone().any(|row| !row.session.archived()) {
                     continue;
                 }
                 worktrees.live += 1;
-                if others.count() == 0 && !worktrees.uncommitted {
-                    let clean = match clean.get(&tree.root) {
-                        Some(clean) => *clean,
-                        None => {
-                            let found = crate::start_session::git(
-                                Path::new(&tree.root),
-                                &["status", "--porcelain", "--untracked-files=normal"],
-                            )
-                            .await
-                            .is_some_and(|status| status.is_empty());
-                            clean.insert(tree.root.clone(), found);
-                            found
-                        }
-                    };
-                    worktrees.uncommitted = !clean || there.clone().any(|row| row.running);
+                if others.count() == 0 {
+                    let mut only = clean.get(&tree.root).copied().unwrap_or_default();
+                    only.uncommitted |= there.clone().any(|row| row.running);
+                    worktrees.lost = worktrees.lost.with(only);
                 }
             }
         }
@@ -227,14 +280,15 @@ async fn describe(
     let (title, message) = if count == 1
         && let [session] = deleting
     {
-        let message = if worktrees.uncommitted {
-            "Its worktree and changes that weren’t committed are deleted too."
-        } else if worktrees.live != 0 {
-            "Its worktree is deleted too."
-        } else if worktrees.kept != 0 {
-            "The changes kept to restore its worktree are deleted too."
-        } else {
-            UNDO
+        let message = match (worktrees.live, worktrees.lost, worktrees.kept, worktrees.kept_lost) {
+            (1.., Only { uncommitted: true, loose: true }, ..) => "Its worktree is deleted too, with changes that weren’t committed and commits that are on no branch.",
+            (1.., Only { uncommitted: true, .. }, ..) => "Its worktree and changes that weren’t committed are deleted too.",
+            (1.., Only { loose: true, .. }, ..) => "Its worktree and commits that are on no branch are deleted too.",
+            (1.., ..) => "Its worktree is deleted too.",
+            (_, _, 1.., Only { uncommitted: true, loose: true }) => "The changes kept to restore its worktree are deleted too, with commits that are on no branch.",
+            (_, _, 1.., Only { uncommitted: true, .. }) => "The changes kept to restore its worktree are deleted too.",
+            (_, _, 1.., _) => "Commits of its worktree that are on no branch are deleted too.",
+            _ => UNDO,
         };
         (title(session), message.to_owned())
     } else {
@@ -245,17 +299,19 @@ async fn describe(
             } else {
                 " The worktrees they were in are deleted too"
             });
-            message.push_str(if worktrees.uncommitted {
-                ", with changes that weren’t committed."
-            } else {
-                "."
+            message.push_str(match worktrees.lost {
+                Only { uncommitted: true, loose: true } => ", with changes that weren’t committed and commits that are on no branch.",
+                Only { uncommitted: true, .. } => ", with changes that weren’t committed.",
+                Only { loose: true, .. } => ", with commits that are on no branch.",
+                _ => ".",
             });
         }
         if worktrees.kept > 0 {
-            message.push_str(if worktrees.kept == 1 {
-                " The changes kept to restore their worktree go too."
-            } else {
-                " The changes kept to restore their worktrees go too."
+            let their = if worktrees.kept == 1 { "their worktree" } else { "their worktrees" };
+            message.push_str(&match worktrees.kept_lost {
+                Only { uncommitted: true, loose: true } => format!(" The changes kept to restore {their} go too, with commits that are on no branch."),
+                Only { uncommitted: true, .. } => format!(" The changes kept to restore {their} go too."),
+                _ => format!(" Commits of {their} that are on no branch go too."),
             });
         }
         message.push(' ');

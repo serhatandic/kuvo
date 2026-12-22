@@ -262,6 +262,41 @@ test("session Delete and Delete All confirm which worktrees and saved changes go
     "the still-open conversation to keep its worktree");
 });
 
+test("deleting a session whose worktree is put away names only what's nowhere else", { timeout: 45000 }, async t => {
+  const { here, env, home, start } = await computerFor(t, "session-delete-put-away");
+  const project = path.join(home, "project");
+  fs.mkdirSync(project);
+  repository(env, project);
+  const said = (...args) => git(env, project, ...args).trim();
+  const head = said("rev-parse", "HEAD"), same = `${head}^{tree}`;
+  write(path.join(project, "file"), "Changed\n");
+  const changed = said("stash", "create");
+  git(env, project, "checkout", "-q", "--", "file");
+  const commit = (tree, ...parents) => said("commit-tree", tree, ...parents.flatMap(parent => ["-p", parent]), "-m", "Kept");
+  // As one is kept: the files, on the commit it was at, with what was staged beside it.
+  const kept = (at, files, staged) => ({ head: at, snapshot: commit(files, at, commit(staged, at)) });
+  const loose = commit(same, head);
+  const cases = {
+    clean: [kept(head, same, same), "This can’t be undone."],
+    changed: [kept(head, `${changed}^{tree}`, same), "The changes kept to restore its worktree are deleted too."],
+    staged: [kept(head, same, `${changed}^{tree}`), "The changes kept to restore its worktree are deleted too."],
+    loose: [kept(loose, same, same), "Commits of its worktree that are on no branch are deleted too."],
+    both: [kept(loose, `${changed}^{tree}`, same), "The changes kept to restore its worktree are deleted too, with commits that are on no branch."],
+  };
+  const restorable = Object.entries(cases).map(([name, [saved]]) => {
+    const root = path.join(home, "trees", name);
+    here.agents.seed(`ses_${name}`, { title: name, directory: root });
+    return { root, folder: root, project, branch: name, id: `kept-${name}`, ...saved };
+  });
+  write(path.join(home, "box", "worktrees.json"), JSON.stringify({ formatVersion: 1, worktrees: [], restorable }));
+  const record = await start();
+  for (const [name, [, message]] of Object.entries(cases)) {
+    const reply = await request(record, "GET", `kuvo/sessions/ses_${name}/actions`, undefined, headers);
+    assert.equal(reply.status, 200, reply.text);
+    assert.equal(reply.json.actions.find(row => row.id === "delete").confirm.message, message, name);
+  }
+});
+
 // The box's own store makes the worktree, so the boundary is a refused conversation (unknown
 // provider) and a successfully kept one.
 test("an interrupted start removes an unused worktree and keeps the one a conversation took", { timeout: 45000 }, async t => {

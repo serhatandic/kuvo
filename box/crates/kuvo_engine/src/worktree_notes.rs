@@ -54,15 +54,35 @@ pub struct WorktreeConversation {
     pub folder: PathBuf,
     pub archived: bool,
     pub running: bool,
+    /// When it was last used; none where that isn't known.
+    pub used: Option<u64>,
+}
+
+/// Why a session's worktree is in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeUse {
+    Working,
+    LeftRunning,
+    WaitsForYou,
+    MessageWaits,
+    AtLimit,
+    Paused,
+    Open,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct Worktree {
     pub(crate) root: String,
-    project: String,
+    pub(crate) project: String,
     folder: Option<String>,
     branch: Option<String>,
+    /// It's at a commit, on no branch (it came back while its branch was gone on elsewhere).
+    detached: Option<bool>,
     pub(crate) snapshot: Option<String>,
+    /// The commit it was on when it was put away, and what else Kuvo kept of it then (none for one
+    /// an older Kuvo put away, which kept something only where there were changes).
+    pub(crate) head: Option<String>,
+    pub(crate) id: Option<String>,
 }
 
 impl Worktree {
@@ -209,10 +229,12 @@ impl Engine {
                 continue;
             }
             let archived = session.archived();
+            let row_used = session.used();
             let key = (session.id.clone(), folder.clone());
             by_place
                 .entry(key)
                 .and_modify(|old| {
+                    old.used = old.used.zip(row_used).map(|(one, other)| one.max(other));
                     // (One conversation listed twice: never let an idle or archived row hide a
                     // live one.)
                     old.running |= row.running;
@@ -226,9 +248,45 @@ impl Engine {
                     folder,
                     archived,
                     running: row.running,
+                    used: row_used,
                 });
         }
         Ok(by_place.into_values().collect())
+    }
+
+    /// Who works in which folder on this computer.
+    pub fn folders(&self) -> &kuvo_store::folders::Folders {
+        &self.folders
+    }
+
+    /// Why the worktree these conversations are in is in use, if it is. An archived one is only
+    /// where something still goes on in it. (Conversations that can't be read count as working.)
+    pub async fn worktree_use(&self, rows: &[&WorktreeConversation]) -> io::Result<Option<WorktreeUse>> {
+        let running = self.running_sessions();
+        if rows.iter().any(|row| row.running || running.contains(&row.session)) {
+            return Ok(Some(WorktreeUse::Working));
+        }
+        let source = self.agent_sessions.get();
+        for row in rows {
+            if let Some(source) = source && source.left_running(&row.session).await?.is_some() {
+                return Ok(Some(WorktreeUse::LeftRunning));
+            }
+        }
+        let here = |session: &str| rows.iter().any(|row| row.session == session);
+        if source.and_then(|source| source.waiting()).is_some_and(|asks| asks.borrow().iter().any(|ask| here(&ask.session)))
+            || self.external_asks.as_ref().is_some_and(|asks| asks.waiting().borrow().iter().any(|ask| here(&ask.session)))
+        {
+            return Ok(Some(WorktreeUse::WaitsForYou));
+        }
+        for row in rows.iter().filter(|row| !row.archived) {
+            if let Some(why) = self.queues.get(&row.session).await?.holds_worktree() {
+                return Ok(Some(why));
+            }
+            if self.open_sessions.contains(&row.session) {
+                return Ok(Some(WorktreeUse::Open));
+            }
+        }
+        Ok(None)
     }
 
     /// Refresh OpenCode's instructions after the worktree owner records its branch.
@@ -256,8 +314,9 @@ impl Engine {
         }) else {
             return Ok(false);
         };
+        let on = if tree.detached == Some(true) { "at a commit without a branch".to_owned() } else { format!("on the branch {branch}") };
         let note = format!(
-            "You work in a git worktree of this project, on the branch {branch}, so your changes stay apart from the user's own checkout at {} until they merge them. Make your changes here, not there.",
+            "You work in a git worktree of this project, {on}, so your changes stay apart from the user's own checkout at {} until they merge them. Make your changes here, not there.",
             tree.project
         );
         source

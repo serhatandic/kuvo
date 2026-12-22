@@ -1,0 +1,644 @@
+//! Making room: which worktrees go, when, and each of their steps written down first.
+//!
+//! A worktree is put away with its folder closed (`kuvo_store::folders`): nobody can start working
+//! in it, and whoever is about to waits, then has it brought back. Its folder is renamed before it
+//! goes, and looked at once more: whatever a program outside Kuvo changed until then brings the
+//! name back, and the worktree stays. The record saying it's put away is what decides: before it,
+//! a stop halfway leaves the worktree as it was; after it, what's left of it is deleted.
+
+use super::{
+    super::put_away::{self, Back, Git, State, Stays, Survey},
+    Owner, Records, Saved, Tree, change, read,
+};
+use kuvo_engine::{WorktreeConversation, WorktreeUse};
+use kuvo_store::folders::{Keeper, real};
+use serde::{Deserialize, Serialize};
+use std::{
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+    pin::Pin,
+    time::{Duration, SystemTime},
+};
+
+/// How long a Git that has a worktree open is waited for.
+const GIT_LOOKS: Duration = Duration::from_secs(2);
+
+/// A worktree on its way, as the records keep it until it's there.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub(super) struct Moving {
+    pub(super) root: PathBuf,
+    pub(super) project: PathBuf,
+    pub(super) id: String,
+    pub(super) to: To,
+    /// Where its folder is meanwhile, beside `root`.
+    pub(super) aside: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum To {
+    /// Put away, once the records say it is.
+    Away,
+    Back,
+    /// Its last session was deleted: nothing of it is kept.
+    Gone,
+}
+
+/// Which worktrees one round takes, and how.
+#[derive(Clone, Copy)]
+pub(crate) struct Rule {
+    /// What's in it is kept, for a session that goes on. Without: its last one was deleted.
+    pub(crate) keep: bool,
+    /// Only where nobody used it for this long.
+    pub(crate) unused: Option<Duration>,
+    pub(crate) now: SystemTime,
+    /// Nobody waits for it.
+    pub(crate) low: bool,
+}
+
+/// The steps a stop can come after (a test's stops do).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Noted,
+    Kept,
+    Renamed,
+    Recorded,
+    Deleted,
+    MadeAside,
+    Moved,
+    RecordedBack,
+}
+
+/// Where a project's repository keeps what was put away.
+pub(super) fn reference(root: &Path, id: &str) -> String {
+    let name: String = root
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    format!("refs/kuvo/worktrees/{name}-{id}")
+}
+
+fn aside(root: &Path, to: &str, id: &str) -> PathBuf {
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    root.with_file_name(format!(".{name}.kuvo-{to}-{id}"))
+}
+
+fn new_id() -> Result<String, Stays> {
+    let mut bytes = [0; 6];
+    getrandom::fill(&mut bytes).map_err(|_| Stays::for_now("Kuvo couldn’t name what it keeps."))?;
+    Ok(hex::encode(bytes))
+}
+
+fn unread(_: impl std::fmt::Debug) -> Stays {
+    Stays::for_now("Kuvo couldn’t write down what it does.")
+}
+
+pub(super) const NO_SESSION: &str = "No session here goes on in it.";
+
+pub(super) fn in_use(why: WorktreeUse) -> Stays {
+    Stays::for_now(match why {
+        WorktreeUse::Working => "An agent works in it.",
+        WorktreeUse::LeftRunning => "A command runs in it.",
+        WorktreeUse::WaitsForYou => "Its session waits for your answer.",
+        WorktreeUse::MessageWaits => "A message waits in its session.",
+        WorktreeUse::AtLimit => "Its session waits at a usage limit.",
+        WorktreeUse::Paused => "Its session is paused.",
+        WorktreeUse::Open => "Its session is open.",
+    })
+}
+
+/// Nothing is in the folder, or it's gone.
+pub(super) fn left_empty(root: &Path) -> bool {
+    match std::fs::read_dir(root) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+/// When any of the sessions was last used; none where one doesn't say.
+pub(super) fn last_used(rows: &[&WorktreeConversation]) -> Option<SystemTime> {
+    rows.iter()
+        .map(|row| row.used)
+        .collect::<Option<Vec<_>>>()
+        .map(|used| SystemTime::UNIX_EPOCH + Duration::from_millis(used.into_iter().max().unwrap_or_default()))
+}
+
+/// Refused where a session was used within `unused`, or doesn't say when it last was.
+pub(super) fn unused_sessions(rows: &[&WorktreeConversation], unused: Duration, now: SystemTime) -> Result<(), Stays> {
+    match last_used(rows) {
+        Some(at) if now.duration_since(at).unwrap_or_default() >= unused => Ok(()),
+        _ => Err(Stays::for_now("Its session was used not long ago.")),
+    }
+}
+
+impl Owner {
+    /// Puts the worktree at `root` away as `rule` says, and answers with what that freed. `rows`:
+    /// this computer's conversations as last read. The worktree is as it was where it stays.
+    pub(super) async fn put_away(&self, root: &Path, rows: &[WorktreeConversation], rule: Rule) -> Result<u64, Stays> {
+        self.recover().await;
+        let _one = self.away.lock().await;
+        let tree = read(&self.home)
+            .map_err(|_| unread(()))?
+            .worktrees
+            .into_iter()
+            .find(|tree| tree.root == root)
+            .ok_or_else(|| Stays::for_now("It isn’t on this computer any more."))?;
+        let closed = self
+            .engine
+            .folders()
+            .close(&tree.root)
+            .ok_or_else(|| Stays::for_now("Something works in it."))?;
+        if left_empty(&tree.root) {
+            let has_session = rows.iter().any(|row| row.independent && tree.contains(row));
+            return self.tidy_leftover(&tree, has_session).await.map(|()| 0);
+        }
+        // (Read again: one can have started here since `rows` were, and from now on none can.)
+        let rows = self.engine.worktree_sessions().await.map_err(|_| Stays::for_now("Its sessions can’t be read right now."))?;
+        let here: Vec<_> = rows.iter().filter(|row| tree.contains(row)).collect();
+        if rule.keep != here.iter().any(|row| row.independent) {
+            return Err(Stays::for_now(if rule.keep { NO_SESSION } else { "A session is still in it." }));
+        }
+        let used = self.engine.worktree_use(&here).await;
+        if let Some(why) = used.map_err(|_| Stays::for_now("Kuvo can’t tell whether an agent works in it."))? {
+            return Err(in_use(why));
+        }
+        if let Some(unused) = rule.unused {
+            unused_sessions(&here, unused, rule.now)?;
+        }
+        self.programs(&tree.root, &tree.root).await?;
+        let git = Git { low: rule.low };
+        let state = put_away::state(git, &tree.project, &tree.root).await?;
+        let survey = put_away::survey(git, &tree.root, rule.now).await?;
+        if rule.unused.is_some_and(|unused| rule.now.duration_since(survey.newest).unwrap_or_default() < unused) {
+            return Err(Stays::for_now("Its files changed not long ago."));
+        }
+
+        let id = new_id()?;
+        let moving = Moving {
+            aside: aside(&tree.root, "away", &id),
+            root: tree.root.clone(),
+            project: tree.project.clone(),
+            id,
+            to: To::Away,
+        };
+        let noted = moving.clone();
+        change(&self.home, |records| records.moving.push(noted)).await.map_err(|_| unread(()))?;
+        self.at(Step::Noted).await;
+        let wanted = || closed.wanted();
+        let gone = match self.take(git, &tree, &moving, &state, &survey, rule, &wanted).await {
+            Ok(gone) => gone,
+            Err(stays) => {
+                self.undo(&moving).await;
+                return Err(stays);
+            }
+        };
+        self.at(Step::Recorded).await;
+        put_away::unregister(git, &gone.project, &gone.root).await;
+        // (Whoever waits for it can have it back now: the rest is about the folder set aside.)
+        drop(closed);
+        self.delete(&gone).await;
+        Ok(survey.bytes)
+    }
+
+    /// Everything until the records say it's put away. Any refusal is undone by the caller.
+    #[allow(clippy::too_many_arguments)]
+    async fn take(
+        &self,
+        git: Git,
+        tree: &Tree,
+        moving: &Moving,
+        state: &State,
+        survey: &Survey,
+        rule: Rule,
+        wanted: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Moving, Stays> {
+        let still = || if wanted() { Err(Stays::for_now("Its session goes on.")) } else { Ok(()) };
+        let kept = if rule.keep {
+            let name = reference(&tree.root, &moving.id);
+            let kept = put_away::keep(git, &self.home, &tree.project, &tree.root, &moving.id, state, survey, &name);
+            Some(kept.await?)
+        } else {
+            None
+        };
+        self.at(Step::Kept).await;
+        still()?;
+        rename(&tree.root, &moving.aside).map_err(|_| Stays::for_now("A program has it open."))?;
+        self.at(Step::Renamed).await;
+        // Until now a program outside Kuvo could still have written in it.
+        self.programs(&moving.aside, &tree.root).await?;
+        put_away::unchanged(git, &moving.aside, state, survey).await?;
+        still()?;
+
+        let mut gone = moving.clone();
+        if !rule.keep {
+            gone.to = To::Gone;
+        }
+        let mut saved = tree.clone();
+        saved.detached = state.on.is_none().then_some(true);
+        if let Some(on) = &state.on {
+            saved.branch.clone_from(on);
+        }
+        let (end, bytes, head) = (gone.clone(), survey.bytes, state.head.clone());
+        change(&self.home, move |records| {
+            records.let_go(&saved);
+            if let Some(kept) = kept {
+                records.restorable.push(Saved {
+                    tree: saved,
+                    head,
+                    snapshot: Some(kept.commit),
+                    id: Some(end.id.clone()),
+                    at: Some(kuvo_store::now_ms_u64()),
+                    bytes: Some(bytes),
+                });
+            }
+            records.over(&end);
+            records.moving.push(end);
+        })
+        .await
+        .map_err(|_| unread(()))?;
+        Ok(gone)
+    }
+
+    /// Refused where a program works in the folder, which was at `was`.
+    async fn programs(&self, folder: &Path, was: &Path) -> Result<(), Stays> {
+        let folders = [folder.to_owned(), was.to_owned()];
+        let found = tokio::task::spawn_blocking(move || {
+            let working = || -> io::Result<Option<String>> {
+                for folder in &folders {
+                    if folder.exists() && let Some(name) = kuvo_os::process::working_in(folder)? {
+                        return Ok(Some(name));
+                    }
+                }
+                Ok(None)
+            };
+            // (Git mostly only looks, for Kuvo's own pages too: it's over in a moment.)
+            let until = std::time::Instant::now() + GIT_LOOKS;
+            loop {
+                match working()? {
+                    Some(name) if name == "git" && std::time::Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+                    found => return Ok::<_, io::Error>(found),
+                }
+            }
+        })
+        .await;
+        match found {
+            Ok(Ok(None)) => Ok(()),
+            Ok(Ok(Some(name))) => Err(Stays::for_now(format!("{name} has it open."))),
+            _ => Err(Stays::for_now("Kuvo can’t tell whether a program has it open.")),
+        }
+    }
+
+    /// The worktree is where it was, and nothing says it was to go.
+    async fn undo(&self, moving: &Moving) {
+        if moving.aside.exists() {
+            // (Something can have made its folder again meanwhile, empty.)
+            let _ = std::fs::remove_dir(&moving.root);
+            if moving.root.exists() || rename(&moving.aside, &moving.root).is_err() {
+                // It's noted, so it's tried again: nothing of it is lost where it is.
+                eprintln!("A worktree set aside couldn't have its name back: {}", moving.aside.display());
+                return;
+            }
+        }
+        self.drop_kept(&moving.project, &moving.root, &moving.id).await;
+        let _ = change(&self.home, |records| records.over(moving)).await;
+    }
+
+    async fn drop_kept(&self, project: &Path, root: &Path, id: &str) {
+        let _ = Git { low: true }.own(project, &["update-ref", "-d", &reference(root, id)]).await;
+        let _ = put_away::forget(&self.home, id);
+    }
+
+    /// What was kept of one whose last session is gone goes. (Never its branch.)
+    pub(super) async fn forget(&self, saved: &Saved) {
+        match (&saved.id, &saved.snapshot) {
+            (Some(id), _) => self.drop_kept(&saved.tree.project, &saved.tree.root, id).await,
+            (None, Some(commit)) => super::drop_snapshot(&saved.tree, commit).await,
+            _ => {}
+        }
+    }
+
+    /// Puts it away, and keeps why it stays where only something about it can change that: the
+    /// Storage page says so, and a sweep doesn't look it through again at once.
+    pub(super) async fn put_away_noted(&self, root: &Path, rows: &[WorktreeConversation], rule: Rule) -> Result<u64, Stays> {
+        let gone = self.put_away(root, rows, rule).await;
+        let mut stays = self.stays.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &gone {
+            Err(why) if !why.for_now => stays.insert(root.to_owned(), (std::time::Instant::now(), why.clone())),
+            _ => stays.remove(root),
+        };
+        gone
+    }
+
+    /// Why it was found to stay, for the hour after.
+    pub(super) fn stays_because(&self, root: &Path) -> Option<String> {
+        let stays = self.stays.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        stays.get(root).filter(|(at, _)| at.elapsed() < super::auto::AGAIN).map(|(_, stays)| stays.why.clone())
+    }
+
+    /// What's left of a worktree the records no longer have goes.
+    async fn finish(&self, moving: &Moving) {
+        put_away::unregister(Git { low: true }, &moving.project, &moving.root).await;
+        self.delete(moving).await;
+    }
+
+    async fn delete(&self, moving: &Moving) {
+        let aside = moving.aside.clone();
+        let deleted = put_away::on_own_thread(true, move || put_away::remove(&aside)).await;
+        self.at(Step::Deleted).await;
+        if !matches!(deleted, Ok(Ok(()))) {
+            eprintln!("What's left of a worktree couldn't be deleted yet: {}", moving.aside.display());
+            return;
+        }
+        let _ = change(&self.home, |records| records.over(moving)).await;
+    }
+
+    /// A worktree whose folder is gone or empty. With a session it comes back as its last commit.
+    async fn tidy_leftover(&self, tree: &Tree, has_session: bool) -> Result<(), Stays> {
+        // (Its disk isn't connected, say. With no session left, nobody misses its project either.)
+        if !tree.root.parent().is_some_and(Path::is_dir) || has_session && !tree.project.is_dir() {
+            return Err(Stays::until_changed("Its folder isn’t there now."));
+        }
+        let git = Git { low: true };
+        let mut saved = tree.clone();
+        let mut head = None;
+        if let Ok(listed) = git.text(&tree.project, &["worktree", "list", "--porcelain"]).await {
+            let root = real(&tree.root);
+            let block = listed.split("\n\n").find(|block| {
+                block.lines().next().and_then(|line| line.strip_prefix("worktree ")).is_some_and(|path| real(Path::new(path)) == root)
+            });
+            for line in block.into_iter().flat_map(str::lines) {
+                if line.starts_with("locked") {
+                    return Err(Stays::until_changed("It’s locked in Git."));
+                } else if let Some(commit) = line.strip_prefix("HEAD ") {
+                    head = Some(commit.to_owned());
+                } else if let Some(branch) = line.strip_prefix("branch refs/heads/") {
+                    saved.branch = branch.to_owned();
+                } else if line == "detached" {
+                    saved.detached = Some(true);
+                }
+            }
+        }
+        if head.is_none() {
+            let branch = format!("refs/heads/{}^{{commit}}", tree.branch);
+            head = git.text(&tree.project, &["rev-parse", "--verify", "--quiet", &branch]).await.ok();
+        }
+        if has_session && head.is_none() {
+            return Err(Stays::until_changed("Git doesn’t have its last commit any more."));
+        }
+        let _ = std::fs::remove_dir(&tree.root);
+        change(&self.home, move |records| {
+            records.let_go(&saved);
+            if has_session && let Some(head) = head {
+                let at = Some(kuvo_store::now_ms_u64());
+                records.restorable.push(Saved { tree: saved, head, snapshot: None, id: None, at, bytes: Some(0) });
+            }
+        })
+        .await
+        .map_err(|_| unread(()))?;
+        put_away::unregister(git, &tree.project, &tree.root).await;
+        Ok(())
+    }
+
+    /// What a stop left halfway is finished, or undone. Once, before anything else is moved.
+    pub(super) async fn recover(&self) {
+        self.recovered
+            .get_or_init(|| async {
+                let Ok(records) = read(&self.home) else { return };
+                for moving in &records.moving {
+                    self.recover_one(&records, moving).await;
+                }
+            })
+            .await;
+    }
+
+    async fn recover_one(&self, records: &Records, moving: &Moving) {
+        let away = records.restorable.iter().any(|saved| saved.id.as_deref() == Some(&moving.id));
+        match moving.to {
+            To::Gone => self.finish(moving).await,
+            To::Away if away => self.finish(moving).await,
+            To::Away => self.undo(moving).await,
+            To::Back => {
+                let git = Git { low: false };
+                let whole = !moving.aside.exists() && put_away::linked_to(git, &moving.project, &moving.root).await;
+                if whole {
+                    let _ = self.is_back(moving, None).await;
+                } else {
+                    put_away::drop_aside(git, &moving.project, &moving.aside).await;
+                    let _ = change(&self.home, |records| records.over(moving)).await;
+                }
+            }
+        }
+    }
+
+    /// Brings the worktree `folder` is in back, if it was put away.
+    pub(super) async fn come_back(&self, folder: &Path) -> Result<Option<Tree>, String> {
+        self.recover().await;
+        let whole = real(folder);
+        let put_away = |records: &Records| {
+            let inside = |tree: &Tree| folder.starts_with(&tree.root) || whole.starts_with(real(&tree.root));
+            if records.worktrees.iter().any(inside) {
+                return None;
+            }
+            records.restorable.iter().find(|saved| inside(&saved.tree)).cloned()
+        };
+        // (Its folder was deleted by someone: it comes back as its last commit.)
+        let here = read(&self.home).map(|records| records.worktrees).unwrap_or_default();
+        if let Some(tree) = here.iter().find(|tree| folder.starts_with(&tree.root) && left_empty(&tree.root)) {
+            // (Empty, and nothing of it can come back: whoever goes on there works in it as it is.)
+            match self.tidy_leftover(tree, true).await {
+                Err(_) if tree.root.is_dir() => return Ok(None),
+                tidied => tidied.map_err(|stays| stays.why)?,
+            }
+        }
+        let read_now = || read(&self.home).map_err(|_| "Kuvo can’t read where its worktrees are.".to_owned());
+        let Some(saved) = put_away(&read_now()?) else { return Ok(None) };
+        // (Several of its sessions can go on at once: it comes back for all of them.)
+        let turn = {
+            let mut coming = self.coming.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            coming.retain(|_, turn| std::sync::Arc::strong_count(turn) > 1);
+            coming.entry(saved.tree.root.clone()).or_default().clone()
+        };
+        let _turn = turn.lock().await;
+        // (It can be at its place already, where only writing that down failed: a full disk.)
+        let records = read_now()?;
+        for moving in records.moving.iter().filter(|moving| moving.to == To::Back && moving.root == saved.tree.root) {
+            self.recover_one(&records, moving).await;
+        }
+        let Some(saved) = put_away(&read_now()?) else { return Ok(None) };
+
+        let made = saved.id.clone().map_or_else(|| new_id().map_err(|stays| stays.why), Ok)?;
+        let moving = Moving {
+            root: saved.tree.root.clone(),
+            project: saved.tree.project.clone(),
+            aside: aside(&saved.tree.root, "back", &made),
+            id: made,
+            to: To::Back,
+        };
+        let noted = moving.clone();
+        change(&self.home, |records| {
+            records.over(&noted);
+            records.moving.push(noted);
+        })
+        .await
+        .map_err(|_| "Kuvo couldn’t write down that its worktree comes back.".to_owned())?;
+        let back = Back {
+            project: &saved.tree.project,
+            root: &saved.tree.root,
+            aside: &moving.aside,
+            head: &saved.head,
+            on: (saved.tree.detached != Some(true)).then_some(saved.tree.branch.as_str()),
+            commit: saved.snapshot.as_deref(),
+            kept: saved.id.as_deref().map(|id| (self.home.as_path(), id)),
+        };
+        let git = Git { low: false };
+        let came = async {
+            let came = put_away::make(git, &back).await?;
+            self.at(Step::MadeAside).await;
+            put_away::place(git, &back).await?;
+            Ok::<_, String>(came)
+        }
+        .await;
+        let came = match came {
+            Ok(came) => came,
+            Err(why) => {
+                let _ = change(&self.home, |records| records.over(&moving)).await;
+                return Err(why);
+            }
+        };
+        self.at(Step::Moved).await;
+        let tree = self
+            .is_back(&moving, Some(&came))
+            .await
+            .ok_or("Kuvo couldn’t write down that its worktree is back.")?;
+        Ok(Some(tree))
+    }
+
+    /// The worktree is at its place again: the records say so, what was kept goes, and its
+    /// sessions' agents are told what isn't there.
+    async fn is_back(&self, moving: &Moving, came: Option<&put_away::Came>) -> Option<Tree> {
+        let saved = read(&self.home).ok()?.restorable.into_iter().find(|saved| saved.tree.root == moving.root);
+        let mut tree = saved.as_ref()?.tree.clone();
+        let saved = saved?;
+        let left_out = match came {
+            Some(came) => came.left_out.clone(),
+            None => put_away::left_out(&self.home, &moving.id),
+        };
+        let git = Git { low: false };
+        tree.made = None;
+        tree.prefix = None;
+        tree.used = Some(false);
+        tree.restored = Some(true);
+        let on = git.text(&tree.root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await.ok();
+        let off = on.is_none() && saved.tree.detached != Some(true);
+        tree.detached = on.is_none().then_some(true);
+        let back = tree.clone();
+        change(&self.home, |records| {
+            records.restorable.retain(|old| old.tree.root != back.root);
+            records.worktrees.retain(|old| old.root != back.root);
+            records.removed.shift_remove(&*back.folder().to_string_lossy());
+            records.worktrees.push(back);
+            records.over(moving);
+        })
+        .await
+        .ok()?;
+        self.at(Step::RecordedBack).await;
+        match (&saved.id, &saved.snapshot) {
+            (Some(_), _) => self.drop_kept(&moving.project, &moving.root, &moving.id).await,
+            (None, Some(commit)) => super::drop_snapshot(&tree, commit).await,
+            _ => {}
+        }
+        let why = came.and_then(|came| came.off_branch.clone());
+        let why = why.or_else(|| off.then(|| format!("The branch {} couldn’t be used again", tree.branch)));
+        let lost = saved.id.is_none() && saved.bytes == Some(0);
+        self.tell_back(&tree, &left_out, why.map(|why| (why, saved.head)), lost).await;
+        Some(tree)
+    }
+
+    /// Every agent is told the same way: with the next message of each session in the worktree.
+    async fn tell_back(&self, tree: &Tree, left_out: &[String], off: Option<(String, String)>, lost: bool) {
+        let (Some(source), Ok(rows)) = (self.engine.agent_source(), self.engine.worktree_sessions().await) else {
+            return;
+        };
+        let told = back_note(left_out, off.as_ref().map(|(why, head)| (why.as_str(), head.as_str())), lost);
+        for row in rows.iter().filter(|row| tree.contains(row)) {
+            let _ = self.engine.tell_worktree(&row.session).await;
+            let _ = source.set_instruction(&row.session, "kuvo.worktree-back", told.clone()).await;
+        }
+    }
+}
+
+/// What a session's agent is told of its worktree that came back; nothing where all is as it was.
+fn back_note(left_out: &[String], off: Option<(&str, &str)>, lost: bool) -> Option<String> {
+    if left_out.is_empty() && off.is_none() && !lost {
+        return None;
+    }
+    let day = jiff::Zoned::now().strftime("%Y-%m-%d");
+    let mut note = if lost {
+        format!("The folder of this session's worktree was gone, so Kuvo made it again on {day} from its last commit. What wasn't committed isn't there.")
+    } else {
+        format!("Kuvo had put this session's worktree away to save space, and brought it back on {day} with its changes.")
+    };
+    if !left_out.is_empty() {
+        let mut named = left_out.iter().take(5).map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+        if left_out.len() > 5 {
+            named.push_str(" and more");
+        }
+        note.push_str(&format!(" Installed packages and build output weren't there then ({named}): install or build again when you need them."));
+    }
+    if let Some((why, head)) = off {
+        let head = head.get(..12).unwrap_or(head);
+        note.push_str(&format!(" {why}, so the worktree is at commit {head} without a branch: make a new branch before you commit, and leave the other one as it is. Tell the user so once, in your next answer."));
+    }
+    Some(note)
+}
+
+/// (On Windows a folder with anything of it open can't be renamed.)
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
+}
+
+impl Records {
+    fn over(&mut self, moving: &Moving) {
+        self.moving.retain(|each| each.aside != moving.aside);
+    }
+
+    /// No longer among the worktrees here; its sessions still show under its project.
+    fn let_go(&mut self, tree: &Tree) {
+        self.worktrees.retain(|old| old.root != tree.root);
+        self.restorable.retain(|old| old.tree.root != tree.root);
+        let folder = tree.folder().to_string_lossy().into_owned();
+        self.removed.shift_remove(&folder);
+        self.removed.insert(folder, serde_json::json!(tree.project));
+        while self.removed.len() > 200 {
+            let Some(first) = self.removed.keys().next().cloned() else { break };
+            self.removed.shift_remove(&first);
+        }
+    }
+}
+
+impl Keeper for Owner {
+    fn bring_back<'a>(&'a self, folder: &'a Path) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            // (Whoever asked can go away meanwhile: it comes back all the same.)
+            let (owner, folder) = (self.clone(), folder.to_owned());
+            tokio::spawn(async move { owner.come_back(&folder).await })
+                .await
+                .map_err(io::Error::other)?
+                .map(drop)
+                .map_err(io::Error::other)
+        })
+    }
+}
+
+impl From<Stays> for kuvo_server::Refusal {
+    fn from(stays: Stays) -> Self {
+        super::conflict(stays.why)
+    }
+}

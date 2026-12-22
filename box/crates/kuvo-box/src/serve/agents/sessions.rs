@@ -1161,6 +1161,12 @@ impl AgentSessionSource for Inventory {
         }
     }
 
+    fn use_folders(&self, folders: kuvo_store::folders::Folders) {
+        if let Some(runs) = &self.running {
+            runs.use_folders(folders);
+        }
+    }
+
     fn go_on<'a>(&'a self, id: &'a str, goes: bool) -> AgentCall<'a, bool> {
         Box::pin(async move { self.runs()?.go_on(id, goes).await })
     }
@@ -1675,6 +1681,54 @@ mod tests {
         assert_eq!(reply.data["id"], serde_json::json!(key.client_id(true)));
         assert_eq!(reply.data["sessionID"], serde_json::json!(key.session));
     }
+    /// A worktree put away: it comes back with `folder` in it, or doesn't, with `why`.
+    struct PutAway {
+        folder: std::path::PathBuf,
+        why: std::sync::Mutex<Option<&'static str>>,
+    }
+
+    impl kuvo_store::folders::Keeper for PutAway {
+        fn bring_back<'a>(&'a self, folder: &'a std::path::Path) -> std::pin::Pin<Box<dyn Future<Output = std::io::Result<()>> + Send + 'a>> {
+            Box::pin(async move {
+                assert_eq!(folder, self.folder);
+                match *self.why.lock().unwrap() {
+                    Some(why) => Err(std::io::Error::other(why)),
+                    None => std::fs::create_dir_all(folder),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn undo_and_redo_bring_a_worktree_back_before_they_touch_its_files() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = Home::new(scratch.path().to_owned()).unwrap();
+        let store = SessionStore::new(scratch.path().join("agents/sessions"));
+        let folder = scratch.path().join("tree");
+        let header = serde_json::json!({"id":"ses_old","time":{"created":1},"location":{"directory":folder}});
+        store.create(header.as_object().unwrap().clone()).await.unwrap();
+        let said = serde_json::json!({"id":"msg_one","type":"user","text":"Go","time":{"created":2}});
+        store.write_messages("ses_old", vec![said]).await.unwrap();
+        let runtime = kuvo_agents::runtime::Runtime::for_home(&home);
+        let (agents, _) = ResidentAgents::start(runtime, HashMap::<AgentKind, Arc<dyn kuvo_agents::roster::Factory>>::new()).await.unwrap();
+        let runs = SessionRuns::start(agents, store, scratch.path().to_owned(), ConfigLocation::Machine);
+        let away = Arc::new(PutAway { folder: folder.clone(), why: std::sync::Mutex::new(Some("Its project’s folder is gone.")) });
+        let (folders, keeper): (kuvo_store::folders::Folders, Arc<dyn kuvo_store::folders::Keeper>) = (Default::default(), away.clone());
+        folders.kept_by(&keeper);
+        runs.use_folders(folders);
+        // It can't come back: said, and nothing is put where it was.
+        for refused in [runs.stage_revert("ses_old".into(), "msg_one".into()).await.map(drop), runs.clear_revert("ses_old".into()).await] {
+            assert_eq!(refused.unwrap_err().to_string(), "Its project’s folder is gone.");
+        }
+        assert!(!folder.exists());
+        *away.why.lock().unwrap() = None;
+        runs.stage_revert("ses_old".into(), "msg_one".into()).await.unwrap();
+        assert!(folder.is_dir());
+        std::fs::remove_dir_all(&folder).unwrap();
+        runs.clear_revert("ses_old".into()).await.unwrap();
+        assert!(folder.is_dir());
+    }
+
     #[tokio::test]
     async fn an_answer_is_not_published_before_its_question() {
         let scratch = tempfile::tempdir().unwrap();

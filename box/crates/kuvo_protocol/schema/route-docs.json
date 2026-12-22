@@ -127,11 +127,7 @@
     },
     "GET kuvo/artifacts/storage": {
       "area": "artifacts",
-      "description": "What the copies of versions take on disk, the budget for older ones, and whether free space is low."
-    },
-    "POST kuvo/artifacts/storage": {
-      "area": "artifacts",
-      "description": "Sets the budget for older versions' copies (`{budget}`); older ones past it go at once."
+      "description": "What the copies of versions take on disk, how much older ones may, and whether free space is low."
     },
     "POST kuvo/artifacts/storage/clear": {
       "area": "artifacts",
@@ -400,7 +396,7 @@
     },
     "GET kuvo/file/info": {
       "area": "box",
-      "description": "A file's name, size and kind (picture, PDF, text, other), or that it isn't there. A known byte count (size) has sizeWords; no words for a missing file."
+      "description": "A file's name, size and kind (picture, PDF, text, other), or that it isn't there. A known byte count (size) has sizeWords; no words for a missing file. A file of a worktree that's put away is read from what was kept; `open=1` brings the worktree back first, for a program that needs the file itself."
     },
     "GET kuvo/file/text": {
       "area": "box",
@@ -2031,13 +2027,9 @@
       "area": "worktrees",
       "description": "A new one, for a session to run in: as the box keeps it."
     },
-    "POST kuvo/worktrees/remove": {
-      "area": "worktrees",
-      "description": "Remove a worktree as Remove… does: its folder, and with `discard` what wasn't committed."
-    },
     "POST kuvo/worktrees/restore": {
       "area": "worktrees",
-      "description": "A removed one back where it was, for its sessions: as the box keeps it again."
+      "description": "One that was put away back where it was, for its sessions: as the box keeps it again."
     },
     "POST kuvo/worktrees/record": {
       "area": "worktrees",

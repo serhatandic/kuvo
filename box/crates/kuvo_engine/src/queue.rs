@@ -823,6 +823,17 @@ impl Queue {
             || !self.inbox_moved.is_empty() || !self.handoffs.is_empty()
     }
 
+    /// Why what's kept for this conversation holds its worktree in use.
+    pub(crate) fn holds_worktree(&self) -> Option<crate::WorktreeUse> {
+        if self.limit_stop.is_some() || self.waits_for_you.is_some() {
+            Some(crate::WorktreeUse::AtLimit)
+        } else if self.pending_archive() {
+            Some(crate::WorktreeUse::MessageWaits)
+        } else {
+            self.paused.then_some(crate::WorktreeUse::Paused)
+        }
+    }
+
     /// A pause alone also owns selection, even when every message is in the
     /// agent's inbox and none was individually held.
     fn in_turn(&self) -> bool {
@@ -2194,6 +2205,7 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
             let session = sessions::id(&call)?;
             let mut updates = engine.queues.changes.subscribe();
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
+                let _open = engine.open_sessions.open(&session);
                 let mut previous = None;
                 let mut files = follow_files(&engine.home);
                 let mut states = engine.states();

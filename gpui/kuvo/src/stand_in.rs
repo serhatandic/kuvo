@@ -142,6 +142,8 @@ struct State {
     setup_projects_unrecorded: bool,
     older: bool,
     move_scenario: Option<moves::Scenario>,
+    /// It's from before worktrees were put away (Storage has other rows).
+    before_room: bool,
     /// What its `kuvo/info` leaves out of what this app draws (a box behind on those features).
     lacks: Vec<String>,
     running_release: Option<Value>,
@@ -631,6 +633,11 @@ impl StandIn {
     /// The activity card's sections as its box keeps them now, by id (those chosen).
     pub fn activity_card(&self) -> std::collections::BTreeMap<String, bool> {
         self.state().settings.activity_card.clone()
+    }
+
+    /// It's from before worktrees were put away.
+    pub fn before_room(&self) {
+        self.state().before_room = true;
     }
 
     /// A section added to its settings (`kuvo/settings`), with its page.
@@ -4721,6 +4728,7 @@ impl StandIn {
                     kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR, kuvo_box::marketplace::SKILL_IMPORT,
                     "agents.send-result",
                 ]);
+                if !state.before_room { features.push("settings.room"); }
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);
                 }

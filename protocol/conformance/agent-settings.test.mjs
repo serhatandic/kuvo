@@ -113,12 +113,11 @@ test("a change on what's been read before, or one its control wouldn't take, cha
   // What fills the disk is the Storage page's own numbers, once it has them.
   const storage = await until(async () => {
     const said = await read({ page: "storage" });
-    return !said.includes("Measuring…") && said.includes("- browser-downloads: Browser downloads · ") && said;
+    return !said.includes("Measuring") && row(await page("storage"), "used").parts.length === 2 && said;
   }, "The storage page never measured.", 30000);
-  const shown = await page("storage");
-  assert.ok(storage.includes(`- browser-downloads: Browser downloads · ${row(shown, "browser-downloads").aside}\n`), storage);
-  assert.ok(storage.includes(row(shown, "logs").line), storage);
-  assert.match(storage, /action refresh: Refresh \[you can\]/);
+  assert.match(storage, /- used: .+ free/);
+  assert.match(storage, /- worktrees-folder: New worktrees go in/);
+  assert.match(await read({ page: "storage", refresh: true }), /Being measured again/);
 });
 
 test("what's never an agent's is refused with where the person does it, in full access too", { timeout: 60000 }, async t => {
