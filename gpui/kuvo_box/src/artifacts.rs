@@ -75,6 +75,9 @@ pub struct Artifact {
     #[serde(rename = "type")]
     pub media_type: String,
     pub gone: Option<f64>,
+    /// When it last changed (seconds).
+    #[serde(default)]
+    pub updated: Option<f64>,
     pub latest: Version,
     pub computer: Option<OutputComputer>,
     #[serde(default)]

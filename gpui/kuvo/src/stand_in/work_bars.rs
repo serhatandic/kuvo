@@ -124,7 +124,12 @@ impl WorkBars {
                 activity
             }));
             let asking = sessions.iter().filter(|row| row["state"] == "asking").count();
-            work["activity"] = json!({ "working": sessions.len() - asking, "asking": asking, "sessions": sessions });
+            if !work["activity"].is_object() {
+                work["activity"] = json!({});
+            }
+            let activity = &mut work["activity"];
+            (activity["working"], activity["asking"]) = (json!(sessions.len() - asking), json!(asking));
+            activity["sessions"] = json!(sessions);
         }
         work
     }

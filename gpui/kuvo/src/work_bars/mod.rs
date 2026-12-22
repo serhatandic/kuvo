@@ -1,7 +1,8 @@
 //! Conversation activity: a column of its own right of the chat, opened and closed only by its
-//! header button, holding one floating card of the sections chosen (Customize, kept by this
-//! computer's box). The chat narrows to make room for it, and it stays open while you read,
-//! scroll, type and click in the chat. The activity feeds stay live while it's closed.
+//! header button, holding one floating card: a line for each section chosen (Customize, kept by
+//! this computer's box), which already says what's going on in it and opens the whole list in the
+//! card's place. The chat narrows to make room for it, and it stays open while you read, scroll,
+//! type and click in the chat. The activity feeds stay live while it's closed.
 use kuvo_ui::{Raised as _, popover::ROW_SIDE};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -16,35 +17,34 @@ use kuvo_box::areas::Look;
 use kuvo_box::artifacts::{Artifact, Outputs, Version};
 use kuvo_box::background::{Activity, ActivitySession, Background};
 use kuvo_box::bots::{WorkSession, WorkState};
-use kuvo_box::display_words::CountPiece;
 use kuvo_box::follow::Followed;
 use kuvo_box::session_context::{ContextSize, SessionContext, Summarize, short_tokens};
-use kuvo_box::{BoxClient, Follow, Where};
+use kuvo_box::side_chats::SideChats;
+use kuvo_box::subagents::Subagents;
+use kuvo_box::wakes::{Cancel, Schedule};
+use kuvo_box::{BoxClient, Follow, SectionLine, Where};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRow, TypeSize,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StatusDot, StyledType, TypeSize,
     icon::{Mark, provider_mark, provider_mark_color},
     menu::Tooltip,
-    small::status_dot,
+    summary::{SUMMARY_ROW, SummaryEntry, SummaryHeader, SummaryLine, SummaryQuestion, Voice},
     text_field::{TextField, TextFieldEvent},
     theme::{radius, space},
 };
 
 use crate::activity_sections::{Section, Sections};
-use crate::wakes::{self, WakeSchedule};
+use held::Standing;
 
-mod captions;
 mod card;
+mod held;
+mod lines;
+mod lists;
 mod outputs;
 
 pub use card::ActivityCard;
-pub(crate) use card::context_near;
-pub use outputs::output_kind;
+pub(crate) use lines::context_near;
 
-use captions::strip_captions;
-use outputs::{
-    append_outputs, ext_tag, output_icon, read_preview, read_thumbnail, refresh_outputs,
-    telling_folders, Preview,
-};
+use outputs::{append_outputs, is_picture, output_icon, read_preview, read_thumbnail, refresh_outputs, telling_folders, Preview};
 
 /// Opens a session's conversation (the workspace's, handed in).
 pub type Opener = Rc<dyn Fn(&str, Option<&str>, &mut Window, &mut App)>;
@@ -71,22 +71,19 @@ pub struct WorkBars {
     /// Its box turned the feed down since it last said it: what it said stays, but no dot says
     /// it's at work now.
     background_failed: bool,
-    /// Its feed's sessions at work (its subagents are counted apart, from the box's list of them),
-    /// and its bot's that ended, as rows.
+    /// It said what runs at least once: until then there's nothing to say, not nothing running.
+    background_known: bool,
+    /// Its feed's sessions at work, and those that were on a computer that can't be reached now
+    /// (its subagents are counted apart, from the box's list of them), and its bot's that ended,
+    /// as rows.
     active_rows: Rc<[SessionRow]>,
     recent_rows: Rc<[SessionRow]>,
     /// The client of this computer's box, which keeps the card's sections.
     nearest: BoxClient,
     /// Its Activity column is on screen.
     shown: bool,
-    /// Its conversation's view: the pictures it shows, read only while its Activity column is
-    /// there, and opened among them all.
-    conversation: Option<WeakEntity<crate::conversation::ConversationView>>,
     toggle: Option<ActivityToggle>,
     trigger_focus: FocusHandle,
-    /// Its wake chip, as the box words it.
-    wake_label: Option<String>,
-    wake_computer: String,
     now: Option<f64>,
     stopping: HashSet<String>,
     failure: Option<String>,
@@ -116,25 +113,6 @@ pub struct WorkBars {
     tasks: Vec<Task<()>>,
 }
 
-/// What the card folds, as the user left it: a section.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Fold {
-    Section(Section),
-}
-
-/// Each conversation's folds, by its session's id: only a click changes them, never sessions
-/// starting and ending or a list read again, and they outlast its view being made again.
-#[derive(Default)]
-struct Folds(HashMap<String, HashSet<Fold>>);
-
-impl gpui::Global for Folds {}
-
-/// Every fold forgotten, as a fresh app has them (shots, one screen after another).
-#[cfg(feature = "stand-in")]
-pub fn forget_folds(cx: &mut App) {
-    cx.set_global(Folds::default());
-}
-
 /// How near the summarize point (of it) the strip turns to a warning.
 const NEAR_SUMMARY: f64 = 0.9;
 
@@ -152,15 +130,13 @@ impl WorkBars {
             stopping_all: false,
             background_heard: false,
             background_failed: false,
+            background_known: false,
             active_rows: Rc::from([]),
             recent_rows: Rc::from([]),
             nearest,
             shown: false,
-            conversation: None,
             toggle: None,
             trigger_focus: cx.focus_handle(),
-            wake_label: None,
-            wake_computer: String::new(),
             now: None,
             stopping: HashSet::new(),
             failure: None,
@@ -212,11 +188,6 @@ impl WorkBars {
         self.panel = Some(opener);
     }
 
-    /// Its conversation's view, whose pictures its Activity lists.
-    pub(crate) fn set_conversation(&mut self, view: WeakEntity<crate::conversation::ConversationView>) {
-        self.conversation = Some(view);
-    }
-
     /// How its button opens and closes the Activity column.
     pub fn set_activity_toggle(&mut self, toggle: ActivityToggle) {
         self.toggle = Some(toggle);
@@ -234,7 +205,6 @@ impl WorkBars {
             cx.notify();
         }
     }
-
 
     pub fn session(&self) -> &str {
         &self.session
@@ -260,25 +230,9 @@ impl WorkBars {
         self.bot_look = Some(lookup);
     }
 
-    pub(crate) fn set_wakes(&mut self, label: Option<String>, computer: String, cx: &mut Context<Self>) {
-        if self.wake_label != label || self.wake_computer != computer {
-            self.wake_label = label;
-            self.wake_computer = computer;
-            cx.notify();
-        }
-    }
-
     /// The clock its rows count from (tests and shots); the app's own otherwise.
     pub(crate) fn set_now(&mut self, now: f64) {
         self.now = Some(now);
-    }
-
-    fn wake_label(&self) -> Option<String> {
-        self.wake_label.clone()
-    }
-
-    fn wake_source(&self) -> wakes::Source {
-        wakes::Source { client: self.client.clone(), session: self.session.clone(), computer: self.wake_computer.clone(), live: self.live }
     }
 
     /// The bot this conversation is (none: not a bot's). Its box says what's at work of the bot's
@@ -333,6 +287,7 @@ impl WorkBars {
     /// What runs for it besides its turn, as its box said: drawn as it's said.
     pub fn take_background(&mut self, background: Background, cx: &mut Context<Self>) {
         self.background_heard = true;
+        self.background_known = true;
         self.background_failed = false;
         if self.background != background {
             self.background = background;
@@ -361,20 +316,6 @@ impl WorkBars {
         !self.live || self.background_heard
     }
 
-    /// Whether `fold` is folded (a section) or open (all sessions), as the user left it.
-    fn is_folded(&self, fold: Fold, cx: &App) -> bool {
-        cx.try_global::<Folds>().is_some_and(|folds| folds.0.get(&self.session).is_some_and(|set| set.contains(&fold)))
-    }
-
-    /// Folds `fold`, or opens it again: the user's click, the only thing that changes it.
-    fn fold(&mut self, fold: Fold, cx: &mut Context<Self>) {
-        let set = cx.default_global::<Folds>().0.entry(self.session.clone()).or_default();
-        if !set.remove(&fold) {
-            set.insert(fold);
-        }
-        cx.notify();
-    }
-
     /// What's at work under it (its bot's too), as its box lists it.
     fn activity(&self) -> Option<&Activity> {
         self.background.activity.as_ref()
@@ -400,11 +341,25 @@ impl WorkBars {
         self.background.at_work
     }
 
-    /// Its rows, as its feed lists them: the sessions at work (not its subagents: they're counted
-    /// apart), and its bot's that ended.
+    /// A session or a subagent under it waits on you.
+    fn waits_on_you(&self) -> bool {
+        !self.background_failed && self.activity().is_some_and(|activity| activity.sessions.iter().any(|row| row.state == WorkState::Asking))
+    }
+
+    /// Now, for the times its box doesn't word.
+    fn now(&self) -> f64 {
+        self.now.unwrap_or_else(crate::time::now_ms)
+    }
+
+    /// Its rows, as its feed lists them: the sessions at work and those last seen at work on a
+    /// computer that can't be reached now (not its subagents: they're counted apart), and its
+    /// bot's that ended.
     fn rebuild_sessions(&mut self) {
-        let active: Vec<SessionRow> = self.activity().into_iter().flat_map(|activity| &activity.sessions)
-            .filter(|row| !row.subagent).map(SessionRow::from_activity).collect();
+        let activity = self.activity();
+        let active: Vec<SessionRow> = activity.into_iter().flat_map(|activity| &activity.sessions)
+            .filter(|row| !row.subagent).map(SessionRow::from_activity)
+            .chain(activity.into_iter().flat_map(|activity| &activity.last_seen_sessions).filter(|seen| !seen.row.subagent).map(|seen| SessionRow::away(&seen.row)))
+            .collect();
         let recent: Vec<SessionRow> = self.background.finished.iter().map(SessionRow::from_work).collect();
         self.active_rows = active.into();
         self.recent_rows = recent.into();
@@ -601,30 +556,68 @@ impl WorkBars {
         cx.notify();
     }
 
-
 }
 
+/// What's known of something the card follows.
+enum Heard<T> {
+    /// Not read yet.
+    Not,
+    Now(T),
+    /// It couldn't be read, and nothing was before.
+    Failed,
+    /// Its box has no such thing (an older Kuvo).
+    Never,
+}
 
-/// A picture its conversation shows: its id there, its name, and its small copy once read.
+impl<T> Heard<T> {
+    fn take(&mut self, update: Followed<T>) {
+        match update {
+            Followed::Now(now) => *self = Self::Now(now),
+            // (What was read last stays: the feed tries again by itself.)
+            Followed::Failed(_) if matches!(self, Self::Now(_)) => {}
+            Followed::Failed(error) if error.status() == Some(404) || matches!(error, kuvo_box::Error::NotFound) => *self = Self::Never,
+            Followed::Failed(_) => *self = Self::Failed,
+        }
+    }
+
+    fn now(&self) -> Option<&T> {
+        if let Self::Now(now) = self { Some(now) } else { None }
+    }
+
+    fn is_waiting(&self) -> bool {
+        matches!(self, Self::Not)
+    }
+}
+
+/// A session's row in the card and in its list.
 #[derive(Clone)]
-pub(crate) struct Shown {
-    pub id: String,
-    pub name: Option<String>,
-    pub thumb: Option<std::sync::Arc<gpui::Image>>,
-}
-
 struct SessionRow {
-    acknowledged: bool,
     id: String,
     title: String,
     state: WorkState,
+    standing: Standing,
+    /// How long it has been at work, or since it ended, as its box words it: "12m".
+    short: Option<String>,
     provider: Option<String>,
     computer: Option<String>,
 }
 
 impl SessionRow {
     fn from_activity(row: &ActivitySession) -> Self {
-        Self { acknowledged: false, id: row.session.clone(), title: row.title.clone(), state: row.state, provider: row.provider.clone(), computer: row.computer.clone() }
+        Self {
+            id: row.session.clone(),
+            title: row.title.clone(),
+            state: row.state,
+            standing: if row.state == WorkState::Asking { Standing::Waiting } else { Standing::Working },
+            short: row.since_short.clone(),
+            provider: row.provider.clone(),
+            computer: row.computer.clone(),
+        }
+    }
+
+    /// At work when its computer was last heard from, which can't be reached now.
+    fn away(row: &ActivitySession) -> Self {
+        Self { standing: Standing::Away, short: None, ..Self::from_activity(row) }
     }
 
     fn from_work(session: &WorkSession) -> Self {
@@ -632,10 +625,20 @@ impl SessionRow {
             id: session.session.clone(),
             title: session.title.clone().unwrap_or_else(|| "Session".into()),
             state: session.state,
-            acknowledged: session.acknowledged,
+            standing: if session.failed_unseen() { Standing::Failed } else { Standing::Ended },
+            short: session.ended_short.clone(),
             provider: session.provider.clone(),
             computer: None,
         }
+    }
+
+    /// Its box says nothing of it any more: it ended, how isn't known.
+    fn gone(self) -> Self {
+        Self { state: WorkState::Other, standing: Standing::Ended, short: None, ..self }
+    }
+
+    fn standing(&self) -> Standing {
+        self.standing
     }
 }
 
@@ -661,19 +664,6 @@ pub(crate) fn session_mark(provider: &str) -> Option<(&'static str, &'static str
     Some((service, path, color))
 }
 
-/// A line of counts as one text for the room there is, and the part of it that waits on you.
-fn counts_line(pieces: &[CountPiece], roomy: bool) -> (String, Option<std::ops::Range<usize>>) {
-    let (mut line, mut attention) = (String::new(), None);
-    for piece in pieces {
-        let start = line.len();
-        line.push_str(piece.fitting(roomy));
-        if piece.attention && attention.is_none() {
-            attention = Some(start..line.len());
-        }
-    }
-    (line, attention)
-}
-
 impl Focusable for WorkBars {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.trigger_focus.clone()
@@ -682,16 +672,21 @@ impl Focusable for WorkBars {
 
 impl Render for WorkBars {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let running = self.is_running();
-        let c = cx.theme().colors.clone();
-        // (Something runs: a dot on the button, while the column that shows it is closed.)
-        let dot = (running && !self.shown).then(|| div().absolute().top(px(3.)).right(px(3.))
-            .debug_selector(|| "conversation-activity-running".into()).child(status_dot(c.accent)));
+        let c = &cx.theme().colors;
+        // (Something waits on you, or runs: a dot on the button, while the column that shows it is
+        // closed.)
+        let (what, dot) = if self.waits_on_you() {
+            ("Activity · Waiting on you", Some((c.warning, "conversation-activity-waiting")))
+        } else if self.is_running() {
+            ("Activity · At work", Some((c.success, "conversation-activity-running")))
+        } else {
+            ("Activity", None)
+        };
+        let dot = dot.filter(|_| !self.shown).map(|(color, selector)| {
+            div().absolute().top(px(3.)).right(px(3.)).debug_selector(move || selector.into()).child(StatusDot::new(color))
+        });
         let toggle = self.toggle.clone();
-        let button = Button::icon_only(
-            "conversation-activity-button", IconName::Activity,
-            if running { "Activity · Work in progress" } else { "Activity" },
-        )
+        let button = Button::icon_only("conversation-activity-button", IconName::Activity, what)
             .ghost()
             .size(ButtonSize::Medium)
             .icon_size(IconSize::Large)
@@ -711,89 +706,6 @@ impl Render for WorkBars {
     }
 }
 
-/// Filter category for the Outputs drill-down view.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OutputKind {
-    All,
-    Images,
-    Docs,
-    Data,
-    Code,
-}
-
-impl OutputKind {
-    fn slug(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Images => "images",
-            Self::Docs => "docs",
-            Self::Data => "data",
-            Self::Code => "code",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Images => "Images",
-            Self::Docs => "Docs",
-            Self::Data => "Data",
-            Self::Code => "Code",
-        }
-    }
-
-    fn count_label(self, n: usize) -> String {
-        match self {
-            Self::All => format!("{n} {}", if n == 1 { "item" } else { "items" }),
-            Self::Images => format!("{n} {}", if n == 1 { "image" } else { "images" }),
-            Self::Docs => format!("{n} {}", if n == 1 { "document" } else { "documents" }),
-            Self::Data => format!("{n} {}", if n == 1 { "data file" } else { "data files" }),
-            Self::Code => format!("{n} {}", if n == 1 { "code file" } else { "code files" }),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FinishedFilter {
-    All,
-    Failed,
-    Stopped,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Drilldown {
-    Outputs(OutputKind),
-    FinishedSessions,
-    /// All of a section's rows, a few of which the card shows ("Show all 216").
-    All(Listed),
-}
-
-/// A section the card shows a few rows of, and all of them in a list of their own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Listed {
-    Sessions,
-    SideChats,
-    Processes,
-}
-
-impl Listed {
-    fn slug(self) -> &'static str {
-        match self {
-            Self::Sessions => "sessions",
-            Self::SideChats => "side-chats",
-            Self::Processes => "processes",
-        }
-    }
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Sessions => "Sessions",
-            Self::SideChats => "Side chats",
-            Self::Processes => "Processes",
-        }
-    }
-}
-
 /// The Activity column's width beside the chat, as it opens, and the narrowest it gives way to
 /// before the chat goes under its own narrowest (the room it's given as the sidebar and the side
 /// panel are fitted).
@@ -802,7 +714,7 @@ pub const COLUMN_NARROWEST: Pixels = px(280.);
 /// The narrowest it ever is: at the smallest window (720 px), beside the rail and a bot's strip,
 /// the chat still has its narrowest (360 px) rather than the column its own (#5314).
 pub const COLUMN_SMALLEST: Pixels = px(248.);
-/// Narrower than this, the card's headings say "2 waiting" for "2 waiting for you".
+/// Narrower than this, the card's lines say "2 waiting" for "2 waiting on you".
 const CARD_ROOMY: Pixels = px(300.);
 
 /// The Activity column, `width` wide right of the chat: the window's own background with the card
@@ -828,16 +740,7 @@ impl WorkBars {
     pub fn column(bars: &Entity<WorkBars>, cx: &mut App) -> Entity<ActivityCard> {
         cx.new(|cx| ActivityCard::new(bars, cx))
     }
-
-    /// A section of its card folded, as if its heading was clicked (shots).
-    #[cfg(feature = "stand-in")]
-    pub fn fold_section(&mut self, section: Section, cx: &mut Context<Self>) {
-        if !self.is_folded(Fold::Section(section), cx) {
-            self.fold(Fold::Section(section), cx);
-        }
-    }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -846,10 +749,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn an_output_goes_on_the_shelf_its_box_says() {
-        let row = json!({ "id": "o1", "path": "/tmp/sales.csv", "name": "sales.csv", "kind": "document",
-            "shelf": "data", "type": "text/csv", "latest": { "n": 1 } });
-        assert_eq!(output_kind(&serde_json::from_value::<Artifact>(row).unwrap()), OutputKind::Data);
+    fn a_picture_is_what_its_box_puts_among_the_pictures() {
+        let row = |shelf: &str| serde_json::from_value::<Artifact>(json!({ "id": "o1", "path": "/tmp/sales.csv", "name": "sales.csv", "kind": "document",
+            "shelf": shelf, "type": "text/csv", "latest": { "n": 1 } })).unwrap();
+        assert!(is_picture(&row("images")) && !is_picture(&row("data")));
     }
 
     /// Rows come from the one feed as its box sends them, and an unchanged feed leaves them be.
@@ -868,12 +771,14 @@ mod tests {
                         { "session": "ses_cms", "title": "CMS", "state": "asking" },
                         { "session": "ses_extra", "title": "On another computer", "state": "working", "computer": "peer" },
                         { "session": "ses_sub", "title": "A subagent", "state": "working", "subagent": true }
-                    ]
+                    ], "lastSeenSessions": [{ "session": "ses_far", "title": "Out of reach", "state": "working", "computer": "key_far", "lastSeen": 5. }]
                 }})).unwrap();
                 bars.take_background(background.clone(), cx);
                 let first = bars.active_rows.clone();
-                assert_eq!(first.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["ses_signup", "ses_cms", "ses_extra"]);
+                assert_eq!(first.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["ses_signup", "ses_cms", "ses_extra", "ses_far"]);
+                assert_eq!(first.iter().map(|row| row.standing).collect::<Vec<_>>(), [Standing::Working, Standing::Waiting, Standing::Working, Standing::Away], "one out of reach is there, never taken for ended");
                 assert_eq!(bars.recent_rows.iter().map(|row| (row.id.as_str(), row.state)).collect::<Vec<_>>(), [("ses_dark", WorkState::Failed)]);
+                assert!(bars.waits_on_you());
                 // (The bot's sessions at work are its own rows: the dot is what the box says.)
                 assert!(!bars.is_running());
                 bars.take_background(background, cx);
@@ -982,57 +887,6 @@ mod tests {
         assert_eq!((told.get("d").map(String::as_str), told.get("e").map(String::as_str)), (Some("one/src"), Some("two/src")));
     }
 
-    /// A line is drawn as its box words it, shorter in a narrow card, only what waits on you marked.
-    #[test]
-    fn a_line_of_counts_marks_only_what_waits_on_you() {
-        let pieces = |value: serde_json::Value| serde_json::from_value::<Vec<CountPiece>>(value).unwrap();
-        let mixed = pieces(json!([{ "text": "1 waiting for you", "short": "1 waiting", "attention": true }, { "text": " · 2 working" }]));
-        assert_eq!(counts_line(&mixed, true), ("1 waiting for you · 2 working".into(), Some(0..17)));
-        assert_eq!(counts_line(&mixed, false), ("1 waiting · 2 working".into(), Some(0..9)), "a narrow card says it shorter");
-        assert_eq!(counts_line(&pieces(json!([{ "text": "24 done" }])), false), ("24 done".into(), None));
-        assert_eq!(counts_line(&[], true), (String::new(), None));
-    }
-
-    #[test]
-    fn strip_captions_drops_shared_long_prefix_and_extension_for_distinct_labels() {
-        let captions = strip_captions(&[
-            "screens-insights-overview-light.png",
-            "screens-insights-overview-dark.png",
-            "screens-computer-pairing-waiting-light.png",
-        ]);
-        assert_eq!(captions, vec!["insights-light", "insights-dark", "computer-light"]);
-        assert_eq!(captions.iter().collect::<HashSet<_>>().len(), 3);
-    }
-
-    #[test]
-    fn strip_captions_keeps_differing_part_when_three_names_share_same_prefix_and_suffix() {
-        let short = strip_captions(&[
-            "screens-settings-models-providers-light.png",
-            "screens-settings-models-accounts-light.png",
-            "screens-settings-models-defaults-light.png",
-        ]);
-        assert_eq!(short, vec!["providers-light", "accounts-light", "defaults-light"]);
-
-        let long = strip_captions(&[
-            "screens-settings-models-providers-overview-light.png",
-            "screens-settings-models-accounts-overview-light.png",
-            "screens-settings-models-defaults-overview-light.png",
-        ]);
-        assert_eq!(long, vec!["providers", "accounts", "defaults"]);
-        assert_eq!(long.iter().collect::<HashSet<_>>().len(), 3);
-    }
-
-    #[test]
-    fn strip_captions_disambiguates_colliding_outer_tokens() {
-        let captions = strip_captions(&[
-            "screens-insights-alpha-overview-light.png",
-            "screens-insights-beta-overview-light.png",
-            "screens-insights-gamma-overview-light.png",
-        ]);
-        assert_eq!(captions, vec!["alpha", "beta", "gamma"]);
-        assert_eq!(captions.iter().collect::<HashSet<_>>().len(), 3);
-    }
-
     #[test]
     fn session_icon_choice_matches_usage_ring_marks_for_providers_models_and_accounts() {
         // Explicit agent/provider IDs (including account-scoped keys) map to usage-ring marks.
@@ -1076,7 +930,6 @@ mod tests {
             session_mark("grok-cli").map(|(s, p, _)| (s, p)),
             Some(("grok", "marks/grok.svg")),
         );
-
 
     }
 }

@@ -138,7 +138,7 @@ fn track(account: &Account, line: &CardLine, now: f64, controls: &Controls, poin
         let percent = moved.or_else(|| caps.and_then(|caps| caps.accounts.get(&row).and_then(field))).unwrap_or(pause.percent);
         let at = (1..100).contains(&percent).then(|| percent as f32 / 100.);
         if caps.is_none() || controls.saving {
-            return at.map(|at| Pause { at: Some(at), dragging: false, change: None });
+            return at.map(Pause::still);
         }
         let weak = cx.weak_entity();
         Some(Pause::new(at, moved.is_some(), move |event, _, cx| {

@@ -3001,7 +3001,7 @@ fn the_activity_card_is_on_appearance_not_on_a_computers_agents_tab(cx: &mut Tes
     assert!(shown(cx, "row-theme") && shown(cx, "row-activity-outputs"));
     click(cx, "row-activity-side-chats-switch");
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/activity");
-    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("activity-side-chats"), json!(true)));
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("activity-side-chats"), json!(false)));
 }
 
 /// Your instructions for every session are on the Agents topic (with nothing else there: what's

@@ -466,7 +466,7 @@ impl Bots {
         let bot = self.bots.iter().find(|bot| bot["session"] == json!(session))?["id"].as_str()?.to_owned();
         let (sessions, activity) = self.work(&bot, now);
         // (Each as `kuvo/work?bot=` lists it, but for the account the box names there alone.)
-        let fields = ["session", "title", "folder", "project", "provider", "startedBy", "depth", "model", "mode", "state", "started", "tokens", "cost"];
+        let fields = ["session", "title", "folder", "project", "provider", "startedBy", "depth", "model", "mode", "state", "started", "ended", "acknowledged", "tokens", "cost"];
         let finished = sessions.into_iter().filter(|row| row["session"] != json!(session)
             && matches!(row["state"].as_str(), Some("finished" | "failed" | "stopped")))
             .map(|row| Value::Object(fields.into_iter().filter_map(|key| row.get(key).map(|value| (key.to_owned(), value.clone()))).collect()))

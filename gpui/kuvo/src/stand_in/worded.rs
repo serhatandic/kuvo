@@ -5,6 +5,7 @@
 use std::io::{BufRead, Read};
 
 use kuvo_protocol::bot_words;
+use kuvo_protocol::section_lines::command_title;
 use kuvo_protocol::display_words::{Direction, TimestampUnit, at_work, size_fields, subagents_row, time_fields};
 use serde_json::{Value, json};
 
@@ -88,11 +89,25 @@ pub(super) fn word(route: &str, value: &mut Value, now: f64) {
             value["words"] = json!(at_work(working, asking));
             value["rowWords"] = json!(subagents_row(working, asking, done));
         }
-        // (Words a test gave are said as it gave them.)
-        ["kuvo", "work", "background", _] if value["activity"].is_object() && value["activity"]["words"].is_null() => {
-            let sessions: Value = value["activity"]["sessions"].as_array().into_iter().flatten().filter(|row| row["subagent"] != true).cloned().collect();
-            let (working, asking) = count(&sessions, |row| row["state"] == "asking");
-            value["activity"]["words"] = json!(at_work(working, asking));
+        ["kuvo", "work", "background", _] => {
+            each(value, "commands", |command| {
+                time_fields(command, "started", Ms, now, Past);
+                command["title"] = json!(command_title(command["title"].as_str(), command["command"].as_str().unwrap_or_default()));
+            });
+            each(value, "finished", |ended| {
+                time_fields(ended, "ended", Ms, now, Past);
+            });
+            if let Some(activity) = value.get_mut("activity").filter(|activity| activity.is_object()) {
+                each(activity, "sessions", |row| {
+                    time_fields(row, "since", Ms, now, Past);
+                });
+                // (Words a test gave are said as it gave them.)
+                if activity["words"].is_null() {
+                    let sessions: Value = activity["sessions"].as_array().into_iter().flatten().filter(|row| row["subagent"] != true).cloned().collect();
+                    let (working, asking) = count(&sessions, |row| row["state"] == "asking");
+                    activity["words"] = json!(at_work(working, asking));
+                }
+            }
         }
         _ => {}
     }

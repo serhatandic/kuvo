@@ -137,7 +137,6 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "queue_item_page::NextItem" => ("Work Queue", "Next item"),
         "queue_item_page::PreviousItem" => ("Work Queue", "Previous item"),
         "queue_item_page::FindItems" => ("Work Queue", "Search items"),
-        "wakes::Close" => ("Sidebar & sessions", "Close wake-up schedule"),
         "changes::Commit" => ("Changes & Files", "Commit changes"),
         "changes::Back" => ("Changes & Files", "Go back in Changes"),
         "files::CloseFile" => ("Changes & Files", "Close file"),

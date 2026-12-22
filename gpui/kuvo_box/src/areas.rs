@@ -305,12 +305,6 @@ pub struct Bot {
     pub wakes_words: Option<String>,
     #[serde(default, rename = "wakesShort")]
     pub wakes_short: Option<String>,
-    /// Its conversation's wake chip, as the box words it ("Waking up…", "Wakes in 3h"), and the
-    /// same without its waking, for when that isn't fresh.
-    #[serde(default, rename = "wakeChip")]
-    pub wake_chip: Option<String>,
-    #[serde(default, rename = "wakeScheduled")]
-    pub wake_scheduled: Option<String>,
     #[serde(default)]
     pub watching: usize,
     #[serde(default)]

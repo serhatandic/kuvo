@@ -64,6 +64,23 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
+/// Points at `selector`, and says where it is.
+fn point_at(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
+    let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+    cx.simulate_mouse_move(at.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    at
+}
+
+/// Clicks `selector` at the end of the open card's list, scrolled to.
+fn click_scrolled(cx: &mut VisualTestContext, selector: &str) {
+    let card = bounds(cx, "conversation-activity-popover").expect("the card").center();
+    cx.simulate_mouse_move(card, None, Modifiers::default());
+    cx.simulate_event(gpui::ScrollEvent { position: card, delta: gpui::ScrollDelta::Lines(gpui::point(0., -10_000.)), ..Default::default() });
+    cx.run_until_parked();
+    click(cx, selector);
+}
+
 /// Opens the permissions, in the model picker over the composer.
 fn permissions(cx: &mut VisualTestContext) {
     if !shown(cx, "model-picker") {
@@ -162,8 +179,10 @@ fn a_new_session_starts_in_a_worktree_and_in_the_mode_picked(cx: &mut TestAppCon
     assert!(!shown(cx, "worktree-chip"));
 }
 
+/// Each section is one line that already says what's going on, with how many it opens; one with
+/// nothing in it has none. A line opens its list in the card's place.
 #[gpui::test]
-fn activity_shows_sections_and_opens_a_process_and_subagent(cx: &mut TestAppContext) {
+fn activity_says_what_goes_on_a_line_each_and_opens_a_command_and_the_subagents(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     running(&stand_in);
     let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
@@ -173,14 +192,16 @@ fn activity_shows_sections_and_opens_a_process_and_subagent(cx: &mut TestAppCont
     let trigger = bounds(cx, "conversation-activity-button").unwrap();
     let popover = bounds(cx, "conversation-activity-popover").unwrap();
     assert!(popover.top() >= trigger.bottom());
-    // Codex Quiet omits empty sections instead of showing an "Outputs" heading over an empty body.
     assert!(!shown(cx, "activity-empty") && !shown(cx, "activity-outputs"));
-    assert!(shown(cx, "activity-subagents") && shown(cx, "activity-processes"));
-    // Its subagent is counted in the Subagents row, not listed as a session of its own.
+    assert!(shown(cx, "activity-processes-words-npm run dev, 1m") && shown(cx, "activity-processes-count-1"));
+    // Its subagent is on the Subagents line, not listed as a session of its own.
+    assert!(shown(cx, "activity-subagents-words-1 at work") && shown(cx, "activity-subagents-count-1"));
     assert!(!shown(cx, "activity-wake-ups") && !shown(cx, "activity-sessions") && !shown(cx, "activity-session-ses_sub"));
 
-    // A process opens what it prints in a tab of its own in the side panel, as the box reads it;
+    // A command opens what it prints in a tab of its own in the side panel, as the box reads it;
     // Activity stays open (only its button closes it).
+    click(cx, "activity-processes");
+    assert!(shown(cx, "activity-all-processes") && !shown(cx, "activity-subagents"), "the list in the lines' place");
     click(cx, "activity-process-sh_dev");
     assert!(shown(cx, "conversation-activity-popover"), "Activity stays open");
     let showing = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).active().map(|tab| tab.kind.clone()));
@@ -195,14 +216,20 @@ fn activity_shows_sections_and_opens_a_process_and_subagent(cx: &mut TestAppCont
     let bars = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).bars().clone());
     bars.update(cx, |bars, cx| bars.read_at_once(cx));
     cx.run_until_parked();
-    assert!(!shown(cx, "activity-processes") && shown(cx, "activity-subagents"));
+    assert!(shown(cx, "activity-processes-none"));
+    click(cx, "activity-list-processes-back");
+    // Its line stays while the card is open, saying so: nothing under the pointer moves.
+    assert!(shown(cx, "activity-processes-words-none running") && shown(cx, "activity-subagents"));
 
-    // The Subagents row opens the side panel's Subagents tab, the conversation staying.
-    click(cx, "activity-subagents-row");
+    // The Subagents line opens the side panel's Subagents tab, the conversation staying.
+    click(cx, "activity-subagents");
     let showing = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).active().map(|tab| tab.kind.clone()));
     assert_eq!(showing, Some(kuvo::panel::Kind::Subagents));
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_signup".into()), "the conversation stays");
     assert!(shown(cx, "conversation-activity-popover") && shown(cx, "subagent-ses_sub"), "Activity stays open");
+
+    reopen_activity(cx);
+    assert!(!shown(cx, "activity-processes") && shown(cx, "activity-subagents"), "opened again, what's empty has no line");
 }
 
 #[gpui::test]
@@ -215,6 +242,7 @@ fn grok_background_tasks_are_read_only(cx: &mut TestAppContext) {
     );
     let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
+    click(cx, "activity-processes");
     assert!(shown(cx, "activity-grok-hint"));
     let active = |cx: &mut gpui::VisualTestContext| workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).active().map(|tab| tab.kind.clone()));
     let before = active(cx);
@@ -224,7 +252,7 @@ fn grok_background_tasks_are_read_only(cx: &mut TestAppContext) {
 }
 
 /// A coding agent's command its turn waits on (a long script run in the foreground), as the box
-/// lists it while it runs: under Processes, with what it printed on click, and Stop there.
+/// lists it while it runs: under Commands, with what it printed on click, and Stop there.
 #[gpui::test]
 fn a_command_running_in_the_foreground_is_listed_under_processes_and_stops_there(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -235,8 +263,7 @@ fn a_command_running_in_the_foreground_is_listed_under_processes_and_stops_there
     );
     let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    // Not "Background processes": it runs in the foreground.
-    assert!(shown(cx, "activity-processes-title-Processes"), "the section is Processes");
+    click(cx, "activity-processes");
     assert!(shown(cx, "activity-process-shl_triage"));
     click(cx, "activity-process-shl_triage");
     let showing = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).active().map(|tab| tab.kind.clone()));
@@ -285,47 +312,51 @@ fn activity_lists_this_conversations_outputs_and_opens_the_recorded_version(cx: 
     }
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-outputs-words-report.md") && shown(cx, "activity-outputs-count-1"));
+    click(cx, "activity-outputs");
     assert!(!shown(cx, "activity-empty") && !shown(cx, "activity-output-art_000000000000000000000002"));
     click(cx, "activity-output-art_000000000000000000000001");
     assert!(shown(cx, "activity-output-preview"));
     assert_eq!(stand_in.seen_at("GET", "kuvo/artifacts/art_000000000000000000000001/versions/3").len(), 1);
-    // Escape goes back to its sections; the column stays.
+    // Escape goes back to the files, then to the lines; the column stays.
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(shown(cx, "conversation-activity-popover") && !shown(cx, "activity-output-preview"));
+    assert!(shown(cx, "activity-all-outputs") && !shown(cx, "activity-output-preview"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shown(cx, "activity-lines") && !shown(cx, "activity-all-outputs"));
 }
 
+/// The button's dot says what's most pressing while the column is closed: something waits on you,
+/// else something runs.
 #[gpui::test]
-fn a_subagent_waiting_on_you_is_discoverable_without_a_running_dot(cx: &mut TestAppContext) {
+fn the_activity_buttons_dot_says_something_waits_on_you_or_runs(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_background("ses_signup", json!({ "commands": [], "subagents": [{ "session": "ses_sub", "since": NOW, "title": "Check the other forms", "asking": true }] }), &[]);
     let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
-    assert!(!shown(cx, "conversation-activity-running"));
+    assert!(shown(cx, "conversation-activity-waiting") && !shown(cx, "conversation-activity-running"));
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-subagents") && !shown(cx, "activity-processes"));
-    assert!(shown(cx, "activity-subagents-row"));
+    assert!(shown(cx, "activity-subagents-words-1 waiting on you") && !shown(cx, "activity-processes"));
+    assert!(!shown(cx, "conversation-activity-waiting"), "no dot on the button while its column shows it");
     let view = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).bars().clone());
-    assert!(view.read_with(cx, |bars, _| bars.background().subagents[0].asking));
 
     stand_in.set_background("ses_signup", json!({ "commands": [{ "id": "sh_1", "command": "sleep 180", "started": NOW }], "subagents": [] }), &[]);
     view.update(cx, |bars, cx| bars.read_at_once(cx));
     cx.run_until_parked();
     // (Opened again: a column read once, as tests read, keeps the subagents it read then.)
     reopen_activity(cx);
-    assert!(shown(cx, "activity-processes") && !shown(cx, "activity-subagents"));
-    assert!(!shown(cx, "conversation-activity-running"), "no dot on the button while its column shows what runs");
+    assert!(shown(cx, "activity-processes") && !shown(cx, "conversation-activity-running"));
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "conversation-activity-running"), "closed, the dot says something runs");
-    click(cx, "conversation-activity-button");
 
     stand_in.set_background("ses_signup", json!({ "commands": [], "subagents": [] }), &[]);
     view.update(cx, |bars, cx| bars.read_at_once(cx));
     cx.run_until_parked();
-    assert!(!shown(cx, "conversation-activity-running") && !shown(cx, "activity-processes"));
+    assert!(!shown(cx, "conversation-activity-running") && !shown(cx, "conversation-activity-waiting"));
 }
 
-/// Its subagents in one row, as Codex's: each model's mark once, how many work and are done; no
-/// row for each, and no disc behind the marks.
+/// Its subagents on one line: the mark of each agent at work once, how many work, and how many
+/// there are with those done; no row for each.
 #[gpui::test]
 fn subagents_show_in_one_row_with_their_marks_and_counts(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -341,14 +372,13 @@ fn subagents_show_in_one_row_with_their_marks_and_counts(cx: &mut TestAppContext
     })).collect());
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-subagents-row"));
+    assert!(shown(cx, "activity-subagents-words-2 at work") && shown(cx, "activity-subagents-count-8"), "who works, and all there are");
     assert!(shown(cx, "activity-subagents-mark-codex") && shown(cx, "activity-subagents-mark-claude"));
     assert!(!shown(cx, "activity-session-ses_sub") && !shown(cx, "activity-session-ses_done0"));
     assert!(!shown(cx, "activity-subagents-mark-grok"));
-    assert!(shown(cx, "activity-subagents-working") && shown(cx, "activity-subagents-done"));
 }
 
-/// The card's Subagents row counts what the side panel's Subagents tab lists, from the one list its
+/// The card's Subagents line counts what the side panel's Subagents tab lists, from the one list its
 /// box keeps, never Activity's other rows (#5601: a bot's card said "3 working", its other
 /// sessions' subagents, while the tab said "Active · 0"). The same while its box hasn't said yet
 /// that it has that list, as while it starts again after an update.
@@ -366,41 +396,30 @@ fn the_cards_subagents_are_the_side_panels_and_no_others(cx: &mut TestAppContext
     })]);
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-subagents-done"), "the one done, as the tab lists it");
-    assert!(!shown(cx, "activity-subagents-working"), "none at work");
-    click(cx, "activity-subagents-row");
+    assert!(shown(cx, "activity-subagents-words-all done") && shown(cx, "activity-subagents-count-1"), "the one done, as the tab lists it, and none at work");
+    click(cx, "activity-subagents");
     assert!(shown(cx, "subagent-ses_done") && !shown(cx, "subagent-ses_w1sub"), "the tab lists the same");
 }
 
-/// Activity lists what the conversation has besides its words (#5157): the pictures shown in it,
-/// each opening the image viewer among them, and its own wake-ups and watches (when, what, and
-/// Remove) though it isn't a bot's.
+/// Any conversation's own wake-ups and checks are on one line (#5157), the next wake-up by name and
+/// all of them counted; its list says when each comes and how often, the next first.
 #[gpui::test]
-fn activity_lists_the_pictures_shown_and_a_conversations_own_wake_ups_and_watches(cx: &mut TestAppContext) {
-    let png = || {
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::new(40, 30).write_to(&mut out, image::ImageFormat::Png).unwrap();
-        out.into_inner()
-    };
+fn activity_says_the_next_wake_up_and_lists_them_all(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let show = |n: usize, path: &str| json!({ "type": "tool", "id": format!("prt_{n}"), "name": "kuvo-browser_show_file", "state": { "status": "completed", "input": { "path": path, "caption": format!("Shot {n}") }, "content": [] } });
-    stand_in.add_message("ses_signup", json!({ "type": "assistant", "id": "msg_pics", "time": { "created": NOW - 50_000.0, "completed": NOW - 40_000.0 }, "agent": "build", "finish": "stop", "content": [
-        show(0, "/home/sam/before.png"), show(1, "/home/sam/after.png"),
-    ] }));
-    for name in ["before", "after"] {
-        stand_in.put_file(&format!("/home/sam/{name}.png"), png());
-    }
     stand_in.set_session_wakes("ses_signup",
-        vec![json!({ "id": "deploy", "due": NOW / 1000. + 600., "summary": "Check the deploy", "cancelKey": "deploy" })],
+        vec![
+            json!({ "id": "report", "due": NOW / 1000. + 7200., "every": "1h", "summary": "Write the report", "cancelKey": "report" }),
+            json!({ "id": "deploy", "due": NOW / 1000. + 600., "summary": "Check the deploy", "cancelKey": "deploy" }),
+        ],
         vec![json!({ "letters": "ci", "next": NOW / 1000. + 300., "every": "5m", "summary": "Watch the build" })]);
-    let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-pictures") && shown(cx, "activity-picture-msg_pics:0-shown") && shown(cx, "activity-picture-msg_pics:1-shown"));
-    assert!(shown(cx, "activity-wake-ups") && shown(cx, "wake-deploy") && shown(cx, "watch-ci"), "its own wake-ups and watches");
-
-    click(cx, "activity-picture-msg_pics:1-shown");
-    let viewing = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).viewing().map(str::to_owned));
-    assert_eq!(viewing.as_deref(), Some("msg_pics:1-shown"), "it opens in the image viewer");
+    assert!(shown(cx, "activity-wake-ups-words-in 10m, Check the deploy"), "the next wake-up, though a check looks sooner");
+    assert!(shown(cx, "activity-wake-ups-count-3"));
+    click(cx, "activity-wake-ups");
+    assert!(shown(cx, "wake-deploy-value-in 10m") && shown(cx, "wake-report-value-in 2h") && shown(cx, "watch-ci-value-in 5m"));
+    let top = |cx: &mut VisualTestContext, row: &str| bounds(cx, row).unwrap().top();
+    assert!(top(cx, "wake-deploy") < top(cx, "wake-report") && top(cx, "wake-report") < top(cx, "watch-ci"), "the next first, then the checks");
 }
 
 /// With nothing of a kind, its section isn't there.
@@ -424,12 +443,10 @@ fn a_bots_conversation_shows_its_sessions_and_wake_schedule(cx: &mut TestAppCont
     click(cx, "rail-bots");
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-sessions") && shown(cx, "activity-wake-ups") && shown(cx, "wake-build"));
-    assert!(shown(cx, "wake-group-wakeups") && !shown(cx, "wake-group-watches"));
+    assert!(shown(cx, "activity-sessions") && shown(cx, "activity-wake-ups") && shown(cx, "activity-wake-ups-words-in 3m, Review the build"));
     // Bot-started sessions show their own agent/provider mark, not the bot's face.
     assert!(shown(cx, "activity-row-avatar-ses_signup-claude"));
     assert!(!shown(cx, "activity-row-avatar-ses_signup-bot-bot_mira"));
-    assert!(shown(cx, "activity-finished-icon-check"));
     assert!(shown(cx, "activity-session-ses_cms"));
     click(cx, "activity-session-ses_cms");
     assert_eq!(workspace.read_with(cx, |workspace, _| (workspace.area(), workspace.opened().map(str::to_owned))), (Area::Sessions, Some("ses_cms".into())));
@@ -441,6 +458,8 @@ fn a_bots_conversation_shows_its_sessions_and_wake_schedule(cx: &mut TestAppCont
 #[gpui::test]
 fn a_bots_dot_is_its_own_work_not_the_sessions_it_started(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    let work = |session: &str, title: &str| json!({ "session": session, "title": title, "folder": WEBSITE, "startedBy": "bot_mira", "depth": 1, "state": "working", "started": NOW - 60_000. });
+    stand_in.set_bot_work("bot_mira", vec![work("ses_signup", "Fix the sign-up form"), work("ses_cms", "Move the blog to the new CMS")]);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "bot-bot_mira");
@@ -457,7 +476,7 @@ fn a_bots_dot_is_its_own_work_not_the_sessions_it_started(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn bot_sessions_show_provider_icons_check_for_finished_and_fit_stop_all(cx: &mut TestAppContext) {
+fn a_bots_sessions_show_their_agents_marks_and_stop_all_under_the_pointer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_work(
         "bot_mira",
@@ -523,38 +542,41 @@ fn bot_sessions_show_provider_icons_check_for_finished_and_fit_stop_all(cx: &mut
         );
     }
 
-    assert!(shown(cx, "activity-finished-sessions"));
-    assert!(shown(cx, "activity-finished-icon-check"));
+    // What waits on you first; the one that finished is only in the number.
+    let top = |cx: &mut VisualTestContext, session: &str| bounds(cx, &format!("activity-session-{session}")).unwrap().top();
+    assert!(top(cx, "ses_cms") < top(cx, "ses_signup"));
+    assert!(!shown(cx, "activity-session-ses_dark") && shown(cx, "activity-sessions-count-6"));
 
-    let popover = bounds(cx, "conversation-activity-popover").expect("activity popover");
-    let header = bounds(cx, "activity-sessions-header").expect("sessions header");
+    // Stop All takes the number's place under the pointer, whole.
+    assert!(!shown(cx, "activity-stop-all"));
+    let line = point_at(cx, "activity-sessions");
     let stop_all = bounds(cx, "activity-stop-all").expect("Stop All button");
-    assert!(
-        stop_all.right() <= header.right() && stop_all.right() <= popover.right(),
-        "Stop All must not clip past header or popover: stop_all={stop_all:?} header={header:?} popover={popover:?}"
-    );
-    assert!(
-        stop_all.size.width >= px(52.),
-        "Stop All should keep its full label width without collapsing: {stop_all:?}"
-    );
+    assert!(!shown(cx, "activity-sessions-count-6"));
+    assert!(stop_all.left() > line.center().x && stop_all.right() <= line.right() && stop_all.top() >= line.top() && stop_all.bottom() <= line.bottom(), "in its line: {stop_all:?} {line:?}");
+    assert!(stop_all.size.width >= px(52.), "its whole label: {stop_all:?}");
 }
 
+/// Stop All stops them where they are: each row stays, quieter, until the card is opened again, and
+/// the list still has every one that ended.
 #[gpui::test]
-fn stop_all_keeps_recent_sessions_openable_after_the_last_one_ends(cx: &mut TestAppContext) {
+fn stop_all_leaves_the_stopped_sessions_in_place_and_openable(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
-    // Live sessions show inline; finished sessions collapse into one disclosure row.
-    assert!(shown(cx, "activity-stop-all") && shown(cx, "activity-finished-sessions"));
-    assert!(!shown(cx, "activity-session-ses_dark"));
+    let row = bounds(cx, "activity-session-ses_signup").expect("one at work");
+    assert!(!shown(cx, "activity-session-ses_dark"), "what finished is in the list, not here");
+    point_at(cx, "activity-sessions");
     click(cx, "activity-stop-all");
+    assert!(shown(cx, "activity-lines"), "stopping them doesn't open their list");
     assert_eq!(stand_in.seen_at("POST", "kuvo/bots/bot_mira/stop-all").len(), 1);
-    assert!(!shown(cx, "conversation-activity-running") && !shown(cx, "activity-stop-all"));
-    assert!(shown(cx, "activity-finished-sessions") && !shown(cx, "activity-session-ses_signup"));
-    click(cx, "activity-finished-sessions");
-    assert!(shown(cx, "activity-finished-view") && shown(cx, "activity-session-ses_signup") && shown(cx, "activity-session-ses_dark"));
+    assert!(!shown(cx, "activity-stop-all"));
+    assert_eq!(bounds(cx, "activity-session-ses_signup"), Some(row), "its row hasn't moved");
+    assert!(shown(cx, "activity-session-ses_signup-value-stopped"));
+
+    click(cx, "activity-sessions");
+    assert!(shown(cx, "activity-all-sessions") && shown(cx, "activity-session-ses_signup") && shown(cx, "activity-session-ses_dark"));
     click(cx, "activity-session-ses_dark");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_dark"));
 }
@@ -570,13 +592,14 @@ fn a_git_backed_output_labels_the_current_file(cx: &mut TestAppContext) {
     }), &[]);
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
+    click(cx, "activity-outputs");
     click(cx, "activity-output-art_000000000000000000000001");
     assert!(shown(cx, "activity-current-file"));
     assert_eq!(stand_in.seen_at("GET", "kuvo/file/text").len(), 1);
 }
 
 #[gpui::test]
-fn activity_outputs_media_strip_recent_files_and_see_all_stays_bounded(cx: &mut TestAppContext) {
+fn files_and_pictures_have_a_line_each_with_three_pictures_under_theirs(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     running(&stand_in);
     // 1x1 PNG bytes so thumbnail decoding succeeds via the existing artifact_bytes route.
@@ -612,35 +635,28 @@ fn activity_outputs_media_strip_recent_files_and_see_all_stays_bounded(cx: &mut 
     let column = bounds(cx, "conversation-activity-popover").unwrap();
     assert!(column.left() >= button.right() || column.top() >= button.bottom(), "the column never covers its own button");
 
-    // Pictures: one row of the latest, as many as the card's width holds (3 at its narrowest, 4
-    // at its widest), no tile saying how many more: View all has them (#5380: one showed).
+    // The latest three pictures share the row's width, whatever their number.
     let strip = bounds(cx, "activity-media-strip").expect("a row of pictures");
-    let in_row: Vec<usize> = (1..=5)
-        .filter(|i| bounds(cx, &format!("activity-output-art_img_{i:024}")).is_some_and(|tile| tile.top() < strip.bottom() && tile.right() <= strip.right()))
-        .collect();
-    assert!(in_row == [1, 2, 3] || in_row == [1, 2, 3, 4], "the latest pictures, as many as fit: {in_row:?}");
-    assert!(!shown(cx, &format!("activity-output-art_img_{:024}", 5)));
-    assert!(!shown(cx, "activity-more-images"));
+    let tiles: Vec<_> = (1..=5).filter_map(|i| bounds(cx, &format!("activity-output-art_img_{i:024}"))).collect();
+    assert_eq!(tiles.len(), 3);
+    assert!(tiles.iter().all(|tile| tile.top() == tiles[0].top() && tile.size.height == tiles[0].size.height && (tile.size.width - tiles[0].size.width).abs() < px(1.) && tile.left() >= strip.left() && tile.right() <= strip.right()), "{tiles:?} in {strip:?}");
+    assert!(shown(cx, "activity-pictures-count-5"));
 
-    // Recent files: first 3 non-image files, then "View all"; remaining files hidden in overview.
-    for i in 1..=3 {
-        assert!(shown(cx, &format!("activity-output-art_doc_{i:024}")));
-    }
-    assert!(!shown(cx, &format!("activity-output-art_doc_{:024}", 4)));
-    assert!(shown(cx, "activity-see-all-outputs"), "View all, a row of its own");
+    // The files are one line: the newest by name, and how many.
+    assert!(shown(cx, "activity-outputs-words-report-1.md") && shown(cx, "activity-outputs-count-5"));
+    assert!(!shown(cx, &format!("activity-output-art_doc_{:024}", 1)));
 
-    // Only the pictures a row can hold have their small copies read.
+    // Only the pictures drawn have their small copies read.
     assert_eq!(stand_in.seen_at("GET", &format!("kuvo/artifacts/art_img_{:024}/versions/1", 1)).len(), 1);
     assert_eq!(stand_in.seen_at("GET", &format!("kuvo/artifacts/art_img_{:024}/versions/1", 5)).len(), 0);
 
-    // Clicking "See all" opens the scrollable all-outputs view showing every item, and Back returns.
-    click(cx, "activity-see-all-outputs");
-    assert!(shown(cx, "activity-all-outputs"));
-    assert!(shown(cx, &format!("activity-output-art_img_{:024}", 5)));
-    assert!(shown(cx, &format!("activity-output-art_doc_{:024}", 5)));
-    click(cx, "activity-outputs-back");
-    assert!(!shown(cx, "activity-all-outputs"));
-    assert!(shown(cx, "activity-media-strip"));
+    // Each opens its own list, files without the pictures and pictures without the files.
+    click(cx, "activity-outputs");
+    assert!(shown(cx, "activity-all-outputs") && shown(cx, &format!("activity-output-art_doc_{:024}", 5)) && !shown(cx, &format!("activity-output-art_img_{:024}", 1)));
+    click(cx, "activity-list-outputs-back");
+    assert!(shown(cx, "activity-media-strip") && !shown(cx, "activity-all-outputs"));
+    click(cx, "activity-pictures");
+    assert!(shown(cx, "activity-images-grid") && shown(cx, &format!("activity-output-art_img_{:024}", 5)) && !shown(cx, &format!("activity-output-art_doc_{:024}", 1)));
 }
 
 /// How the box words the outputs' computers: this one and the Mac Studio answered (the box has
@@ -656,7 +672,7 @@ fn lokum_didnt_answer(stand_in: &StandIn, session: &str) {
 const LOKUM_AWAY: &str = "lokum didn’t answer, so its outputs aren’t included.";
 const STUDIO_SAID: &str = "Mac Studio answered with only part of its outputs.";
 
-/// A computer that didn't answer, or runs an older Kuvo, adds no words to the card or to View all:
+/// A computer that didn't answer, or runs an older Kuvo, adds no words to the card or to their list:
 /// what the others made shows as it is (#5380: "mini-local needs a newer Kuvo Code to show its
 /// outputs here." and "lokum-tailscale's outputs couldn't be read…" ended the section).
 #[gpui::test]
@@ -671,13 +687,11 @@ fn outputs_say_nothing_of_a_computer_that_didnt_answer(cx: &mut TestAppContext) 
     lokum_didnt_answer(&stand_in, "ses_signup");
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, &format!("activity-output-art_doc_{:024}", 1)) && shown(cx, "activity-see-all-outputs"));
-    let (section, view_all) = (bounds(cx, "activity-outputs").unwrap(), bounds(cx, "activity-see-all-outputs").unwrap());
-    assert_eq!(section.bottom(), view_all.bottom(), "View all ends the section");
+    assert!(shown(cx, "activity-outputs-words-report-1.md"));
     for said in [LOKUM_AWAY, STUDIO_SAID] {
         assert!(!shown(cx, &format!("activity-outputs-note-{said}")));
     }
-    click(cx, "activity-see-all-outputs");
+    click(cx, "activity-outputs");
     assert!(shown(cx, "activity-all-outputs") && !shown(cx, &format!("activity-outputs-note-{LOKUM_AWAY}")));
 }
 
@@ -687,63 +701,29 @@ fn with_nothing_listed_and_a_computer_away_the_outputs_show_nothing(cx: &mut Tes
     lokum_didnt_answer(&stand_in, "ses_signup");
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    // No heading over a computer's words: nothing was made that can be shown.
-    assert!(!shown(cx, "activity-outputs-title-Outputs") && !shown(cx, &format!("activity-outputs-note-{LOKUM_AWAY}")));
+    // No line for a computer's words: nothing was made that can be shown.
+    assert!(!shown(cx, "activity-outputs") && !shown(cx, &format!("activity-outputs-note-{LOKUM_AWAY}")));
 }
 
 #[gpui::test]
-fn activity_images_keep_shared_prefix_captions_distinct_with_full_name_tooltip(cx: &mut TestAppContext) {
+fn a_pictures_whole_name_is_in_its_tooltip(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let png = {
-        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([10, 122, 255]));
-        let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        out.into_inner()
-    };
-    let names = [
-        ("art_img_000000000000000000000001", "screens-insights-overview-light.png", "insights-light"),
-        ("art_img_000000000000000000000002", "screens-insights-overview-dark.png", "insights-dark"),
-        ("art_img_000000000000000000000003", "screens-computer-pairing-waiting-light.png", "computer-light"),
-    ];
-    for (id, name, _) in names {
-        stand_in.add_output("ses_signup", json!({
-            "id": id,
-            "path": format!("/tmp/{name}"),
-            "name": name,
-            "kind": "image", "type": "image/png",
-            "latest": { "n": 1 },
-        }), &png);
-    }
-
-    let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(4, 4, image::Rgb([10, 122, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    stand_in.add_output("ses_signup", json!({
+        "id": "art_img_1", "path": "/tmp/screens-insights-overview-light.png", "name": "screens-insights-overview-light.png",
+        "kind": "image", "type": "image/png", "latest": { "n": 1 },
+    }), png.get_ref());
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-media-strip"));
-
-    // The card's tiles carry no captions (D1); the Images view under them does.
-    workspace.update_in(cx, |workspace, window, cx| {
-        let card = workspace.activity().cloned().expect("its column is open");
-        card.update(cx, |card, cx| card.show_outputs(kuvo::work_bars::OutputKind::Images, window, cx));
-    });
-    cx.run_until_parked();
-    for (_, _, expected_caption) in names {
-        assert!(
-            shown(cx, &format!("activity-output-caption-{expected_caption}")),
-            "expected readable distinct caption {expected_caption}"
-        );
-    }
-
-    // Hovering a thumbnail in the card shows the full filename in a tooltip.
-    click(cx, "activity-outputs-back");
-    let first_tile = bounds(cx, "activity-output-art_img_000000000000000000000001").unwrap();
-    cx.simulate_mouse_move(first_tile.center(), None, gpui::Modifiers::default());
-    cx.run_until_parked();
+    point_at(cx, "activity-output-art_img_1");
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert!(shown(cx, "tooltip-screens-insights-overview-light.png"));
 }
 
 #[gpui::test]
-fn activity_more_images_and_docs_filter_to_their_kind_and_images_open_stage_viewer(cx: &mut TestAppContext) {
+fn the_pictures_and_files_lists_hold_their_own_and_a_picture_opens_the_viewer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let png = {
         let img = image::RgbImage::from_pixel(1280, 640, image::Rgb([32, 140, 240]));
@@ -780,15 +760,11 @@ fn activity_more_images_and_docs_filter_to_their_kind_and_images_open_stage_view
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
 
-    // View all's Images opens the filtered Images grid (all 5 images, zero markdown or CSV files).
-    click(cx, "activity-see-all-outputs");
-    click(cx, "activity-outputs-tab-images");
-    assert!(shown(cx, "activity-all-outputs") && shown(cx, "activity-images-grid"));
-    assert!(shown(cx, "activity-output-art_img_000000000000000000000005"));
-    assert!(!shown(cx, "activity-output-art_doc_000000000000000000000001"));
-    assert!(!shown(cx, "activity-output-art_csv_000000000000000000000001"));
+    click(cx, "activity-pictures");
+    assert!(shown(cx, "activity-all-pictures") && shown(cx, "activity-output-art_img_000000000000000000000005"));
+    assert!(!shown(cx, "activity-output-art_doc_000000000000000000000001") && !shown(cx, "activity-output-art_csv_000000000000000000000001"));
 
-    // Clicking an image in the filtered grid opens the unified Stage viewer over the window.
+    // Clicking an image in the grid opens the unified Stage viewer over the window.
     click(cx, "activity-output-art_img_000000000000000000000002");
     assert!(shown(cx, "picture-viewer") && shown(cx, "picture-next") && shown(cx, "picture-prev"));
     assert!(shown(cx, "picture-dimensions-1280x640"), "Stage shows the original instead of the resized thumbnail");
@@ -797,17 +773,14 @@ fn activity_more_images_and_docs_filter_to_their_kind_and_images_open_stage_view
     cx.run_until_parked();
     assert!(!shown(cx, "picture-viewer"));
 
-    // Back in the column: View all, then Docs, shows docs ONLY (no images, no CSV).
+    // Everything that's no picture is a file.
     reopen_activity(cx);
-    click(cx, "activity-see-all-outputs");
-    click(cx, "activity-outputs-tab-docs");
-    assert!(shown(cx, "activity-all-outputs") && !shown(cx, "activity-images-grid"));
-    assert!(shown(cx, "activity-output-art_doc_000000000000000000000005"));
+    click(cx, "activity-outputs");
+    assert!(shown(cx, "activity-output-art_doc_000000000000000000000005") && shown(cx, "activity-output-art_csv_000000000000000000000001"));
     assert!(!shown(cx, "activity-output-art_img_000000000000000000000001"));
-    assert!(!shown(cx, "activity-output-art_csv_000000000000000000000001"));
 
-    // Back to overview and clicking a thumbnail directly opens Stage too.
-    click(cx, "activity-outputs-back");
+    // Back at the lines, a picture there opens it too.
+    click(cx, "activity-list-outputs-back");
     click(cx, "activity-output-art_img_000000000000000000000001");
     assert!(shown(cx, "picture-viewer"));
     click(cx, "picture-close");
@@ -829,35 +802,61 @@ fn the_activity_panel_has_no_last_known_activity_line(cx: &mut TestAppContext) {
     bars.update(cx, |bars, cx| bars.read_at_once(cx));
     cx.run_until_parked();
     assert!(!shown(cx, "activity-last-known"), "with its box away");
+    assert!(shown(cx, "activity-sessions") && shown(cx, "activity-session-ses_signup"), "what it said last stays");
+    assert!(shown(cx, "activity-away-Can’t be reached, as last heard"), "and the foot says that's what it is");
 }
 
+/// Cancelling a wake-up asks in its own row, where it was clicked, and does nothing until it's
+/// answered; a check is stopped the same way.
 #[gpui::test]
-fn activity_wakes_renders_distinct_wakeups_and_watches_subgroups(cx: &mut TestAppContext) {
+fn cancelling_a_wake_up_asks_in_its_own_row(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_wakes(
         "bot_mira",
-        vec![json!({
-            "id": "wk_1", "due": NOW / 1000. + 600., "summary": "Send morning briefing", "cancelKey": "wk_1"
-        })],
-        vec![json!({
-            "letters": "ci", "next": NOW / 1000. + 180., "every": "5m", "summary": "Check CI status"
-        })],
+        vec![json!({ "id": "wk_1", "due": NOW / 1000. + 600., "summary": "Send morning briefing", "cancelKey": "wk_1" })],
+        vec![json!({ "letters": "ci", "next": NOW / 1000. + 180., "every": "5m", "summary": "Check CI status" })],
     );
-    let (_, cx) = open(cx, stand_in);
+    let (_, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-wake-ups"));
-    assert!(shown(cx, "wake-group-wakeups") && shown(cx, "wake-wk_1"));
-    assert!(shown(cx, "wake-group-watches") && shown(cx, "watch-ci"));
-    // #5504: no icon before a group's title, so a group's title and its rows' words start at the
-    // same left edge (the rows' own padding), not a column further in.
-    let (title, words) = (cx.debug_bounds("wake-group-wakeups-title").unwrap(), cx.debug_bounds("wake-wk_1-words").unwrap());
-    let (watches, watch_words) = (cx.debug_bounds("wake-group-watches-title").unwrap(), cx.debug_bounds("watch-ci-words").unwrap());
-    assert_eq!(title.left(), words.left(), "wake-ups: header and row on one edge");
-    assert_eq!(watches.left(), watch_words.left(), "watches: header and row on one edge");
-    let row = cx.debug_bounds("wake-wk_1").unwrap();
-    assert!(words.left() - row.left() <= px(12.), "the row's words start at its padding, no icon column: {row:?} / {words:?}");
+    click(cx, "activity-wake-ups");
+    assert!(!shown(cx, "wake-wk_1-cancel"), "nothing to cancel until you point at it");
+    let row = point_at(cx, "wake-wk_1");
+    click(cx, "wake-wk_1-cancel");
+    let question = bounds(cx, "wake-wk_1-go").expect("asked");
+    assert!(question.top() >= row.top() && question.top() < row.bottom(), "in its own row: {question:?} {row:?}");
+    let sent = |stand_in: &StandIn| stand_in.seen_at("POST", "kuvo/wakes/ses_mira/cancel").into_iter().filter_map(|seen| seen.body).collect::<Vec<_>>();
+    assert!(sent(&stand_in).is_empty());
+    click(cx, "wake-wk_1-keep");
+    assert!(shown(cx, "wake-wk_1-title") && !shown(cx, "wake-wk_1-go") && sent(&stand_in).is_empty());
+
+    point_at(cx, "wake-wk_1");
+    click(cx, "wake-wk_1-cancel");
+    click(cx, "wake-wk_1-go");
+    assert_eq!(sent(&stand_in), [json!({ "wake": "wk_1" })]);
+    assert!(!shown(cx, "wake-wk_1") && shown(cx, "watch-ci"), "gone from the list, which stays open");
+    point_at(cx, "watch-ci");
+    click(cx, "watch-ci-cancel");
+    click(cx, "watch-ci-go");
+    assert_eq!(sent(&stand_in)[1], json!({ "watch": "ci" }));
+}
+
+/// One that wasn't cancelled is still planned, and the list says so.
+#[gpui::test]
+fn a_wake_up_that_couldnt_be_cancelled_stays_and_says_why(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_wakes("bot_mira", vec![json!({ "id": "wk_1", "due": NOW / 1000. + 600., "summary": "Send morning briefing", "cancelKey": "wk_1" })], vec![]);
+    let (_, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    click(cx, "activity-wake-ups");
+    point_at(cx, "wake-wk_1");
+    click(cx, "wake-wk_1-cancel");
+    stand_in.set_down(true);
+    click(cx, "wake-wk_1-go");
+    assert!(shown(cx, "activity-cancel-failure") && shown(cx, "wake-wk_1-title"));
 }
 
 #[gpui::test]
@@ -953,58 +952,15 @@ fn stage_viewer_leaves_room_for_the_window_buttons_and_esc_closes_it(cx: &mut Te
     assert!(!shown(cx, "picture-viewer"));
 }
 
-/// The Outputs popover scrolls as one (the user's beta.37: its Wake-ups & Watches list scrolled
-/// inside it, the two fighting): a long schedule shows a few rows of each, then Show All.
 #[gpui::test]
-fn the_outputs_popover_scrolls_as_one_with_a_long_schedule_folded(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let wakes = (0..6).map(|ix| json!({ "id": format!("wk_{ix}"), "due": NOW / 1000. + 600. * (ix as f64 + 1.), "summary": format!("Briefing {ix}"), "cancelKey": format!("wk_{ix}") })).collect();
-    stand_in.set_bot_wakes("bot_mira", wakes, vec![json!({ "letters": "ci", "next": NOW / 1000. + 180., "every": "5m", "summary": "Check CI status" })]);
-    let (_, cx) = open(cx, stand_in);
-    click(cx, "rail-bots");
-    click(cx, "bot-bot_mira");
-    click(cx, "conversation-activity-button");
-    assert!(shown(cx, "wake-wk_0") && shown(cx, "wake-wk_2") && !shown(cx, "wake-wk_3"), "the first few");
-    assert!(shown(cx, "watch-ci"));
-    let entries = bounds(cx, "wake-entries").expect("the schedule");
-    let last = bounds(cx, "watch-ci").expect("its last row");
-    assert!(last.origin.y + last.size.height <= entries.origin.y + entries.size.height + px(1.), "laid out whole, not clipped by a scroll of its own");
-    click(cx, "wake-show-all");
-    assert!(shown(cx, "wake-wk_5") && !shown(cx, "wake-show-all"));
-}
-
-/// Each section folds from its heading, as Codex's do: its rows go, its heading and counts stay, and
-/// it stays folded when the popover opens again, until unfolded.
-#[gpui::test]
-fn a_section_folds_from_its_heading_and_stays_folded(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    running(&stand_in);
-    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
-    click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-process-sh_dev") && shown(cx, "activity-subagents-row"));
-    click(cx, "activity-fold-processes");
-    assert!(shown(cx, "activity-processes-header") && !shown(cx, "activity-process-sh_dev"));
-    assert!(shown(cx, "activity-subagents-row"), "the others stay open");
-    reopen_activity(cx);
-    assert!(shown(cx, "activity-processes-header") && !shown(cx, "activity-process-sh_dev"), "still folded");
-    click(cx, "activity-fold-processes");
-    assert!(shown(cx, "activity-process-sh_dev"));
-}
-
-#[gpui::test]
-fn activity_dividers_follow_both_edges_of_the_context_bar(cx: &mut TestAppContext) {
+fn the_line_over_the_context_is_as_wide_as_its_bar(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     running(&stand_in);
     stand_in.set_context("ses_signup", json!({ "used": 382_000, "window": 1_000_000 }));
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    let bar = bounds(cx, "activity-context-bar").unwrap();
-    for selector in ["activity-divider-1", "activity-customize-divider"] {
-        let line = bounds(cx, selector).unwrap();
-        assert_eq!((line.left(), line.size.width), (bar.left(), bar.size.width), "{selector}");
-    }
-    let frame = bounds(cx, "conversation-activity-popover").unwrap();
-    assert_eq!(bar.left() - frame.left(), px(1.) + kuvo_ui::popover::content_side());
+    let (bar, line) = (bounds(cx, "activity-context-muted").unwrap(), bounds(cx, "activity-divider").unwrap());
+    assert_eq!((line.left(), line.size.width), (bar.left(), bar.size.width));
 }
 
 /// Activity says how full the conversation's context is, in its box's numbers: used of the model's
@@ -1017,18 +973,18 @@ fn activity_shows_the_boxs_context_with_its_summarize_mark(cx: &mut TestAppConte
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
     assert!(!shown(cx, "summary-change"), "older computers offer no control");
-    assert!(shown(cx, "activity-context-words-382k of 1M"));
-    let bar = bounds(cx, "activity-context-bar").unwrap();
-    let tick = bounds(cx, "activity-context-bar-tick").unwrap();
-    let at = (tick.left() - bar.left()) / bar.size.width;
+    assert!(shown(cx, "activity-context-percent-warning-382k of 1M"));
+    let bar = bounds(cx, "activity-context-muted").unwrap();
+    let mark = bounds(cx, "activity-context-pause-mark").unwrap();
+    let at = (mark.center().x - bar.left()) / bar.size.width;
     assert!((at - 0.4).abs() < 0.01, "the mark sits at 400k of 1M, not {at}");
-    assert!(shown(cx, "activity-context-near"), "382k is near 400k: it says it summarizes there");
+    assert!(shown(cx, "activity-context-words-summarizes soon"), "382k is near 400k");
 
-    // Read again as it's opened: far from the mark, it says no more than the numbers.
+    // Read again as it's opened: far from the mark, it says where that is.
     click(cx, "conversation-activity-button");
     stand_in.set_context("ses_signup", json!({ "used": 12_000, "window": 1_000_000, "summarizeAt": 400_000 }));
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-context-words-12k of 1M") && !shown(cx, "activity-context-near"));
+    assert!(shown(cx, "activity-context-percent-plain-12k of 1M") && shown(cx, "activity-context-words-summarizes at 400k"));
 }
 
 #[gpui::test]
@@ -1043,7 +999,7 @@ fn activity_summarize_hides_a_stale_mark_and_cancels_without_writing(cx: &mut Te
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "summary-Summarizes at 240k or sooner"));
-    assert!(!shown(cx, "activity-context-bar-tick"));
+    assert!(!shown(cx, "activity-context-pause-mark"));
     click(cx, "summary-change");
     cx.simulate_input("100");
     cx.simulate_keystrokes("escape");
@@ -1080,9 +1036,9 @@ fn activity_summarize_changes_just_this_conversation(cx: &mut TestAppContext) {
     }));
     let (_, cx) = conversation(cx, &stand_in, session);
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-context-words-196k of 258k"));
+    assert!(shown(cx, "activity-context-percent-plain-196k of 258k"));
     assert!(shown(cx, "summary-400k exceeds model limit"));
-    assert!(!shown(cx, "activity-context-bar-tick") && !shown(cx, "summary-reset"));
+    assert!(!shown(cx, "activity-context-pause-mark") && !shown(cx, "summary-reset"));
     click(cx, "summary-change");
     cx.simulate_input("20");
     cx.simulate_keystrokes("enter");
@@ -1094,12 +1050,13 @@ fn activity_summarize_changes_just_this_conversation(cx: &mut TestAppContext) {
     assert!(!shown(cx, "activity-summarize-failure"));
     assert!(!shown(cx, "summary-change"));
     reopen_activity(cx);
-    let bar = bounds(cx, "activity-summary-slider").unwrap();
+    let bar = bounds(cx, "activity-context-pause").unwrap();
     let target = gpui::point(bar.left() + bar.size.width * 0.58, bar.center().y);
     cx.simulate_mouse_down(bar.center(), gpui::MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
     cx.simulate_mouse_move(target, gpui::MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
+    assert!(shown(cx, "activity-context-words-summarize at 150k"), "said as it's dragged");
     assert_eq!(mini.seen_at("PATCH", route).len(), 2);
     cx.simulate_mouse_up(target, gpui::MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
@@ -1113,7 +1070,7 @@ fn activity_summarize_changes_just_this_conversation(cx: &mut TestAppContext) {
         assert!(computer.seen_at("PATCH", "kuvo/settings/conversations").is_empty());
     }
     assert!(shown(cx, "summary-400k exceeds model limit"));
-    assert!(!shown(cx, "activity-context-bar-tick") && !shown(cx, "summary-reset"));
+    assert!(!shown(cx, "activity-context-pause-mark") && !shown(cx, "summary-reset"));
 }
 
 /// Four documents it made, as the box lists them (more than its overview shows).
@@ -1126,14 +1083,10 @@ fn made(stand_in: &StandIn) {
     }
 }
 
-/// Activity is a column beside the conversation (#5120), not a card over it: its button opens it
-/// on the right and the chat narrows to make room; reading, clicking and typing in the chat leave
-/// it open, and it stays open as you go to another conversation; only its button closes it.
-/// The card is D1's quiet list (#5283): "working" said once, in the Sessions title, each working
-/// row only its agent's mark, no turning ring (#5380) and no "Working" on every row; no filled count chips,
-/// "View all" a muted row like any other; the finished sessions' filter one size, picked or not.
+/// The Sessions line says what matters first (waiting on you, failed, at work), and the rows under
+/// it stand in that order, five at most; what finished or was stopped is only in the number.
 #[gpui::test]
-fn the_activity_card_is_a_quiet_list(cx: &mut TestAppContext) {
+fn the_sessions_line_and_rows_say_first_what_needs_you(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let work = |session: &str, title: &str, state: &str| json!({
         "session": session, "title": title, "folder": WEBSITE, "project": WEBSITE, "startedBy": "bot_mira",
@@ -1149,44 +1102,38 @@ fn the_activity_card_is_a_quiet_list(cx: &mut TestAppContext) {
         work("ses_fail", "Port the limits view", "failed"),
         work("ses_stop", "Say when the bot is busy", "stopped"),
     ]);
-    for i in 1..=6 {
-        stand_in.add_output("ses_lighthouse", json!({
-            "id": format!("art_doc_{i:024}"), "path": format!("/tmp/notes-{i}.md"), "name": format!("notes-{i}.md"),
-            "kind": "document", "type": "text/markdown", "latest": { "n": 1 },
-        }), b"# Notes");
-    }
-    let (workspace, cx) = open(cx, stand_in);
+    let (_, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-sessions-words-1 waiting on you, 1 failed, 3 at work") && shown(cx, "activity-sessions-count-7"));
+    let tops: Vec<_> = ["ses_cms", "ses_fail", "ses_signup", "ses_gem", "ses_grok"].iter().map(|id| bounds(cx, &format!("activity-session-{id}")).unwrap().top()).collect();
+    assert!(tops.is_sorted_by(|a, b| a < b), "{tops:?}");
+    assert!(shown(cx, "activity-session-ses_fail-value-failed"));
+    assert!(!shown(cx, "activity-session-ses_dark") && !shown(cx, "activity-session-ses_stop"));
+}
 
-    // Said once, in the title; each working row its mark, nothing more: no ring turns (#5380).
-    assert!(shown(cx, "activity-sessions-words-1 waiting for you · 3 working"), "the section's words, once, what waits on you first");
-    for session in ["ses_signup", "ses_gem", "ses_grok"] {
-        assert!(!shown(cx, &format!("activity-working-{session}")), "{session}'s mark doesn't turn");
-    }
-    assert!(!shown(cx, "activity-session-status-Working"), "no Working on any row");
-    assert!(shown(cx, "activity-session-asking-ses_cms") && !shown(cx, "activity-working-ses_cms"), "what waits on you has its dot");
-    assert!(!shown(cx, "activity-session-status-Waiting for you"), "said in the title, not on its row");
-
-    // The finished sessions' filter: one size, picked or not.
-    click(cx, "activity-finished-sessions");
-    let sizes = |cx: &mut VisualTestContext| ["all", "failed", "stopped"].map(|filter| bounds(cx, &format!("activity-finished-filter-{filter}")).unwrap().size);
-    let before = sizes(cx);
-    assert!(before.iter().all(|size| size.height == before[0].height && (size.width - before[0].width).abs() <= px(1.)), "every choice one size: {before:?}");
-    click(cx, "activity-finished-filter-failed");
-    assert_eq!(sizes(cx), before, "picking one changes no size");
-    assert!(shown(cx, "activity-session-status-Failed") && !shown(cx, "activity-session-ses_dark"));
-
-    // No filled count chips: what else there is, said on a "View all" row like any other.
-    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_lighthouse", window, cx));
-    cx.run_until_parked();
-    for chip in ["activity-more-docs", "activity-more-data", "activity-more-code", "activity-more-files"] {
-        assert!(!shown(cx, chip), "no {chip} chip");
-    }
-    let file = (1..=6).find_map(|i| bounds(cx, &format!("activity-output-art_doc_{i:024}"))).expect("a file's row");
-    let view_all = bounds(cx, "activity-see-all-outputs").expect("View all");
-    assert_eq!((view_all.left(), view_all.size), (file.left(), file.size), "View all is a row as the files' are");
+/// Sessions at work on a computer that can't be reached now haven't ended: they stay on their rows,
+/// away, counted and told apart from those at work, and the foot says which computer (they used to
+/// go, as if they had finished).
+#[gpui::test]
+fn sessions_on_a_computer_out_of_reach_stay_as_away(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let row = |id: &str, title: &str| json!({ "session": id, "title": title, "state": "working", "provider": "claude" });
+    let mut away = row("ses_far", "Ask before it closes the app");
+    away["computer"] = json!("key_devbox");
+    away["lastSeen"] = json!(NOW - 7_200_000.);
+    stand_in.set_background("ses_signup", json!({ "commands": [], "subagents": [], "activity": {
+        "working": 1, "asking": 0, "sessions": [row("ses_near", "Fix the form")], "lastSeenSessions": [away], "awayWords": "devbox last seen 2h ago",
+    } }), &[]);
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-sessions-words-1 at work, 1 away") && shown(cx, "activity-sessions-count-2"));
+    assert!(shown(cx, "activity-session-ses_far-value-away") && shown(cx, "activity-away-devbox last seen 2h ago"));
+    point_at(cx, "activity-session-ses_far");
+    assert!(!shown(cx, "activity-stop-ses_far"), "it can't be stopped from here");
+    click(cx, "activity-sessions");
+    assert!(shown(cx, "activity-session-ses_far-value-away"), "in the list too");
 }
 
 /// Activity is a column of its own right of the chat, as Codex's: its header button opens it, the
@@ -1275,6 +1222,7 @@ fn in_a_window_too_narrow_for_both_opening_one_closes_the_other(cx: &mut TestApp
     assert!(column.left() >= chat.right() && chat.size.width >= px(360.), "beside the chat: {chat:?} {column:?}");
 
     // A process opened from Activity: the panel slides over, Activity stays; closed, Activity's there.
+    click(cx, "activity-processes");
     click(cx, "activity-process-sh_dev");
     assert!(shown(cx, "panel-sheet") && shown(cx, "activity-column"), "the panel over the chat, Activity open");
     click(cx, "toggle-panel");
@@ -1303,10 +1251,11 @@ fn customize_chooses_the_cards_sections_and_the_box_keeps_them(cx: &mut TestAppC
     running(&stand_in);
     made(&stand_in);
     stand_in.add_side_chat("ses_signup", "ses_side_q1", "Why twice?", false, Vec::new(), NOW - 50_000.0);
+    stand_in.set_activity_card(&[("side-chats", false)]);
     let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-outputs-header") && shown(cx, "activity-processes-header"), "what's live and Outputs show at first");
-    assert!(!shown(cx, "activity-side-chats-header"), "side chats wait until chosen");
+    assert!(shown(cx, "activity-outputs") && shown(cx, "activity-processes"), "every section shows until it's switched off");
+    assert!(!shown(cx, "activity-side-chats"));
     let threads = "kuvo/sessions/ses_signup/sides";
     assert!(stand_in.seen_at("GET", threads).is_empty(), "a hidden section reads nothing");
 
@@ -1319,47 +1268,55 @@ fn customize_chooses_the_cards_sections_and_the_box_keeps_them(cx: &mut TestAppC
     let kept = stand_in.activity_card();
     assert_eq!((kept.get("outputs"), kept.get("side-chats")), (Some(&false), Some(&true)), "the box keeps the choice");
 
-    click(cx, "activity-customize-back");
-    assert!(!shown(cx, "activity-outputs-header") && shown(cx, "activity-side-chats-header") && shown(cx, "activity-processes-header"));
+    click(cx, "activity-customizing-back");
+    assert!(!shown(cx, "activity-outputs") && shown(cx, "activity-side-chats-words-Why twice?") && shown(cx, "activity-processes"));
 
     // Another conversation's Activity shows the same (the column stays open as you go).
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_dark", window, cx));
     cx.run_until_parked();
-    assert!(!shown(cx, "activity-outputs-header") && shown(cx, "conversation-activity-popover"));
+    assert!(!shown(cx, "activity-outputs") && shown(cx, "conversation-activity-popover"));
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_signup", window, cx));
     cx.run_until_parked();
-    assert!(!shown(cx, "activity-outputs-header") && shown(cx, "activity-side-chats-header"));
+    assert!(!shown(cx, "activity-outputs") && shown(cx, "activity-side-chats"));
 }
 
-/// A folded section stays as the user left it while sessions start and end and the card is closed
-/// and opened again (#5068): only a click changes it.
+/// An open card holds still: a session that ends keeps its row, one that starts takes an ended one's
+/// place or waits while the pointer is on the card, and a section that empties keeps its line.
+/// Opened again, it shows what's so now.
 #[gpui::test]
-fn folds_stay_as_left_while_sessions_start_and_end(cx: &mut TestAppContext) {
+fn an_open_card_holds_still_while_sessions_start_and_end(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    made(&stand_in);
-    let sessions = |n: usize| (0..n).map(|ix| json!({ "session": format!("ses_w{ix}"), "title": format!("Task {ix}"), "state": "working" })).collect::<Vec<_>>();
-    let at_work = |n: usize| json!({ "commands": [], "subagents": [], "activity": { "working": n, "asking": 0, "sessions": sessions(n) } });
-    stand_in.set_background("ses_signup", at_work(6), &[]);
+    let at_work = |ids: &[&str]| {
+        let rows: Vec<_> = ids.iter().map(|id| json!({ "session": id, "title": format!("Task {id}"), "state": "working" })).collect();
+        json!({ "commands": [], "subagents": [], "activity": { "working": rows.len(), "asking": 0, "sessions": rows } })
+    };
+    stand_in.set_background("ses_signup", at_work(&["ses_a", "ses_b"]), &[]);
     let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
     let bars = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).bars().clone());
-    click(cx, "conversation-activity-button");
-    assert!(!shown(cx, "activity-session-ses_w5"), "the first few at first");
-    click(cx, "activity-fold-outputs");
-    assert!(!shown(cx, "activity-output-art_doc_000000000000000000000001"));
-
-    // One ends, then two start: nothing the user left changes.
-    for n in [3, 7] {
-        stand_in.set_background("ses_signup", at_work(n), &[]);
+    let says = |cx: &mut VisualTestContext, ids: &[&str]| {
+        stand_in.set_background("ses_signup", at_work(ids), &[]);
         bars.update(cx, |bars, cx| bars.read_at_once(cx));
         cx.run_until_parked();
-    }
-    assert!(shown(cx, "activity-outputs-header") && !shown(cx, "activity-output-art_doc_000000000000000000000001"), "Outputs still folded");
+    };
+    click(cx, "conversation-activity-button");
+    let (a, b) = (bounds(cx, "activity-session-ses_a").unwrap(), bounds(cx, "activity-session-ses_b").unwrap());
+    let card = bounds(cx, "conversation-activity-popover").unwrap();
 
-    // Closed and opened again, the same.
+    point_at(cx, "activity-session-ses_b");
+    says(cx, &["ses_b", "ses_c"]);
+    assert_eq!((bounds(cx, "activity-session-ses_a"), bounds(cx, "activity-session-ses_b")), (Some(a), Some(b)), "nothing moves under the pointer");
+    assert!(shown(cx, "activity-session-ses_a-value-ended") && !shown(cx, "activity-session-ses_c"));
+
+    cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "activity-session-ses_c"), Some(a), "off it, the new one takes the ended one's place");
+    assert_eq!(bounds(cx, "activity-session-ses_b"), Some(b));
+
+    says(cx, &[]);
+    assert!(shown(cx, "activity-sessions-words-none at work"));
+    assert_eq!(bounds(cx, "conversation-activity-popover"), Some(card), "as tall as it was");
     reopen_activity(cx);
-    assert!(!shown(cx, "activity-output-art_doc_000000000000000000000001"));
-    click(cx, "activity-fold-outputs");
-    assert!(shown(cx, "activity-output-art_doc_000000000000000000000001"), "the user's click opens it");
+    assert!(!shown(cx, "activity-sessions") && shown(cx, "activity-empty"));
 }
 
 /// Each session at work in Activity shows its provider's mark as the row first shows, from the
@@ -1442,7 +1399,7 @@ fn a_sessions_stop_shows_on_the_row_you_point_at_and_stops_it(cx: &mut TestAppCo
     cx.run_until_parked();
     let stop = bounds(cx, "activity-stop-ses_w0").expect("its stop, as you point at it");
     assert!(!shown(cx, "activity-stop-ses_w1"), "only the row pointed at");
-    let line = bounds(cx, "activity-session-ses_w0-hover").unwrap();
+    let line = bounds(cx, "activity-session-ses_w0").unwrap();
     assert!(stop.right() <= line.right() && stop.top() >= line.top() && stop.bottom() <= line.bottom(), "inside its row: {stop:?} in {line:?}");
     assert!((stop.center().y - line.center().y).abs() < px(1.), "centred on it");
 
@@ -1450,7 +1407,6 @@ fn a_sessions_stop_shows_on_the_row_you_point_at_and_stops_it(cx: &mut TestAppCo
     cx.run_until_parked();
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_w0/stop").len(), 1);
 }
-
 
 // The simulated computer advertises the new route and pages the ordinary answer: the app
 // asks separately for pictures, including those it cannot find among the first 200 documents.
@@ -1480,16 +1436,14 @@ fn activity_fills_its_picture_row_when_the_mixed_page_has_no_pictures(cx: &mut T
     click(cx, "activity-output-pic_0");
     assert!(shown(cx, "picture-viewer"));
     click(cx, "picture-close");
-    click(cx, "activity-see-all-outputs");
-    click(cx, "activity-outputs-tab-images");
+    click(cx, "activity-pictures");
     assert!(shown(cx, "activity-output-pic_4"));
 }
 
-/// #5505: Outputs says how many there are in all, as its box counts them (not the page it read, which
-/// stops at 200), and the last of its pictures says how many more there are; View all follows its
-/// pages. An older box that gives no count gets no number, never the page's length.
+/// #5505: Files and Pictures say how many there are in all, as their box counts them (not the page it
+/// read, which stops at 200), and their lists read on past it.
 #[gpui::test]
-fn outputs_say_how_many_there_are_in_all_and_how_many_more_pictures(cx: &mut TestAppContext) {
+fn files_and_pictures_say_how_many_there_are_in_all(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.enable_output_kind_filter();
     for i in 0..300 {
@@ -1508,18 +1462,19 @@ fn outputs_say_how_many_there_are_in_all_and_how_many_more_pictures(cx: &mut Tes
     }
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-outputs-count-309"), "the true total, not the 200 of a page");
-    let strip = bounds(cx, "activity-media-strip").expect("its pictures");
-    let tiles = (0..9).filter(|i| bounds(cx, &format!("activity-output-pic_{i}")).is_some_and(|tile| tile.right() <= strip.right() + px(0.5))).count();
-    assert!(tiles >= 3, "{tiles}");
-    assert!(shown(cx, &format!("activity-pictures-more-{}", 9 - tiles)), "the rest of the nine, on the last of the {tiles}");
-    // It opens all of them, and the next page is followed from there.
-    click(cx, &format!("activity-output-pic_{}", tiles - 1));
-    assert!(shown(cx, "activity-all-outputs") && shown(cx, "activity-outputs-tab-images"), "the last tile opens View all");
+    assert!(shown(cx, "activity-outputs-count-300") && shown(cx, "activity-pictures-count-9"), "the true totals, not the 200 of a page");
+    click(cx, "activity-outputs");
+    assert!(shown(cx, "activity-shown-8 of 300") && !shown(cx, "activity-output-doc_8"));
+    for shown_now in (28..=228).step_by(20) {
+        click_scrolled(cx, "activity-show-older");
+        assert!(shown(cx, &format!("activity-shown-{shown_now} of 300")), "{shown_now}: past a page's end too");
+    }
 }
 
+/// A box that doesn't count them has said every one it has once there's no next page; before then no
+/// number is made up.
 #[gpui::test]
-fn an_older_box_with_no_count_says_no_number_and_no_more(cx: &mut TestAppContext) {
+fn a_box_that_gives_no_count_gets_no_number_it_didnt_say(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbImage::from_pixel(4, 4, image::Rgb([10, 122, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
@@ -1531,99 +1486,115 @@ fn an_older_box_with_no_count_says_no_number_and_no_more(cx: &mut TestAppContext
     }
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-media-strip"));
-    assert!(!(0..400).any(|n| shown(cx, &format!("activity-outputs-count-{n}"))), "no number the box didn't say");
-    assert!(!(0..20).any(|n| shown(cx, &format!("activity-pictures-more-{n}"))), "no more it didn't count");
+    assert!(shown(cx, "activity-media-strip") && shown(cx, "activity-pictures-count-9") && !shown(cx, "activity-outputs"));
 }
 
-/// With over two hundred of everything (#5314), each section shows a few rows and "Show all", which
-/// opens all of them in a list of their own drawn as it scrolls (never inline); Processes says how
-/// many in its heading; finished subagents are counted; Customize stays near the top.
+/// With over two hundred of everything (#5314) the card is no taller: a line each, and all of them in
+/// a list of their own.
 #[gpui::test]
-fn activity_caps_every_section_and_lists_all_of_one_apart(cx: &mut TestAppContext) {
+fn the_card_stays_small_with_hundreds_of_everything(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW);
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
 
-    for (first, sixth, all) in [
-        ("activity-session-ses_many_004", "activity-session-ses_many_005", "activity-show-all-sessions"),
-        ("activity-side-chat-ses_many_side004", "activity-side-chat-ses_many_side005", "activity-show-all-side-chats"),
-        ("activity-process-sh_many_004", "activity-process-sh_many_005", "activity-show-all-processes"),
-    ] {
-        assert!(shown(cx, first) && !shown(cx, sixth), "{all}: the first five");
-        assert!(shown(cx, all), "{all}");
+    // One line each, sessions with five rows, pictures with three: everything within the window.
+    for line in ["sessions", "subagents", "processes", "outputs", "pictures", "side-chats"] {
+        assert_eq!(bounds(cx, &format!("activity-{line}")).unwrap_or_else(|| panic!("{line}")).size.height, px(30.), "{line}");
     }
-    assert!(shown(cx, "activity-processes-count-216"), "how many run, in its heading");
-    assert!(shown(cx, "activity-subagents-done"), "finished subagents counted");
+    assert!(shown(cx, "activity-processes-count-216") && shown(cx, "activity-subagents-count-432") && shown(cx, "activity-side-chats-count-216"));
+    let rows = (0..216).filter(|ix| shown(cx, &format!("activity-session-ses_many_{ix:03}"))).count();
+    assert_eq!(rows, 5);
     let customize = bounds(cx, "activity-customize").expect("Customize");
-    assert!(customize.origin.y < px(1200.), "Customize within the window, not after hundreds of rows: {customize:?}");
+    assert!(customize.bottom() < px(620.), "the whole card in a small window: {customize:?}");
 
-    // All of them in a list of their own, only those in view drawn.
-    click(cx, "activity-show-all-processes");
-    assert!(shown(cx, "activity-all-processes") && shown(cx, "activity-all-count-216"));
-    assert!(shown(cx, "activity-process-sh_many_005"), "past the card's five");
-    assert!(!shown(cx, "activity-process-sh_many_215"), "the last isn't drawn until it's scrolled to");
-    assert!(!shown(cx, "activity-sessions-header"), "not inline: the list in the card's place");
-    // (Its middle gives way, its end shows: the text keeps the whole command, drawn cut.)
-    assert!(shown(cx, "activity-process-sh_many_005-text"));
-    let list = bounds(cx, "activity-all-list").expect("the list");
-    let card = bounds(cx, "conversation-activity-popover").expect("the card");
-    assert!(list.bottom() <= card.bottom() + px(1.), "the list scrolls within the card: {list:?} {card:?}");
-    click(cx, "activity-all-back");
-    assert!(shown(cx, "activity-sessions-header") && !shown(cx, "activity-all-processes"));
-
-    click(cx, "activity-show-all-sessions");
-    assert!(shown(cx, "activity-all-sessions") && shown(cx, "activity-session-ses_many_005"));
-    click(cx, "activity-all-back");
-    click(cx, "activity-show-all-side-chats");
+    // All of them in a list in the lines' place, scrolling within the card under its header.
+    click(cx, "activity-processes");
+    assert!(shown(cx, "activity-all-processes") && shown(cx, "activity-process-sh_many_215") && !shown(cx, "activity-sessions"));
+    let (list, card) = (bounds(cx, "activity-scroll").expect("the list"), bounds(cx, "conversation-activity-popover").expect("the card"));
+    assert!(list.bottom() <= card.bottom() + px(1.) && card.bottom() <= px(1200.), "{list:?} {card:?}");
+    click(cx, "activity-list-processes-back");
+    click(cx, "activity-sessions");
+    assert!(shown(cx, "activity-all-sessions") && shown(cx, "activity-session-ses_many_215"));
+    click(cx, "activity-list-sessions-back");
+    click(cx, "activity-side-chats");
     assert!(shown(cx, "activity-all-side-chats") && shown(cx, "activity-side-chat-ses_many_side005"));
 }
 
+/// A long list scrolls under its header, which stays with its way back.
 #[gpui::test]
-fn activity_scrolls_with_the_wheel_and_a_click_on_its_edge_keeps_our_place(cx: &mut TestAppContext) {
+fn a_long_list_scrolls_under_its_header(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW);
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     cx.simulate_resize(size(px(1240.), px(820.)));
     cx.run_until_parked();
     click(cx, "conversation-activity-button");
-    let card = bounds(cx, "conversation-activity-popover").unwrap();
-    let heading = bounds(cx, "activity-sessions-header").unwrap();
-    cx.simulate_click(gpui::point(card.right() - px(2.), card.bottom() - px(16.)), Modifiers::default());
-    cx.run_until_parked();
-    assert_eq!(bounds(cx, "activity-sessions-header"), Some(heading));
-
-    cx.simulate_mouse_move(card.center(), None, Modifiers::default());
-    cx.run_until_parked();
-    cx.simulate_event(gpui::ScrollEvent { position: card.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0., -100.)), ..Default::default() });
-    cx.run_until_parked();
-    assert!(bounds(cx, "activity-sessions-header").unwrap().top() < heading.top());
-    assert!(bounds(cx, "activity-customize").unwrap().bottom() <= card.bottom());
+    click(cx, "activity-processes");
+    let header = bounds(cx, "activity-list-processes-back");
+    assert!(wheel_moves(cx, "activity-process-sh_many_000") > px(0.));
+    assert_eq!(bounds(cx, "activity-list-processes-back"), header);
 }
 
-/// The Sessions heading is drawn as its box words it, never made of its rows: whole in a wide card,
-/// its shorter words in a narrow one.
+/// Many that finished can be searched, among those at work too, and are shown a few at a time.
 #[gpui::test]
-fn the_sessions_heading_is_drawn_as_the_box_words_it(cx: &mut TestAppContext) {
+fn the_sessions_list_searches_and_shows_older(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW);
+    let (_, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-sessions-words-4 at work") && shown(cx, "activity-sessions-count-64"));
+    click(cx, "activity-sessions");
+    assert!(shown(cx, "activity-shown-8 of 60 finished") && shown(cx, "activity-session-ses_case_done7-value-2d") && !shown(cx, "activity-session-ses_case_done8"));
+    click(cx, "activity-show-older");
+    assert!(shown(cx, "activity-shown-28 of 60 finished") && shown(cx, "activity-session-ses_case_done27"));
+    click(cx, "activity-search");
+    cx.simulate_input("cart");
+    cx.run_until_parked();
+    assert!(shown(cx, "activity-session-ses_case_0") && !shown(cx, "activity-session-ses_case_1"), "one at work");
+    assert!(shown(cx, "activity-session-ses_case_done1") && !shown(cx, "activity-session-ses_case_done0"), "and those finished");
+    cx.simulate_input(" nothing");
+    cx.run_until_parked();
+    assert!(shown(cx, "activity-sessions-none"));
+}
+
+/// The pictures' list shows whole rows of three.
+#[gpui::test]
+fn the_pictures_list_shows_twelve_then_older(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW);
+    let (_, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    click(cx, "activity-pictures");
+    assert!(shown(cx, "activity-shown-12 of 14"));
+    click(cx, "activity-show-older");
+    assert!(!shown(cx, "activity-show-older"));
+}
+
+/// The Sessions line is drawn as its box words it, never made of its rows: whole in a wide card, its
+/// shorter words in a narrow one.
+#[gpui::test]
+fn the_sessions_line_is_drawn_as_the_box_words_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_background("ses_signup", json!({ "activity": {
         "working": 1, "asking": 0, "sessions": [{ "session": "ses_cms", "title": "Move the blog", "state": "working" }],
-        "words": [{ "text": "Two need a look", "short": "Two", "attention": true }, { "text": ", five busy" }],
+        "line": { "words": [{ "text": "Two need a look", "short": "Two", "attention": true }, { "text": ", five busy" }], "count": 12, "mark": "waiting" },
     } }), &[]);
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-session-ses_cms"));
-    assert!(shown(cx, "activity-sessions-words-Two need a look, five busy"), "as sent");
-    assert!(shown(cx, "activity-sessions-words-waiting") && shown(cx, "activity-sessions-words-working"));
+    assert!(shown(cx, "activity-sessions-words-Two need a look, five busy") && shown(cx, "activity-sessions-count-12"), "as sent");
     cx.simulate_resize(size(px(720.), px(900.)));
     cx.run_until_parked();
     assert!(shown(cx, "activity-sessions-words-Two, five busy"), "its shorter words in a narrow card");
 }
 
-/// A bot's card at the smallest window (720 px, #5314): the chat keeps its narrowest beside it; the
-/// Sessions heading says what waits on you first and whole, the working count giving way before
-/// Stop All; and the pictures' "+N" tile stays within the card.
+/// A bot's card at the smallest window (720 px, #5314): the chat keeps its narrowest beside it, and
+/// the Sessions line says what waits on you first and whole.
 #[gpui::test]
 fn a_narrow_activity_card_keeps_the_waiting_count_and_the_chat_readable(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1632,35 +1603,29 @@ fn a_narrow_activity_card_keeps_the_waiting_count_and_the_chat_readable(cx: &mut
     click(cx, "rail-bots");
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
-    assert!(shown(cx, "activity-sessions-words-72 waiting for you · 144 working"), "what waits on you first");
-    let (waiting, working) = (bounds(cx, "activity-sessions-words-waiting").unwrap(), bounds(cx, "activity-sessions-words-working").unwrap());
-    assert!(waiting.right() <= working.left() + px(1.));
+    assert!(shown(cx, "activity-sessions-words-72 waiting on you, 22 failed, 144 at work"), "what waits on you first");
 
     cx.simulate_resize(size(px(720.), px(900.)));
     cx.run_until_parked();
     let content = bounds(cx, "workspace-content").expect("the chat");
     assert!(content.size.width >= px(359.), "the chat keeps its narrowest: {content:?}");
     let card = bounds(cx, "conversation-activity-popover").expect("the card");
-    assert!(shown(cx, "activity-sessions-words-72 waiting · 144 working"), "shorter in a narrow card");
-    // (Whole: ending before its heading's chevron, which ends before Stop All.)
-    let waiting = bounds(cx, "activity-sessions-words-waiting").unwrap();
-    let heading = bounds(cx, "activity-fold-sessions").unwrap();
-    assert!(waiting.right() <= heading.right() - px(16.), "whole, before Stop All: {waiting:?} {heading:?}");
-    assert!(waiting.left() > card.left() && waiting.right() < card.right());
+    assert!(shown(cx, "activity-sessions-words-72 waiting, 22 failed, 144 at work"), "shorter in a narrow card");
+    let (words, count) = (bounds(cx, "activity-sessions-words").unwrap(), bounds(cx, "activity-sessions-count-432").unwrap());
+    assert!(words.right() <= count.left() && count.right() < card.right(), "the words give way, never the number: {words:?} {count:?}");
 
     let strip = bounds(cx, "activity-media-strip").expect("its pictures");
     assert!(strip.right() < card.right(), "its row within the card: {strip:?} {card:?}");
     let tiles: Vec<_> = (0..216).step_by(3).filter_map(|ix| bounds(cx, &format!("activity-output-art_many_{ix:018}"))).collect();
-    assert!(!tiles.is_empty());
-    for tile in tiles.iter().chain((0..216).find_map(|n| bounds(cx, &format!("activity-pictures-more-{n}"))).iter()) {
-        assert!(tile.right() <= strip.right() + px(0.5), "each tile and +N within its row: {tile:?} {strip:?}");
-    }
+    assert_eq!(tiles.len(), 3);
+    assert!(tiles.iter().all(|tile| tile.right() <= strip.right() + px(0.5)), "{tiles:?} {strip:?}");
 }
 
 #[gpui::test]
 fn activity_acknowledged_failures_stay_in_history_without_a_red_count(cx: &mut TestAppContext) {
     for acknowledged in [false, true] {
         let stand = StandIn::at(Replies::Never, NOW);
+        stand.set_bot_work("bot_mira", vec![]);
         stand.set_background("ses_mira", json!({"commands":[],"subagents":[], "finished":[
             {"session":"ses_dark", "title":"Dark mode", "state":"failed", "folder":WEBSITE, "depth":1, "startedBy":"bot_mira", "tokens":12, "started":NOW - 1000., "acknowledged":acknowledged}
         ]}), &[]);
@@ -1668,8 +1633,9 @@ fn activity_acknowledged_failures_stay_in_history_without_a_red_count(cx: &mut T
         click(cx, "rail-bots");
         click(cx, "bot-bot_mira");
         click(cx, "conversation-activity-button");
-        assert_eq!(shown(cx, "activity-unread-failures"), !acknowledged);
-        click(cx, "activity-finished-sessions");
+        assert_eq!(shown(cx, "activity-sessions-words-1 failed"), !acknowledged);
+        assert!(shown(cx, "activity-sessions-count-1"));
+        click(cx, "activity-sessions");
         assert!(shown(cx, "activity-session-ses_dark"));
     }
 }
@@ -1696,13 +1662,3 @@ fn activity_whose_rows_fit_does_not_scroll(cx: &mut TestAppContext) {
     assert_eq!(wheel_moves(cx, "activity-subagents"), px(0.), "rows that fit leave nothing to scroll");
 }
 
-#[gpui::test]
-fn activity_with_more_rows_than_fit_still_scrolls(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW);
-    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
-    cx.simulate_resize(size(px(1240.), px(820.)));
-    cx.run_until_parked();
-    click(cx, "conversation-activity-button");
-    assert!(wheel_moves(cx, "activity-sessions-header") > px(0.), "more than fits scrolls");
-}

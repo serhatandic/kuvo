@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::bots::{WorkSession, WorkState};
-use crate::display_words::{self, CountPiece};
+use crate::section_lines::{self, SectionLine};
 use crate::error::{Error, Refusal, Result};
 use crate::follow::{Followed, follow_lines};
 use crate::paths;
@@ -31,6 +31,13 @@ pub struct Command {
     /// Only Grok can stop this task, using this ID.
     #[serde(rename = "grokTask")]
     pub grok_task: Option<String>,
+    /// What it's called, as its box says it: what its agent said it's for, or how it starts
+    /// ([`Command::title`]).
+    #[serde(default)]
+    title: Option<String>,
+    /// How long it has run, as its box words it: "24m".
+    #[serde(default, rename = "startedShort")]
+    pub started_short: Option<String>,
 }
 
 /// A subagent at work under a conversation.
@@ -55,24 +62,15 @@ pub struct Activity {
     pub pending_computers: Vec<crate::areas::SetupComputer>,
     pub working: usize,
     pub asking: usize,
-    /// The heading over its sessions, as its box words it (none from an older box:
-    /// [`Activity::heading`]).
+    /// Its sessions (not its subagents) on one line ([`Background::sessions_line`]).
     #[serde(default)]
-    pub words: Option<Vec<CountPiece>>,
+    line: Option<SectionLine>,
+    /// Which computers can't be reached, as its box words it: "windows-pc last seen 2h ago".
+    #[serde(default, rename = "awayWords")]
+    pub away_words: Option<String>,
     pub sessions: Vec<ActivitySession>,
     #[serde(default, rename = "lastSeenSessions")]
     pub last_seen_sessions: Vec<LastSeenSession>,
-}
-
-impl Activity {
-    /// The words of the heading over its sessions, not its subagents: its box's, as sent.
-    pub fn heading(&self) -> Vec<CountPiece> {
-        // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-        self.words.clone().unwrap_or_else(|| {
-            let (asking, working): (Vec<_>, Vec<_>) = self.sessions.iter().filter(|row| !row.subagent).partition(|row| row.state == WorkState::Asking);
-            display_words::at_work(working.len(), asking.len())
-        })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -100,6 +98,9 @@ pub struct ActivitySession {
     /// box): its row's mark.
     #[serde(default)]
     pub provider: Option<String>,
+    /// How long it has been at work, as its box words it: "12m".
+    #[serde(default, rename = "sinceShort")]
+    pub since_short: Option<String>,
 }
 
 /// `asking: {messageID}`: the message, where it names one.
@@ -126,6 +127,38 @@ pub struct Background {
     /// Its bot's sessions that ended (finished, failed or stopped), the latest first.
     #[serde(default)]
     pub finished: Vec<WorkSession>,
+    /// Its commands on one line ([`Background::commands_line`]).
+    #[serde(default, rename = "commandsLine")]
+    commands_line: Option<SectionLine>,
+}
+
+impl Background {
+    /// Its sessions on one line, as its box says it.
+    pub fn sessions_line(&self, now: f64) -> SectionLine {
+        // COMPAT(2027-03-11): an older box says no line: worded here by the box's own rule. Goes with the app's other old-box fallbacks.
+        self.activity.as_ref().and_then(|activity| activity.line.clone()).unwrap_or_else(|| {
+            let rows = || self.activity.iter().flat_map(|activity| &activity.sessions).filter(|row| !row.subagent);
+            let asking = rows().filter(|row| row.state == WorkState::Asking).count();
+            section_lines::sessions(section_lines::Sessions {
+                working: rows().count() - asking,
+                asking,
+                away: self.activity.iter().flat_map(|activity| &activity.last_seen_sessions).filter(|seen| !seen.row.subagent).count(),
+                failed: self.finished.iter().filter(|session| session.failed_unseen()).count(),
+                ended: self.finished.len(),
+                last_ended: self.finished.iter().filter_map(|session| session.ended).max_by(f64::total_cmp),
+                unheard: self.activity.as_ref().is_some_and(|activity| !activity.pending_computers.is_empty()),
+            }, now).0
+        })
+    }
+
+    /// Its commands on one line, as its box says it.
+    pub fn commands_line(&self, now: f64) -> SectionLine {
+        // COMPAT(2027-03-11): an older box says no line: worded here by the box's own rule. Goes with the app's other old-box fallbacks.
+        self.commands_line.clone().unwrap_or_else(|| {
+            let titles: Vec<(String, f64)> = self.commands.iter().map(|command| (command.title(), command.started)).collect();
+            section_lines::commands(&titles.iter().map(|(title, started)| (title.as_str(), *started)).collect::<Vec<_>>(), now).0
+        })
+    }
 }
 
 /// What a read of a command's output found, as Output shows it (KuvoClient's `ShellRead`).
@@ -156,6 +189,12 @@ struct Located<T> {
 }
 
 impl Command {
+    /// What it's called.
+    pub fn title(&self) -> String {
+        // COMPAT(2027-03-11): an older box sends only the command. Goes with the app's other old-box fallbacks.
+        self.title.clone().unwrap_or_else(|| section_lines::command_title(None, &self.command))
+    }
+
     fn shell_route(&self, rest: &str) -> String {
         let prefix = if self.agents { "kuvo/agents/" } else { "" };
         format!("{prefix}api/shell/{}{rest}", paths::segment(&self.id))
@@ -246,30 +285,35 @@ mod tests {
         assert_eq!(end_of("all of it\n", false), "all of it");
     }
 
-    /// The heading is its box's words as sent, whatever its rows say; only a box that sends none
-    /// has it made here, of its sessions and not its subagents.
+    /// Each line is its box's as sent, whatever its rows say; only a box that sends none has them
+    /// made here, of its sessions and not its subagents, by the box's own rule.
     #[test]
-    fn the_sessions_heading_is_the_boxs_or_an_older_boxs_counts() {
-        let heading = |words: serde_json::Value, states: &[(&str, bool)]| {
-            let sessions: Vec<_> = states.iter().map(|(state, subagent)| json!({ "session": "ses_a", "title": "Look", "state": state, "subagent": subagent })).collect();
-            let mut activity = json!({ "working": 0, "asking": 0, "sessions": sessions });
-            if !words.is_null() {
-                activity["words"] = words;
+    fn the_lines_are_the_boxs_or_made_for_an_older_box() {
+        let words = |line: SectionLine| (line.words.iter().map(|piece| piece.text.as_str()).collect::<String>(), line.count);
+        let mut feed = json!({
+            "commands": [{ "id": "sh_1", "command": "tail -f\n  merge.log", "started": 60_000. }],
+            "finished": [{ "session": "ses_e", "state": "failed" }, { "session": "ses_f", "state": "finished" }],
+            "activity": {
+                "working": 2, "asking": 1,
+                "sessions": [
+                    { "session": "ses_a", "title": "A", "state": "working" },
+                    { "session": "ses_b", "title": "B", "state": "asking" },
+                    { "session": "ses_c", "title": "C", "state": "working", "subagent": true }
+                ],
+                "lastSeenSessions": [{ "session": "ses_d", "title": "D", "state": "working", "lastSeen": 1. }]
             }
-            let activity: Activity = serde_json::from_value(activity).unwrap();
-            let line = |roomy| activity.heading().iter().map(|piece| piece.fitting(roomy)).collect::<String>();
-            (line(true), line(false))
-        };
-        let said = |wide: &str, narrow: &str| (wide.to_owned(), narrow.to_owned());
-        let mixed = [("working", false), ("asking", false), ("working", false), ("asking", true)];
-        let sent = json!([{ "text": "One needs you", "short": "One", "attention": true }, { "text": ", two busy" }]);
-        assert_eq!(heading(sent, &mixed), said("One needs you, two busy", "One, two busy"), "as sent");
-        assert_eq!(heading(json!([]), &mixed), said("", ""), "a box that says nothing is drawn saying nothing");
+        });
+        let older: Background = serde_json::from_value(feed.clone()).unwrap();
+        assert_eq!(words(older.sessions_line(180_000.)), ("1 waiting on you, 1 failed, 1 at work, 1 away".into(), 5));
+        assert_eq!(words(older.commands_line(180_000.)), ("tail -f, 2m".into(), 1));
 
-        let none = serde_json::Value::Null;
-        assert_eq!(heading(none.clone(), &mixed), said("1 waiting for you · 2 working", "1 waiting · 2 working"), "an older box");
-        assert_eq!(heading(none.clone(), &[("working", true)]), said("", ""), "an older box, only subagents");
-        assert_eq!(heading(none, &[]), said("", ""), "an older box, none");
+        feed["activity"]["line"] = json!({ "words": [{ "text": "As its box says" }], "count": 9 });
+        feed["commandsLine"] = json!({ "words": [], "count": 0 });
+        feed["commands"][0]["title"] = json!("Follow the merge log");
+        let sent: Background = serde_json::from_value(feed).unwrap();
+        assert_eq!(words(sent.sessions_line(0.)), ("As its box says".into(), 9));
+        assert_eq!(words(sent.commands_line(0.)), (String::new(), 0));
+        assert_eq!(sent.commands[0].title(), "Follow the merge log");
     }
 
     #[test]

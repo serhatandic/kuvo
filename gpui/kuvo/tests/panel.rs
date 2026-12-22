@@ -833,7 +833,7 @@ fn a_side_chat_starts_a_session_of_its_own_beside_the_conversation(cx: &mut Test
     assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "And the bucket?");
 
     // Closed, it's put away on its box (its tab doesn't come back by itself), and it's in the
-    // conversation's Activity (Side chats chosen in it), which opens it again and brings it back.
+    // conversation's Activity, which opens it again and brings it back.
     let put_away = |stand_in: &StandIn| BoxClient::new(stand_in.clone()).side_chats("ses_signup").unwrap().sides.iter().find(|each| each.session == side).map(|each| each.archived);
     assert_eq!(put_away(&stand_in), Some(false));
     stand_in.set_activity_card(&[("side-chats", true)]);
@@ -841,6 +841,7 @@ fn a_side_chat_starts_a_session_of_its_own_beside_the_conversation(cx: &mut Test
     click(cx, &format!("panel-tab-close-{tab}"));
     assert_eq!(put_away(&stand_in), Some(true));
     click(cx, "conversation-activity-button");
+    click(cx, "activity-side-chats");
     click(cx, &format!("activity-side-chat-{side}"));
     assert_eq!(showing(&workspace, cx), Some(Kind::SideChat(Some(side.clone()))));
     assert_eq!(put_away(&stand_in), Some(false));
@@ -1163,10 +1164,11 @@ fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_ope
     click(cx, "toggle-panel");
     assert!(bounds(cx, "side-panel").is_none());
 
-    // Its activity card lists the side chat (Side chats chosen in it); a click opens it in the
+    // Its activity card lists the side chat; a click opens it in the
     // panel, the bot's conversation still there.
     stand_in.set_activity_card(&[("side-chats", true)]);
     click(cx, "conversation-activity-button");
+    click(cx, "activity-side-chats");
     click(cx, "activity-side-chat-ses_mira_side");
     assert!(bounds(cx, "side-panel").is_some(), "the side chat opens the panel");
     assert!(bounds(cx, "bot-chat-title").is_some(), "still in the bot's conversation");

@@ -67,7 +67,7 @@ impl Workspace {
         let view = cx.new(|cx| ConversationView::new(client, &self.client, computer.as_deref(), session.to_owned(), composer, live, cx));
         // (Not a bot's own, as far as the box has said yet: a bot's opens in Bots, above.)
         self.wire_bars(&view, None, cx);
-        self.wire_wakes(&view, session, cx);
+        self.wire_worker(&view, session, cx);
         self.wire_conversation(&view, window, cx);
         let rentals = self.rentals();
         let workspace = cx.entity().downgrade();

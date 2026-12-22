@@ -270,6 +270,8 @@ pub enum Reading {
     Paused,
     /// An old reading, or one of a level this app doesn't know: grey, and its figure quiet.
     Old,
+    /// How full something is, which is no limit running out: grey, and its figure quiet.
+    Plain,
 }
 
 /// The pause that can be set on a limit.
@@ -279,11 +281,32 @@ pub struct Pause {
     pub dragging: bool,
     /// None while it can't be changed (it's being saved): the pause set is still drawn.
     pub change: Option<OnChange>,
+    /// What the row says of it instead of a pause: under the pointer, and dragged.
+    says: Option<(SharedString, SharedString)>,
+    step: f32,
 }
 
 impl Pause {
     pub fn new(at: Option<f32>, dragging: bool, change: impl Fn(Change, &mut Window, &mut App) + 'static) -> Self {
-        Self { at, dragging, change: Some(Rc::new(change)) }
+        Self { at, dragging, change: Some(Rc::new(change)), says: None, step: 0.05 }
+    }
+
+    /// One that can't be changed now (it's being saved), drawn as it's set.
+    pub fn still(at: f32) -> Self {
+        Self { at: Some(at), dragging: false, change: None, says: None, step: 0.05 }
+    }
+
+    /// Something other than a pause is set here (where a conversation is summarized): what the row
+    /// says while it's `pointed` at, and while it's `dragged`.
+    pub fn says(mut self, pointed: impl Into<SharedString>, dragged: impl Into<SharedString>) -> Self {
+        self.says = Some((pointed.into(), dragged.into()));
+        self
+    }
+
+    /// How far ← and → move it, of the whole bar.
+    pub fn step(mut self, step: f32) -> Self {
+        self.step = step;
+        self
     }
 }
 
@@ -301,12 +324,19 @@ pub struct UsageTrack {
     reading: Reading,
     pause: Option<Pause>,
     pointed: bool,
+    figure: Option<SharedString>,
 }
 
 impl UsageTrack {
     /// `used`: 0 to 1; none where it isn't known.
     pub fn new(id: impl Into<SharedString>, name: impl Into<SharedString>, used: Option<f32>, reading: Reading) -> Self {
-        Self { id: id.into(), name: name.into(), words: SharedString::default(), used, reading, pause: None, pointed: false }
+        Self { id: id.into(), name: name.into(), words: SharedString::default(), used, reading, pause: None, pointed: false, figure: None }
+    }
+
+    /// At its right edge instead of the share: "113k of 1M".
+    pub fn figure(mut self, figure: impl Into<SharedString>) -> Self {
+        self.figure = Some(figure.into());
+        self
     }
 
     pub fn words(mut self, words: impl Into<SharedString>) -> Self {
@@ -334,6 +364,9 @@ fn track_height() -> Pixels {
 /// What a row says of its pause while the pointer or the keyboard is on it, and whether it's
 /// about to pause at once.
 fn pause_words(pause: &Pause, used: f32) -> (String, bool) {
+    if let Some((pointed, dragged)) = &pause.says {
+        return (if pause.dragging { dragged } else { pointed }.to_string(), false);
+    }
     let percent = pause.at.map(|at| (at * 100.).round());
     match (percent, pause.dragging) {
         (None, false) => ("drag to set a pause".into(), false),
@@ -358,16 +391,26 @@ impl RenderOnce for UsageTrack {
             Reading::UsedUp => (c.danger, c.danger, "danger"),
             Reading::Paused => (c.warning, c.text, "paused"),
             Reading::Old => (c.text_faint, c.text_muted, "muted"),
+            Reading::Plain => (c.text_muted, c.text_muted, "plain"),
         };
-        let quiet = self.used.is_none() || self.reading == Reading::Old;
+        // (A figure that isn't a share is quiet whatever it says: its words and its bar tell.)
+        let ink = if self.figure.is_some() { c.text_muted } else { ink };
+        let quiet = self.used.is_none() || self.reading == Reading::Old || self.figure.is_some();
         let about_pause = self.pause.as_ref().filter(|_| dragging || movable && (self.pointed || *on_bar.read(cx)));
         let (words, words_ink) = match about_pause.map(|pause| pause_words(pause, self.used.unwrap_or(0.))) {
             Some((words, now)) => (SharedString::from(words), if now { c.warning_text } else if dragging { c.accent_text } else { c.text_muted }),
-            None => (self.words, if self.reading == Reading::Paused && self.used.is_some() { c.warning_text } else { c.text_muted }),
+            None => {
+                let warns = self.reading == Reading::Paused || self.reading == Reading::Near && self.figure.is_some();
+                (self.words, if warns && self.used.is_some() { c.warning_text } else { c.text_muted })
+            }
         };
         let named = |part: &str| format!("{id}-{part}");
         let (name_at, words_at, said_at, percent_at) = (named("name"), named("words"), named(&format!("words-{words}")), named(&format!("percent-{how}")));
-        let percent = self.used.map_or_else(|| "–".to_owned(), |used| format!("{:.0}%", used.clamp(0., 1.) * 100.));
+        let figured = self.figure.is_some();
+        let percent = self.figure.map_or_else(
+            || self.used.map_or_else(|| "–".to_owned(), |used| format!("{:.0}%", used.clamp(0., 1.) * 100.)),
+            |figure| figure.to_string(),
+        );
         let percent_said = format!("{percent_at}-{percent}");
         let head = div()
             .flex()
@@ -394,6 +437,7 @@ impl RenderOnce for UsageTrack {
                     .tabular()
                     .text_color(ink)
                     .when(!quiet, |d| d.medium())
+                    .when(figured, |d| d.text_ui(TypeSize::Caption))
                     .child(div().debug_selector(move || percent_said).child(percent)),
             );
         let slider = LimitSlider::new(format!("{id}-pause"), self.used)
@@ -402,7 +446,7 @@ impl RenderOnce for UsageTrack {
             .pointed(self.pointed);
         let slider = match self.pause {
             Some(pause) => {
-                let slider = slider.limit(pause.at).dragging(pause.dragging).on_point(move |on, _, cx| on_bar.update(cx, |here, cx| {
+                let slider = slider.limit(pause.at).step(pause.step).dragging(pause.dragging).on_point(move |on, _, cx| on_bar.update(cx, |here, cx| {
                     *here = on;
                     cx.notify();
                 }));
