@@ -299,6 +299,36 @@ pub async fn check(
     json!({"fields":[],"ready":true})
 }
 
+/// What an agent may do on the Conversations page by itself (`marks`).
+const CONVERSATION_MARKS: &[Marked] = &[does("compaction-bots", None), does("compaction-sessions", None)];
+
+/// Each page's marks: what an agent may do with its rows and actions.
+pub(super) fn marks(section: Section) -> &'static [Marked] {
+    use kuvo_protocol::settings_pages as page;
+    match section {
+        Section::Clock => page::clock::MARKS,
+        Section::Instructions => page::instructions::MARKS,
+        Section::Activity => page::activity::MARKS,
+        Section::Conversations => CONVERSATION_MARKS,
+        Section::Permissions => permissions::MARKS,
+        Section::Browser => page::browser::MARKS,
+        Section::Computer => page::computer::MARKS,
+        Section::Git => page::git::MARKS,
+        Section::Worktrees => page::worktrees::MARKS,
+        Section::Storage => page::storage::MARKS,
+        Section::Archived => page::archived::MARKS,
+        Section::NewSessions => page::new_sessions::MARKS,
+        Section::Agents => page::agents::MARKS,
+        Section::Vault => vault::MARKS,
+        Section::Mcp => mcp::MARKS,
+        Section::Skills => skills::MARKS,
+        Section::Advanced => page::advanced::MARKS,
+        Section::Accounts => page::accounts::MARKS,
+        Section::Models => model_settings::MODEL_MARKS,
+        Section::Usage => model_settings::USAGE_MARKS,
+    }
+}
+
 #[cfg(test)]
 mod description_tests {
     use super::*;

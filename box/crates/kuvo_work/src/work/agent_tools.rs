@@ -11,6 +11,7 @@ mod own;
 mod receipts;
 mod group_chats;
 mod sessions;
+mod settings;
 mod show;
 mod start;
 
@@ -40,6 +41,8 @@ pub const AGENT_TOOLS: &[&str] = &[
     "answer_ask",
     "group_pass",
     "group_hand_out",
+    "settings_read",
+    "settings_change",
     "list_models",
     "make_project",
     "list_projects",
@@ -218,6 +221,7 @@ impl Work {
                         "list_agents"
                             | "read_conversation"
                             | "list_sessions"
+                            | "settings_read"
                             | "list_models"
                             | "list_projects"
                             | "plan_limits"
@@ -615,6 +619,8 @@ impl Work {
         }
         let here = self.own_name_here();
         Ok(match name {
+            "settings_read" => self.settings_read_tool(args).await,
+            "settings_change" => self.settings_change_tool(caller.as_ref(), args).await,
             "use_limit_reset" => self.use_reset(caller.as_ref(), args).await,
             "list_models" | "list_projects" => match self.computer_of(args.get("computer")) {
                 Err(why) => refused(why),

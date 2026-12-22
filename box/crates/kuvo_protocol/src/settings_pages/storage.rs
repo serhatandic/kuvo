@@ -408,6 +408,20 @@ pub fn page(read: &Read) -> Value {
     page
 }
 
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::does("used", Some("refresh")),
+    super::marks::does("older-than", None),
+    super::marks::does("deleted-downloads", Some("undo")),
+    super::marks::asks("older-budget", None),
+    super::marks::asks("older-copies", Some("clear")),
+    super::marks::asks("old-sessions", Some("clean-up")),
+    super::marks::asks("worktrees-safe", Some("remove-safe")),
+    super::marks::asks("archived-sessions", Some("delete-archived")),
+    super::marks::asks("browser-downloads", Some("delete")),
+    super::marks::asks("logs", Some("delete")),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

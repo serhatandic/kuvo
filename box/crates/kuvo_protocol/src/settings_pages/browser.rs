@@ -24,3 +24,11 @@ pub fn page(settings: &Value) -> Value {
         untitled("never", vec![json!({ "id": "never", "title": "Never Offered", "line": "Sites you said Never to when it offered to save a sign-in.", "kind": "list", "empty": "None yet.", "items": never })]),
     ])
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::does("search-engine", None),
+    super::marks::does("tidies", None),
+    super::marks::does("offers", None),
+    super::marks::asks("never-*", Some("offer-again")),
+];

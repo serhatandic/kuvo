@@ -461,6 +461,16 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
         "Summarizing a session",
     ),
     ("answer_ask", "Answered a session", "Answering a session"),
+    (
+        "settings_read",
+        "Read Kuvo's settings",
+        "Reading Kuvo's settings",
+    ),
+    (
+        "settings_change",
+        "Asked for a change in Settings",
+        "Asking for a change in Settings",
+    ),
     ("list_models", "Listed the models", "Listing the models"),
     ("make_project", "Made a project", "Making a project"),
     (

@@ -101,6 +101,8 @@ pub struct Work {
     /// Calls to the computers this one's leads have sessions on, once the peers run.
     calls: std::sync::Arc<std::sync::OnceLock<kuvo_peers::remote_work::WorkHandle>>,
     group_chats: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<dyn crate::group_chats::GroupChatService>>>,
+    /// This computer's settings, for its agents' tools.
+    agent_settings: std::sync::Arc<std::sync::OnceLock<kuvo_services::settings::AgentSettings>>,
     /// The Work Queue's link for the sessions its tools start, once the queue runs.
     links: std::sync::Arc<std::sync::OnceLock<crate::queue::StartLink>>,
     /// What this box told you lately (`run/notices/told.json`).
@@ -135,6 +137,7 @@ impl Work {
             added: std::sync::Arc::new(std::sync::Mutex::new(Some(added))),
             calls: std::sync::Arc::default(),
             group_chats: Default::default(),
+            agent_settings: Default::default(),
             links: std::sync::Arc::default(),
             notices,
             limits: None,

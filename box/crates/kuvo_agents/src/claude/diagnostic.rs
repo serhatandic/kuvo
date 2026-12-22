@@ -56,7 +56,8 @@ impl Said {
     }
 }
 
-pub(crate) fn redact(text: &str) -> String {
+/// `text` without what looks like a key, a token or a password in it.
+pub fn redact(text: &str) -> String {
     const VALUE: &str = r#""[^"]*"|'[^']*'|[^\s"',;}]+"#;
     const NAME: &str = r"[\w-]*(?:key|token|secret|password|passwd)[\w-]*";
     let mut filtered = text.to_owned();

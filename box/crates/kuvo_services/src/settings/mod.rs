@@ -4,6 +4,8 @@ mod activity;
 mod advanced;
 mod agents;
 mod archived;
+mod by_agents;
+pub use by_agents::{AgentSettings, Asked, Wanted};
 mod claude;
 mod computer;
 mod kit;
@@ -39,6 +41,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::CHANGED_SINCE;
 use kit::*;
+use kuvo_protocol::settings_pages::marks::{Marked, asks, does, never};
 
 /// The resident serves the pages, the vault's forms. Your Servers'
 /// sign-ins are its flows (`settings.flows`, advertised with the box's routes).
@@ -311,6 +314,11 @@ struct Context {
     /// Bound each independent read for a whole-tab answer.
     tab_read: bool,
     whole_tab: bool,
+    /// Asked by an agent's tool (`by_agents.rs`): a search leaves the Vault out, and this setup's
+    /// usage settings are sent to its main computer from any of its computers.
+    for_agent: bool,
+    /// The person whose yes on a card a change is made on: its routes are asked as them.
+    person: Option<kuvo_server::Caller>,
 }
 
 impl Context {
@@ -341,6 +349,8 @@ impl Context {
             searching: false,
             tab_read: false,
             whole_tab: false,
+            for_agent: false,
+            person: None,
         }
     }
 
@@ -369,7 +379,7 @@ impl Context {
             body: body
                 .map(|body| serde_json::to_vec(&body).expect("JSON value").into())
                 .unwrap_or_default(),
-            caller: self.request.caller.clone(),
+            caller: self.person.as_ref().unwrap_or(&self.request.caller).clone(),
         };
         let mut extensions = http::Extensions::new();
         if path.starts_with("kuvo/vault") {
@@ -682,6 +692,11 @@ pub trait ArchiveForward: Send + Sync {
 #[derive(Clone)]
 pub struct ArchiveHandle(Arc<Settings>);
 impl ArchiveHandle {
+    /// These pages for the agents' tools.
+    pub fn for_agents(&self) -> AgentSettings {
+        AgentSettings::new(self.0.clone())
+    }
+
     fn local_context(&self, dispatcher: Dispatcher) -> Context {
         Context::with_request(
             self.0.clone(),

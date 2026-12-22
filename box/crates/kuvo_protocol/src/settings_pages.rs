@@ -16,6 +16,7 @@ pub mod clock;
 pub mod computer;
 pub mod git;
 pub mod instructions;
+pub mod marks;
 pub mod new_sessions;
 pub mod sections;
 pub mod storage;

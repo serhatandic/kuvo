@@ -532,3 +532,17 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     }
     Err(no_action())
 }
+
+const SIGNS_IN: &str = "Only the person signs in to a server: Marketplace › MCP Servers.";
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub(super) const MARKS: &[Marked] = &[
+    asks("server-*", None),
+    asks("servers", Some("add")),
+    asks("server-*", Some("edit")),
+    asks("server-*", Some("remove")),
+    asks("server-*", Some("try-again")),
+    never("server-*", Some("sign-in"), SIGNS_IN),
+    never("server-*", Some("finish"), SIGNS_IN),
+    never("server-*", Some("open-sign-in"), SIGNS_IN),
+];

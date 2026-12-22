@@ -126,3 +126,10 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
     }
     Ok(())
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub(super) const MARKS: &[Marked] = &[
+    asks("default-mode", None),
+    asks("other-computers", None),
+    asks("when-*", None),
+];
