@@ -22,6 +22,11 @@ fn versions_are_read_and_compared_part_by_part() {
     assert!(compare_versions("1.2", "1.2.0").is_eq());
     assert!(compare_versions("1.0.0-beta", "1.0.0").is_lt());
     assert!(compare_versions("1.0.0-beta", "1.0.0-alpha").is_gt());
+    assert!(compare_versions("0.160.0-alpha.19", "0.160.0-alpha.9").is_gt());
+    assert!(compare_versions("0.160.0-alpha.2", "0.160.0-alpha.2.1").is_lt());
+    assert!(compare_versions("0.160.0-alpha.19", "0.160.0").is_lt());
+    assert!(compare_versions("1.0.0-rc-1.2", "1.0.0-rc-1.10").is_lt());
+    assert!(compare_versions("1.0.0+5", "1.0.0+6").is_eq());
     let outdated = |installed: &str, latest: &str| Maintenance {
         installed: Some(installed.into()),
         latest: Some(latest.into()),
@@ -485,7 +490,7 @@ mod programs {
         });
         let (updates, _) = updates(&home, account.clone());
         let found = updates
-            .maintenance(account.definition.as_ref().unwrap(), true)
+            .maintenance(account.definition.as_ref().unwrap(), Newest::Read)
             .await;
         assert_eq!(found.installed.as_deref(), Some("1.0.0"));
         assert_eq!(found.shown.as_deref(), Some("stand update"));
@@ -575,6 +580,18 @@ mod programs {
         };
         assert_eq!((Some(message), reason), (result.message.clone(), result.reason.clone()));
         assert_eq!(account.told.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn an_updater_that_finds_nothing_newer_leaves_it_up_to_date() {
+        let home = tempfile::tempdir().unwrap();
+        let definition = program(home.path(), None);
+        let script = std::fs::read_to_string(&definition.executable).unwrap().replace("exit 1", "exit 0");
+        std::fs::write(&definition.executable, script).unwrap();
+        let account = Arc::new(Stand { definition: Some(definition), told: AtomicUsize::new(0) });
+        let (updates, _) = updates(&home, account.clone());
+        assert!(!updates.update(account).await.updated);
+        assert!(matches!(updates.update_of("stand", None), Some(ProgramUpdate::Current { .. })));
     }
 
     #[tokio::test]

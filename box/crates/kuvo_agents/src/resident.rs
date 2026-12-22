@@ -97,6 +97,11 @@ impl ResidentAgents {
         self.roster.borrow().clone()
     }
 
+    /// Told as accounts come and go.
+    pub(crate) fn roster_changes(&self) -> watch::Receiver<Arc<Roster>> {
+        self.roster.clone()
+    }
+
     pub fn adopted_turns(&self) -> &[AdoptedTurn] {
         &self.adopted
     }

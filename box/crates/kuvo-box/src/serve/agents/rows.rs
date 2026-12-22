@@ -16,10 +16,11 @@ use kuvo_protocol::routes::{
     delete_kuvo_agents_api_kuvo_updates_provider as forget_update,
     get_kuvo_agents_api_event as events, get_kuvo_agents_api_integration as list,
     get_kuvo_agents_api_integration_provider as one,
-    get_kuvo_agents_api_kuvo_updates_notices as notices,
+    get_kuvo_agents_api_kuvo_updates_notices as notices, get_kuvo_models_look as look,
     post_kuvo_agents_api_integration_provider_install as install,
     post_kuvo_agents_api_kuvo_updates as update_all,
     post_kuvo_agents_api_kuvo_updates_provider as update_one,
+    post_kuvo_agents_check_updates as check_updates, post_kuvo_models_look as look_again,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Value, json};
@@ -77,6 +78,22 @@ fn follow_background(feed: Feed, store: SessionStore) {
             before = now;
         }
     });
+}
+
+/// The agents with a turn under way: an update of theirs shows once it ends.
+async fn working(runs: Option<&SessionRuns>, store: &SessionStore) -> Vec<String> {
+    let Some(runs) = runs else { return Vec::new() };
+    let mut programs = Vec::new();
+    for session in runs.running().iter() {
+        let Ok(Some(header)) = store.read(session).await else { continue };
+        let provider = header.shared_fields().get("model").and_then(|model| model["providerID"].as_str());
+        if let Some(program) = provider.and_then(kuvo_agents::accounts::Provider::model_kind)
+            && !programs.iter().any(|each| each == program)
+        {
+            programs.push(program.to_owned());
+        }
+    }
+    programs
 }
 
 pub(crate) fn register(
@@ -168,6 +185,34 @@ pub(crate) fn register(
             let provider = provider(call.param("provider"))?;
             let at = query(&call.request.path, "at").and_then(|at| at.parse().ok());
             rows.forget(&provider, at).map_err(refused)?;
+            Ok(RouteReply::json::<200>(answer(json!({}))?))
+        }
+    });
+
+    let (looking, turns, sessions) = (rows.clone(), runs.clone(), store.clone());
+    routes.register::<look::Spec, _, _>(Access::Any, move |_call| {
+        let (rows, runs, store) = (looking.clone(), turns.clone(), sessions.clone());
+        async move {
+            let look = rows.look(&working(runs.as_ref(), &store).await).await;
+            Ok(RouteReply::json::<200>(answer(json!(look))?))
+        }
+    });
+
+    let (asking, turns, sessions) = (rows.clone(), runs.clone(), store.clone());
+    routes.register::<look_again::Spec, _, _>(Access::Any, move |call| {
+        let (rows, runs, store) = (asking.clone(), turns.clone(), sessions.clone());
+        async move {
+            rows.look_again(call.body.provider.as_deref()).await;
+            let look = rows.look(&working(runs.as_ref(), &store).await).await;
+            Ok(RouteReply::json::<200>(answer(json!(look))?))
+        }
+    });
+
+    let checking = rows.clone();
+    routes.register::<check_updates::Spec, _, _>(Access::Any, move |call| {
+        let rows = checking.clone();
+        async move {
+            rows.check_again(call.body.provider.as_deref());
             Ok(RouteReply::json::<200>(answer(json!({}))?))
         }
     });

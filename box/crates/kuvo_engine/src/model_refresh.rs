@@ -275,7 +275,8 @@ async fn settle_in_turn(engine: &Engine, lease: &Lease) {
     let _ = tokio::fs::remove_file(path).await;
 }
 
-pub(crate) async fn revalidate_picker(engine: &Engine, lease: &Lease, directory: &str) {
+/// Whether each catalog that can be asked for again was: not one a project in use holds.
+pub(crate) async fn revalidate_picker(engine: &Engine, lease: &Lease, directory: &str) -> bool {
     let _turn = engine.turn("model-refresh").await;
     let Ok(providers) = lease.get_data::<Vec<Value>>("api/provider",
             &api::folder_header(directory),
@@ -283,7 +284,7 @@ pub(crate) async fn revalidate_picker(engine: &Engine, lease: &Lease, directory:
         )
         .await
     else {
-        return;
+        return false;
     };
     let listed = providers
         .iter()
@@ -291,17 +292,18 @@ pub(crate) async fn revalidate_picker(engine: &Engine, lease: &Lease, directory:
         .filter(|id| PROVIDERS.contains(id))
         .collect::<Vec<_>>();
     if listed.is_empty() {
-        return;
+        return true;
     }
     let Ok(folders) = open(engine, lease).await else {
-        return;
+        return false;
     };
-    if let Some(within) = listed.iter().find_map(|provider| shared_refresh(provider))
+    let shared = listed.iter().find_map(|provider| shared_refresh(provider));
+    if let Some(within) = shared
         && reopen_all(engine, lease, folders.clone(), within)
             .await
             .is_ok()
     {
-        return;
+        return true;
     }
     if listed.contains(&"gitlab") {
         let folders = folders
@@ -316,8 +318,10 @@ pub(crate) async fn revalidate_picker(engine: &Engine, lease: &Lease, directory:
             && defer(engine, lease, &waiting).await.is_ok()
         {
             settle_in_turn(engine, lease).await;
+            return false;
         }
     }
+    shared.is_none()
 }
 
 async fn refresh(engine: &Engine, provider: &str) -> Result<Vec<String>, Refusal> {
@@ -524,6 +528,30 @@ mod tests {
         let list = crate::LocalSessions::start(restarted.clone());
         let offline = restarted.offered_here(&list, None, false).await.unwrap();
         assert_eq!(offline["models"], live["models"]);
+    }
+
+    /// A person's look asks OpenCode itself, whatever was read a moment ago. One it can't answer
+    /// leaves the kept list, and the time it's from, as they were.
+    #[tokio::test]
+    async fn a_look_for_new_models_is_never_answered_from_a_moment_ago() {
+        let home = tempfile::tempdir().unwrap();
+        let server = Arc::new(Reopening::start().await);
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+            .with_opencode_server(server.clone());
+        let list = crate::LocalSessions::start(engine.clone());
+        let model = |id: &str| json!({"providerID":"opencode-go","id":id,"name":id});
+        let ids = |listed: &crate::EngineModels| listed.models.iter().map(|(_, id, _)| id.clone()).collect::<Vec<_>>();
+        *server.models.lock().unwrap() = json!([model("flash")]);
+        engine.offered_here(&list, None, false).await.unwrap();
+        *server.models.lock().unwrap() = json!([model("flash"), model("new")]);
+        let asked = engine.ask_models().await.expect("OpenCode answered");
+        assert_eq!(ids(&asked), ["flash", "new"]);
+        assert!(asked.listed_at.is_some());
+
+        *server.models.lock().unwrap() = json!("not a list");
+        assert!(engine.ask_models().await.is_none());
+        let kept = engine.kept_models().await.expect("the kept list");
+        assert_eq!((ids(&kept), kept.listed_at), (ids(&asked), asked.listed_at));
     }
 
     /// OpenCode says nothing as a project opens again, so the refresh looks again: soon at first

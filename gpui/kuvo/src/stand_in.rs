@@ -238,6 +238,10 @@ struct State {
     /// Its sessions' models can't be read now (`503`).
     models_fail: bool,
     offered_override: Option<Value>,
+    /// How the lines under its lists of models stand (`kuvo/models/look`). None: it can't look.
+    look: Option<Value>,
+    /// How they stand once a person asks.
+    look_pressed: Option<Value>,
     /// What each conversation waits on you for, as the box words it (`kuvo/sessions/<id>/asks`).
     asks: HashMap<String, Vec<Value>>,
     /// Each conversation's queue, in the order the box shows it (`kuvo/sessions/<id>/queue`).
@@ -2670,6 +2674,19 @@ impl StandIn {
         self.state().offered_override = Some(offered);
     }
 
+    /// From now on it looks for new models, and the lines under its lists stand like this
+    /// (`kuvo/models/look`). Those following its models are told.
+    pub fn set_look(&self, look: Value) {
+        let mut state = self.state();
+        state.look = Some(look);
+        state.emit("model.updated", json!({}));
+    }
+
+    /// How its lines stand once a person asks for new models.
+    pub fn set_look_pressed(&self, look: Value) {
+        self.state().look_pressed = Some(look);
+    }
+
     /// Your starred models, from now on.
     pub fn set_starred(&self, starred: Vec<(&str, &str)>) {
         self.state().starred = starred.into_iter().map(|(provider, id)| json!({ "providerID": provider, "id": id })).collect();
@@ -4697,6 +4714,7 @@ impl StandIn {
                 if !state.startable.is_empty() { features.push(kuvo_box::project_place::STARTABLE); }
                 if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 features.push(kuvo_box::plan_caps::FEATURE);
+                if state.look.is_some() { features.push(kuvo_box::look::FEATURE); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
                 // (As a box says it of itself, by the list the app draws.)
@@ -5014,6 +5032,13 @@ impl StandIn {
                     said["providers"] = json!(providers);
                 }
                 answer(200, said)
+            }
+            ("GET", ["kuvo", "models", "look"]) if let Some(look) = &state.look => answer(200, look.clone()),
+            ("POST", ["kuvo", "models", "look"]) if state.look.is_some() => {
+                if let Some(pressed) = state.look_pressed.take() {
+                    state.look = Some(pressed);
+                }
+                answer(200, state.look.clone().unwrap_or_default())
             }
             ("POST", ["kuvo", "models", "speed"]) => {
                 let body = request.body.clone().unwrap_or(Value::Null);

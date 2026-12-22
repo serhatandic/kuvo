@@ -132,6 +132,30 @@ impl Catalog {
     }
 }
 
+/// Has `start` run Kuvo's own copy of its agent's program, which an update never changes under it.
+/// What's returned keeps that copy until it has started.
+pub(super) async fn from_kuvos_copy(
+    home: &Home,
+    kind: crate::accounts::AgentKind,
+    definition: crate::program_updates::Definition,
+    start: &mut crate::hold::Start,
+) -> io::Result<Option<crate::program_updates::store::Staged>> {
+    let Some(first) = start.command.first_mut().filter(|first| !first.starts_with(home.root())) else {
+        return Ok(None);
+    };
+    let (root, source) = (home.root().to_owned(), first.clone());
+    let staged = tokio::task::spawn_blocking(move || {
+        crate::program_updates::store::prepare(&root, kind.name(), &source, definition.npm_package.as_deref())
+    })
+    .await
+    .map_err(io::Error::other)??;
+    first.clone_from(&staged.executable);
+    if let Some(agy) = start.env.get_mut(std::ffi::OsStr::new("KUVO_AGY_PROGRAM")) {
+        *agy = staged.executable.clone().into_os_string();
+    }
+    Ok(Some(staged))
+}
+
 /// The picker's models: those listed (the current one first), each with how much it holds.
 pub(super) fn models(
     catalog: &Catalog,

@@ -249,7 +249,7 @@ pub async fn install_computer_opencode(home: &Path) -> InstallResult {
         };
     };
     let stamp = file_stamp(&found.executable);
-    let value = maintenance(&found, true, &home.join("run/agents/program-cache")).await;
+    let value = maintenance(&found, super::Newest::Read, &home.join("run/agents/program-cache")).await;
     result.version = value.installed;
     result.message = value.compatibility;
     if result.version.is_none() {
@@ -296,7 +296,7 @@ pub(super) async fn install_windows(home: &Path) -> InstallResult {
         let bin = user.join(".opencode/bin");
         let path = bin.join("opencode.exe");
         let package = windows_package().ok_or_else(|| io::Error::other("OpenCode has no release for this computer."))?;
-        let version = npm_latest(&package, true, None).await.ok_or_else(|| io::Error::other("OpenCode's newest release couldn't be checked."))?;
+        let version = npm_latest(&package, true, None).await.unwrap_or_else(|last| last).ok_or_else(|| io::Error::other("OpenCode's newest release couldn't be checked."))?;
         files::private_folder(&home.join("tmp"))?;
         let scratch = tempfile::tempdir_in(home.join("tmp"))?;
         let downloaded = releases::download(scratch.path(), &package, &version).await?;

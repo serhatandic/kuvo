@@ -1085,6 +1085,10 @@
       "area": "misc",
       "description": "The coding agents' events (`text/event-stream`): their accounts, programs and updates, and their conversations' turns. A tool step or thinking says the groups its row's steps are in as `data.stepGroups`, as the row's page does (PROTOCOL.md, “Words are the box's”); none from an older box, or where they couldn't be read in a moment. `session.activity.updated` says what a running turn is doing (`activity`), as it changes (PROTOCOL.md, “What a turn is doing”)."
     },
+    "POST kuvo/agents/check-updates": {
+      "area": "misc",
+      "description": "Ask for the newest version of an agent (`provider`; none: every agent here), answered as it starts (`metadata.updateCheck` says how it goes)."
+    },
     "POST kuvo/agents/api/kuvo/updates": {
       "area": "misc",
       "description": "Updating the agents' programs, answered as it starts (`metadata.programUpdate` says how it goes): Update All, or one account's program; and how one went, seen (`at`), for every client."
@@ -1521,6 +1525,14 @@
     "POST kuvo/models/starred": {
       "area": "sessions",
       "description": "Star or unstar one model (`starred: true|false`), setup-wide: a member passes it to the main."
+    },
+    "GET kuvo/models/look": {
+      "area": "sessions",
+      "description": "The line under each list of models: when its agent was last asked, and what the last look or update says."
+    },
+    "POST kuvo/models/look": {
+      "area": "sessions",
+      "description": "Ask the agent of a list (`provider`; none: every agent signed in here) for its models and its newest version, answered as it starts; `model.updated` says it ended."
     },
     "POST kuvo/models/speed": {
       "area": "sessions",

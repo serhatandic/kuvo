@@ -23,7 +23,7 @@ use crate::unsent::Written;
 
 use kuvo_box::approval::{Approval, Here, Picked, Shown};
 use kuvo_box::client::DraftReceiptStatus;
-use kuvo_box::models::{ModelState, Offered, OfferedModel, RunsOnComputer, Side, StartHow, StartIn, Starred, effort_title};
+use kuvo_box::models::{ModelState, Offered, OfferedModel, RunsOnComputer, Side, StartHow, StartIn, Starred, effort_beside};
 use kuvo_box::typed::ModelRef;
 use kuvo_box::groups::GroupMember;
 use kuvo_box::mentions::{BotFace, Mention};
@@ -3068,11 +3068,11 @@ impl Composer {
     pub fn chip_words(&self, name: String) -> crate::model_picker::ChipWords {
         let model = self.model().filter(|_| !self.needs_model());
         let effort = model.as_ref().and_then(|model| {
+            let picked = model.variant.as_deref();
             if matches!(self.target, Target::Session { .. }) {
-                let effective = self.models.state.as_ref().and_then(|state| state.effective_effort.as_deref());
-                Some(effort_title(model.variant.as_deref().or(effective).filter(|level| !level.trim().is_empty()).unwrap_or("default")))
+                effort_beside(picked, self.models.state.as_ref().and_then(|state| state.effective_effort.as_deref()))
             } else {
-                model.variant.as_deref().filter(|_| !self.efforts().is_empty()).map(effort_title)
+                effort_beside(picked.filter(|_| !self.efforts().is_empty()), None)
             }
         });
         let unavailable = self.unavailable().map(Unavailable::on_chip);

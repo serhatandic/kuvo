@@ -260,6 +260,46 @@ impl Grok {
     }
 }
 
+/// The models `grok models` prints (`* id (default)`, `- id`), each as the answer Grok kept names
+/// it. Thinking levels it doesn't say stay as a session last said them.
+fn asked_catalog(
+    printed: &str,
+    answer: &Value,
+    credential: String,
+    previous: Option<&Catalog>,
+) -> Option<Catalog> {
+    let mut current = previous.and_then(|catalog| catalog.current.clone());
+    let mut models = Vec::new();
+    for line in printed.lines() {
+        let Some((mark, rest)) = line.trim().split_once(' ') else { continue };
+        let Some(id) = rest.split_whitespace().next().filter(|_| matches!(mark, "*" | "-")) else {
+            continue;
+        };
+        let Some(info) = answer["models"].get(id).map(|model| &model["info"]) else { continue };
+        if mark == "*" {
+            current = Some(id.to_owned());
+        }
+        let before = previous.and_then(|catalog| catalog.models.iter().find(|model| model.id == id));
+        let said: Option<Vec<String>> = info["reasoning_efforts"].as_array().map(|levels| {
+            levels
+                .iter()
+                .filter_map(|level| level.as_str().or_else(|| level["value"].as_str()))
+                .map(str::to_owned)
+                .collect()
+        });
+        models.push(Listed {
+            id: id.to_owned(),
+            name: info["name"].as_str().unwrap_or(id).to_owned(),
+            efforts: before
+                .map(|model| model.efforts.clone())
+                .or(said)
+                .unwrap_or_else(|| EFFORTS.map(String::from).to_vec()),
+            effort: before.and_then(|model| model.effort.clone()),
+        });
+    }
+    (!models.is_empty()).then_some(Catalog { credential: Some(credential), current, models })
+}
+
 /// The code `grok login --device-auth` prints: groups of capitals and digits joined by dashes.
 fn device_code(said: &str) -> Option<String> {
     said.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
@@ -323,9 +363,10 @@ impl Flavour for Grok {
                     .await
                     .map_err(io::Error::other)?;
             Ok(match catalog {
-                Some(catalog) => {
-                    local::models(&catalog, |model| self.context(model), str::to_owned)
-                }
+                Some(catalog) => Models {
+                    listed_at: crate::catalog::listed_at(&self.catalog_file()),
+                    ..local::models(&catalog, |model| self.context(model), str::to_owned)
+                },
                 None => {
                     let mut models = local::provisional("Grok");
                     for model in &mut models.models {
@@ -335,6 +376,45 @@ impl Flavour for Grok {
                     models
                 }
             })
+        })
+    }
+
+    /// `grok models` asks xAI again without a session. It keeps the answer in its home, and names
+    /// the models built into it when there's none: only a kept answer counts.
+    fn ask_models(&self) -> AdapterCall<'_, Models> {
+        Box::pin(async move {
+            let env = self.environment();
+            let unanswered = || io::Error::other("Grok couldn't list its models.");
+            let executable = self.executable(&env).ok_or_else(unanswered)?;
+            let credential = self.credential().ok_or_else(unanswered)?;
+            let kept = grok_home(&env, self.managed.as_deref())
+                .ok_or_else(unanswered)?
+                .join("models_cache.json");
+            let ran = crate::program_updates::run_in(
+                executable.path(),
+                &["models".into()],
+                env,
+                Some(self.home.root()),
+                std::time::Duration::from_secs(30),
+            )
+            .await
+            .filter(|ran| ran.success)
+            .ok_or_else(unanswered)?;
+            crate::catalog::maker_answered(&kept)?;
+            let answer: Value = serde_json::from_slice(&tokio::fs::read(&kept).await?)?;
+            if self.credential().as_deref() != Some(credential.as_str()) {
+                return Err(unanswered());
+            }
+            let file = self.catalog_file();
+            let previous = Catalog::read(&file, Some(&credential));
+            let catalog = asked_catalog(&ran.stdout, &answer, credential, previous.as_ref())
+                .ok_or_else(unanswered)?;
+            if catalog.write(&file) {
+                self.told("model.updated");
+            } else {
+                crate::catalog::confirmed(&file);
+            }
+            self.models(false).await
         })
     }
 

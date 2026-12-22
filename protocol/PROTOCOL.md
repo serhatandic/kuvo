@@ -1414,7 +1414,7 @@ What a client must know that the routes don't say.
   Accounts' actions specify placement (button or menu); sign-in sheet actions carry
   `accountAction` (kind, side, account, name, label, sheetTitle), and other actions use the normal
   section action route. `busyWords` are the words while the action runs. An install may return
-  `nextAction: {row, action}` for the offered sign-in. `versionWords` is the version slot, not part of the row's line.
+  `nextAction: {row, action}` for the offered sign-in. `versionWords` is the version slot, not part of the row's line; `standing: {words, icon?}` says beside it how that version stood when a person last checked.
   On Accounts, a group whose first row has `value.layout` set to `program` starts a separate card even without a
   group title. Its `signIn` rows keep their own action IDs. A healthy sign-in's `title` is the
   account's name (login, label, or “Default account” when none was read); `value.glyph` is

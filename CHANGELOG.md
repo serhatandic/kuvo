@@ -12,6 +12,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a computer whose Chief you’ve used joins your setup, that Chief is now named after its computer, like “Chief (Office PC)”, so there’s only one plain Chief. One kept earlier is renamed too. A name you gave it stays.
 - Settings says the same as the update menu about each computer’s update. It shows a computer as updating only while that computer is downloading, preparing or switching.
 - In the update menu, each computer stays on one line. A long name is shortened with “…”, and you can point at it to read all of it.
+- The model picker says when its list was last checked. Press the refresh beside it to ask that agent for its models and see whether a newer version is out, then update it there. New models are marked **New**. It works for a session on another computer too.
+- Accounts in Settings has **Check for Updates** for all your coding agents, and **Update All** when more than one has an update. An agent is only called up to date after it was really asked.
+- An agent you update outside Kuvo, in Terminal for example, is noticed right away, along with its new models.
+- The message box shows a model’s thinking level only when you picked one or Kuvo knows which one it uses, instead of “Default”.
+
 - On Windows, clock times are your PC’s own, summer time included. They used to be in UTC.
 - On Windows, Alt+Tab, Alt+Esc and clicks with Alt held no longer open the app menu. Alt pressed alone and F10 still do.
 - In Welcome, you can install and sign in to several accounts at once, each with its own **Cancel**. If one doesn’t work out, its row says why. On Windows, Kuvo finds a Codex that came with its desktop app instead of installing it again.

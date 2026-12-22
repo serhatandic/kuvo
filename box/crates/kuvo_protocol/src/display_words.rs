@@ -80,6 +80,24 @@ pub fn age(at: f64, now: f64) -> Option<TimeWords> {
     })
 }
 
+/// The same age in whole words, for a sentence with room for them: "just now", "5 minutes ago",
+/// "yesterday", "3 weeks ago".
+pub fn age_in_words(at: f64, now: f64) -> Option<String> {
+    let age = age(at, now)?;
+    let count: String = age.short.chars().take_while(char::is_ascii_digit).collect();
+    let unit = match &age.short[count.len()..] {
+        "y" => "year",
+        "mo" => "month",
+        "w" => "week",
+        "d" if count == "1" => return Some("yesterday".into()),
+        "d" => "day",
+        "h" => "hour",
+        "m" => "minute",
+        _ => return Some(age.words),
+    };
+    Some(format!("{count} {unit}{} ago", if count == "1" { "" } else { "s" }))
+}
+
 /// A scheduled timestamp, both arguments in Unix ms. Use the same units as an age;
 /// round the final minute up so an upcoming wake is never called due early.
 pub fn until(at: f64, now: f64) -> Option<TimeWords> {
@@ -267,6 +285,19 @@ mod tests {
             pieces.iter().map(|piece| piece.fitting(roomy)).collect(),
             pieces.iter().filter(|piece| piece.attention).map(|piece| piece.fitting(roomy)).collect(),
         )
+    }
+
+    #[test]
+    fn an_age_in_a_sentence_is_in_whole_words() {
+        let now = 1_800_000_000_000.;
+        let said = |ago: f64| age_in_words(now - ago, now).unwrap();
+        assert_eq!(said(5. * 1000.), "just now");
+        assert_eq!(said(MINUTE), "1 minute ago");
+        assert_eq!(said(119. * MINUTE), "1 hour ago");
+        assert_eq!(said(25. * 60. * MINUTE), "yesterday");
+        assert_eq!(said(50. * 60. * MINUTE), "2 days ago");
+        assert_eq!(said(22. * 24. * 60. * MINUTE), "3 weeks ago");
+        assert_eq!(age_in_words(0., now), None);
     }
 
     #[test]

@@ -299,9 +299,9 @@ impl BotsView {
         let model = self.form.model.clone().or_else(|| starting.clone());
         let model_name = |model: &kuvo_box::typed::ModelRef| self.model_name(model).unwrap_or_else(|| model.id.clone());
         // (An effort picked for it shows beside it, as on a bot's page.)
-        let effort = self.form.model.as_ref().and_then(|model| model.variant.as_deref());
+        let effort = self.form.model.as_ref().and_then(|model| kuvo_box::models::effort_beside(model.variant.as_deref(), None));
         let shown = match (model.as_ref().map(model_name), effort) {
-            (Some(name), Some(effort)) => format!("{name} · {}", kuvo_box::models::effort_title(effort)),
+            (Some(name), Some(effort)) => format!("{name} · {effort}"),
             (Some(name), None) => name,
             (None, _) => "Picked for you".into(),
         };

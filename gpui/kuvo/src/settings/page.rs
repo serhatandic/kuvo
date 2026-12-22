@@ -179,7 +179,7 @@ impl SettingsView {
             Item::Group { label, words } => ListHeader::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).meta(words).into_any_element(),
             Item::Row { row, first, last } => {
                 let gap = first && matches!(row.account_layout, Some(AccountLayout::Program(_)))
-                    && matches!(ix.checked_sub(1).and_then(|i| self.items.get(i)), Some(Item::Row { .. }));
+                    && matches!(ix.checked_sub(1).and_then(|i| self.items.get(i)), Some(Item::Row { row, .. }) if row.layout != Layout::Heading);
                 let element = self.row(*row, first, last, cx);
                 if gap { div().pt(space::S4).child(element).into_any_element() } else { element }
             }
@@ -257,7 +257,7 @@ impl SettingsView {
             Layout::Alone => return self.alone(row, cx),
             Layout::Beside => {}
         }
-        let Row { key, leading, title, detail, tone, why, control, badge, notice, flow, aside, tags, account_layout, .. } = row;
+        let Row { key, leading, title, detail, tone, why, mut control, badge, notice, flow, aside, tags, standing, account_layout, .. } = row;
         // A failed read can arrive as a warning from any computer, including
         // earlier releases. Keep its words and retry the view, never a write.
         let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_))
@@ -272,6 +272,11 @@ impl SettingsView {
             return div().pt(space::S4).child(banner).into_any_element();
         }
         let program = matches!(account_layout, Some(AccountLayout::Program(_)));
+        // What a program is doing (Updating…), beside its version.
+        let doing = match &mut control {
+            Control::Thing { busy, .. } if program => busy.take(),
+            _ => None,
+        };
         let sign_in = matches!(account_layout, Some(AccountLayout::SignIn));
         let sign_in_chip = match &account_layout {
             Some(AccountLayout::SignedIn { chip, .. }) => chip.as_ref().map(|chip| kuvo_ui::Chip::new(SharedString::from(format!("{key}-chip")), chip.clone()).small().pill().quiet().into_any_element()),
@@ -339,15 +344,20 @@ impl SettingsView {
             let tone = if tone == Tone::Warning { kuvo_ui::Tone::Warning } else { kuvo_ui::Tone::Info };
             let (what, why) = words.split_once('\n').map_or((words.clone(), None), |(what, why)| (what.to_owned(), Some(why.to_owned())));
             let notice = kuvo_ui::Notice::inline(format!("{key}-notice"), tone, what).detail_opt(why);
-            let Some(AccountLayout::Program(Some(details))) = account_layout else { return notice };
+            let Some(AccountLayout::Program(details)) = account_layout else { return notice };
+            // (Its Try Again is the notice's own: the update's, or the check's.)
+            let again = if details.is_some() { "update" } else { "checkUpdates" };
             let retry = match &mut control {
                 Control::Buttons(buttons) | Control::Thing { buttons, .. } => {
-                    buttons.iter().position(|button| matches!(&button.act, Some(Act::Do { action, .. }) if action == "update"))
+                    buttons.iter().position(|button| matches!(&button.act, Some(Act::Do { action, .. }) if action == again))
                         .map(|ix| buttons.remove(ix))
                 }
                 _ => None,
             };
             let buttons = self.buttons(&key, retry.into_iter().collect(), cx);
+            let Some(details) = details else {
+                return notice.trailing(div().flex().items_center().gap(space::S2).children(buttons));
+            };
             let show = Button::new(SharedString::from(format!("{key}-details")), details.label.clone())
                 .size(ButtonSize::Row).ghost().on_click(cx.listener(move |this, _, window, cx| {
                     this.update_details = Some(*details.clone());
@@ -399,6 +409,7 @@ impl SettingsView {
         });
         let why = why.map(|why| Empty::new(SharedString::from(format!("{key}-why")), why).icon(IconName::Info).reason());
         let kept = sign_in && !title.is_empty();
+        let (doing_key, standing_selector) = (key.clone(), format!("{key}-standing"));
         let mut drawn = ListRow::new(SharedString::from(key.clone()), title.clone()).selector(key).in_card(first, last);
         if kept {
             drawn = drawn.body(div().min_w_0().text_ui(TypeSize::Body).text_color(c.text)
@@ -436,6 +447,14 @@ impl SettingsView {
         if let Some(aside) = aside {
             drawn = if program { drawn.title_extra(aside) } else { drawn.end_slot(aside) };
         }
+        if let Some(doing) = doing {
+            drawn = drawn.title_extra(self.control(&doing_key, Control::Busy(doing), cx));
+        } else if let Some((words, icon)) = standing {
+            drawn = drawn.title_extra(
+                div().debug_selector(move || standing_selector).flex_none().flex().items_center().gap(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted)
+                    .children(icon.map(|icon| Icon::new(icon).size(IconSize::Nav).color(c.text_muted))).child(words),
+            );
+        }
         if let Some(control) = control {
             drawn = drawn.end_slot(div().flex_none().max_w(px(360.)).child(control));
         }
@@ -449,8 +468,14 @@ impl SettingsView {
 
     /// A group's own heading: its title, how many beside it, and its Add… at the end.
     fn heading(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
-        let Row { key, title, aside, control, .. } = row;
+        let Row { key, title, detail, aside, control, .. } = row;
         let control = self.control(&key, control, cx);
+        // (What its button is about: "2 updates".)
+        let words = (!detail.is_empty()).then(|| {
+            let selector = format!("{key}-words");
+            div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(detail)
+        });
+        let control = div().flex().items_center().gap(space::S2).children(words).child(control);
         let mut heading = ListHeader::new(SharedString::from(key.clone()), title).selector(key).end_slot(control);
         if let Some(count) = aside {
             heading = heading.count(count);

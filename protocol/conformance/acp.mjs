@@ -41,7 +41,7 @@ const grokHome = process.env.GROK_HOME || path.join(process.env.HOME || process.
 const defaultModels = [{ modelId: "acp-test", name: "ACP Test", _meta: { reasoningEfforts: [{ value: "low" }, { value: "high", default: true }] } }, { modelId: "acp-fast", name: "ACP Fast" }];
 const models = fs.existsSync(own("acp-models.json")) ? JSON.parse(fs.readFileSync(own("acp-models.json"), "utf8")) : defaultModels;
 const thinking = [{ value: "low", name: "Low" }, { value: "high", name: "High" }, { value: "xhigh", name: "Extra" }];
-const agyModels = [...thinking.map((level) => ({ modelId: "acp-test-" + level.value, name: "ACP Test (" + level.name + ")" })), { modelId: "acp-fast", name: "ACP Fast" }];
+const agyModels = fs.existsSync(own("agy-models.json")) ? JSON.parse(fs.readFileSync(own("agy-models.json"), "utf8")) : [...thinking.map((level) => ({ modelId: "acp-test-" + level.value, name: "ACP Test (" + level.name + ")" })), { modelId: "acp-fast", name: "ACP Fast" }];
 const versionFile = own(name + "-version");
 const currentVersion = () => fs.existsSync(versionFile) ? fs.readFileSync(versionFile, "utf8").trim() : "1.0.0";
 if (args[0] === "--version") { process.stdout.write(name + " " + currentVersion() + "\n"); process.exit(0); }
@@ -80,6 +80,14 @@ if (name === "grok" && args[0] === "login" && !args.includes("--device-auth") &&
 if (name === "grok" && args[0] === "models") {
   heard({ argv: args });
   const signed = fs.existsSync(path.join(grokHome, "auth.json"));
+  // Its maker's answer, as the test says (acp-published.json, a name by id): kept in its home and
+  // listed. Without one it names the models built into it, and keeps nothing.
+  if (signed && fs.existsSync(own("acp-published.json"))) {
+    const published = JSON.parse(fs.readFileSync(own("acp-published.json"), "utf8"));
+    fs.writeFileSync(path.join(grokHome, "models_cache.json"), JSON.stringify({ models: Object.fromEntries(Object.entries(published).map(([id, name]) => [id, { info: { id, name } }])) }));
+    process.stdout.write("You are logged in.\n" + Object.keys(published).map((id, i) => (i ? "- " + id : "* " + id + " (default)")).join("\n") + "\n");
+    process.exit(0);
+  }
   process.stdout.write(signed ? "You are logged in.\n" + models.map((m, i) => "* " + m.modelId + (i ? "" : " (default)")).join("\n") + "\n" : "Not logged in: run grok login\n");
   process.exit(0);
 }

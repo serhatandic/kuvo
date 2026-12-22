@@ -67,7 +67,7 @@ pub fn account_row(entry: &Value, here: bool, fallback_side: &str) -> Value {
         let mut result = json!({"id":action,"title":title,"placement":if menu {"menu"} else {"button"},
             "style":if matches!(action,"disconnect"|"signOut"|"remove") {"destructive"} else {"default"},
             "busyWords":match action {
-                "install"=>"Installing…","update"=>"Starting update…","disconnect"=>"Disconnecting…",
+                "install"=>"Installing…","update"=>"Starting update…","checkUpdates"=>"Checking…","disconnect"=>"Disconnecting…",
                 "signOut"=>"Signing out…","remove"=>"Removing…","rename"=>"Renaming…",_=>"Signing in…"
             }});
         if matches!(action,"signIn"|"signInAgain"|"addAnother") {
@@ -308,6 +308,7 @@ fn agent_card(own: &Value, children: &[&Value], here: bool, engine_down: &Value)
         accounts[0]["title"] = json!(format!("{} account 1", own["name"].as_str().unwrap_or_default()));
     }
     let failed = head["notice"].is_object();
+    let unchecked = said_check(own, &mut head);
     actions(&mut head).retain_mut(|a| match a["id"].as_str() {
         Some("update") => {
             if failed { a["title"] = json!("Try Again"); }
@@ -355,9 +356,77 @@ fn agent_card(own: &Value, children: &[&Value], here: bool, engine_down: &Value)
             summary: summary.into(), output: output.into(), copy: "Copy".into(), close: "Close".into(),
         });
     }
+    if versioned(own) && !busy_with_versions(own) {
+        // (Where the check failed, it's the way to try it again.)
+        let (title, placement) = if unchecked { ("Try Again", "button") } else { ("Check for Updates", "menu") };
+        let check = json!({"id":"checkUpdates","title":title,"placement":placement,"style":"default","busyWords":"Checking…"});
+        let menu = actions(&mut head).iter().position(|action| action["placement"] == "menu").unwrap_or(actions(&mut head).len());
+        actions(&mut head).insert(menu, check);
+    }
     let mut rows = vec![head];
     rows.extend(accounts);
     json!({"id":format!("agent-{id}"), "rows":rows})
+}
+
+/// An agent whose program has versions of its own to check, also while the one here is still being
+/// read. (Cursor's comes with Kuvo.)
+fn versioned(own: &Value) -> bool {
+    own["metadata"]["version"].is_string() || own["metadata"]["versionChecked"].is_boolean()
+}
+
+fn checking(own: &Value) -> bool {
+    own["metadata"]["updateCheck"]["state"] == "checking"
+}
+
+fn busy_with_versions(own: &Value) -> bool {
+    checking(own) || own["metadata"]["programUpdate"]["state"] == "updating"
+}
+
+/// What a person's check of an agent's newest version came to, on its card: whether it couldn't be
+/// read, which is a notice there. `Up to date` takes an answer.
+fn said_check(own: &Value, head: &mut Value) -> bool {
+    let meta = &own["metadata"];
+    if !versioned(own) || head["notice"].is_object() || head["busy"].is_string() {
+        return false;
+    }
+    match meta["updateCheck"]["state"].as_str() {
+        Some("checking") => head["busy"] = json!("Checking…"),
+        Some("checked") if meta["outdated"] == true => {}
+        Some("checked") if meta["latestVersion"].is_string() => head["standing"] = json!({"words":"Up to date","icon":"check"}),
+        Some("checked") => head["standing"] = json!({"words":"Newest unknown"}),
+        Some("failed") => {
+            head["notice"] = json!({"words":"Couldn’t check for updates\nIts newest version couldn’t be read","tone":"warning"});
+            return true;
+        }
+        _ => {}
+    }
+    false
+}
+
+/// The heading over the agents' cards: every agent checked at once, and all of them updated once
+/// more than one can be.
+fn updates_heading(programs: &[&Value]) -> Option<Value> {
+    let checked: Vec<_> = programs.iter().filter(|own| versioned(own)).collect();
+    if checked.is_empty() {
+        return None;
+    }
+    let mut row = json!({"id":"agents-updates","title":"Coding Agents","line":"","kind":"actions","value":{"layout":"updates"}});
+    let updates = checked.iter().filter(|own| own["metadata"]["updateAll"] == true).count();
+    let checking = checked.iter().any(|own| checking(own));
+    if checking {
+        row["busy"] = json!("Checking…");
+    }
+    row["actions"] = if updates > 1 && !checking {
+        row["line"] = json!(format!("{updates} updates"));
+        json!([{"id":"updateAll","title":"Update All","placement":"button","style":"default","busyWords":"Starting updates…"}])
+    } else {
+        let mut check = json!({"id":"checkUpdates","title":"Check for Updates","placement":"button","style":"default","busyWords":"Checking…"});
+        if checking {
+            check["can"] = json!({"why":"It’s checking already."});
+        }
+        json!([check])
+    };
+    Some(json!({"id":"agents-updates","rows":[row]}))
 }
 
 pub fn page(catalog: &Value, here: bool) -> Value {
@@ -381,6 +450,10 @@ pub fn page(catalog: &Value, here: bool) -> Value {
             groups.push(json!({"id":"agent-opencode-agent","title":"OpenCode","rows":rows}));
         }
     }
+    let listed: Vec<_> = programs.iter().copied().filter(|own| own["section"] != "addCodingAgent" && own["state"] != "notInstalled").collect();
+    let heading = updates_heading(&listed).filter(|_| !down);
+    let headed = heading.is_some();
+    groups.extend(heading);
     for own in programs {
         if own["section"] == "addCodingAgent" || own["state"] == "notInstalled" {
             more.push(account_row(own, here, "agents"));
@@ -395,7 +468,7 @@ pub fn page(catalog: &Value, here: bool) -> Value {
         }).collect::<Vec<_>>();
         groups.push(agent_card(own, &children, here, &catalog["engineDown"]));
     }
-    if let Some(first) = groups.iter_mut().find(|g| g["rows"][0]["value"]["layout"] == "program") {
+    if !headed && let Some(first) = groups.iter_mut().find(|g| g["rows"][0]["value"]["layout"] == "program") {
         first["title"] = json!("Coding Agents");
     }
     if down {

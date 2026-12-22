@@ -488,6 +488,12 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
         drawn = drawn.leading(Leading::Initial(described.title.clone()));
     }
     drawn.tags = described.tags.clone();
+    drawn.standing = described.standing.as_ref().map(|standing| (standing.words.clone(), standing.icon.as_deref().map(super::rows::icon_named)));
+    // (Over every agent's card: it heads them, on the page itself.)
+    if account.and_then(|value| value["layout"].as_str()) == Some("updates") {
+        drawn.layout = Layout::Heading;
+        drawn.leading = Leading::None;
+    }
     // A program's version (or that it's being checked) in its own slot beside the row: the row
     // never grows a line as it comes.
     if drawn.aside.is_none() {

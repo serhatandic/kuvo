@@ -427,7 +427,7 @@ impl Account {
             // prior login. It has no sign-in proof of its own.
             return cached.models.filter(|_| cached.identity == *identity);
         }
-        let file = shared.program.codex_home()?.join("models_cache.json");
+        let file = shared.program.models_cache()?;
         let bytes = tokio::fs::read(file).await.ok()?;
         native_models(&serde_json::from_slice(&bytes).ok()?)
             .filter(|cache| !cache.models.is_empty())
@@ -470,13 +470,37 @@ impl Account {
         listing.await.map_err(io::Error::other)
     }
 
+    /// Its models as OpenAI lists them now. The list kept stays as it was if it can't say.
+    pub async fn ask_models(&self, shared: &Arc<Shared>) -> io::Result<Models> {
+        if !shared.program.installed() || shared.program.account_info().await.is_none() {
+            return Err(io::Error::other("Codex isn't signed in here."));
+        }
+        let _used = shared.using();
+        shared.program.refresh_catalog().await?;
+        // (An API key's models are Codex's own: it asks nobody for them.)
+        if shared.program.credentials().await.is_some() {
+            crate::catalog::maker_answered(&shared.program.models_cache().unwrap_or_default())?;
+        }
+        // A running app-server keeps the catalog it started with.
+        shared.retire_server().await;
+        let server = shared.server().await?;
+        let _listing = self.listing.lock().await;
+        let generation = self.generation.load(Ordering::Relaxed);
+        let identity = lock(&server.signed_in_as).clone();
+        let listed = self.list(&server).await?;
+        let mut models = self.publish(shared, &server, listed, identity, generation).await?;
+        crate::catalog::confirmed(&shared.program.catalog_file());
+        models.listed_at = Some(kuvo_store::now_ms_u64());
+        Ok(models)
+    }
+
     /// Update the cache from a server that runs. A change tells the model picker, even if it was
     /// opened before the first turn.
     pub async fn refresh_models(&self, shared: &Shared, server: &Server) -> io::Result<Models> {
         let _listing = self.listing.lock().await;
         let generation = self.generation.load(Ordering::Relaxed);
         let identity = lock(&server.signed_in_as).clone();
-        let mut models = match self.list(server).await {
+        let models = match self.list(server).await {
             Ok(models) => models,
             Err(error) => {
                 // A failed current read invalidates the last confirmed list. Keep that fact
@@ -491,6 +515,17 @@ impl Account {
                 return Err(error);
             }
         };
+        self.publish(shared, server, models, identity, generation).await
+    }
+
+    async fn publish(
+        &self,
+        shared: &Shared,
+        server: &Server,
+        mut models: Models,
+        identity: Option<String>,
+        generation: u64,
+    ) -> io::Result<Models> {
         // A concurrently changed sign-in or stopped server cannot publish the old list.
         if shared.program.server_sign_in().await != identity
             || server.closed() || *lock(&server.signed_in_as) != identity

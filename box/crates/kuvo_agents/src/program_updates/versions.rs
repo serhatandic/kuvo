@@ -15,12 +15,16 @@ pub(crate) fn version_in(text: &str) -> Option<String> {
     Some(found[1].to_owned())
 }
 
-/// Comparing the numbers part by part (a pre-release before its release).
+/// Comparing the numbers part by part, then a pre-release's own (`alpha.19` is after `alpha.9`), as
+/// npm orders them. A pre-release is before its release.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     let split = |version: &str| {
-        let mut pieces = version.split('-');
-        let main = pieces.next().unwrap_or_default().to_owned();
-        (main, pieces.next().map(str::to_owned))
+        // (What follows a + names the build, not an order.)
+        let version = version.split('+').next().unwrap_or_default();
+        match version.split_once('-') {
+            Some((main, pre)) => (main.to_owned(), Some(pre.to_owned())),
+            None => (version.to_owned(), None),
+        }
     };
     let ((main_a, pre_a), (main_b, pre_b)) = (split(a), split(b));
     let parts = |main: &str| -> Vec<Option<u64>> {
@@ -40,7 +44,27 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
         (a, b) if a == b => Ordering::Equal,
         (None, _) => Ordering::Greater,
         (_, None) => Ordering::Less,
-        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(a), Some(b)) => compare_pre_releases(&a, &b),
+    }
+}
+
+/// Part by part: numbers as numbers, before words; the longer one last where all else is the same.
+fn compare_pre_releases(a: &str, b: &str) -> Ordering {
+    let (mut parts_a, mut parts_b) = (a.split('.'), b.split('.'));
+    loop {
+        let (x, y) = match (parts_a.next(), parts_b.next()) {
+            (Some(x), Some(y)) => (x, y),
+            (x, y) => return x.is_some().cmp(&y.is_some()),
+        };
+        let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(x), Ok(y)) => x.cmp(&y),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => x.cmp(y),
+        };
+        if order.is_ne() {
+            return order;
+        }
     }
 }
 

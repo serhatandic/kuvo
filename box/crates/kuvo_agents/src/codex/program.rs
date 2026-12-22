@@ -339,6 +339,17 @@ impl Program {
         self.run(&["logout"], "Codex couldn't sign out.").await
     }
 
+    /// The models OpenAI last listed, as Codex keeps them for a ChatGPT sign-in.
+    pub fn models_cache(&self) -> Option<PathBuf> {
+        Some(self.codex_home()?.join("models_cache.json"))
+    }
+
+    /// When Codex's list was last read, by itself or for Kuvo.
+    pub fn models_listed_at(&self) -> Option<u64> {
+        let own = self.models_cache().and_then(|file| crate::catalog::listed_at(&file));
+        own.max(crate::catalog::listed_at(&self.catalog_file()))
+    }
+
     /// Unlike model/list, this asks Codex to refresh its own on-disk catalog.
     pub async fn refresh_catalog(&self) -> io::Result<()> {
         self.run(&["debug", "models"], "Codex couldn't refresh its models.").await

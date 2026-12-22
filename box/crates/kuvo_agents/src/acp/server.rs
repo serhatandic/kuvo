@@ -459,38 +459,10 @@ impl Shared {
         start
             .meta
             .extend(meta.as_object().cloned().unwrap_or_default());
-        let mut staged = None;
-        if let Some(definition) = self.flavour.program()
-            && let Some(exe) = start.command.first().cloned()
-            && !exe.starts_with(self.home.root())
-        {
-            let home_root = self.home.root().to_owned();
-            let program = self.flavour.kind().name().to_owned();
-            let npm_package = definition.npm_package;
-            let prepared = tokio::task::spawn_blocking(move || {
-                crate::program_updates::store::prepare(
-                    &home_root,
-                    &program,
-                    &exe,
-                    npm_package.as_deref(),
-                )
-            })
-            .await
-            .map_err(io::Error::other)??;
-            if let Some(first) = start.command.first_mut() {
-                *first = prepared.executable.clone();
-            }
-            if start
-                .env
-                .contains_key(std::ffi::OsStr::new("KUVO_AGY_PROGRAM"))
-            {
-                start.env.insert(
-                    "KUVO_AGY_PROGRAM".into(),
-                    prepared.executable.clone().into_os_string(),
-                );
-            }
-            staged = Some(prepared);
-        }
+        let staged = match self.flavour.program() {
+            Some(definition) => super::local::from_kuvos_copy(&self.home, self.flavour.kind(), definition, &mut start).await?,
+            None => None,
+        };
         let controller = match Directory::for_home(&self.home)
             .start_cancellable(&self.holder_binary, start, async {
                 tokio::select! {

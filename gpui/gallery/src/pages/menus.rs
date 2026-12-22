@@ -3,7 +3,7 @@ use gpui::{
     div, px,
 };
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, IconName, LineTone, PickerLine, Raised as _, StyledType, TypeSize,
     menu::{ContextMenuArea, HoverCard, Menu, MenuEntry, MenuItem, PopoverMenu, PopoverMenuHandle, hover_card_frame, tooltip_frame},
     row::NavRow,
     small::Avatar,
@@ -72,6 +72,7 @@ pub fn page(menus: &Menus, _window: &mut Window, cx: &mut Context<Gallery>) -> A
         vec![
             section("Dropdown and context menu", menus_row(menus, cx), cx),
             section("Loading, nothing there, couldn’t load", states_row(menus), cx),
+            section("The line under a picker’s list", picker_lines(cx), cx),
             section("Hover card and tooltips", hovers(cx), cx),
         ],
         cx,
@@ -136,6 +137,35 @@ fn menus_row(menus: &Menus, cx: &App) -> impl IntoElement {
 
 fn states_row(menus: &Menus) -> impl IntoElement {
     div().flex().items_start().gap(space::S6).children(menus.states.iter().cloned())
+}
+
+/// Every state of a picker's line, as wide as in a picker: one height in all of them.
+fn picker_lines(cx: &App) -> impl IntoElement {
+    const REFRESH: &str = "Look for New Models";
+    let line = |id: &'static str, title: &'static str| PickerLine::new(id, title, REFRESH).on_refresh(|_, _, _| {});
+    let warning = |id, title| line(id, title).tone(LineTone::Warning);
+    let plain = |id, title| line(id, title).tone(LineTone::Plain);
+    let busy = |id, title| line(id, title).tone(LineTone::Busy);
+    let act = |line: PickerLine, label: &'static str| line.action(label, |_, _, _| {});
+    let states = [
+        line("line-rest", "Checked 2 hours ago"),
+        busy("line-asking", "Asking Claude Code…"),
+        line("line-nothing", "Nothing new. Checked just now."),
+        plain("line-new", "Opus 5.6 is new"),
+        act(plain("line-out", "Claude Code 2.1.354 is out").detail(Some("You have 2.1.353")), "Update"),
+        busy("line-updating", "Updating Claude Code…").detail(Some("You can keep working")),
+        plain("line-updated", "Claude Code is now 2.1.354").detail(Some("No new models in it")),
+        act(plain("line-all", "2 agents have updates").detail(Some("Claude Code, Codex")), "Update All"),
+        warning("line-unasked", "Couldn’t ask Claude Code").detail(Some("List from 2 hours ago")),
+        act(warning("line-failed", "Update didn’t finish").detail(Some("The installer couldn’t reach its server, so Claude Code stays as it was")), "Try Again"),
+        warning("line-offline", "Mac mini is offline").detail(Some("List from yesterday")),
+        PickerLine::new("line-unknown", "", REFRESH),
+    ];
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(space::S4)
+        .children(states.map(|line| div().w(px(320.)).popover_shell(cx).child(div().h(space::S4)).child(line)))
 }
 
 fn hovers(cx: &App) -> impl IntoElement {

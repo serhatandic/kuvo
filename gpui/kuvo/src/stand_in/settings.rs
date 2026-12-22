@@ -285,7 +285,7 @@ impl Default for Settings {
             integration("claude-code@w0rk1a2b", "Claude Code · Work", signed_in("sam@studio.example", "oauth"), json!({ "addedAccounts": true, "agent": "claude", "installed": true, "version": "2.4.1", "accountID": "w0rk1a2b", "accountLabel": "Work", "remoteSignIn": true, "accountName": "Claude Code · Max · sam@studio.example · Work", "accountShortName": "Max · sam@studio.example · Work", "plan": "Max" })),
             integration("codex-cli", "Codex", signed_in("sam@example.com", "oauth"), json!({ "addedAccounts": true, "agent": "codex", "installed": true, "version": "0.98.0", "signsOut": true, "signOutShared": true, "remoteSignIn": true })),
             integration("antigravity", "Antigravity", signed_in("sam@example.com", "oauth"), json!({ "addedAccounts": true, "agent": "antigravity", "installed": true, "signInEnded": true, "remoteSignIn": true })),
-            integration("cursor", "Cursor", json!([]), json!({ "addedAccounts": true, "agent": "cursor", "installed": true, "version": "1.9.0", "remoteSignIn": true })),
+            integration("cursor", "Cursor", json!([]), json!({ "addedAccounts": true, "agent": "cursor", "installed": true, "remoteSignIn": true })),
             integration("grok-cli", "Grok", json!([]), json!({ "addedAccounts": true, "agent": "grok", "installed": false, "install": "npm install -g @stand-in/grok-cli", "remoteSignIn": true })),
             // Its accounts are the engine's providers it's signed in to.
             integration("opencode-agent", "OpenCode", json!([]), json!({ "agent": "opencode", "programOnly": true, "installed": true, "version": "2.4.4" })),
@@ -680,6 +680,23 @@ impl Settings {
                 _ => {}
             }
         }
+        // Update All: each program with a newer version. A check: each one's newest is asked for.
+        if (method, segments.as_slice()) == ("POST", ["kuvo", "agents", "check-updates"].as_slice()) {
+            let wanted = body["provider"].as_str();
+            for account in self.agents.iter_mut().filter(|each| each["metadata"]["version"].is_string() && wanted.is_none_or(|id| each["id"] == id)) {
+                account["metadata"]["updateCheck"] = json!({ "state": "checking", "at": 1 });
+            }
+            return Some((200, json!({})));
+        }
+        if agents_side && method == "POST" && api.as_slice() == ["kuvo", "updates"] {
+            let mut started = Vec::new();
+            for account in self.agents.iter_mut().filter(|each| each["metadata"]["updateAll"] == true) {
+                account["metadata"]["programUpdate"] = json!({ "state": "updating", "at": 1 });
+                account["metadata"]["updateAll"] = json!(false);
+                started.push(account["id"].clone());
+            }
+            return Some((200, json!({ "data": { "updating": started } })));
+        }
         if agents_side && api.len() == 3 && api[0..2] == ["kuvo", "accounts"] && method == "DELETE" {
             let account = path_part(api[2]);
             // An agent's own account: the agent taken out of Kuvo Code here, as the box does: never
@@ -722,8 +739,13 @@ impl Settings {
                         // Only what the catalog says of an account: its label, version and update.
                         let said = &account["metadata"];
                         let mut metadata = json!({});
-                        for name in ["accountLabel", "accountShortName", "plan", "version"] {
+                        for name in ["accountLabel", "accountShortName", "plan", "version", "latestVersion"] {
                             if said[name].is_string() {
+                                metadata[name] = said[name].clone();
+                            }
+                        }
+                        for name in ["outdated", "updateAll", "updateCheck"] {
+                            if !said[name].is_null() {
                                 metadata[name] = said[name].clone();
                             }
                         }

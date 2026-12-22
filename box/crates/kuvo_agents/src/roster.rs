@@ -143,6 +143,14 @@ pub trait Agent: Adoption {
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>>;
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models>;
 
+    /// Its models, asked of the agent now however lately it listed them, and never with a turn.
+    /// Unlike `models`, which a picker reads each time it opens, only a person's press (or an
+    /// update just made) asks this. An agent that can't say without a turn answers `Unsupported`:
+    /// its kept list then stays as old as it is.
+    fn ask_models(&self) -> AdapterCall<'_, Models> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Models to choose explicitly for a turn, including every provider of a multi-provider maker.
     /// The picker can have a separate source for those models.
     fn choice_models(&self) -> AdapterCall<'_, Models> {

@@ -666,6 +666,14 @@ const SCREENS: &[Screen] = &[
     // The one picker, laid out in four parts (#975).
     Screen { slug: "model-chip", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_chip_luna) },
     Screen { slug: "model-picker-codex", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_codex) },
+    // The line under the list: when it was last checked, and what came of asking again.
+    Screen { slug: "model-look-rest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-asking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-nothing", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-new", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-out", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-picker-claude-code", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_claude_code) },
     Screen { slug: "model-picker-favourites", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_favourites) },
     Screen { slug: "model-picker-search-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search_all) },
@@ -1527,6 +1535,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "accounts-updating", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     // Codex's update failed as the box's offline agents-updates scenario fails it: its reason under
     // the notice, never what the updater printed; then the retry that worked, the notice gone.
+    Screen { slug: "accounts-check-under-way", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
+    Screen { slug: "accounts-check-done", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
+    Screen { slug: "accounts-check-updates", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     Screen { slug: "accounts-update-failed", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     Screen { slug: "accounts-update-retried", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     // The coding agents not running (PROTOCOL.md, "The coding agents' state"): Accounts, Usage,
@@ -5756,7 +5767,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 955);
+    assert_eq!(screens(&[]).count(), 1010);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -6026,6 +6037,22 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug.ends_with("no-messages") {
                     stand_in.set_facts("ses_sub", |facts| facts["messages"] = serde_json::json!({ "via": "none", "note": "Claude Code's Explore agents can't take messages." }));
                 }
+            },
+            _ if screen.slug.starts_with("model-look-") => {
+                let update = |label: &str| serde_json::json!({ "id": "update", "label": label, "providers": ["claude-code"] });
+                let news = match screen.slug.trim_start_matches("model-look-") {
+                    "asking" => serde_json::json!({ "tone": "busy", "title": "Asking Claude Code…" }),
+                    "nothing" => serde_json::json!({ "tone": "quiet", "title": "Nothing new. Checked {ago}.", "since": NOW }),
+                    "new" => serde_json::json!({ "tone": "plain", "title": "Opus is new" }),
+                    "out" => serde_json::json!({ "tone": "plain", "title": "Claude Code 2.4.2 is out", "detail": "You have 2.4.1", "action": update("Update") }),
+                    "updating" => serde_json::json!({ "tone": "busy", "title": "Updating Claude Code…", "detail": "You can keep working" }),
+                    "failed" => serde_json::json!({ "tone": "warning", "title": "Update didn’t finish", "detail": "Claude Code is still 2.4.1 after “claude update”.", "action": update("Try Again") }),
+                    _ => serde_json::Value::Null,
+                };
+                let mut lines = serde_json::json!({ "rest": { "tone": "quiet", "title": "Checked {ago}", "since": NOW - 7_200_000. } });
+                if !news.is_null() { lines["news"] = news; }
+                let new = if screen.slug == "model-look-new" { serde_json::json!([{ "providerID": "claude-code", "id": "opus", "at": NOW + 1. }]) } else { serde_json::json!([]) };
+                stand_in.set_look(serde_json::json!({ "at": NOW, "agents": { "claude-code": lines, "claude-code@w0rk1a2b": lines }, "others": lines, "all": lines, "new": new }));
             },
             _ if screen.slug.starts_with("remove993") => {
                 // Each agent's own row offers Remove (#993), and says where its program is.
@@ -6456,6 +6483,17 @@ fn main() -> anyhow::Result<()> {
                     "programUpdate": { "state": "failed", "version": "1.0.0", "at": 2,
                         "message": "Codex is still 1.0.0 after “codex update”.\n\nEACCES /Users/someone/.codex/auth.json\nOPENAI_API_KEY=sk-fixture-secret\nno network",
                         "reason": "Codex is still 1.0.0 after “codex update”." } }));
+            },
+            "accounts-check-under-way" | "accounts-check-done" | "accounts-check-updates" => {
+                let (claude, codex, opencode) = match screen.slug {
+                    "accounts-check-under-way" => (("checking", false), ("checking", false), ("checking", false)),
+                    "accounts-check-done" => (("checked", false), ("failed", false), ("checked", true)),
+                    _ => (("checked", true), ("checked", true), ("checked", false)),
+                };
+                for (id, (state, outdated)) in [("claude-code", claude), ("codex-cli", codex), ("opencode-agent", opencode)] {
+                    let latest = if outdated { "9.0.0" } else { "0.0.1" };
+                    stand_in.set_agent_metadata(id, serde_json::json!({ "latestVersion": latest, "outdated": outdated, "updates": true, "updateAll": outdated, "updateCheck": { "state": state, "at": 1 } }));
+                }
             },
             "accounts-update-retried" => {
                 stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "version": "2.0.0", "latestVersion": "2.0.0", "outdated": false, "updates": true,

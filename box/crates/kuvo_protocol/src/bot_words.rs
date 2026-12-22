@@ -291,12 +291,28 @@ pub fn effort_title(id: &str) -> String {
     }
 }
 
+/// The effort said beside a model's name: the one picked, else the one it runs at. None while it's
+/// left to the model, whose name says it all.
+pub fn effort_beside(picked: Option<&str>, runs_at: Option<&str>) -> Option<String> {
+    let named = |level: &&str| !matches!(level.trim(), "" | "default");
+    picked.filter(named).or(runs_at.filter(named)).map(effort_title)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const HOUR: f64 = 3_600_000.;
     const AT: f64 = 1_800_000_000_000.;
+
+    #[test]
+    fn an_effort_is_said_beside_a_model_only_when_its_known() {
+        assert_eq!(effort_beside(Some("xhigh"), Some("low")), Some(effort_title("xhigh")));
+        assert_eq!(effort_beside(None, Some("high")), Some(effort_title("high")));
+        assert_eq!(effort_beside(Some("default"), Some("high")), Some(effort_title("high")));
+        assert_eq!(effort_beside(Some("default"), None), None);
+        assert_eq!(effort_beside(Some(""), Some("default")), None);
+    }
 
     /// A row worded as the box answers it: its line's words, then its mark's kind and words.
     fn said(mut row: Value, elsewhere: bool) -> (Value, Value) {

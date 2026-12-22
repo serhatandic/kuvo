@@ -43,7 +43,7 @@ const NEWEST_FOR: Duration = CHECKED_FOR;
 /// An installer's longest run.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long what an update brought is news. Why one failed stays until it's seen.
-const NEWS_KEPT: u64 = 60 * 60_000;
+pub(crate) const NEWS_KEPT: u64 = 60 * 60_000;
 
 /// An agent's program, as its maintenance sees it.
 #[derive(Clone, Debug)]
@@ -101,6 +101,21 @@ pub struct Maintenance {
     /// A program was found, but cannot provide the required capabilities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatibility: Option<String>,
+    /// Its installer (or npm) couldn't be asked for the newest: `latest` is what was known before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
+}
+
+/// How a program's newest version is read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Newest {
+    /// As kept, for up to four hours.
+    Kept,
+    /// Read again, as its installer knows it.
+    Read,
+    /// A person asked: its installer also asks its maker (Homebrew keeps a list of its own, which
+    /// otherwise says what was newest when it last updated that).
+    Asked,
 }
 
 impl Maintenance {
@@ -221,7 +236,7 @@ pub fn kept_installed_version(executable: &Path, folder: &Path) -> Option<String
 }
 /// What you have, the newest, and how to update. The installed version is read only when its
 /// file changes. Remote checks are every four hours, or when the agents page explicitly asks for fresh data.
-pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) -> Maintenance {
+pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path) -> Maintenance {
     let file = check_file(folder, &definition.executable);
     let gate = one_at_a_time(&format!("maintenance:{}", file.display()));
     let _gate = gate.lock().await;
@@ -232,8 +247,9 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Checked>(&bytes).ok());
     let same = previous.as_ref().filter(|before| before.file == stamp && before.probe_revision == PROBE_REVISION);
-    if !fresh
+    if newest == Newest::Kept
         && let Some(before) = same
+        && !before.value.unconfirmed
         && now_ms().saturating_sub(before.at) < CHECKED_FOR.as_millis() as u64
     {
         return with_api_status(definition, folder, &stamp, before.value.clone());
@@ -245,15 +261,20 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
         }
         installed_version(&definition.executable).await
     };
-    let (installed, updater) = tokio::join!(installed, resolve_updater(definition));
+    let (installed, updater) = tokio::join!(installed, resolve_updater(definition, newest));
     // Homebrew's own newest, or none known: npm's may not have reached it.
-    let latest = match (&updater.homebrew, &updater.latest, &definition.npm_package) {
-        (true, latest, _) => latest.clone(),
-        (false, Some(latest), _) => Some(latest.clone()),
+    let before = || same.and_then(|before| before.value.latest.clone());
+    let (latest, unconfirmed) = match (&updater.homebrew, &updater.latest, &definition.npm_package) {
+        (true, latest, _) if updater.unconfirmed => (latest.clone().or_else(before), true),
+        (true, latest, _) => (latest.clone(), false),
+        (false, Some(latest), _) => (Some(latest.clone()), false),
         (false, None, Some(package)) => {
-            npm_latest(package, fresh, updater.dist_tag.as_deref()).await
+            match npm_latest(package, newest != Newest::Kept, updater.dist_tag.as_deref()).await {
+                Ok(latest) => (latest, false),
+                Err(kept) => (kept.or_else(before), true),
+            }
         }
-        _ => None,
+        _ => (None, false),
     };
     let (compatibility, retry_probe) = if computer_opencode {
         if let Some(before) = same.filter(|before| !before.retry_probe) {
@@ -277,6 +298,7 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
         shown: updater.shown,
         env: updater.env,
         compatibility,
+        unconfirmed,
     };
     // If an installer raced this check, a later request must read the new executable.
     if file_stamp(&definition.executable).as_ref() == Some(&stamp) {
@@ -306,8 +328,9 @@ pub async fn installed_version(executable: &Path) -> Option<String> {
     ran.success.then(|| version_in(&format!("{} {}", ran.stdout, ran.stderr))).flatten()
 }
 
-/// The newest release on npm (on a dist-tag: a channel).
-async fn npm_latest(package: &str, fresh: bool, tag: Option<&str>) -> Option<String> {
+/// The newest release on npm (on a dist-tag: a channel), none where npm has no such package. An
+/// error where npm couldn't say, with what it last said.
+async fn npm_latest(package: &str, fresh: bool, tag: Option<&str>) -> Result<Option<String>, Option<String>> {
     let tag = tag.unwrap_or("latest");
     let key = format!("{package}@{tag}");
     let kept = lock(known()).newest.get(&key).cloned();
@@ -315,7 +338,7 @@ async fn npm_latest(package: &str, fresh: bool, tag: Option<&str>) -> Option<Str
         && let Some((at, value)) = &kept
         && at.elapsed() < NEWEST_FOR
     {
-        return value.clone();
+        return Ok(value.clone());
     }
     // (Tests name a registry of their own.)
     let registry = std::env::var("KUVO_TEST_NPM_REGISTRY")
@@ -334,9 +357,10 @@ async fn npm_latest(package: &str, fresh: bool, tag: Option<&str>) -> Option<Str
             .send()
             .await
             .ok()?;
-        if !response.status().is_success() {
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Some(None);
         }
+        let response = response.error_for_status().ok()?;
         let body: serde_json::Value = response.json().await.ok()?;
         Some(body["version"].as_str().map(str::to_owned))
     };
@@ -345,9 +369,9 @@ async fn npm_latest(package: &str, fresh: bool, tag: Option<&str>) -> Option<Str
             lock(known())
                 .newest
                 .insert(key, (Instant::now(), value.clone()));
-            value
+            Ok(value)
         }
-        None => kept.and_then(|(_, value)| value),
+        None => Err(kept.and_then(|(_, value)| value)),
     }
 }
 
@@ -360,10 +384,12 @@ struct Updater {
     /// What that installer can deliver, when it isn't npm's newest (Homebrew trails it).
     latest: Option<String>,
     homebrew: bool,
+    /// Homebrew couldn't be asked for its newest.
+    unconfirmed: bool,
     dist_tag: Option<String>,
 }
 
-async fn resolve_updater(definition: &Definition) -> Updater {
+async fn resolve_updater(definition: &Definition, newest: Newest) -> Updater {
     let executable = &definition.executable;
     let real = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.clone());
     let name = shown_name(executable);
@@ -429,7 +455,7 @@ async fn resolve_updater(definition: &Definition) -> Updater {
     if let Some(keg) = homebrew_keg(&real.to_string_lossy())
         && !keg.name.eq_ignore_ascii_case("mise")
     {
-        if let Some(updater) = homebrew(&keg).await { return updater; }
+        if let Some(updater) = homebrew(&keg, newest == Newest::Asked).await { return updater; }
         if opencode::is_computer(definition) { return Updater::default(); }
     }
     // A global v1 npm install has an explicit major-upgrade command. It knows
@@ -470,7 +496,7 @@ fn shown_name(executable: &Path) -> String {
 }
 
 /// The Homebrew that owns `keg`, its upgrade and the newest it has.
-async fn homebrew(keg: &versions::Keg) -> Option<Updater> {
+async fn homebrew(keg: &versions::Keg, ask: bool) -> Option<Updater> {
     let own = Path::new(&keg.prefix).join("bin").join("brew");
     let brew = if own.exists() { own } else { which("brew")? };
     let said = run(
@@ -494,6 +520,9 @@ async fn homebrew(keg: &versions::Keg) -> Option<Updater> {
     }
     args.push(keg.name.clone().into());
     let env = [("HOMEBREW_NO_AUTO_UPDATE".to_owned(), "1".to_owned())];
+    // `brew info` says what Homebrew's own list has: only updating that list asks for the newest.
+    let asked = !ask
+        || run(&brew, &["update".into(), "--quiet".into()], &[], None, Duration::from_secs(60)).await.is_some_and(|ran| ran.success);
     let info = run(&brew, &args, &env, None, Duration::from_secs(30)).await;
     let mut command = vec![brew.to_string_lossy().into_owned(), "upgrade".into()];
     if cask {
@@ -507,6 +536,7 @@ async fn homebrew(keg: &versions::Keg) -> Option<Updater> {
             if cask { "--cask " } else { "" },
             keg.name
         )),
+        unconfirmed: !asked || info.as_ref().is_none_or(|info| !info.success),
         latest: info.and_then(|info| versions::homebrew_latest(&info.stdout, cask)),
         homebrew: true,
         ..Updater::default()
@@ -519,10 +549,10 @@ fn which(name: &str) -> Option<PathBuf> {
 }
 
 /// What a program printed.
-struct Ran {
-    success: bool,
+pub(crate) struct Ran {
+    pub success: bool,
     timed_out: bool,
-    stdout: String,
+    pub stdout: String,
     stderr: String,
 }
 
@@ -550,7 +580,7 @@ async fn run(
     run_in(program, args, environment, cwd, timeout).await
 }
 
-async fn run_in(
+pub(crate) async fn run_in(
     program: &Path,
     args: &[OsString],
     environment: kuvo_os::platform::Environment,
@@ -642,7 +672,7 @@ pub async fn update(
     let one = one_at_a_time(&definition.name);
     let _one = one.lock().await;
     let folder = home_root.join("run/agents/program-cache");
-    let before = maintenance(definition, true, &folder).await;
+    let before = maintenance(definition, Newest::Asked, &folder).await;
     let Some(command) = before.command.clone().filter(|command| !command.is_empty()) else {
         return UpdateResult {
             version: before.installed,
@@ -707,7 +737,7 @@ pub async fn update(
         definition
     };
     let stamp = file_stamp(&definition.executable);
-    let after = maintenance(definition, true, &folder).await;
+    let after = maintenance(definition, Newest::Read, &folder).await;
     // (Kuvo's own sentences: `opencode::compatibility`.)
     if let Some(sentence) = after.compatibility {
         return failure(sentence, after.installed);
@@ -731,8 +761,11 @@ pub async fn update(
         })
         .await;
     }
-    // Unchanged, it's up to date only if the newest is known to be what it has.
-    if changed || (after.installed.is_some() && after.latest.is_some() && !after.is_outdated()) {
+    // Unchanged, it's up to date only if the newest is known to be what it has. Where its
+    // installer never says which is newest, its own updater finding nothing is all there is to know.
+    let never_said = ran.as_ref().is_some_and(|ran| ran.success)
+        && after.latest.is_none() && before.latest.is_none() && !after.unconfirmed && !before.unconfirmed;
+    if changed || (after.installed.is_some() && !after.is_outdated() && (after.latest.is_some() || never_said)) {
         return UpdateResult {
             updated: changed,
             version: after.installed,
@@ -953,9 +986,9 @@ impl ProgramUpdates {
         }
     }
 
-    pub async fn maintenance(&self, definition: &Definition, fresh: bool) -> Maintenance {
+    pub async fn maintenance(&self, definition: &Definition, newest: Newest) -> Maintenance {
         let folder = self.root.join("run/agents/program-cache");
-        let mut value = maintenance(definition, fresh, &folder).await;
+        let mut value = maintenance(definition, newest, &folder).await;
         if opencode::is_computer(definition) && kuvo_os::rental::rented(&self.root) {
             // The system installer's command cannot replace a rental's copy.
             value.shown = None;
@@ -1062,8 +1095,8 @@ impl ProgramUpdates {
 
     /// Update All: each program a newer version is out for that its installer can update, once,
     /// asked of an agent's own sign-in before the accounts added to it. Started, not waited for:
-    /// the programs it started.
-    pub async fn update_all(&self) -> Vec<String> {
+    /// the programs it started, each told to `starting` first.
+    pub async fn update_all(&self, starting: impl Fn(&str)) -> Vec<String> {
         let programs = (self.accounts)();
         let mut by_program: Vec<(String, Vec<Arc<dyn Program>>)> = Vec::new();
         // An agent's own sign-in ahead of the accounts added to it.
@@ -1089,8 +1122,9 @@ impl ProgramUpdates {
                 let Some(definition) = agent.definition() else {
                     continue;
                 };
-                let found = self.maintenance(&definition, false).await;
+                let found = self.maintenance(&definition, Newest::Kept).await;
                 if self.can_update(&program, &found) && found.needs_update() && !self.is_updating(&program) {
+                    starting(&program);
                     drop(self.update(agent));
                     started.push(program.clone());
                     break;

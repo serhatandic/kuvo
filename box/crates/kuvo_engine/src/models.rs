@@ -714,7 +714,42 @@ async fn catalog_for(
     Catalog::kept(engine).await.map(std::sync::Arc::new)
 }
 
+/// What OpenCode lists: each model's provider, ID and name, and when it last said so (ms).
+pub struct EngineModels {
+    pub models: Vec<(String, String, String)>,
+    pub listed_at: Option<u64>,
+}
+
+impl EngineModels {
+    async fn of(engine: &Engine, catalog: &Catalog) -> Self {
+        let home = engine.home.clone();
+        Self {
+            models: catalog
+                .offered()
+                .into_iter()
+                .filter(|model| model.hidden != Some(true) && !model.retiring())
+                .map(|model| (model.identity.provider.clone(), model.identity.id.clone(), model.name().to_owned()))
+                .collect(),
+            listed_at: tokio::task::spawn_blocking(move || kept::listed_at(&home)).await.ok().flatten(),
+        }
+    }
+}
+
 impl Engine {
+    /// OpenCode's models as last kept, without asking or starting it. None: it never listed any.
+    pub async fn kept_models(&self) -> Option<EngineModels> {
+        let catalog = Catalog::kept(self).await?;
+        Some(EngineModels::of(self, &catalog).await)
+    }
+
+    /// OpenCode's models asked anew, as a person asked to: it's started where it isn't running.
+    /// None where it, or a provider it asks, couldn't be asked.
+    pub async fn ask_models(&self) -> Option<EngineModels> {
+        let lease = self.opencode(Demand::Start).await?;
+        let catalog = self.catalogs.ask(self, &lease).await?;
+        Some(EngineModels::of(self, &catalog).await)
+    }
+
     /// A successful credentials change must be visible to the next picker, even before
     /// OpenCode's asynchronous events reach us. Keep the confirmed list for when it stops.
     pub async fn provider_credentials_changed(&self) {
