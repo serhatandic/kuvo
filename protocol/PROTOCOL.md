@@ -1517,6 +1517,8 @@ What a client must know that the routes don't say.
 - **Signing in.** An account's state, line, actions and words are the box's. A client groups by
   `state` (an unknown one is `signedOut`), shows only `listed` accounts and unknown actions
   disabled, and never offers a way in of its own; a browser sign-in starts with `kuvo/sign-in/start`.
+  Its page, instructions and code come in the start answer; a pending `kuvo/sign-in/status` may
+  leave them out (OpenCode says them once), so a client keeps those it has until a status changes them.
   Accounts discovers OpenCode's providers from its server on demand, never from the model
   picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
   provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure
