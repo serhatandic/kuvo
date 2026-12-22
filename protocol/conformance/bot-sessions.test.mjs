@@ -1144,11 +1144,11 @@ test("waiting question news and answered session steps are exact on both compute
   await until(async () => (await lab.agents.rows(record,"ses_foreman")).some(row =>
     row.metadata?.kuvo?.news?.some(card => card.session === "ses_direct" && card.status === "asks")),
     "The bot never heard its session's question.", 30000);
-  const activity=async (call,route="kuvo/work/background/ses_lead")=>{
+  const activity=async (call,route="kuvo/work/background/ses_lead",session="ses_child")=>{
     const reply=await call("GET",route);
     assert.equal(reply.status,200,reply.text);
     assert.equal(offShape("GET",route,reply),null);
-    return reply.json.activity?.sessions?.find(row=>row.session==="ses_child");
+    return reply.json.activity?.sessions?.find(row=>row.session===session);
   };
   const news=async question=>(await lab.agents.rows(record,"ses_lead")).find(row=>row.metadata?.kuvo?.news?.some(card=>card.session==="ses_child"&&card.status==="asks")&&row.text?.includes(question));
   let prior;
@@ -1239,6 +1239,12 @@ test("waiting question news and answered session steps are exact on both compute
     }
     const args={session:"ses_child",ask:pending.id,answer:"Blue",reason:"Chosen"};
     await lab.agents.holdTurn("ses_lead",{name:"answer_ask",args});
+    await t.test("bot work says since when its session is at work, turn "+number,async()=>{
+      await until(async()=>{
+        const row=await activity(ask,"kuvo/work?bot=bot_foreman","ses_lead");
+        return row?.state==="working" && row.since>0;
+      },"Bot work never listed the lead at work with its time.",10000);
+    });
     const answer=await ask("POST","kuvo/agent-tools",{name:"answer_ask",session:"ses_lead",arguments:args,operation:"answer-"+number});
     assert.equal(answer.status,200,answer.text);
     assert.equal(answer.json.isError,false,answer.text);

@@ -148,9 +148,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "GET kuvo/work/background/:session" | "GET kuvo/work/background/:session/events" => {
                 // The heading over its sessions (its subagents are counted in their own).
                 add(answer, &["activity"], "words", COUNTS)?;
-                // Since when each has been at work, and which computers can't be reached.
+                // Since when each has been at work, in words, and which computers can't be reached.
                 for rows in ["sessions", "lastSeenSessions"] {
-                    add(answer, &["activity", rows, "*"], "since", r#""number""#)?;
                     time(answer, &["activity", rows, "*"], "sinceWords", "sinceShort")?;
                 }
                 add(answer, &["activity"], "awayWords", r#""string""#)?;
