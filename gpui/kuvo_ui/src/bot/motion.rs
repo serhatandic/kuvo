@@ -524,6 +524,8 @@ pub struct Motion {
     manner: Manner,
     /// Someone points at it, or it has the keyboard's focus.
     pointed: bool,
+    /// The work its next finish ends took a while.
+    long_work: bool,
     rng: Rng,
     t: f32,
     since: f32,
@@ -558,6 +560,7 @@ impl Motion {
             reduced: false,
             manner,
             pointed: false,
+            long_work: false,
             rng,
             t: 0.,
             since: 100.,
@@ -590,6 +593,11 @@ impl Motion {
     pub fn held_for(&mut self, seconds: f32) {
         self.since = self.since.max(seconds);
         self.plan_state_timers();
+    }
+
+    /// Whether the work it finishes next took a while: its finish throws sparks in a list too.
+    pub fn worked_long(&mut self, long: bool) {
+        self.long_work = long;
     }
 
     /// Whether it moves in full: drawn up close, or pointed at. One that needs you or can't be
@@ -726,6 +734,9 @@ impl Motion {
                     self.gestures.push((Gesture::Sparks, self.t));
                 } else {
                     self.gestures.push((Gesture::Finish { direction }, self.t));
+                    if self.long_work {
+                        self.gestures.push((Gesture::Sparks, self.t));
+                    }
                 }
             }
             State::NeedsYou if !self.lively() => self.gestures.push((Gesture::HopTwice, self.t)),
@@ -1274,12 +1285,15 @@ mod tests {
     }
 
     /// Up close a finish is three turns of the eyes and one spin, over in 2.6 s, with sparks. In a
-    /// list it's one hop and one turn, within a second.
+    /// list it's one hop and one turn, within a second, and sparks only after long work.
     #[test]
     fn a_finish_is_short() {
         use std::f32::consts::TAU;
-        for (manner, length, turns, spins, sparks) in [(Manner::Lively, 2.6, 3., 1., true), (Manner::Calm, 1., 1., 0., false)] {
+        for (manner, long, length, turns, spins, sparks) in
+            [(Manner::Lively, false, 2.6, 3., 1., true), (Manner::Calm, false, 1., 1., 0., false), (Manner::Calm, true, 1.1, 1., 0., true)]
+        {
             let mut m = settled(State::Idle, manner);
+            m.worked_long(long);
             m.set_state(State::Done);
             let (mut turn, mut spin, mut lit, mut high) = (0f32, 0f32, false, 0f32);
             let mut t = 0.;
