@@ -33,6 +33,8 @@ struct GitHubState {
     commit: String,
     skill: String,
     second: Option<String>,
+    /// The first skill's copy in `.agent/skills`.
+    dot_copy: Option<String>,
     extra: Option<String>,
     fail: bool,
     asked: Vec<String>,
@@ -46,6 +48,7 @@ impl GitHub {
             commit: COMMIT_1.into(),
             skill: skill.into(),
             second: None,
+            dot_copy: None,
             extra: None,
             fail: false,
             asked: Vec::new(),
@@ -125,6 +128,11 @@ fn answer(state: &Arc<std::sync::Mutex<GitHubState>>, path: &str) -> (&'static s
                 "type": "blob", "mode": "100644", "path": "second-skill/SKILL.md", "size": second.len(),
             }));
         }
+        if let Some(copy) = &state.dot_copy {
+            tree.push(json!({
+                "type": "blob", "mode": "100644", "path": ".agent/skills/pr-checklist/SKILL.md", "size": copy.len(),
+            }));
+        }
         if let Some(extra) = &state.extra {
             tree.push(json!({
                 "type": "blob", "mode": "100644", "path": "pr-checklist/extra.md", "size": extra.len(),
@@ -139,6 +147,11 @@ fn answer(state: &Arc<std::sync::Mutex<GitHubState>>, path: &str) -> (&'static s
         && let Some(second) = &state.second
     {
         return ("200 OK", second.clone().into_bytes());
+    }
+    if path == format!("/acme/agent-skills/{commit}/.agent/skills/pr-checklist/SKILL.md")
+        && let Some(copy) = &state.dot_copy
+    {
+        return ("200 OK", copy.clone().into_bytes());
     }
     if path == format!("/acme/agent-skills/{commit}/pr-checklist/extra.md")
         && let Some(extra) = &state.extra
@@ -305,6 +318,49 @@ async fn a_newer_github_skill_is_marked_with_what_changed_and_installs_its_previ
     assert!(details.get("available").is_none(), "once installed, nothing newer is known: {details}");
     let (_, page) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
     assert!(!row_update(&page, "pr-checklist"), "{page}");
+}
+
+#[tokio::test]
+async fn a_skill_from_a_dot_folder_is_updated_from_that_same_copy() {
+    let folder = ".agent/skills/pr-checklist";
+    let github = GitHub::with(&skill_md("The other copy.")).await;
+    github.state.lock().unwrap().dot_copy = Some(skill_md("First version."));
+    let b = boxes(Some(&github)).await;
+    install_github_folder(&b.dispatcher, folder).await;
+
+    github.advance(COMMIT_2, &skill_md("The other copy, changed."), None);
+    github.state.lock().unwrap().dot_copy = Some(skill_md("Second version."));
+    b.service.check_skill_updates().await;
+    let (_, details) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/pr-checklist", None).await;
+    assert_eq!(details["available"]["version"], json!(COMMIT_2), "{details}");
+    assert!(details["available"]["changes"][0]["patch"].as_str().unwrap().contains("+Second version."), "{details}");
+
+    let (status, preview) =
+        call(&b.dispatcher, Method::POST, "kuvo/marketplace/skills/pr-checklist/update-preview", Some(json!({}))).await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(preview["skill"]["source"]["path"], json!(folder));
+    assert_eq!(preview["skill"]["source"]["commit"], json!(COMMIT_2));
+}
+
+#[tokio::test]
+async fn a_pasted_repository_is_previewed_unless_it_names_a_folder_here() {
+    let github = GitHub::with(&skill_md("From GitHub.")).await;
+    let b = boxes(Some(&github)).await;
+    let preview = async |from: &str| {
+        let (status, body) =
+            call(&b.dispatcher, Method::POST, "kuvo/marketplace/skills/preview", Some(json!({ "from": from }))).await;
+        assert_eq!(status, 200, "{from}: {body}");
+        body["skill"]["origin"].as_str().unwrap().to_owned()
+    };
+    for from in ["acme/agent-skills", "github.com/acme/agent-skills", "npx skills add acme/agent-skills --skill pr-checklist"] {
+        assert_eq!(preview(from).await, "github", "{from}");
+    }
+    let folder = b.account.join("acme/agent-skills");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("SKILL.md"), skill_md("From here.")).unwrap();
+    for from in ["acme/agent-skills", "~/acme/agent-skills", folder.to_str().unwrap()] {
+        assert_eq!(preview(from).await, "folder", "{from}");
+    }
 }
 
 #[tokio::test]

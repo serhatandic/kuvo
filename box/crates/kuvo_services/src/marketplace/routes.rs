@@ -19,9 +19,9 @@ use serde_json::{Value, json};
 use crate::{
     config::{ConfigPaths, SettingsChanged, SettingsRead},
     skills::{
-        library::SkillLibrary,
+        library::{SkillLibrary, pasted_source},
         names::{decode_uri_component, is_item_id, is_skill_folder, skill_about, skill_name},
-        store::{MARKETPLACE_SKILL, SkillFailure, SkillFile, SkillStore, local_skill, now_secs, sha256_hex},
+        store::{MARKETPLACE_SKILL, SkillFailure, SkillFile, SkillStore, is_repo_id, local_skill, now_secs, sha256_hex},
     },
 };
 
@@ -1981,13 +1981,16 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         let from = opt(&b, "from").map(str::trim);
         let folder = if let Some(f) = from && (f.starts_with('/') || f == "~" || f.starts_with("~/")) {
             Some(f.strip_prefix("~/").map_or_else(|| if f == "~" { s.account_home.clone() } else { PathBuf::from(f) }, |r| s.account_home.join(r)))
+        } else if let Some(near) = from.filter(|f| is_repo_id(f)).map(|f| s.account_home.join(f)) && near.is_dir() {
+            // `owner/repo` that is also a folder here means the folder.
+            Some(near)
         } else { opt(&b, "folder").map(PathBuf::from) };
         let res: Result<InstalledSkill, SkillFailure> = if let Some(dir) = folder {
             if !dir.exists() { Err(SkillFailure::new(400, "Choose a folder on this computer that contains SKILL.md.")) }
             else { local_skill(&dir).map(|p| InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "folder".into(), version: None }) }
         } else {
-            let given = from.map_or_else(|| b.clone(), |link| json!({ "link": link }));
-            s.skill_library.github_skill(&given, false).await.map(|p| InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None })
+            let given = from.map_or_else(|| Ok(b.clone()), pasted_source);
+            match given { Ok(given) => s.skill_library.github_skill(&given, false).await, Err(e) => Err(e) }.map(|p| InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None })
         };
         match res { Ok(sk) => s.stage_preview(sk), Err(e) => no(e.status, &e.message) }
     });

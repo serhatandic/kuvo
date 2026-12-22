@@ -62,6 +62,69 @@ struct GitHubTree { #[serde(default)] tree: Vec<GitHubTreeEntry>, #[serde(defaul
 #[derive(Deserialize)]
 struct GitHubTreeEntry { #[serde(rename = "type")] kind: Option<String>, mode: Option<String>, path: String, #[serde(default)] size: Option<u64> }
 
+impl RepositorySkill {
+    fn in_dot_folder(&self) -> bool { self.path.split('/').any(|p| p.starts_with('.')) }
+}
+
+/// A collection as it's listed: without the dot-folder copies of skills it also has outside them.
+fn listed(skills: Vec<RepositorySkill>) -> Vec<RepositorySkill> {
+    let shown: HashSet<String> = skills.iter().filter(|s| !s.in_dot_folder()).map(|s| s.name.clone()).collect();
+    skills.into_iter().filter(|s| !(s.in_dot_folder() && shown.contains(&s.name))).collect()
+}
+
+/// Of a skill's copies, always the same one: outside dot-folders before inside, then the shortest
+/// path, then alphabetical order.
+fn first_copy(copies: impl Iterator<Item = RepositorySkill>) -> Option<RepositorySkill> {
+    copies.min_by(|a, b| (a.in_dot_folder(), a.path.len(), &a.path).cmp(&(b.in_dot_folder(), b.path.len(), &b.path)))
+}
+
+/// The skill a repository's own link stands for: its only one outside dot-folders.
+fn only_skill(skills: Vec<RepositorySkill>) -> Result<Option<RepositorySkill>, SkillFailure> {
+    let shown: Vec<RepositorySkill> = skills.into_iter().filter(|s| !s.in_dot_folder()).collect();
+    if shown.iter().any(|s| s.name != shown[0].name) {
+        return Err(SkillFailure::new(422, "This repository has several skills. Paste the link to one skill's folder."));
+    }
+    Ok(first_copy(shown.into_iter()))
+}
+
+const NOT_A_SOURCE: &str = "Give a GitHub repository or a link to a skill folder or SKILL.md.";
+
+/// What people have at hand for a skill, as `github_skill` takes it: a link (also without
+/// `https://`), `owner/repo`, or an `npx skills add` line, which is only read, never run.
+pub(crate) fn pasted_source(text: &str) -> Result<Value, SkillFailure> {
+    let mut words = text.split_whitespace().map(|w| w.trim_matches(['"', '\''])).peekable();
+    if words.peek() != Some(&"npx") { return Ok(json!({ "link": github_link(text.trim()) })); }
+    let bad = || SkillFailure::new(400, NOT_A_SOURCE);
+    let one = || SkillFailure::new(400, "Kuvo adds one skill at a time. Give one name after --skill.");
+    let mut words = words.skip(1).skip_while(|w| w.starts_with('-')).peekable();
+    if !words.next().is_some_and(|w| w == "skills" || w.starts_with("skills@")) || words.next() != Some("add") { return Err(bad()); }
+    let (mut source, mut skill) = (None, None);
+    while let Some(word) = words.next() {
+        let name = match word {
+            "-s" | "--skill" => Some(words.next().unwrap_or("")),
+            _ => word.strip_prefix("--skill="),
+        };
+        if let Some(name) = name {
+            if name.is_empty() || name == "*" || name.starts_with('-') || skill.replace(name).is_some() { return Err(one()); }
+        } else if matches!(word, "-a" | "--agent") {
+            // Which agents to add it to, one or more: Kuvo gives a skill to all of them.
+            words.next_if(|w| !w.starts_with('-'));
+            while source.is_some() && words.next_if(|w| !w.starts_with('-')).is_some() {}
+        } else if !word.starts_with('-') && source.replace(word).is_some() {
+            return Err(if skill.is_some() { one() } else { bad() });
+        }
+    }
+    let mut given = json!({ "link": github_link(source.ok_or_else(bad)?) });
+    if let Some(skill) = skill { given["skill"] = json!(skill); }
+    Ok(given)
+}
+
+fn github_link(source: &str) -> String {
+    if is_repo_id(source) { format!("https://github.com/{source}") }
+    else if source.starts_with("github.com/") { format!("https://{source}") }
+    else { source.to_owned() }
+}
+
 struct ResolvedGitHub {
     repository: String,
     folder: String,
@@ -133,6 +196,7 @@ impl SkillLibrary {
         Ok(repo)
     }
 
+    /// Every skill the repository holds, copies in dot-folders included.
     pub(crate) async fn skills_in(&self, repo: &SkillRepository) -> Result<(Vec<RepositorySkill>, bool), SkillFailure> {
         let resp = self.github(&format!("{}/repos/{}/{}/git/trees/{}?recursive=1", self.api, repo.owner, repo.name, utf8_percent_encode(&repo.branch, SEG)), true).await?;
         if resp.status() != StatusCode::OK { return Err(SkillFailure::new(404, format!("{} wasn’t found on GitHub.", repo.id))); }
@@ -162,24 +226,42 @@ impl SkillLibrary {
             let Contents { files, sizes, unsupported } = by_folder.remove(&folder).unwrap_or_default();
             RepositorySkill { name, files, sizes, unsupported, path: folder }
         }).collect();
-        let is_hidden = |s: &RepositorySkill| s.path.split('/').any(|p| p.starts_with('.'));
-        let shown: HashSet<String> = skills.iter().filter(|s| !is_hidden(s)).map(|s| s.name.clone()).collect();
-        Ok((skills.into_iter().filter(|s| !(is_hidden(s) && shown.contains(&s.name))).collect(), tree.truncated))
+        Ok((skills, tree.truncated))
     }
 
     pub(crate) async fn about_skill(&self, repo: &SkillRepository, folder: &str) -> SkillAbout {
+        self.read_about(repo, folder).await.unwrap_or_default()
+    }
+
+    async fn read_about(&self, repo: &SkillRepository, folder: &str) -> Result<SkillAbout, SkillFailure> {
         let key = format!("{}@{}:{folder}", repo.id.to_ascii_lowercase(), repo.branch);
-        if let Some(hit) = self.abouts.lock().ok().and_then(|m| m.get(&key).cloned()) { return hit; }
+        if let Some(hit) = self.abouts.lock().ok().and_then(|m| m.get(&key).cloned()) { return Ok(hit); }
         let _permit = self.about_sem.acquire().await.ok();
-        if let Some(hit) = self.abouts.lock().ok().and_then(|m| m.get(&key).cloned()) { return hit; }
+        if let Some(hit) = self.abouts.lock().ok().and_then(|m| m.get(&key).cloned()) { return Ok(hit); }
         let file = if folder.is_empty() { "SKILL.md".into() } else { format!("{folder}/SKILL.md") };
-        let Ok(resp) = self.github(&self.raw_url(repo, &file), false).await else { return SkillAbout::default() };
-        if resp.status() != StatusCode::OK { return SkillAbout::default(); }
-        let Ok(bytes) = limited_bytes(resp, README_BYTES).await else { return SkillAbout::default() };
+        let resp = self.github(&self.raw_url(repo, &file), false).await?;
+        if resp.status() != StatusCode::OK { return Err(SkillFailure::new(502, format!("{file} couldn’t be read on GitHub. Try again."))); }
+        let bytes = limited_bytes(resp, README_BYTES).await?;
         let text = String::from_utf8_lossy(&bytes);
         let about = skill_about(&text);
         if let Ok(mut map) = self.abouts.lock() { if map.len() > 5_000 { map.clear(); } map.insert(key, about.clone()); }
-        about
+        Ok(about)
+    }
+
+    /// The skill called `wanted` in a folder of the repository: by its name in SKILL.md, which may
+    /// differ from its folder's, or else by its folder's.
+    async fn skill_called(&self, repo: &SkillRepository, skills: Vec<RepositorySkill>, folder: &str, wanted: &str) -> Result<RepositorySkill, SkillFailure> {
+        let skills: Vec<_> = listed(skills).into_iter()
+            .filter(|s| folder.is_empty() || s.path == folder || s.path.starts_with(&format!("{folder}/"))).collect();
+        let says_so = |about: &SkillAbout| about.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(wanted));
+        let by_folder = first_copy(skills.iter().filter(|s| s.name.eq_ignore_ascii_case(wanted)).cloned());
+        // Most folders are named after their skill, so the others needn't be read.
+        if let Some(skill) = &by_folder && self.read_about(repo, &skill.path).await.is_ok_and(|about| says_so(&about)) { return Ok(skill.clone()); }
+        let abouts = futures_util::future::join_all(skills.iter().map(|s| self.read_about(repo, &s.path))).await;
+        if let Some(skill) = first_copy(skills.iter().zip(&abouts).filter(|(_, about)| about.as_ref().is_ok_and(says_so)).map(|(s, _)| s.clone())) { return Ok(skill); }
+        // One that couldn't be read may be the one.
+        if let Some(e) = abouts.into_iter().find_map(Result::err) { return Err(e); }
+        by_folder.ok_or_else(|| SkillFailure::new(404, format!("This repository has no skill called “{wanted}”.")))
     }
 
     /// Resolve a skill's source to its repository, folder, ref and commit SHA, without
@@ -190,7 +272,7 @@ impl SkillLibrary {
         let mut r#ref = given.get("ref").and_then(Value::as_str).map(str::to_owned);
         let bad_ref = given.get("ref").is_some_and(|v| v.as_str().is_none_or(|s| s.is_empty() || s.len() > 240));
         if let Some(link) = given.get("link").and_then(Value::as_str) {
-            let bad = || SkillFailure::new(400, "Give a GitHub repository or a link to a skill folder or SKILL.md.");
+            let bad = || SkillFailure::new(400, NOT_A_SOURCE);
             let u = Url::parse(link).map_err(|_| bad())?;
             if u.scheme() != "https" || u.host_str() != Some("github.com") || u.port().is_some() || !u.username().is_empty() || u.password().is_some() { return Err(bad()); }
             let parts: Vec<String> = u.path().trim_matches('/').split('/').map(|p| decode_uri_component(p).ok_or_else(bad)).collect::<Result<_, _>>()?;
@@ -229,9 +311,19 @@ impl SkillLibrary {
         let pinned = SkillRepository { branch: commit.clone(), ..known };
         let (skills, partial) = self.skills_in(&pinned).await?;
         if partial && !legacy { return Err(SkillFailure::new(422, "GitHub returned an incomplete file list. Give a smaller repository or install from a folder.")); }
-        // The skill the folder is, or the nearest one it's inside.
-        let inside = |s: &RepositorySkill| s.path == folder || (!folder.is_empty() && (s.path.is_empty() || folder.starts_with(&format!("{}/", s.path))));
-        let Some(entry) = skills.into_iter().filter(inside).max_by_key(|s| s.path.len()) else {
+        // A path without a link is a skill's own folder, as an installed skill's source keeps it:
+        // when that skill is gone, another one isn't its update. Older callers may give one inside it.
+        let own_folder = given.get("link").is_none() && given.get("path").is_some();
+        let found = if let Some(wanted) = given.get("skill").and_then(Value::as_str) {
+            Some(self.skill_called(&pinned, skills, &folder, wanted).await?)
+        } else if folder.is_empty() && !own_folder && !partial && !skills.iter().any(|s| s.path.is_empty()) {
+            only_skill(skills)?
+        } else {
+            // The skill the folder is, or the nearest one it's inside.
+            let inside = |s: &RepositorySkill| s.path == folder || (!folder.is_empty() && (legacy || !own_folder) && (s.path.is_empty() || folder.starts_with(&format!("{}/", s.path))));
+            skills.into_iter().filter(inside).max_by_key(|s| s.path.len())
+        };
+        let Some(entry) = found else {
             return Err(SkillFailure::new(404, if folder.is_empty() { "There is no SKILL.md in that folder." } else { "That link isn't part of a skill: there's no SKILL.md in its folder or above it." }));
         };
         let folder_str = entry.path.clone();
@@ -311,7 +403,7 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>, library: Arc<Skil
             let (owner, name) = (decode_uri_component(o.as_deref().unwrap_or("")).ok_or_else(bad)?, decode_uri_component(n.as_deref().unwrap_or("")).ok_or_else(bad)?);
             let repo = lib.repository(&owner, &name).await.map_err(SkillFailure::into_refusal)?;
             let (skills, partial) = lib.skills_in(&repo).await.map_err(SkillFailure::into_refusal)?;
-            let described = futures_util::future::join_all(skills.into_iter().map(|s| {
+            let described = futures_util::future::join_all(listed(skills).into_iter().map(|s| {
                 let (lib, repo) = (lib.clone(), repo.clone());
                 async move { json!({ "name": s.name, "path": s.path, "files": s.files, "about": lib.about_skill(&repo, &s.path).await }) }
             })).await;
