@@ -22,7 +22,7 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, Image, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Styled, UTF16Selection,
-    Window, actions, div, point, px,
+    Window, actions, div, point, px, prelude::FluentBuilder as _,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use zeroize::Zeroize;
@@ -332,6 +332,8 @@ pub struct TextField {
     bare: bool,
     /// Inside a [`crate::TextInput`], which draws its frame and its error.
     in_frame: bool,
+    /// Drawn as the text it is, on a card it's part of.
+    inline: bool,
     disabled: bool,
     /// Its text can be selected and copied but not changed.
     read_only: bool,
@@ -454,6 +456,7 @@ impl TextField {
             kind: FieldType::default(),
             bare: false,
             in_frame: false,
+            inline: false,
             disabled: false,
             read_only: false,
             error: None,
@@ -694,6 +697,28 @@ impl TextField {
     pub fn in_frame(mut self) -> Self {
         self.bare = true;
         self.in_frame = true;
+        self
+    }
+
+    /// Drawn as the text it is, in the card it's part of: a wash says it can be changed, under the
+    /// pointer and while it's written in. What's wrong with it turns its words red, and its owner
+    /// says it. As tall as its text.
+    pub fn inline(mut self) -> Self {
+        self.bare = true;
+        self.in_frame = true;
+        self.inline = true;
+        self.tab_stop()
+    }
+
+    /// Set in `size`.
+    pub fn sized(mut self, size: crate::theme::TypeSize) -> Self {
+        self.kind.size = size;
+        self
+    }
+
+    /// Set in the medium weight.
+    pub fn medium(mut self) -> Self {
+        self.kind.weight = Some(crate::theme::MEDIUM);
         self
     }
 
@@ -1744,6 +1769,17 @@ impl Render for TextField {
             Some(editor) => self.markdown_field(field, editor, cx),
             None => field.child(TextElement { field: cx.entity() }),
         };
+        if self.inline {
+            let hover = c.hover;
+            let changes = !self.disabled && !self.read_only;
+            // (The wash reaches out past the words, which stay in line with what's around them.)
+            field = field
+                .rounded(crate::theme::radius::SMALL)
+                .px(space::S1)
+                .when(changes && focused, |d| d.bg(hover))
+                .when(changes && !focused, |d| d.hover(move |s| s.bg(hover)));
+            field = div().w_full().child(field.w_auto().mx(-space::S1));
+        }
         if !self.bare {
             let state = crate::input::FrameState { focused, error: self.error.is_some(), disabled: self.disabled, read_only: self.read_only };
             field = crate::input::frame(field, state, self.lines.is_some(), cx);

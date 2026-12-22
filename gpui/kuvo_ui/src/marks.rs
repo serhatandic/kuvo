@@ -523,6 +523,7 @@ pub struct AvatarFrame {
     size: Pixels,
     disc: bool,
     edge: bool,
+    tile: bool,
     ring: Option<Hsla>,
     status: Option<Hsla>,
     selector: Option<SharedString>,
@@ -531,7 +532,7 @@ pub struct AvatarFrame {
 
 impl AvatarFrame {
     pub fn new(size: impl Into<Pixels>) -> Self {
-        Self { size: size.into(), disc: false, edge: false, ring: None, status: None, selector: None, child: None }
+        Self { size: size.into(), disc: false, edge: false, tile: false, ring: None, status: None, selector: None, child: None }
     }
 
     /// The face for a bot no list knows: a quiet disc with a bot in it.
@@ -549,6 +550,13 @@ impl AvatarFrame {
     pub fn edge(mut self) -> Self {
         self.disc = true;
         self.edge = true;
+        self
+    }
+
+    /// A square with soft corners and an edge behind what it holds: a thing's icon, at the start of
+    /// its card.
+    pub fn tile(mut self) -> Self {
+        self.tile = true;
         self
     }
 
@@ -599,7 +607,8 @@ impl RenderOnce for AvatarFrame {
             .justify_center()
             .size(size)
             .when(self.disc, |d| d.rounded(radius::PILL).bg(c.sunken))
-            .when(self.edge, |d| d.border_1().border_color(c.border))
+            .when(self.tile, |d| d.rounded(radius::NAV).bg(c.sunken))
+            .when(self.edge || self.tile, |d| d.border_1().border_color(c.border))
             .children(self.child)
             .children(self.status.map(|status| {
                 div().absolute().bottom(px(-2.)).right(px(-2.)).child(StatusDot::new(status).cut(surface, px(2.)))
@@ -722,11 +731,12 @@ pub struct ScrollFade {
     size: Pixels,
     corners: Option<Pixels>,
     selector: Option<SharedString>,
+    over: Option<gpui::ScrollHandle>,
 }
 
 impl ScrollFade {
     pub fn new(edge: FadeEdge, color: Hsla) -> Self {
-        Self { edge, color, size: px(24.), corners: None, selector: None }
+        Self { edge, color, size: px(24.), corners: None, selector: None, over: None }
     }
 
     pub fn bottom(color: Hsla) -> Self {
@@ -753,6 +763,12 @@ impl ScrollFade {
         self.selector = Some(selector.into());
         self
     }
+
+    /// Only while there's more below in what `scroll` scrolls (drawn before this).
+    pub fn while_more(mut self, scroll: gpui::ScrollHandle) -> Self {
+        self.over = Some(scroll);
+        self
+    }
 }
 
 impl RenderOnce for ScrollFade {
@@ -767,6 +783,8 @@ impl RenderOnce for ScrollFade {
         };
         let gradient = linear_gradient(angle, linear_color_stop(self.color.opacity(0.), 0.), linear_color_stop(self.color, 1.));
         let size = self.size;
+        let over = self.over;
+        let always = over.is_none();
         div()
             .when_some(self.selector, |d, selector| d.debug_selector(move || selector.to_string()))
             .absolute()
@@ -782,7 +800,15 @@ impl RenderOnce for ScrollFade {
                 FadeEdge::Right => d.rounded_r(radius),
                 FadeEdge::Left => d.rounded_l(radius),
             })
-            .bg(gradient)
+            .when(always, |d| d.bg(gradient))
+            // (Asked as it's painted: what it scrolls has its height by then, the first time too.)
+            .when_some(over, |d, scroll| {
+                d.child(gpui::canvas(|_, _, _| (), move |bounds, (), window, _| {
+                    if scroll.max_offset().y + scroll.offset().y > px(1.) {
+                        window.paint_quad(gpui::fill(bounds, gradient));
+                    }
+                }).size_full())
+            })
     }
 }
 

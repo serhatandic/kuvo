@@ -30,9 +30,37 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
                 .trailing(Button::new("n-again", "Try Again").outlined().size(ButtonSize::Row)), cx),
             section("A card that sums up what’s behind it, and a list opened in its place", summary(cx), cx),
             section("A notice in each tone: stopped, needs you, news, done", tones(cx), cx),
+            section("What an agent proposes: new, a change, couldn’t be saved, added, not added", proposals(cx), cx),
         ],
         cx,
     )
+}
+
+fn proposals(_cx: &App) -> impl IntoElement {
+    use kuvo_ui::{ProposalCard, output::{DiffView, parse_patch}};
+    let small = |id: &'static str, label: &'static str| Button::new(id, label).size(ButtonSize::Small);
+    let card = |id: &'static str, line: &'static str| ProposalCard::new(id, IconName::Pencil, "Release checklist").line(Some(line));
+    let used = "Someone asks for a release.";
+    let text = "1. Read the changelog from the last tag on.\n2. Run the tests on a clean checkout.";
+    let column = || div().flex_1().min_w_0().flex().flex_col().gap(space::S4);
+    div()
+        .flex()
+        .items_start()
+        .gap(space::S6)
+        .child(column()
+            .child(card("p-new", "New skill").labelled("Used when", used).text(text)
+                .action(small("p-new-no", "Not Now").ghost()).action(small("p-new-yes", "Add Skill").primary()))
+            .child(card("p-change", "What changes")
+                .band(DiffView::new("p-diff", std::rc::Rc::new(parse_patch("@@ -1,2 +1,2 @@\n 1. Read the changelog from the last tag on.\n-2. Run the tests.\n+2. Run the tests on a clean checkout.\n"))).flush().prose())
+                .said(None, "Saves as your own copy. Updates by anthropics stop.")
+                .action(small("p-change-edit", "Edit Text").ghost()).action(small("p-change-no", "Not Now").ghost()).action(small("p-change-yes", "Save").primary())))
+        .child(column()
+            .child(card("p-failed", "New skill").labelled("Used when", used)
+                .said(Some(Tone::Error), "You already have a skill called Release checklist. Give this one another name.")
+                .action(small("p-failed-no", "Not Now").ghost()).action(small("p-failed-yes", "Add Skill").primary()))
+            .child(card("p-added", "New skill").labelled("Used when", used).text(text)
+                .said(Some(Tone::Success), "Added. Every agent uses it from its next message.").action(small("p-open", "Open").outlined()))
+            .child(card("p-not", "Not added").end(small("p-again", "Show Again").ghost())))
 }
 
 /// Lines, entries, a question and a header, as a conversation's Activity puts them together.

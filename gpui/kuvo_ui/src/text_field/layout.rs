@@ -503,7 +503,7 @@ impl Element for TextElement {
             let (text, color) = if showing_placeholder {
                 (field.placeholder.to_string(), colors.text_faint)
             } else {
-                (if field.masked { dots(&field.content) } else { field.shown_text(&atoms) }, if field.disabled { colors.text_faint } else { colors.text })
+                (if field.masked { dots(&field.content) } else { field.shown_text(&atoms) }, if field.disabled { colors.text_faint } else if field.inline && field.error.is_some() { colors.danger } else { colors.text })
             };
             let wrap = multi.then_some(bounds.size.width);
             // (A chip's words after its gap, in the accent, on its pill.)
@@ -667,6 +667,14 @@ impl Element for TextElement {
             }
             for (_, block) in &mut prepainted.blocks {
                 block.paint(window, cx);
+            }
+            // With no frame to end at, text that goes on below fades.
+            let field = self.field.read(cx);
+            if field.inline && field.lines.is_some() && field.layout.as_ref().is_some_and(|layout| layout.content_height - field.scroll > bounds.size.height + px(1.)) {
+                let under = if focus.is_focused(window) { colors.surface.blend(colors.hover) } else { colors.surface };
+                let height = prepainted.line_height * 1.5;
+                let edge = Bounds::new(point(bounds.left(), bounds.bottom() - height), size(bounds.size.width, height));
+                window.paint_quad(fill(edge, gpui::linear_gradient(180., gpui::linear_color_stop(under.opacity(0.), 0.), gpui::linear_color_stop(under, 1.))));
             }
             if let Some(caret) = prepainted.caret.take() {
                 window.paint_quad(fill(caret, colors.accent).corner_radii(px(1.)));

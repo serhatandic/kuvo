@@ -1,0 +1,125 @@
+//! What agents propose, as a conversation shows it: the parts its card and its record share, and
+//! the record, which stands where the answer came. The card itself is [`crate::ask_card`]'s.
+
+use std::{collections::HashMap, collections::HashSet, rc::Rc};
+
+use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div};
+use kuvo_box::asks::{ProposalRecord, Proposed, ProposedStyle};
+use kuvo_ui::{
+    ActiveTheme as _, Button, ButtonSize, IconName, ProposalCard, Tone,
+    output::{DiffView, FOLDED, parse_patch},
+    theme::space,
+};
+
+type Press = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The icon for what one is about.
+pub(crate) fn icon(kind: &str) -> IconName {
+    match kind {
+        "setting" => IconName::Settings,
+        "bot" => IconName::Bot,
+        _ => IconName::Pencil,
+    }
+}
+
+/// How the lines a change shows are drawn.
+pub(crate) struct Lines {
+    pub id: SharedString,
+    /// Whether it says which text it is: one of several.
+    pub titled: bool,
+    pub whole: bool,
+    pub toggle: Press,
+}
+
+/// `card` with what `change` sets, to read.
+pub(crate) fn part(card: ProposalCard, change: &Proposed, lines: Lines, cx: &App) -> ProposalCard {
+    if let Some(patch) = change.patch.as_ref().filter(|_| change.style == ProposedStyle::Diff) {
+        let toggle = lines.toggle;
+        let mut diff = DiffView::new(lines.id, Rc::new(parse_patch(patch))).flush().prose().whole(lines.whole).on_toggle(move |window, cx| toggle(window, cx));
+        if lines.titled {
+            diff = diff.title(change.title.clone());
+        }
+        return card.band(diff);
+    }
+    let now = change.now.clone().unwrap_or_default();
+    match change.style {
+        ProposedStyle::Title => card,
+        ProposedStyle::Line => {
+            let c = &cx.theme().colors;
+            let was = change.was.clone().map(|was| div().text_color(c.text_muted).child(format!("{was} →")));
+            card.labelled(change.title.clone(), div().flex().flex_wrap().gap(space::S1).children(was).child(div().min_w_0().child(now)))
+        }
+        ProposedStyle::Markdown => card.text(folded(now, lines)),
+        _ => card.labelled(change.title.clone(), folded(now, lines)),
+    }
+}
+
+/// `text`, its first lines where it's long, with a button for the rest.
+fn folded(text: String, lines: Lines) -> AnyElement {
+    let count = text.lines().count();
+    // (A line or two more is no reason to fold.)
+    let folds = count > FOLDED + 4;
+    let shown = if folds && !lines.whole { text.lines().take(FOLDED).collect::<Vec<_>>().join("\n") } else { text };
+    let button = folds.then(|| {
+        let toggle = lines.toggle;
+        let label = if lines.whole { "Show Less".to_owned() } else { format!("Show All {count} Lines") };
+        let id = SharedString::from(format!("{}-fold", lines.id));
+        let selector = id.to_string();
+        div().pt(space::S1).flex().debug_selector(move || selector).child(Button::new(id, label).ghost().size(ButtonSize::Small).hanging().on_click(move |_, window, cx| toggle(window, cx)))
+    });
+    div().child(shown).children(button).into_any_element()
+}
+
+/// What a conversation knows of its records.
+#[derive(Clone)]
+pub struct Records {
+    /// The proposals open again: their card shows, not what came of them before.
+    pub open: Rc<HashSet<String>>,
+    /// The one being opened again.
+    pub opening: Option<String>,
+    /// Why one couldn't be.
+    pub failed: Rc<HashMap<String, String>>,
+    pub again: Rc<dyn Fn(&str, &mut App)>,
+    /// Opens what one made ("skill:release-checklist").
+    pub show: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+}
+
+/// Whether this app can open what a record names.
+pub fn opens(what: &str) -> Option<&str> {
+    what.strip_prefix("skill:").filter(|name| !name.is_empty())
+}
+
+/// A proposal as it was answered: turned down, one line; else the card, with what came of it.
+pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: bool, toggle: Press, cx: &App) -> AnyElement {
+    let id = SharedString::from(format!("proposed-{}", record.id));
+    let card = ProposalCard::new(id.clone(), icon(&record.kind), record.title.clone());
+    let placed = |part: &str, button: Button| {
+        let selector = format!("{id}-{part}");
+        div().debug_selector(move || selector).child(button)
+    };
+    if let Some(again) = &record.again {
+        let mut card = card.line(Some(record.words.clone()));
+        if let Some(records) = records {
+            let (reopen, which) = (records.again.clone(), record.id.clone());
+            card = card.end(placed("again", Button::new(SharedString::from(format!("{id}-again")), again.clone()).ghost().size(ButtonSize::Small)
+                .loading(records.opening.as_deref() == Some(record.id.as_str()))
+                .on_click(move |_, _, cx| reopen(&which, cx))));
+            if let Some(why) = records.failed.get(&record.id) {
+                card = card.said(Some(Tone::Error), why.clone());
+            }
+        }
+        return card.into_any_element();
+    }
+    let mut card = card.line(record.line.clone());
+    let bands = record.changes.iter().filter(|change| change.style == ProposedStyle::Diff).count();
+    for change in &record.changes {
+        card = part(card, change, Lines { id: format!("{id}-{}", change.key).into(), titled: bands > 1, whole, toggle: toggle.clone() }, cx);
+    }
+    card = card.said(Some(Tone::Success), record.words.clone());
+    if let (Some(records), Some(open)) = (records, record.open.clone().filter(|open| opens(open).is_some())) {
+        let show = records.show.clone();
+        card = card.action(placed("open", Button::new(SharedString::from(format!("{id}-open")), "Open").outlined().size(ButtonSize::Small)
+            .on_click(move |_, window, cx| show(&open, window, cx))));
+    }
+    card.into_any_element()
+}

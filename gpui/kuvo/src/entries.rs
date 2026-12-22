@@ -62,6 +62,8 @@ pub enum Entry {
     /// box names it), standing on their own in the conversation in order with the words and steps
     /// around them.
     Sent { key: String, step: Rc<Step>, part: usize, ends_turn: bool },
+    /// What an agent proposed, as you answered it.
+    Proposed { id: String, record: Box<kuvo_box::asks::ProposalRecord> },
     /// How a turn ended, at its end, where its box words it (stopped, or failed): its `line`, in
     /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
@@ -142,7 +144,7 @@ impl Entry {
             Entry::Working(_) => "working",
             Entry::Count(count) => &count.key,
             Entry::Message(message) => message.id(),
-            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } => id,
+            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } | Entry::Proposed { id, .. } => id,
             Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } => key,
         }
     }
@@ -211,6 +213,13 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     let mut turn = Turn { start: rows.len(), whole: conversation.earlier.is_none(), over: false };
     // (The agent's words that only said it reached its limit: the limit's row opens to them.)
     let mut limit_words: Option<String> = None;
+    // One opened again has a later answer: only the last is its record.
+    let mut answered: HashMap<String, String> = HashMap::new();
+    for message in &conversation.messages {
+        if let Message::User(user) = message && let Some(record) = user.proposal() {
+            answered.insert(record.id, user.id.clone());
+        }
+    }
     for message in std::mem::take(&mut conversation.messages) {
         let revision = conversation.revision(message.id());
         // Idle ends a reply even when neither it nor the next turn's wake draws a row.
@@ -240,6 +249,9 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             turn.close(false, &mut rows, &mut revisions);
         }
         let row = match &message {
+            Message::User(user) if let Some(record) = user.proposal() => {
+                (answered.get(&record.id) == Some(&user.id)).then(|| Entry::Proposed { id: user.id.clone(), record: Box::new(record) })
+            }
             // Keep cards from other sessions and wake-ups. Notes for the agent stay hidden.
             Message::User(user) if user.is_box_note() && !user.is_letter() => None,
             Message::User(_) => Some(Entry::Message(Box::new(message))),
@@ -580,13 +592,15 @@ pub struct Around {
     pub instead: Option<(MarkKind, SharedString)>,
     /// The questions among its sessions' news that wait on it now ([`waiting_asks`]).
     pub asks: Rc<HashSet<Fold>>,
+    /// What's known of its answered proposals; none where they only show.
+    pub records: Option<crate::proposal::Records>,
     pub now: f64,
 }
 
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, now: time::now_ms() }
+        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, now: time::now_ms() }
     }
 }
 
@@ -661,6 +675,16 @@ pub fn render(
         Entry::TurnEnd { actions, .. } if !actions.is_empty() => own,
         Entry::TurnEnd { line, danger, .. } => turn_end(line, *danger, cx),
         Entry::Limit { id, title, account, detail, words, .. } => limit_row(id, title, account.as_deref(), detail.as_deref(), words.as_deref(), open, toggle, cx),
+        // (Open again, it's the card over the composer: its place here is empty.)
+        Entry::Proposed { record, .. } if around.records.as_ref().is_some_and(|records| records.open.contains(&record.id)) => {
+            let selector = format!("entry-{}", entry.key());
+            return div().debug_selector(move || selector).w_full().when(ix == 0, |d| d.pt(space::S6)).into_any_element();
+        }
+        Entry::Proposed { id, record } => {
+            let fold = Fold::Card(id.clone(), 0);
+            let whole = open.contains(&fold);
+            crate::proposal::record(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
+        }
         Entry::Count(count) => turn_count(count, open, toggle, looks, cx),
         Entry::Working(live) => working(live, open, toggle, around),
     };
