@@ -3,7 +3,7 @@
 //! setting alone: a conversation's mode, or whoever its agent says asked, changes nothing.
 
 use kuvo_services::{
-    proposals::{Asker, Proposals},
+    proposals::Asker,
     settings::{AgentSettings, Asked},
 };
 use serde_json::{Map, Value};
@@ -14,19 +14,19 @@ use crate::work::{Work, watch::tools::Said};
 const STARTING: &str = "Kuvo is still starting on this computer. Try again in a moment.";
 
 impl Work {
-    pub fn attach_agent_settings(&self, settings: AgentSettings, proposals: Proposals) {
-        let _ = self.agent_settings.set((settings, proposals));
+    pub fn attach_agent_settings(&self, settings: AgentSettings) {
+        let _ = self.agent_settings.set(settings);
     }
 
     pub(super) async fn settings_read_tool(&self, args: &Map<String, Value>) -> Said {
-        let Some((settings, _)) = self.agent_settings.get() else {
+        let Some(settings) = self.agent_settings.get() else {
             return refused(STARTING);
         };
         settings.read(args).await.map_or_else(refused, said)
     }
 
     pub(super) async fn settings_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
-        let Some((settings, proposals)) = self.agent_settings.get() else {
+        let (Some(settings), Some((proposals, _))) = (self.agent_settings.get(), &self.proposing) else {
             return refused(STARTING);
         };
         let Some(caller) = caller else {

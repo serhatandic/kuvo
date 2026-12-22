@@ -772,14 +772,12 @@ impl QueueView {
         let attaching = self.body_composer.read(cx).item_attaching();
         let suggestions = self.suggestions(window, cx);
         let extras = self.decorate_editor(new, !suggestions.is_empty(), false, cx);
-        kuvo_ui::Modal::new(SharedString::from(format!("queue-sheet-{:?}", Sheet::New)))
+        kuvo_ui::Modal::new(SharedString::from(format!("queue-sheet-{:?}", Sheet::New)), breadcrumb)
             .bars()
             // (Its title is where the item goes, small: the item's own title is the field under it.)
             .title_element(div().debug_selector(|| "sheet-title".into()).text_ui(TypeSize::Small).text_color(c.text).child(breadcrumb))
             .header_end(Button::icon_only("sheet-size", if enlarged { IconName::CollapseEditor } else { IconName::ExpandEditor }, if enlarged { "Shrink editor" } else { "Enlarge editor" })
                 .ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.act(Act::ToggleEditorSize, cx))))
-            .close("sheet-close", cx.listener(|this, _, _, cx| this.close_sheet(cx)))
-            .close_off(saving)
             .child(div().debug_selector(|| "sheet-title-field".into()).child(self.title.clone()))
             .child(div().debug_selector(|| "sheet-body-field".into()).child(self.body_composer.clone()))
             .when(!suggestions.is_empty(), |d| d.child(self.suggestions_menu(suggestions, cx)))
@@ -811,6 +809,7 @@ impl QueueView {
                     }
                 }))
             })
+            .button(Button::new("sheet-cancel", "Cancel").pill().disabled(saving).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))))
             .button(div().debug_selector(|| "sheet-save".into()).child(Button::new("sheet-save", if new { "Create" } else { "Save" }).primary().pill().shortcut("⌘↵").loading(saving).on_click(cx.listener(|this, _, _, cx| this.save_sheet(cx)))))
     }
 
@@ -825,7 +824,8 @@ impl QueueView {
             Sheet::EditLabel(_) => ("Edit Label".to_owned(), "Save", false),
             Sheet::RemoveLabel(id) => (format!("Remove {}?", name_of(id)), "Remove", true),
             Sheet::DeleteNote { .. } => ("Delete this comment?".to_owned(), "Delete", true),
-            _ => (String::new(), "Save", false),
+            // (New Item has a sheet of its own: `item_sheet`.)
+            Sheet::New => ("New Item".to_owned(), "Save", false),
         };
         let removes = match sheet {
             Sheet::DeleteNote { note, .. } => {
@@ -882,8 +882,7 @@ impl QueueView {
         };
         let waiting = matches!(sheet, Sheet::DeleteNote { item, .. } if self.busy.contains(item));
         let go = Button::new("sheet-save", save).disabled(waiting).loading(saving).on_click(cx.listener(|this, _, _, cx| this.save_sheet(cx)));
-        kuvo_ui::Modal::new(SharedString::from(format!("queue-sheet-{sheet:?}")))
-            .title(title)
+        kuvo_ui::Modal::new(SharedString::from(format!("queue-sheet-{sheet:?}")), title)
             .title_selector("sheet-title")
             .child(body)
             // Why the box turned it down, in its words.

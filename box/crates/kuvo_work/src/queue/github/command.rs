@@ -1,9 +1,8 @@
 //! Read GitHub using the configured GitHub CLI account.
 
-use kuvo_os::platform::{self, Environment};
 use kuvo_store::format::Fields;
 use serde_json::Value;
-use std::{collections::HashSet, ffi::OsStr, io, process::Stdio, time::Duration};
+use std::{collections::HashSet, io, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -108,22 +107,7 @@ async fn collect(pipe: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
 }
 
 pub(super) fn gh(args: &[&str]) -> Result<Command, Unread> {
-    let env: Environment = std::env::vars_os().collect();
-    let gh = platform::which(OsStr::new("gh"), &env, &[]).ok_or(Unread::Missing)?;
-    let mut process = Command::new(gh.path());
-    process.args(args);
-    process.current_dir(std::env::temp_dir());
-    process.envs([
-        ("GH_PROMPT_DISABLED", "1"),
-        ("GH_NO_UPDATE_NOTIFIER", "1"),
-        ("NO_COLOR", "1"),
-    ]);
-    process
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    process.kill_on_drop(true);
-    Ok(process)
+    kuvo_services::github_cli::command(args).ok_or(Unread::Missing)
 }
 
 pub(super) async fn ask(host: &str, query: String) -> Result<Answered, Unread> {

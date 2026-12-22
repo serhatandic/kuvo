@@ -438,7 +438,7 @@ impl Launch {
             End::Waits => {
                 let moving = outcome.progress.is_some() || matches!(self.stage, Stage::SettingUp { verb: Verb::Move, .. });
                 let line = if moving { "Still moving your sessions" } else { "Kuvo is still being set up" };
-                self.stop(line.into(), said.unwrap_or_else(|| format!("It’s taking longer than expected on {HERE_IN_WORDS}. It goes on by itself: try again in a while.").into()), None, cx);
+                self.stop(line.into(), said.unwrap_or_else(|| format!("It’s taking longer than expected on {HERE_IN_WORDS}. It goes on by itself. Try Again shows where it is.").into()), None, cx);
             }
             End::Stopped if outcome.ran == Some(Verb::Move) => {
                 // Where it stopped, as the box says (else the step it was last at); and whether

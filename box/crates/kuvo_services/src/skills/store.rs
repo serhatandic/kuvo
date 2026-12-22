@@ -44,6 +44,10 @@ pub enum SkillFailureReason {
     TooLarge,
     ContainsLink,
     Unreadable,
+    /// GitHub takes no more requests from this computer until then (milliseconds).
+    GitHubLimit { until: i64 },
+    /// GitHub didn't answer.
+    GitHubUnreached,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -52,13 +56,22 @@ pub struct SkillFailure { pub status: u16, pub message: String, pub reason: Opti
 
 impl SkillFailure {
     pub fn new(status: u16, message: impl Into<String>) -> Self { Self { status, message: message.into(), reason: None } }
-    fn because(mut self, reason: SkillFailureReason) -> Self {
+    pub(super) fn because(mut self, reason: SkillFailureReason) -> Self {
         self.reason = Some(reason);
         self
     }
+    /// What a client is told: its words, and of GitHub's limit when it ends, for the client to
+    /// say in the person's own clock and to go on by itself then.
+    pub(crate) fn told(&self) -> Value {
+        if self.message.is_empty() { return json!({}); }
+        match self.reason {
+            Some(SkillFailureReason::GitHubLimit { until }) => json!({ "message": self.message, "reason": "githubLimit", "until": until }),
+            Some(SkillFailureReason::GitHubUnreached) => json!({ "message": self.message, "reason": "githubUnreached" }),
+            _ => json!({ "message": self.message }),
+        }
+    }
     pub fn into_refusal(self) -> Refusal {
-        let code = StatusCode::from_u16(self.status).unwrap_or(StatusCode::BAD_GATEWAY);
-        if self.message.is_empty() { Refusal::json(code, json!({})) } else { Refusal::new(code, self.message) }
+        Refusal::json(StatusCode::from_u16(self.status).unwrap_or(StatusCode::BAD_GATEWAY), self.told())
     }
 }
 

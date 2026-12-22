@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Any agent can write a skill for you, or change one, from any chat: just ask. You get a card with its name, when it’s used and its text, or only what changes. Edit it right there, then choose **Add Skill** or **Save**. Nothing is saved before that. **Not Now** leaves a line in the chat with **Show Again**.
 - On a Mac you added to your setup with an earlier beta, agents and their commands could run two to four times slower after a restart, because macOS kept them on its slowest cores. They use all cores again, usually as soon as the Mac has updated, and otherwise the next time Kuvo starts there. An agent that’s already running speeds up the next time it starts.
 - If Kuvo on your Mac stops and doesn’t come back by itself, the app says so and offers **Start Kuvo**. If it can’t start, you’ll see why and can try again.
 - While Kuvo on your Mac isn’t running, Settings lists your other computers by name and says when it last checked them, instead of showing old states as current.
@@ -44,6 +45,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A message an agent couldn’t deliver says so once, with one red icon.
 - A bot’s main memory file is called **Main notes**, with its file name beside it. A bot’s row says what waits on you first, as its page does.
 - Faint text is darker in Kuvo Light, so it’s easier to read. Marketplace and Insights have the same page colour as Settings.
+- The cloud icon in the sidebar is the same size as the icons around it.
+- Every dialog has its name at the top from the moment it opens, also while it’s loading or when something couldn’t be read. Dialogs with buttons close with **Cancel**, without a second × in the corner. Esc works as before.
 - On a session’s card, every label fits on one line, and checks that are still running are grey instead of amber.
 
 - In group chats, messages and the written result show bold text, lists, code, tables and links as other chats do. Copy across messages to keep the Markdown, or select text and choose **Quote** to reply to it.
@@ -60,6 +63,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Marketplace shows search in Bots only when there are ready-made bots to search. Only Skills suggests pasting a link.
 - In Marketplace, a GitHub link to a skill in a folder like `.claude` or `.agent` now adds that skill. A link to a whole repository works too when it has only one skill, however many copies it keeps. If it has several, Kuvo asks for the link to one skill’s folder.
 - Add a Skill in Marketplace also takes `owner/repo`, a GitHub link without `https://`, and a pasted `npx skills add` line with or without `--skill`. Kuvo only reads the line and never runs it.
+- When GitHub limits how much a computer may ask, adding or updating a skill says in how many minutes you can try again. If you’re signed in to GitHub’s command line tool (`gh`) there, Kuvo asks with that sign-in, so the limit is much higher and your private repositories work too.
 - Bring Your Bots Over scrolls past the last bot’s details while the action bar stays in place. Closing it returns you to where you started, including your place in Marketplace.
 - Bots keep calm in lists: they breathe while they work, look up while they think and hop when they need you, for ten minutes at most. Point at one and it wakes up. On a bot’s own page they’re as lively as before, and finishing takes under three seconds instead of almost six.
 - Idle bots no longer jump a little as they blink.

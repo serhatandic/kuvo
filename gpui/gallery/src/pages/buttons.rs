@@ -99,7 +99,9 @@ fn sizes(cx: &App) -> impl IntoElement {
                 .child(Button::new("s-medium", "Medium"))
                 .child(Button::new("s-large", "Large").size(ButtonSize::Large))
                 .child(Button::new("s-large-pill", "Get started").primary().pill().size(ButtonSize::Large))
-                .child(Button::new("s-loading", "Connecting").primary().pill().size(ButtonSize::Large).loading(true)),
+                .child(Button::new("s-loading", "Connecting").primary().pill().size(ButtonSize::Large).loading(true))
+                .child(Button::new("s-find", "Find Skill"))
+                .child(Button::new("s-finding", "Find Skill").in_place().loading(true)),
         )
         .child(
             div()

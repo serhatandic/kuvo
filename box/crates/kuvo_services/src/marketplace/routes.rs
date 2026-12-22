@@ -58,6 +58,8 @@ mod fleet_tests;
 
 #[path = "skill_editor.rs"]
 pub mod skill_editor;
+#[path = "skill_proposals.rs"]
+pub mod skill_proposals;
 #[path = "skill_import.rs"]
 mod skill_import;
 #[path = "list_state.rs"]
@@ -155,6 +157,8 @@ pub struct MarketplaceService {
     fleet_flows: fleet::FleetFlows,
     /// This computer's bots, for Add Agent: given once its box has them.
     agent_bots: std::sync::OnceLock<Arc<dyn AgentBots>>,
+    /// The open proposals, read again as the skills they're about change.
+    pub(super) proposals: std::sync::OnceLock<crate::proposals::Proposals>,
     pub(super) tool_relay: std::sync::OnceLock<kuvo_agents::tool_relay::ToolRelay>,
     /// Whether this computer's copy of the list is known to be the main computer's.
     pub(super) list: list_state::ListCheck,
@@ -174,7 +178,7 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), proposals: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
             list: Default::default(),
         }
     }
@@ -187,6 +191,12 @@ impl MarketplaceService {
     /// Native coding agents' command processes, in addition to the OpenCode server statuses.
     pub fn give_tool_relay(&self, relay: kuvo_agents::tool_relay::ToolRelay) {
         let _ = self.tool_relay.set(relay);
+    }
+
+    /// Skills are proposed through `proposals` from here on.
+    pub fn give_proposals(self: &Arc<Self>, proposals: &crate::proposals::Proposals) {
+        proposals.register(skill_proposals::KIND, Arc::new(skill_proposals::SkillProposals(self.clone())));
+        let _ = self.proposals.set(proposals.clone());
     }
 
     /// This computer's bots, for Add Agent.
@@ -1451,6 +1461,10 @@ impl MarketplaceService {
 }
 
 fn no(status: u16, msg: &str) -> (u16, Value) { (status, json!({ "message": msg })) }
+fn same_files(a: &[SkillFile], b: &[SkillFile]) -> bool {
+    let by_path = |files: &[SkillFile]| files.iter().map(|f| (f.path.clone(), f.sha256.clone())).collect::<std::collections::BTreeMap<_, _>>();
+    by_path(a) == by_path(b)
+}
 fn opt<'a>(v: &'a Value, k: &str) -> Option<&'a str> { v.get(k).and_then(Value::as_str) }
 fn str_at<'a>(v: &'a Value, k: &str) -> &'a str { opt(v, k).unwrap_or("") }
 fn folder_rev(folder: &Path, text: &str) -> String { sha256_hex(serde_json::to_string(&json!([folder.to_string_lossy(), text])).unwrap_or_default().as_bytes()) }
@@ -1992,7 +2006,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
             let given = from.map_or_else(|| Ok(b.clone()), pasted_source);
             match given { Ok(given) => s.skill_library.github_skill(&given, false).await, Err(e) => Err(e) }.map(|p| InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None })
         };
-        match res { Ok(sk) => s.stage_preview(sk), Err(e) => no(e.status, &e.message) }
+        match res { Ok(sk) => s.stage_preview(sk), Err(e) => (e.status, e.told()) }
     });
     reg!(routes, svc, post_kuvo_marketplace_skills_create::Spec, |s, _q, b| match written_skill(&b, None, "") {
         None => no(400, "Fill in the name, description and instructions."),
@@ -2018,11 +2032,18 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     });
     reg!(routes, svc, post_kuvo_marketplace_skills_id_update_preview::Spec, id(true), |s, id, _q, b| match s.read_state() {
         Err(e) => e,
-        Ok(st) => match st.skills.into_iter().find(|x| x.name == id).and_then(|x| x.source) {
+        Ok(st) => match st.skills.into_iter().find(|x| x.name == id).and_then(|x| Some((x.source.clone()?, x))) {
             None => no(404, MISSING),
-            Some(src) => match s.skill_library.github_skill(&github_source_body(&src, opt(&b, "ref")), false).await {
-                Ok(p) => s.stage_preview(InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None }),
-                Err(e) => no(e.status, &e.message),
+            Some((src, installed)) => match s.skill_library.github_skill(&github_source_body(&src, opt(&b, "ref")), false).await {
+                Ok(p) => {
+                    let newest = InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None };
+                    // (A repository moves on without this skill changing.)
+                    let current = newest.name == installed.name && same_files(&newest.files, &installed.files);
+                    let (status, mut answer) = s.stage_preview(newest);
+                    if current { answer["current"] = json!(true); }
+                    (status, answer)
+                }
+                Err(e) => (e.status, e.told()),
             },
         },
     });

@@ -49,7 +49,7 @@ pub(super) fn handoff(title: &'static str, detail: impl Into<SharedString>, stat
         .flex().flex_col().gap(space::S1).text_center().pb(space::S2)
         .child(div().debug_selector(move || format!("plans-paying-{title}")).text_role(TextRole::PaneTitle).child(title))
         .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail.into()));
-    let modal = Modal::new("plans-paying").width(ModalWidth::Medium).occlude()
+    let modal = Modal::new("plans-paying", title).title_inside().width(ModalWidth::Medium).occlude()
         .max_h_full().overflow_y_scroll().child(transfer).child(heading);
     let Some(order) = order else { return modal };
     let summary = div()

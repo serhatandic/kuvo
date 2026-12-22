@@ -447,7 +447,7 @@ impl ComputersView {
 
     /// A sheet's dialog: its title (and the words under it), what it holds, its buttons.
     fn sheet_frame(&self, width: f32, title: String, words: String) -> kuvo_ui::Modal {
-        sheet_parts::frame(width).title(title).title_selector("sheet-title").description(words)
+        sheet_parts::frame(width, title).title_selector("sheet-title").description(words)
     }
 
     /// What the box refused in a sheet, in its words.

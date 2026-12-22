@@ -442,7 +442,7 @@ impl Render for RemoveKuvo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let card = self.card(cx);
         if !self.window {
-            let mut modal = sheet_parts::frame(560.).title(card.title).title_selector("sheet-title").description(card.line).children(card.body);
+            let mut modal = sheet_parts::frame(560., card.title).title_selector("sheet-title").description(card.line).children(card.body);
             if let Some(tile) = card.tile {
                 modal = modal.head(tile);
             }
@@ -508,8 +508,8 @@ pub mod sheet_parts {
 
     /// A sheet over Computers: a dialog this wide, found by tests as `computers-sheet-card`. Its
     /// title is found as `sheet-title`.
-    pub fn frame(width: f32) -> kuvo_ui::Modal {
-        kuvo_ui::Modal::new("computers-sheet-card").w(px(width))
+    pub fn frame(width: f32, title: impl Into<SharedString>) -> kuvo_ui::Modal {
+        kuvo_ui::Modal::new("computers-sheet-card", title).w(px(width))
     }
 
     /// The tile beside a sheet's title where it tells how something ended (done, or the last).

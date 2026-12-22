@@ -788,29 +788,24 @@ impl Render for SignIn {
             }
         }
         let title = self.title();
+        let mut foot = Foot::default();
         let body: Vec<AnyElement> = match self.step.clone() {
             Step::Loading => vec![working("Getting the ways to sign in…", cx)],
-            Step::Choose => self.choose(cx),
-            Step::Form(method) => self.form(method, cx),
-            Step::Key(method) => self.key_step(method, cx),
+            Step::Choose => self.choose(&mut foot, cx),
+            Step::Form(method) => self.form(method, &mut foot, cx),
+            Step::Key(method) => self.key_step(method, &mut foot, cx),
             Step::Working(words) => vec![working(&words, cx)],
             Step::Waiting { attempt, status } => self.waiting(&attempt, status.as_ref(), cx),
-            Step::Done => vec![
-                words("Its models are now in the model picker.", cx),
-                footer(vec![Button::new("sign-in-done", "Done").primary().on_click(cx.listener(|this, _, _, cx| this.close(cx))).into_any_element()]),
-            ],
-            Step::Failed(why) => vec![
-                kuvo_ui::Notice::said("sign-in-failure", kuvo_ui::Tone::Error, why).into_any_element(),
-                footer(
-                    // (One chosen from another's accounts: Back to choosing, in place of Close.)
-                    [if self.chosen_from.is_some() {
-                        Button::new("sign-in-back", "Back").on_click(cx.listener(|this, _, _, cx| this.back(cx))).into_any_element()
-                    } else {
-                        Button::new("sign-in-close", "Close").on_click(cx.listener(|this, _, _, cx| this.close(cx))).into_any_element()
-                    }, Button::new("sign-in-again", "Try Again").primary().on_click(cx.listener(|this, _, _, cx| this.start(cx))).into_any_element()]
-                    .into(),
-                ),
-            ],
+            Step::Done => {
+                foot.ahead = Some(Button::new("sign-in-done", "Done").primary().on_click(cx.listener(|this, _, _, cx| this.close(cx))));
+                vec![words("Its models are now in the model picker.", cx)]
+            }
+            Step::Failed(why) => {
+                // (One chosen from another's accounts: Back to choosing.)
+                foot.back = self.chosen_from.is_some().then(|| self.back_button(cx));
+                foot.ahead = Some(Button::new("sign-in-again", "Try Again").primary().on_click(cx.listener(|this, _, _, cx| this.start(cx))));
+                vec![kuvo_ui::Notice::said("sign-in-failure", kuvo_ui::Tone::Error, why).into_any_element()]
+            }
         };
         let sheet = div()
             .id("sign-in")
@@ -826,29 +821,51 @@ impl Render for SignIn {
                 }
             }));
         if self.in_place {
-            return sheet.w_full().flex().flex_col().gap(space::S3).children(body);
+            // (In first run its host has the way out, except once it failed.)
+            let close = (matches!(self.step, Step::Failed(_)) && foot.back.is_none()).then(|| self.close_button(cx));
+            let buttons: Vec<Button> = foot.back.into_iter().chain(close).chain(foot.ahead).collect();
+            let buttons = (!buttons.is_empty()).then(|| div().flex().justify_end().gap(space::S2).pt(space::S1).children(buttons));
+            return sheet.w_full().flex().flex_col().gap(space::S3).children(body).children(buttons);
         }
         let mark: Option<AnyElement> = if self.step == Step::Done {
             Some(Icon::new(IconName::Check).size(IconSize::Card).color(c.success).into_any_element())
         } else {
             self.mark.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map(|mark| mark.size(px(16.)).into_any_element())
         };
-        // (Each step's buttons close what it holds: the same steps are drawn in place, in first
-        // run, where there's no dialog to put them in.)
+        // (Every step can be left by its Cancel; done, there's only Done.)
+        let close = (self.step != Step::Done).then(|| self.close_button(cx));
         sheet.max_w_full().child(
-            kuvo_ui::Modal::new("sign-in-card")
+            kuvo_ui::Modal::new("sign-in-card", title)
                 .occlude()
                 .width(kuvo_ui::ModalWidth::Medium)
                 .when_some(mark, |d, mark| d.title_mark(mark))
-                .title(title)
-                .close("sign-in-x", cx.listener(|this, _, _, cx| this.close(cx)))
-                .children(body),
+                .children(body)
+                .when_some(foot.back, |d, back| d.footer_start(back))
+                .when_some(close, |d, close| d.button(close))
+                .when_some(foot.ahead, |d, ahead| d.button(ahead)),
         )
     }
 }
 
+/// A step's buttons: back to the ways in, and the one that goes ahead.
+#[derive(Default)]
+struct Foot {
+    back: Option<Button>,
+    ahead: Option<Button>,
+}
+
 impl SignIn {
-    fn choose(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn back_button(&self, cx: &Context<Self>) -> Button {
+        Button::new("sign-in-back", "Back").on_click(cx.listener(|this, _, _, cx| this.back(cx)))
+    }
+
+    /// Gives the sign-in up; Close once there's nothing more to give up.
+    fn close_button(&self, cx: &Context<Self>) -> Button {
+        let label = if matches!(self.step, Step::Failed(_)) { "Close" } else { "Cancel" };
+        Button::new("sign-in-close", label).on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+    }
+
+    fn choose(&mut self, foot: &mut Foot, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let mut out = Vec::new();
         if !self.ways.choices.is_empty() {
@@ -896,9 +913,7 @@ impl SignIn {
             out.push(quiet(&format!("Or set {} in your shell profile.", self.ways.environment.join(" or ")), cx));
         }
         // (One chosen from another's accounts: back to choosing.)
-        if self.chosen_from.is_some() {
-            out.push(footer(vec![Button::new("sign-in-back", "Back").on_click(cx.listener(|this, _, _, cx| this.back(cx))).into_any_element()]));
-        }
+        foot.back = self.chosen_from.is_some().then(|| self.back_button(cx));
         out
     }
 
@@ -1022,22 +1037,17 @@ impl SignIn {
         .into_any_element()
     }
 
-    fn form(&mut self, method: Method, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = self.fields(cx);
+    fn form(&mut self, method: Method, foot: &mut Foot, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let out = self.fields(cx);
         let answered = self.answered(cx);
         let several = self.goes_back();
         let picked = method.clone();
-        out.push(footer(
-            several
-                .then(|| Button::new("sign-in-back", "Back").on_click(cx.listener(|this, _, _, cx| this.back(cx))).into_any_element())
-                .into_iter()
-                .chain([Button::new("sign-in-continue", "Continue").primary().disabled(!answered).on_click(cx.listener(move |this, _, _, cx| this.go(picked.clone(), cx))).into_any_element()])
-                .collect(),
-        ));
+        foot.back = several.then(|| self.back_button(cx));
+        foot.ahead = Some(Button::new("sign-in-continue", "Continue").primary().disabled(!answered).on_click(cx.listener(move |this, _, _, cx| this.go(picked.clone(), cx))));
         out
     }
 
-    fn key_step(&mut self, method: Method, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn key_step(&mut self, method: Method, foot: &mut Foot, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let mut out = vec![
             div()
@@ -1051,20 +1061,15 @@ impl SignIn {
         out.extend(self.fields(cx));
         let several = self.goes_back();
         let empty = self.key.read(cx).text().trim().is_empty() || !self.answered(cx);
-        out.push(footer(
-            several
-                .then(|| Button::new("sign-in-back", "Back").on_click(cx.listener(|this, _, _, cx| this.back(cx))).into_any_element())
-                .into_iter()
-                .chain([Button::new("sign-in-connect", "Connect").primary().disabled(empty).on_click(cx.listener(|this, _, _, cx| this.connect_key(cx))).into_any_element()])
-                .collect(),
-        ));
+        foot.back = several.then(|| self.back_button(cx));
+        foot.ahead = Some(Button::new("sign-in-connect", "Connect").primary().disabled(empty).on_click(cx.listener(|this, _, _, cx| this.connect_key(cx))));
         out
     }
 
     /// A sign-in under way, one design for every agent: one plain line (the box's); where it ends
     /// on a code to paste back (as the box says), the field, there at once and focused, with
     /// Continue; where it comes back by itself, only a quiet wait (with the code to enter on its
-    /// page, where it has one); then one thing to do if the page didn't open. Close is the ×.
+    /// page, where it has one); then one thing to do if the page didn't open.
     fn waiting(&mut self, attempt: &Attempt, status: Option<&Status>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let mut out = Vec::new();
@@ -1200,8 +1205,4 @@ fn waiting_line(text: &str, cx: &Context<SignIn>) -> AnyElement {
         .child(kuvo_ui::small::spinner("sign-in-wait", IconSize::Nav, c.text_muted))
         .child(text.to_owned())
         .into_any_element()
-}
-
-fn footer(buttons: Vec<AnyElement>) -> AnyElement {
-    div().flex().justify_end().gap(space::S2).pt(space::S1).children(buttons).into_any_element()
 }

@@ -143,8 +143,7 @@ impl Render for SignIn {
         let ready = !self.field().read(cx).text().trim().is_empty();
         let width = if self.order.is_some() { kuvo_ui::ModalWidth::Medium } else { kuvo_ui::ModalWidth::Small };
         let order = self.order.as_ref().map(|order| super::checkout::order(order, cx));
-        let card = kuvo_ui::Modal::new("plans-sign-in").occlude().width(width)
-            .title(title)
+        let card = kuvo_ui::Modal::new("plans-sign-in", title).occlude().width(width)
             .description(line)
             .children(order)
             .child(self.field().clone())

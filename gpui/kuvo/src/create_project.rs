@@ -523,7 +523,7 @@ impl Render for CreateProject {
                 parts
             }
         };
-        let card = kuvo_ui::Modal::new("create-project")
+        let card = kuvo_ui::Modal::new("create-project", "Create Project")
             .bars()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
@@ -533,8 +533,6 @@ impl Render for CreateProject {
             }))
             .w(px(520.))
             .max_h(window.viewport_size().height - px(96.))
-            .title("Create Project")
-            .close("create-project-close", cx.listener(|_, _, _, cx| cx.emit(CreateProjectEvent::Cancelled)))
             .child(kuvo_ui::TextInput::new(&self.name).selector("create-project-name").icon(IconName::Folder, cx))
             .child(Card::new().flush().header(ListHeader::new("create-project-folders-heading", "Source Folders")).selector("create-project-folders").children(source))
             .children(self.refused.clone().map(|refused| kuvo_ui::Notice::said("create-project-refused", kuvo_ui::Tone::Error, refused)))

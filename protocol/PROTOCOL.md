@@ -123,7 +123,8 @@ shown (each view keeps its last state), and a read that failed because the link 
   character, `%2F` inside a part, a `.` or `..` part, or `..` in a query value.
 - **Shapes.** Every answer from a box's own routes matches its shape in the Rust protocol schema: only the named
   fields, and a nullable field sent as `null`, never left out. A refusal is JSON (`{message}`, or
-  `{}`), never an empty body. A `kuvo/…` route the box doesn't have answers `404 {}`.
+  `{}`), never an empty body. Where the box knows when it can go on, it says so in `until`
+  (milliseconds since 1970); its `message` says the same for a client that doesn't read it. A `kuvo/…` route the box doesn't have answers `404 {}`.
 - `api/…` goes to OpenCode's API, and `kuvo/agents/…` to the coding agents, on the same paths
   (`503` while `kuvo/info`'s `agents` is false). Sessions on the coding agents carry
   `metadata.kuvoAgent`. A new session on one of their providers is made there, never on OpenCode.
@@ -743,14 +744,16 @@ A permission with `folder: {label, path}` takes a folder with its answer: show a
 `path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
 An `other` card with `proposal` (`sessions.asks.proposals`) is something an agent proposes (a skill, a
 setting) for the person to approve: nothing is done until they say yes. It leaves the agent working and
-never expires. Draw `changes` in order, each by its `style`, and `note`, `warning` and `reason` where
-given. Answer `{answer:"once", version, edited?}` with the `version` the card said and the texts the
-person changed, by `key`; `{answer:"reject", version}` is not now. A 409 says in words what stopped it
-and the card stays: what it's about changed (the card says how it is now), or `field` names the text to
-put right. Without `accept` only not now is offered. The answer's message in the conversation carries
-the answered card as `metadata.kuvo.proposal` (`{id, kind, title, line?, changes, words, open?, again?}`): draw it
-where that message is. `again` offers to open it again with `{answer:"again"}`. A client that doesn't
-know `proposal` shows the card's title and message, and dismissing it means not now.
+never expires. Draw `changes` in order, each by its `style`, and `note` and `warning` where given.
+(`reason` is the agent's why, for a client that shows the card away from the conversation, where the
+agent has said it itself.) Answer `{answer:"once", version, edited?}` with the `version` the card said
+and the texts the person changed, by `key`; `{answer:"reject", version}` is not now. A 409 says in
+words what stopped it and the card stays: what it's about changed (the card says how it is now), or
+`field` names the text to put right. Without `accept` only not now is offered. The answer's message in
+the conversation carries the answered card as `metadata.kuvo.proposal` (`{id, kind, title, line?,
+changes, words, open?, again?}`): draw it where that message is. `again` offers to open it again with
+`{answer:"again"}`. A client that doesn't know `proposal` shows the card's title and message, and
+dismissing it means not now.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys

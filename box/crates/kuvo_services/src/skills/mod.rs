@@ -1,5 +1,6 @@
 //! Skills (`kuvo/skills*`, `kuvo/skill-trash*`, `kuvo/skill-library*`).
 
+mod github;
 pub mod library;
 pub mod names;
 pub mod store;

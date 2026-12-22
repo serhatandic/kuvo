@@ -158,7 +158,7 @@ pub const SOCKETS_NOT_HERE: &str = "socketsNotHere";
 
 /// This client can't open a socket on that box the way it reaches it: `message` says so.
 pub fn sockets_not_here(message: impl Into<String>) -> Error {
-    Error::Refused(crate::error::Refusal { status: 501, message: message.into(), title: None, reason: Some(SOCKETS_NOT_HERE.into()), field: None, older_box: false, action: None })
+    Error::Refused(crate::error::Refusal { status: 501, message: message.into(), title: None, reason: Some(SOCKETS_NOT_HERE.into()), field: None, older_box: false, action: None, until: None })
 }
 
 /// Whether `error` is [`sockets_not_here`].
