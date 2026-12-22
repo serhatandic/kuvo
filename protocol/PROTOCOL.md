@@ -638,7 +638,8 @@ every client, and with no client connected.
 - When a run ends well, the next waiting message goes 1.5 s later, unless the queue is paused. A
   Stop, a failed run, or a queue found idle after an engine restart pauses it. Only Resume, Send
   Now, Steer or a message of yours sent as `steer` unpauses it, also while the stopped run is still
-  ending; a letter, a wake-up or a note doesn't.
+  ending; a letter, a wake-up or a note doesn't. Steer into a run that goes on, its queue held
+  without a Stop, sends that one message and leaves the rest held.
 - **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
   id the box gives with `running` and in `session.execution.started`. Once another has begun, that
   one goes on and only the queue is held. Without `turn`, whatever runs is stopped.

@@ -1176,14 +1176,15 @@ impl SessionRuns {
             reply,
         })
         .await
+        .map(drop)
     }
 
     /// Shared queue delivery: native steering, or selection after the current turn.
-    pub async fn advance_line(&self, session: String, id: String, now: bool) -> io::Result<()> {
+    pub async fn advance_line(&self, session: String, id: String, now: bool) -> io::Result<bool> {
         self.advance_line_retry(session, id, now, now).await
     }
 
-    pub async fn advance_line_retry(&self, session: String, id: String, now: bool, retry: bool) -> io::Result<()> {
+    pub async fn advance_line_retry(&self, session: String, id: String, now: bool, retry: bool) -> io::Result<bool> {
         self.line(|reply| line::Request::SetDelivery {
             session,
             id,

@@ -1198,6 +1198,22 @@ async fn stop_holds_what_waits_and_steering_it_starts_it() {
     assert_eq!(case.runs(), ["first", "second"]);
 }
 
+// Steering says whether the message begins a turn, for the box to let the rest of a held queue go:
+// not where the turn under way goes on, but while a stopped one still ends it does.
+#[tokio::test]
+async fn steering_says_whether_the_turn_under_way_goes_on_or_is_being_stopped() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_steer_begins");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let joins = case.send(&id, "second", Delivery::Queue).await;
+    let begins = case.send(&id, "third", Delivery::Queue).await;
+    assert!(!case.runs.advance_line(id.clone(), joins, false).await.unwrap(), "its turn goes on");
+    assert!(case.runs.interrupt(id.clone()).await.unwrap());
+    assert!(case.runs.advance_line(id.clone(), begins, false).await.unwrap(), "its turn was stopped");
+}
+
 // "Send Now: the message you picked goes next, not the first in line"
 #[tokio::test]
 async fn send_now_starts_the_message_you_picked_then_the_rest_in_line() {

@@ -973,7 +973,7 @@ impl AgentSessionSource for Inventory {
         })
     }
 
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, ()> {
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.runs()?
                 .advance_line_retry(id.to_owned(), item.to_owned(), now, retry)

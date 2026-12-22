@@ -1697,19 +1697,20 @@ async fn advance_batch(
     // Releasing routine news lets the agent's timer or next prompt take it.
     // Only an explicit Send Now may override its deadline or deferral.
     let now = matches!(how, Advance::Now | Advance::RetryNow) || (!running && !item.is_routine());
-    match target.0.advance_line(session, id, now, how == Advance::RetryNow).await {
-        Ok(()) => {}
+    let begins = match target.0.advance_line(session, id, now, how == Advance::RetryNow).await {
+        Ok(begins) => begins && !item.is_routine(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(save_failed(error)),
-    }
+    };
     engine
         .queues
         .put(session, |queue| {
             queue.held.retain(|held| held != id);
             queue.order.retain(|ordered| ordered != id);
             queue.came_held.retain(|held| held != id);
-            // (Into a turn under way too, also one a Stop is still ending: the rest follows it.)
-            if (now || running) && how != Advance::AfterTurn {
+            // (Steered into a turn that goes on, the rest stays held. One a Stop is still ending
+            // counts as running too, but what's steered then begins the next: the rest follows.)
+            if (now || begins) && how != Advance::AfterTurn {
                 queue.release_from(sending);
             }
         })

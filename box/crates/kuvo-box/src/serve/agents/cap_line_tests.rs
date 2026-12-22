@@ -311,7 +311,7 @@ impl AgentSessionSource for Slow {
     fn set_delivery<'a>(&'a self, id: &'a str, item: &'a str, queue: bool) -> AgentCall<'a, ()> {
         self.inner.set_delivery(id, item, queue)
     }
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, ()> {
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, bool> {
         self.inner.advance_line(id, item, now, retry)
     }
     fn hold_line<'a>(&'a self, id: &'a str, held: Vec<String>, in_turn: bool) -> AgentCall<'a, bool> {

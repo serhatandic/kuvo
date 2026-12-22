@@ -257,6 +257,7 @@ struct Ran {
     rows: std::sync::Mutex<Vec<Value>>,
     /// Its turn ends at a limit just before a stop reaches it.
     ends_first: bool,
+    stopping: std::sync::atomic::AtomicBool,
     /// The turn that kept it `busy` has ended.
     ended: std::sync::atomic::AtomicBool,
 }
@@ -282,6 +283,7 @@ impl AgentSessionSource for Ran {
                 *self.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed", "time": { "created": crate::disk::now() } })];
                 tokio::time::sleep(Duration::from_millis(3)).await;
             }
+            self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(self.busy)
         })
     }
@@ -315,6 +317,13 @@ impl AgentSessionSource for Ran {
                 row["sendNow"] = false.into();
             }
             Ok(())
+        })
+    }
+
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, _: bool, _: bool) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.set_delivery(id, item, false).await?;
+            Ok(!self.busy || self.stopping.load(std::sync::atomic::Ordering::SeqCst))
         })
     }
 
@@ -648,6 +657,21 @@ async fn starting_again_after_a_stop_leaves_nothing_of_it_whichever_way_its_done
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// Steer in a queue the person held without stopping its turn: that message goes into the turn, which
+// goes on, and the rest stays held.
+#[tokio::test]
+async fn steer_into_a_turn_that_goes_on_leaves_the_rest_of_a_held_queue_held() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Ran { busy: true, ..Default::default() });
+    *agents.waiting.lock().unwrap() = ["msg_one", "msg_two"].map(|id| json!({ "id": id, "delivery": "queue" })).into();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    for path in ["hold", "msg_two/steer"] {
+        let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/{path}"), json!({})).await;
+        assert_eq!((status, &answer["paused"]), (StatusCode::OK, &json!(true)), "{path}: {answer}");
+    }
+    assert_eq!(agents.waiting.lock().unwrap()[1]["delivery"], "steer");
 }
 
 // A queue that waits at a usage limit and that the person then holds (or stopped, as an older version
