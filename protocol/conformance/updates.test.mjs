@@ -1526,6 +1526,124 @@ test("a computer is getting a release ready only while its updater works on it",
   assert.equal(idle.releaseStep, "found", "nothing is under way until it tries again");
 });
 
+// Main runs the newest release and only listens: each other computer says how it stands itself.
+test("a computer behind the newest release is updating only where it says so", async t => {
+  const version = "0.8.0-beta.67", older = "0.8.0-beta.66";
+  const listing = async (t, says) => {
+    const { computer, relay } = await bench(t);
+    const here = await computer("Studio");
+    const { member, spare, save } = seedPeerSetup(here.home, relay.url, 1, 3);
+    for (const seed of [2, 3]) {
+      const peer = relay.device(Buffer.alloc(32, 50 + seed));
+      t.after(() => peer.leave());
+    }
+    const { body, key } = box(t);
+    const release = { ...body, version, launch: "rust", packs: { [target]: body.pack } };
+    const selected = `versions/${version}-${body.pack.sha256.slice(0, 12)}`;
+    write(path.join(here.home, "active-release"), selected + "/bin");
+    write(path.join(here.home, selected, "boxes.json"), encode(envelope(release, key)));
+    const at = Date.now();
+    const known = facts => ({ at, heard: at, list: [], features: ["update.fleet"], computer: {
+      kuvo: older, version: older, releaseTarget: target, installedSha256: digest("the older build"),
+      ...facts(at, { version, sha256: body.pack.sha256 }),
+    } });
+    save("run/peer-agents.json", { [member.key]: known(says[0]), [spare.key]: known(says[1]) });
+    const child = here.start(boxBinary(), {
+      KUVO_TEST_RELEASE_FEED: "http://127.0.0.1:9/boxes.json", KUVO_TEST_RELEASE_KEY: key.key,
+    });
+    const resident = await child.ready();
+    const list = await until(async () => {
+      const { json } = await request(resident, "GET", "kuvo/computers");
+      return json?.fleetUpdate?.target === version && json;
+    }, () => child.log());
+    const rows = [member, spare].map(({ key }) => list.computers.find(row => row.key === key));
+    return { list, rows, keys: [member.key, spare.key], states: rows.map(row => row.fleetUpdate.state) };
+  };
+  const beforeItSaid = () => ({});
+  const checked = at => ({ updater: { check: "nothing-newer", checkedAt: at - 300_000 } });
+  const found = at => ({ updater: { check: "found", checkedAt: at - 60_000, release: version } });
+  const preparing = at => ({ updater: { doing: "preparing", check: "found", checkedAt: at, release: version } });
+  const prepared = (at, release) => ({ staged: release, updater: { check: "found", checkedAt: at, release: version } });
+  const installing = (at, release) => ({ staged: release, updater: { doing: "installing", check: "found", checkedAt: at, release: version } });
+
+  await t.test("not one that only runs an older version", async t => {
+    const { list, rows, keys, states } = await listing(t, [beforeItSaid, checked]);
+    assert.deepEqual(states, ["behind", "behind"]);
+    assert.notEqual(list.setupUpdate.state, "updating", JSON.stringify(list.setupUpdate));
+    assert.notEqual(list.setupUpdate.state, "up-to-date");
+    assert.deepEqual(list.setupUpdate.updating, []);
+    assert.deepEqual(list.setupUpdate.behind.map(row => row.key).sort(), [...keys].sort());
+    assert.deepEqual([list.fleetUpdate.updating, list.fleetUpdate.behind, list.fleetUpdate.done], [0, 2, 1]);
+    assert.ok(rows.every(row => row.status.tone === "plain"), "neither is drawn at work");
+    // The one that says when it looked has that said of it; the older one, only what's known.
+    const { behindReasons } = list.setupUpdate;
+    assert.equal(rows[0].updateChecked, undefined);
+    assert.ok(rows[1].updateChecked < Date.now());
+    assert.notEqual(behindReasons[keys[0]].replace(rows[0].name, ""), behindReasons[keys[1]].replace(rows[1].name, ""));
+  });
+  await t.test("the ones downloading, preparing or switching, and no other", async t => {
+    const { list, rows, keys, states } = await listing(t, [preparing, found]);
+    assert.deepEqual(states, ["getting-ready", "behind"]);
+    assert.equal(list.setupUpdate.state, "updating");
+    assert.deepEqual(list.setupUpdate.updating.map(row => row.key), [keys[0]]);
+    assert.deepEqual(rows.map(row => row.status.tone), ["busy", "plain"]);
+    assert.equal(list.fleetUpdate.updating, 1);
+  });
+  await t.test("a prepared one waits, until it switches", async t => {
+    const { list, rows, states } = await listing(t, [prepared, checked]);
+    assert.deepEqual(states, ["ready", "behind"]);
+    assert.equal(list.setupUpdate.state, "ready");
+    assert.deepEqual(list.setupUpdate.updating, []);
+    assert.ok(rows.every(row => row.status.tone === "plain"));
+    const next = await listing(t, [installing, prepared]);
+    assert.deepEqual(next.states, ["updating", "ready"]);
+    assert.deepEqual(next.rows.map(row => row.status.tone), ["busy", "plain"]);
+    assert.equal(next.list.setupUpdate.state, "updating");
+  });
+});
+
+// The member's updater downloads, then waits to try again: the main hears of each.
+test("a computer tells the others when its updater starts and stops", { timeout: 120000 }, async t => {
+  const { main, member } = await pairedUpdateComputers(t);
+  const { body, key } = box(t);
+  const version = "0.8.0-beta.67", next = "0.8.0-beta.68";
+  const nextPack = { url: "unset", sha256: digest("the next pack") };
+  const release = { ...body, version, launch: "rust", packs: { [target]: body.pack } };
+  const install = (home, version, pack, signed) => {
+    const selected = `versions/${version}-${pack.sha256.slice(0, 12)}`;
+    write(path.join(home, "active-release"), selected + "/bin");
+    write(path.join(home, selected, "boxes.json"), encode(signed));
+  };
+  const packs = [];
+  const feed = createServer((req, res) => req.url === "/boxes.json" ? res.end(encode(signedNext)) : packs.push(res));
+  feed.listen(0, "127.0.0.1");
+  await once(feed, "listening");
+  t.after(() => { feed.closeAllConnections(); feed.close(); });
+  nextPack.url = `http://127.0.0.1:${feed.address().port}/pack.tar.gz`;
+  const signedNext = envelope({ ...release, version: next, pack: nextPack, packs: { [target]: nextPack } }, key);
+  install(main.home, next, nextPack, signedNext);
+  install(member.home, version, body.pack, envelope(release, key));
+  const binary = boxBinary();
+  const env = { KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${feed.address().port}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key };
+  const [leads, follows] = [main.start(binary, env), member.start(binary, env)];
+  const resident = await leads.ready();
+  await follows.ready();
+  let list;
+  const heard = state => until(async () => {
+    list = (await request(resident, "GET", "kuvo/computers")).json;
+    return list.computers.find(row => !row.here)?.fleetUpdate?.state === state;
+  }, () => JSON.stringify(list) + follows.log(), 45000);
+  await until(() => packs.length, () => follows.log(), 45000);
+  await heard("getting-ready");
+  assert.equal(list.setupUpdate.state, "updating");
+  packs[0].writeHead(404).end();
+  await until(async () => {
+    list = (await request(resident, "GET", "kuvo/computers")).json;
+    return list.setupUpdate.updating?.length === 0;
+  }, () => JSON.stringify(list.setupUpdate) + follows.log(), 45000);
+  assert.notEqual(list.setupUpdate.state, "updating");
+});
+
 test("a member preparing a release prompts the main to check its own signed feed", { timeout: 240000 }, async t => {
   const { main, member } = await pairedUpdateComputers(t);
   const binary = boxBinary();
@@ -1922,7 +2040,7 @@ test("the computers list keeps the update visible from trial to settlement", { t
   });
 
   assert.deepEqual([moving.shown, moving.stage, moving.phase, moving.title, moving.detail, moving.note],
-    [true, "switching", "switching", `Switching to ${version} · 0 of 1 done`, "1 still on beta.1.", "1 still on beta.1."]);
+    [true, "switching", "switching", `Switching to ${version} · 0 of 1 done`, "Standalone is switching versions.", "Standalone is switching versions."]);
   fs.unlinkSync(previous);
   const { row: done, summary: settled } = await rowInState("up-to-date");
   assert.deepEqual(done, {

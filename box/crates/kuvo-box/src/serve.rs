@@ -1424,12 +1424,18 @@ pub async fn run(
                 } else {
                     *running = Some(pack.version().to_owned());
                     // The same local progress as the here row. Never copy a peer announcement.
-                    match updates.view().local_update_row() {
-                        Some(Row::Object(row)) => {
-                            *target = Some(row.target.clone());
-                            *step = Some(crate::updates::release_step(row.state, doing).into());
-                            fill.clone_from(&row.fill);
-                        }
+                    let view = updates.view();
+                    let row = view.local_update_row();
+                    if let Some(says) = row.and_then(|row| crate::updates::release_step(row, doing)) {
+                        *step = Some(says.into());
+                        (*target, *fill) = match row {
+                            Some(Row::Object(row)) => (Some(row.target.clone()), row.fill.clone()),
+                            Some(Row::Behind(row)) => (Some(row.target.clone()), None),
+                            Some(Row::Updating(row)) => (Some(row.target.clone()), None),
+                            _ => (None, None),
+                        };
+                    }
+                    match row {
                         Some(Row::Cannot(row)) => {
                             *target = Some(row.target.clone());
                             *problem = Some(row.reason.clone());

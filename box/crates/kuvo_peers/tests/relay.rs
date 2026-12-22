@@ -1471,6 +1471,49 @@ async fn a_large_directory_does_not_hide_the_release_announcement() {
     }).await.expect("a large directory must not suppress the release");
 }
 
+// The others hear when an updater starts and stops. A look that finds the same as the last changes
+// only its time, every few minutes: it goes with the next announcement and sends none by itself.
+#[tokio::test]
+async fn an_updater_is_announced_when_it_changes_and_not_when_it_only_looked_again() {
+    use kuvo_peers::{
+        directory::{Member, Roster, UpdateFacts, UpdaterFacts},
+        lists::Local,
+        setup_lists::{ResidentPeers, UpdatePublication},
+    };
+    use std::sync::Arc;
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+        let resident = ResidentPeers::start(home.path(), Roster {
+            here: Some(public(RUST_KEY)), main: Some(public(RUST_KEY)), name: "Main".into(),
+            members: vec![Member { id: None, key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "Member".into(), kind: ComputerKind::Machine }],
+        }, Some(relay), None, Arc::new(|| 1_000_000)).await.unwrap();
+        let list = json!({"epoch":"e","seq":2,"sessions":{},"projects":{},"gone":{},"needsYou":[]});
+        resident.local(Local::load_with_list(&run, Some(serde_json::from_value(list).unwrap()))).await;
+        let says = |doing: Option<&str>, checked_at| Arc::new(UpdatePublication {
+            facts: UpdateFacts {
+                kuvo: Some("0.8.0".into()),
+                updater: Some(UpdaterFacts {
+                    doing: doing.map(str::to_owned), check: Some("nothing-newer".into()), checked_at: Some(checked_at), ..Default::default()
+                }),
+                ..Default::default()
+            }, ..Default::default()
+        });
+        resident.announce_update(says(None, 1)).await;
+        while wire.mailed("agents").await["computer"]["updater"]["checkedAt"] != 1 {}
+        let mut heard = async |checked_at: i64| while wire.mailed("agents").await["computer"]["updater"]["checkedAt"] != checked_at {};
+        resident.announce_update(says(None, 2)).await;
+        assert!(tokio::time::timeout(Duration::from_millis(500), heard(2)).await.is_err(), "a look by itself was sent");
+        resident.announce_update(says(Some(UpdaterFacts::PREPARING), 3)).await;
+        heard(3).await;
+        resident.announce_update(says(None, 5)).await;
+        let stopped = wire.mailed("agents").await;
+        assert_eq!(stopped["computer"]["updater"], json!({ "check": "nothing-newer", "checkedAt": 5 }));
+    }).await.expect("an updater that starts or stops is announced at once");
+}
+
 #[tokio::test]
 async fn owner_submission_recovery_is_advertised_when_attached() {
     use kuvo_peers::{

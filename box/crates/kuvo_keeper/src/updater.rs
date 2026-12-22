@@ -68,6 +68,8 @@ const PEER_INTERVAL: Duration = Duration::from_secs(60);
 /// The updater that last read and verified the feed by itself.
 const VERIFIED: &str = "keeper-verified";
 const CHECKING: &str = "keeper-checking";
+/// The step it's at with a release, in `run/`: there only while it works on one.
+pub const STEP: &str = "keeper-update-step";
 
 /// COMPAT(2027-03-11): True only for a native keeper that implements this local interface.
 /// Older keepers must continue to work with a new resident during migration.
@@ -196,7 +198,7 @@ pub fn progress(home: &Home) -> Option<String> {
     if !owns_updates(home) {
         return None;
     }
-    files::text_of(&home.run().join("keeper-update-step")).or_else(|| {
+    files::text_of(&home.run().join(STEP)).or_else(|| {
         home.run()
             .join(CHECKING)
             .exists()
@@ -256,7 +258,7 @@ pub(crate) fn clock_now(home: &Home) -> i64 {
 }
 
 fn step(home: &Home, step: Option<Step>) {
-    let path = home.run().join("keeper-update-step");
+    let path = home.run().join(STEP);
     let result = match step {
         Some(step) => files::write_secret(&path, step.words().as_bytes()),
         None => files::remove_file_synced(&path),

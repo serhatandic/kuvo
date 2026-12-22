@@ -10,6 +10,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - While Kuvo on your Mac isn’t running, Settings lists your other computers by name and says when it last checked them, instead of showing old states as current.
 - The update menu shows a spinner only while a computer is downloading or installing an update. If a computer stays on an older version, you’ll see when it last checked and what it found. Choose **Check Now** to make it look again.
 - When a computer whose Chief you’ve used joins your setup, that Chief is now named after its computer, like “Chief (Office PC)”, so there’s only one plain Chief. One kept earlier is renamed too. A name you gave it stays.
+- Settings says the same as the update menu about each computer’s update. It shows a computer as updating only while that computer is downloading, preparing or switching.
+- In the update menu, each computer stays on one line. A long name is shortened with “…”, and you can point at it to read all of it.
 - On Windows, clock times are your PC’s own, summer time included. They used to be in UTC.
 - On Windows, Alt+Tab, Alt+Esc and clicks with Alt held no longer open the app menu. Alt pressed alone and F10 still do.
 - In Welcome, you can install and sign in to several accounts at once, each with its own **Cancel**. If one doesn’t work out, its row says why. On Windows, Kuvo finds a Codex that came with its desktop app instead of installing it again.

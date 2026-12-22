@@ -382,7 +382,16 @@ async fn publish_round(
                 }
             }
         }
+        // (When its updater last looked changes every few minutes: it goes along with the next
+        // announcement, and never sends one by itself.)
+        let looked = state
+            .pointer_mut("/computer/updater")
+            .and_then(Value::as_object_mut)
+            .and_then(|updater| updater.remove("checkedAt"));
         let digest: [u8; 32] = Sha256::digest(state.to_string()).into();
+        if let Some(looked) = looked {
+            state["computer"]["updater"]["checkedAt"] = looked;
+        }
         (state, digest)
     };
     let current = offer(&view.update.facts, true);

@@ -3,7 +3,9 @@
 //! name, what's said of one whose Kuvo is older, and which can be made the main computer. Words
 //! only: what a handover needs is still checked when it's asked (`kuvo/setup/handover`).
 
-use kuvo_protocol::routes::types::{
+use std::collections::BTreeMap;
+
+use kuvo_protocol::{display_words::listed, routes::types::{
     GetKuvoComputersAddStatus200TriesItemComputer as Named,
     GetKuvoComputersStatus200ComputersItem as Row,
     GetKuvoComputersStatus200ComputersItemCompatibility as Compatibility,
@@ -15,11 +17,13 @@ use kuvo_protocol::routes::types::{
     GetKuvoComputersStatus200SetupUpdate as SetupUpdate,
     GetKuvoComputersStatus200SetupUpdateState as Update,
     PostKuvoUpdateRetryStatus202 as FleetRow,
+    PostKuvoUpdateRetryStatus202ObjectState as Step,
     PostKuvoUpdateRetryStatus202UpToDateLineTone as LineTone,
-};
+}, update_menu::{self, Looked, Updater}};
+use kuvo_protocol::json::Nullable;
 use serde_json::{Value, json};
 
-use crate::manage::SetupFacts;
+use crate::{directory::UpdateFacts, manage::SetupFacts, reach::Millis};
 
 /// A feature the named computer cannot take yet.
 pub fn needs_newer_kuvo(name: &str, action: &str) -> String {
@@ -34,16 +38,70 @@ const SLOW: &str = "Taking longer than expected…";
 /// A rented computer that couldn't be made: the service stopped trying and told Kuvo.
 const NOT_MADE: &str = "Couldn’t be made";
 
+/// How a computer that isn't up to date stands, in the update menu's words and by the same rule:
+/// from its row and what its updater said of itself. None for one that's up to date or away. What a
+/// computer from before said nothing of isn't guessed.
+pub(crate) fn update_stands(row: &mut FleetRow, facts: Option<&UpdateFacts>, name: &str, now: Millis) -> Option<update_menu::Status> {
+    let updater = facts.and_then(|facts| facts.updater.as_ref());
+    let (current, target, step, problem) = match &*row {
+        FleetRow::UpToDate(_) => return None,
+        FleetRow::Object(row) => (&row.current, &row.target, Some(match row.state {
+            Step::Ready => "ready",
+            Step::GettingReady => "getting-ready",
+            Step::Off => return None,
+        }), None),
+        FleetRow::Updating(row) => (&row.current, &row.target, Some("switching"), None),
+        FleetRow::Behind(row) => (&row.current, &row.target, None, None),
+        FleetRow::Cannot(row) => (&row.current, &row.target, None, Some(row.reason.as_str())),
+        FleetRow::Failed(row) => (&row.current, &row.target, None, Some(row.reason.as_str())),
+    };
+    let Nullable::Value(version) = current else {
+        return Some(update_menu::Status::unconfirmed(name));
+    };
+    if update_menu::covers(version, target) && step.is_none() {
+        return Some(if problem == Some(update_menu::DIFFERENT_BUILD) {
+            update_menu::Status::different_build(version)
+        } else {
+            update_menu::Status::features_unconfirmed(name, version)
+        });
+    }
+    let fill = match &*row {
+        FleetRow::Object(row) => row.fill.as_ref().and_then(serde_json::Number::as_f64),
+        _ => None,
+    };
+    // (What it prepared or found itself, which can be another release than this computer's list has.)
+    let own = facts.and_then(|facts| [&facts.switching, &facts.staged].into_iter().flatten().map(|release| release.version.as_str()).next())
+        .or_else(|| updater?.release.as_deref());
+    let status = Updater {
+        release: Some(own.filter(|_| problem.is_none()).unwrap_or(target)),
+        step,
+        fill: fill.map(|fill| fill as f32),
+        problem,
+        went_back: false,
+        looked: updater.and_then(|updater| Looked::read(updater.check.as_deref()?)),
+        looked_at: updater.and_then(|updater| updater.checked_at).map(|at| at as f64),
+        look_problem: updater.and_then(|updater| updater.problem.as_deref()),
+    }.status(name, version, now as f64);
+    if let FleetRow::Behind(row) = row {
+        row.reason.clone_from(&status.detail);
+        if let Some(line) = &mut row.line {
+            line.words.clone_from(&status.label);
+            line.brief = Some(status.label.clone());
+        }
+    }
+    Some(status)
+}
+
 /// Says it all, once everything else of the list is known (a rented computer's standing and how
 /// long ago each was heard from change what a row says). `here`: this computer's name.
-pub(crate) fn say(rows: &mut [Row], joining: &mut [Row], update: &mut SetupUpdate, setup: Option<&SetupFacts>, here: &str) {
+pub(crate) fn say(rows: &mut [Row], joining: &mut [Row], update: &mut SetupUpdate, updates: &BTreeMap<String, update_menu::Status>, setup: Option<&SetupFacts>, here: &str) {
     if let Some((title, words)) = update_words(update, here) {
         update.title = Some(title);
         update.words = Some(words);
     }
     let hands_over = rows.iter().any(|row| row.here.is_some() && answers(row, HANDOVER));
     for row in rows.iter_mut().chain(joining) {
-        let status = status(row, behind(row, update));
+        let status = status(row, behind(row, update), updates.get(&row.key));
         row.status = Some(serde_json::from_value(status).expect("a row's status fits the route"));
         row.line = Some(line(row));
         row.compatibility_notice = older_notice(row);
@@ -94,11 +152,7 @@ fn update_words(update: &SetupUpdate, here: &str) -> Option<(String, String)> {
 /// Computers named in a sentence: "lab", "lab and studio-mini", "lab, ci and studio-mini".
 fn names(named: &[&Named], here: &str) -> String {
     let names: Vec<&str> = named.iter().map(|computer| if computer.name.is_empty() { here } else { computer.name.as_str() }).collect();
-    match names.as_slice() {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
+    listed(&names)
 }
 
 fn lists(named: &[Named], key: &str) -> bool {
@@ -131,9 +185,9 @@ fn stuck(update: &FleetRow) -> bool {
 }
 
 /// How a computer stands at its row's right: a rented one's own state first, then reaching it, its
-/// update, and what's at work. `tone`: `quiet` (nothing to say: no words), `busy` (under way, with
-/// a spinner), `away` (not answering: left out beside its `kuvo/computers/stale` line) or `plain`.
-fn status(row: &Row, behind: bool) -> Value {
+/// update in the update menu's words, and what's at work. `tone`: `quiet` (nothing to say: no
+/// words), `busy` (under way, with a spinner), `away` (not answering: left out beside its `kuvo/computers/stale` line) or `plain`.
+fn status(row: &Row, behind: bool, update: Option<&update_menu::Status>) -> Value {
     let said = |tone: &str, words: &str| json!({ "tone": tone, "words": words });
     let quiet = || json!({ "tone": "quiet" });
     if row.joining.is_some() {
@@ -160,7 +214,10 @@ fn status(row: &Row, behind: bool) -> Value {
         }
     }
     if behind || older(row) == Some(Older::Held) {
-        return said("plain", "Not up to date");
+        return match update {
+            Some(update) => said(if update.under_way() { "busy" } else { "plain" }, update.brief()),
+            None => said("plain", "Not up to date"),
+        };
     }
     match row.working.as_ref().and_then(serde_json::Number::as_u64) {
         Some(working) if working > 0 => said("plain", &format!("{working} at work")),
@@ -285,7 +342,7 @@ mod tests {
 
     /// The rows as a client reads them.
     fn said(mut rows: Vec<Row>, mut update: SetupUpdate, setup: Option<&SetupFacts>) -> Value {
-        say(&mut rows, &mut [], &mut update, setup, "studio");
+        say(&mut rows, &mut [], &mut update, &BTreeMap::new(), setup, "studio");
         serde_json::to_value(rows).unwrap()
     }
 
@@ -394,5 +451,43 @@ mod tests {
         assert_eq!(stands(rented("s", "renewal_failed", json!({}))), is("plain", "Payment didn’t go through", "Connected"));
         assert_eq!(stands(rented("s", "ready", json!({ "standby": { "words": "Standby" } }))), is("quiet", "", "Standby"));
         assert_eq!(stands(rented("s", "ended", json!({ "line": { "words": "Deletes in 2 days", "tone": "urgent" } }))), is("quiet", "", "Deletes in 2 days"));
+    }
+    /// What each says of its updater decides how it stands: nothing is made up for one that says
+    /// nothing, as every computer from before does.
+    #[test]
+    fn a_computer_thats_behind_stands_as_its_updater_says() {
+        const NOW: Millis = 1_797_882_855_000;
+        let fleet = |state: &str, more: Value| {
+            let mut row = json!({ "current": "0.8.0-beta.100", "target": "0.8.0-beta.101", "canRetry": false, "state": state,
+                "line": { "words": "", "tone": "off" } });
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<FleetRow>(row).expect("an update row as the route has it")
+        };
+        let stands = |mut update: FleetRow, says: Value| {
+            let facts = serde_json::from_value::<UpdateFacts>(says).unwrap();
+            let status = update_stands(&mut update, Some(&facts), "lab", NOW)?;
+            let mut rows = vec![row("lab", json!({}))];
+            let mut setup = self::update("updating", json!({ "behind": named(&["lab"]) }));
+            say(&mut rows, &mut [], &mut setup, &BTreeMap::from([("lab".to_owned(), status.clone())]), None, "studio");
+            let shown = serde_json::to_value(&rows[0]).unwrap();
+            assert_eq!(shown["status"]["words"], json!(status.brief()));
+            Some((status.mark, shown["status"]["tone"].as_str().unwrap().to_owned()))
+        };
+        use update_menu::Mark::*;
+        let plain = |mark| Some((mark, "plain".to_owned()));
+        let busy = |mark| Some((mark, "busy".to_owned()));
+        let none = || json!({});
+        for check in ["nothing-newer", "never", "found", "failed", "blocked", "one-from-later"] {
+            let says = json!({ "updater": { "check": check, "checkedAt": NOW - 300_000 } });
+            assert_eq!(stands(fleet("behind", none()), says), plain(Behind), "{check}");
+        }
+        assert_eq!(stands(fleet("behind", none()), none()), plain(Behind), "a computer from before");
+        assert_eq!(stands(fleet("getting-ready", none()), json!({ "updater": { "doing": "preparing" } })), busy(Preparing));
+        assert_eq!(stands(fleet("ready", none()), none()), plain(Prepared));
+        assert_eq!(stands(fleet("updating", json!({ "stage": "switching" })), none()), busy(Switching));
+        assert_eq!(stands(fleet("cannot", json!({ "reason": "No room.", "fixable": true })), none()), plain(Failed));
+        assert_eq!(stands(fleet("behind", json!({ "current": null })), none()), plain(Away), "its version isn't known");
+        assert_eq!(stands(fleet("off", none()), none()), None);
+        assert_eq!(stands(fleet("up-to-date", none()), none()), None);
     }
 }

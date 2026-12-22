@@ -15,6 +15,15 @@ pub fn session_title(title: Option<&str>) -> &str {
     title.filter(|title| !title.trim().is_empty()).unwrap_or(UNTITLED_SESSION)
 }
 
+/// Names in a sentence: "lab", "lab and studio-mini", "lab, ci and studio-mini".
+pub fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 const MINUTE: f64 = 60_000.;
 const HOUR: f64 = 60. * MINUTE;
 const DAY: f64 = 24. * HOUR;

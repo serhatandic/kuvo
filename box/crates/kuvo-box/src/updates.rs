@@ -23,7 +23,7 @@ use kuvo_keeper::{
     update_status, updater,
 };
 use kuvo_peers::{
-    directory::{CannotUpdate, ComputerKey, FeedProblem, PreparedRelease, UpdateFacts},
+    directory::{CannotUpdate, ComputerKey, FeedProblem, PreparedRelease, UpdateFacts, UpdaterFacts},
     reach::UpdatePresence,
     setup_lists::{BridgeAdmission, BridgeUpdate, Reader, ResidentPeers, UpdatePublication, View},
 };
@@ -37,6 +37,8 @@ use tokio::{
 };
 
 const UPDATING: &str = "It's updating already.";
+/// How often an update under way is looked at again, for an updater that ended without a word.
+const STILL_WORKING: Duration = Duration::from_secs(30);
 
 pub struct Worker {
     home: Home,
@@ -239,6 +241,9 @@ pub async fn start(
             home.run().join("keeper-feed-failure.json"),
             home.run().join("fleet-cannot.json"),
             home.run().join("update-cannot"),
+            // (What its updater is doing, and how its last look for a release went.)
+            home.run().join(updater::STEP),
+            home.run().join("update.json"),
         ]);
         loop {
             if let Err(error) = status.round().await {
@@ -414,17 +419,45 @@ impl Status {
 }
 
 /// How far this computer is with the release its own row names next, as `kuvo/info` says it
-/// (`releaseStep`). The row says which release that is; whether it's being worked on now, only the
-/// updater knows.
-pub(crate) fn release_step(state: kuvo_protocol::routes::types::PostKuvoUpdateRetryStatus202ObjectState, doing: updater::Doing) -> &'static str {
-    use kuvo_protocol::routes::types::PostKuvoUpdateRetryStatus202ObjectState as State;
+/// (`releaseStep`); none where the row has nothing next. The row says which release that is; whether
+/// it's being worked on now, only the updater knows.
+pub(crate) fn release_step(row: &kuvo_protocol::routes::types::PostKuvoUpdateRetryStatus202, doing: updater::Doing) -> Option<&'static str> {
+    use kuvo_protocol::routes::types::{PostKuvoUpdateRetryStatus202 as Row, PostKuvoUpdateRetryStatus202ObjectState as State};
     use updater::Doing;
-    match (state, doing) {
-        (State::Ready, Doing::Installing) => "switching",
-        (State::Ready, _) => "ready",
-        (State::GettingReady, Doing::Preparing | Doing::Installing) => "getting-ready",
-        (State::GettingReady, _) => "found",
-        (State::Off, _) => "off",
+    let prepared = match row {
+        Row::Updating(_) => true,
+        Row::Behind(_) => false,
+        Row::Object(row) => match row.state {
+            State::Ready => true,
+            State::GettingReady => false,
+            State::Off => return Some("off"),
+        },
+        Row::UpToDate(_) | Row::Cannot(_) | Row::Failed(_) => return None,
+    };
+    Some(match (prepared, doing) {
+        (true, Doing::Installing) => "switching",
+        (true, _) => "ready",
+        (false, Doing::Preparing | Doing::Installing) => "getting-ready",
+        (false, _) => "found",
+    })
+}
+
+/// What this computer's updater says of itself, as the others hear it: what it's working on, and how
+/// its last look went. A look under way isn't told: each would send word twice, every few minutes.
+fn updater_facts(home: &Home, release: Option<&str>) -> UpdaterFacts {
+    use updater::Doing;
+    let doing = match updater::doing(home) {
+        Doing::Preparing => Some(UpdaterFacts::PREPARING),
+        Doing::Installing => Some(UpdaterFacts::INSTALLING),
+        Doing::Nothing | Doing::Looking => None,
+    };
+    let (check, checked, problem) = last_look(home, Doing::Nothing);
+    UpdaterFacts {
+        doing: doing.map(str::to_owned),
+        check,
+        checked_at: checked.and_then(|at| at.as_i64()),
+        problem: problem.map(|why| why.chars().take(300).collect()),
+        release: release.map(str::to_owned),
     }
 }
 
@@ -690,8 +723,16 @@ impl StatusPublisher {
         let view = self.peers.reader().view();
         let primary = view.roster.main.is_none() && view.roster.members.is_empty()
             || view.roster.main.is_some() && view.roster.main == view.roster.here;
-        // Only the existing authenticated installer repair has a timer here.
-        (primary
+        // (An updater that ends in the middle writes nothing more: what it was doing is read again
+        // while the others are told it's at it.)
+        let working = self
+            .last_sent
+            .as_ref()
+            .and_then(|sent| sent.facts.updater.as_ref())
+            .is_some_and(UpdaterFacts::under_way)
+            .then(|| Instant::now() + STILL_WORKING);
+        // Else only the existing authenticated installer repair has a timer here.
+        let repair = (primary
             && self.home.root().join("machines.json").is_file()
             && self
                 .last_sent
@@ -701,7 +742,8 @@ impl StatusPublisher {
             self.released_machines
                 .deadline()
                 .max(Instant::now() + Duration::from_secs(2))
-        })
+        });
+        [working, repair].into_iter().flatten().min()
     }
 
     async fn round(&mut self) -> io::Result<()> {
@@ -764,6 +806,7 @@ impl StatusPublisher {
             switching: trial.as_ref().map(|(_, local)| local.clone()),
             feed_unreachable: updater::feed_unreachable(&self.home, &self.key),
             feed_problem: updater::feed_trouble(&self.home, &self.key).as_ref().map(feed_problem),
+            updater: Some(updater_facts(&self.home, candidate.as_ref().map(Candidate::version))),
             ..UpdateFacts::default()
         };
         if let Some(candidate) = &candidate {
@@ -926,16 +969,28 @@ mod feed_tests {
 
     #[test]
     fn a_release_it_only_knows_of_is_not_one_its_getting_ready() {
-        use kuvo_protocol::routes::types::PostKuvoUpdateRetryStatus202ObjectState as State;
         use updater::Doing::*;
-        for (state, doing, says) in [
-            (State::GettingReady, Nothing, "found"),
-            (State::GettingReady, Looking, "found"),
-            (State::GettingReady, Preparing, "getting-ready"),
-            (State::Ready, Nothing, "ready"),
-            (State::Ready, Installing, "switching"),
+        let row = |state: &str, more: Value| {
+            let mut row = serde_json::json!({ "current": "0.8.0-beta.1", "target": "0.8.0-beta.2", "canRetry": false, "state": state });
+            row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(row).expect("a row as the route has it")
+        };
+        let plain = |state| row(state, serde_json::json!({}));
+        let switching = || row("updating", serde_json::json!({ "stage": "switching" }));
+        for (row, doing, says) in [
+            (plain("behind"), Nothing, Some("found")),
+            (plain("behind"), Looking, Some("found")),
+            // (The updater began since the row was made.)
+            (plain("behind"), Preparing, Some("getting-ready")),
+            (plain("getting-ready"), Preparing, Some("getting-ready")),
+            (plain("getting-ready"), Nothing, Some("found")),
+            (plain("ready"), Nothing, Some("ready")),
+            (plain("ready"), Installing, Some("switching")),
+            (switching(), Installing, Some("switching")),
+            (switching(), Nothing, Some("ready")),
+            (plain("up-to-date"), Nothing, None),
         ] {
-            assert_eq!(release_step(state, doing), says, "{state:?}, {doing:?}");
+            assert_eq!(release_step(&row, doing), says, "{row:?}, {doing:?}");
         }
     }
 

@@ -214,6 +214,11 @@ impl View {
         self.update.local_row.as_ref()
     }
 
+    /// What this computer says of its own updates.
+    pub(crate) fn local_updates(&self) -> &UpdateFacts {
+        &self.update.facts
+    }
+
     pub(crate) fn peer_update_row(&self, key: &ComputerKey) -> Option<&FleetRow> {
         self.update.peer_rows.get(key)
     }

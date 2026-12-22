@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use kuvo_keeper::fleet::Candidate;
 use kuvo_protocol::{
+    display_words::listed,
     json::Nullable,
     routes::types::{
         GetKuvoComputersStatus200FleetUpdate as Summary,
@@ -16,7 +17,7 @@ use kuvo_protocol::{
 use kuvo_store::{files, home::Home};
 use serde::{Deserialize, Serialize};
 
-use super::progress::short;
+use kuvo_protocol::update_menu::{covers, short};
 
 const SETTLED_SHOWN: i64 = 600_000;
 /// Waiting on computers that are off this long, the update shows as waiting, still, not at work.
@@ -60,7 +61,7 @@ impl History {
     ) -> Summary {
         let mut counts = Counts::default();
         for (name, row) in rows {
-            counts.include(name, row);
+            counts.include(name, row, release.version());
         }
         let phase = counts.phase();
         let warning = !counts.fixable.is_empty();
@@ -68,18 +69,20 @@ impl History {
         let (title, detail) = counts.words(short(release.version()), phase);
         let note = counts.note(detail.as_deref());
         let waiting = self.waiting(release.version(), &counts, phase, warning, now);
+        let stage = counts.stage();
         Summary {
             target: release.version().into(),
             target_sha256,
-            done: (counts.done + counts.ready + counts.switching).into(),
-            updating: counts.preparing.into(),
-            behind: counts.off.len().into(),
+            done: (counts.done + counts.ready.len()).into(),
+            updating: (counts.preparing.len() + counts.switching.len()).into(),
+            behind: (counts.behind.len() + counts.unconfirmed.len() + counts.off.len()).into(),
             failed: counts.failed.into(),
             shown: Some(shown),
             phase,
-            stage: counts.stage(),
+            stage,
             title: Some(title),
-            detail: detail.filter(|_| shown),
+            // (Some are behind with nothing under way: no update to show, but said where it's asked.)
+            detail: detail.filter(|_| shown || stage == Stage::Behind),
             note: note.filter(|_| shown),
             waiting: waiting.filter(|_| shown),
             warning: Some(warning),
@@ -157,55 +160,44 @@ impl History {
     }
 }
 
+/// Where each computer is, by name. Only `preparing` and `switching` are updating: they say so
+/// themselves.
 #[derive(Default)]
 struct Counts<'a> {
     done: usize,
-    ready: usize,
-    switching: usize,
-    preparing: usize,
+    ready: Vec<&'a str>,
+    switching: Vec<&'a str>,
+    preparing: Vec<&'a str>,
+    /// On an older version with nothing under way, and which.
+    behind: Vec<(&'a str, &'a str)>,
+    /// Which build it runs isn't known.
+    unconfirmed: Vec<&'a str>,
     failed: usize,
     off: Vec<&'a str>,
     fixable: Vec<(&'a str, &'a str)>,
-    running: BTreeSet<Option<&'a str>>,
-    still: BTreeSet<Option<&'a str>>,
 }
 
 impl<'a> Counts<'a> {
-    fn include(&mut self, name: &'a str, row: &'a Row) {
-        let (current, in_progress) = match row {
-            Row::UpToDate(_) => {
-                self.done += 1;
-                return;
-            }
-            Row::Updating(row) => {
-                self.switching += 1;
-                (&row.current, true)
-            }
+    fn include(&mut self, name: &'a str, row: &'a Row, target: &str) {
+        match row {
+            Row::UpToDate(_) => self.done += 1,
+            Row::Updating(_) => self.switching.push(name),
             Row::Cannot(row) => {
                 self.failed += 1;
                 if row.fixable {
                     self.fixable.push((name, &row.reason));
                 }
-                (&row.current, false)
             }
-            Row::Object(row) => {
-                match row.state {
-                    State::Ready => self.ready += 1,
-                    State::GettingReady => self.preparing += 1,
-                    State::Off => self.off.push(name),
-                }
-                (&row.current, row.state != State::Off)
-            }
-            Row::Behind(row) => (&row.current, false),
-            Row::Failed(row) => (&row.current, false),
-        };
-        let current = match current {
-            Nullable::Null(_) => None,
-            Nullable::Value(version) => Some(version.as_str()),
-        };
-        self.still.insert(current);
-        if in_progress {
-            self.running.insert(current);
+            Row::Object(row) => match row.state {
+                State::Ready => self.ready.push(name),
+                State::GettingReady => self.preparing.push(name),
+                State::Off => self.off.push(name),
+            },
+            Row::Behind(row) => match &row.current {
+                Nullable::Value(version) if !covers(version, target) => self.behind.push((name, version)),
+                _ => self.unconfirmed.push(name),
+            },
+            Row::Failed(_) => self.failed += 1,
         }
     }
 
@@ -219,33 +211,38 @@ impl<'a> Counts<'a> {
     }
 
     fn total(&self) -> usize {
-        self.done + self.ready + self.switching + self.preparing + self.failed + self.off.len()
+        self.done + self.ready.len() + self.switching.len() + self.preparing.len() + self.behind.len()
+            + self.unconfirmed.len() + self.failed + self.off.len()
     }
 
+    /// None where nothing is under way and some are behind: that's no phase of an update.
     fn phase(&self) -> Option<Phase> {
-        let phase = match (self.done, self.switching, self.ready, self.preparing) {
-            (0, 0, _, 1..) => Phase::GettingReady,
-            (0, 0, 1.., _) => Phase::Ready,
-            (_, 1.., _, _) | (1.., _, 1.., _) | (1.., _, _, 1..) => Phase::Switching,
-            (0, _, _, _) => return None,
-            (done, _, _, _) if done == self.total() => Phase::Done,
-            _ => Phase::Waiting,
-        };
-        Some(phase)
+        if !self.switching.is_empty() {
+            Some(Phase::Switching)
+        } else if !self.preparing.is_empty() {
+            Some(Phase::GettingReady)
+        } else if !self.ready.is_empty() {
+            Some(Phase::Ready)
+        } else if self.done == 0 || !self.behind.is_empty() || !self.unconfirmed.is_empty() {
+            None
+        } else if self.done == self.total() {
+            Some(Phase::Done)
+        } else {
+            Some(Phase::Waiting)
+        }
     }
 
     fn stage(&self) -> Stage {
-        match (
-            self.fixable.len(),
-            self.switching,
-            self.preparing,
-            self.ready,
-        ) {
-            (1.., _, _, _) => Stage::Failed,
-            (0, 1.., _, _) => Stage::Switching,
-            (0, 0, 1.., _) => Stage::Downloading,
-            (0, 0, 0, 1..) => Stage::Waiting,
-            _ => Stage::Finished,
+        if !self.fixable.is_empty() {
+            return Stage::Failed;
+        }
+        match self.phase() {
+            Some(Phase::Switching) => Stage::Switching,
+            Some(Phase::GettingReady) => Stage::Downloading,
+            Some(Phase::Ready) => Stage::Waiting,
+            Some(Phase::Done | Phase::Waiting) => Stage::Finished,
+            None if self.behind.is_empty() && self.unconfirmed.is_empty() => Stage::Finished,
+            None => Stage::Behind,
         }
     }
 
@@ -258,65 +255,39 @@ impl<'a> Counts<'a> {
             return (title, Some(format!("{name}: {reason}")));
         }
         let total = self.total();
-        match phase {
-            Some(Phase::GettingReady) => {
-                let title = if self.ready > 0 {
-                    format!("Getting {version} ready · {} of {total}", self.ready)
-                } else {
-                    format!("Getting {version} ready")
-                };
-                let detail = one_version(&self.running).map_or_else(
-                    || "Your computers keep what they run meanwhile.".into(),
-                    |current| format!("Your computers stay on {current} meanwhile."),
-                );
-                (title, Some(detail))
-            }
-            Some(Phase::Ready) => (
-                format!("Prepared {version} · {} of {total}", self.ready),
-                Some("Each computer switches when it can.".into()),
-            ),
-            Some(Phase::Switching) => {
-                let remaining = total - self.done;
-                // (Not "still on" the version they're switching to: those run another build of it.)
-                let detail = one_version(&self.still)
-                    .filter(|current| *current != version)
-                    .map_or_else(
-                        || format!("{remaining} still to switch."),
-                        |current| format!("{remaining} still on {current}."),
-                    );
-                (
-                    format!("Switching to {version} · {} of {total} done", self.done),
-                    Some(detail),
-                )
-            }
-            Some(Phase::Done) => {
-                let title = if total == 1 {
-                    format!("Up to date on {version}")
-                } else {
-                    format!("All {total} on {version}")
-                };
-                (title, None)
-            }
-            _ => {
-                let detail = match self.off.as_slice() {
-                    [] => None,
-                    [name] => Some(format!("{name} updates when it’s back.")),
-                    off => Some(format!("{} computers update when they’re back.", off.len())),
-                };
-                (
-                    format!("{version} · {} of {total} up to date", self.done),
-                    detail,
-                )
-            }
-        }
+        let title = match phase {
+            Some(Phase::GettingReady) => format!("Preparing {version}"),
+            Some(Phase::Ready) => format!("Prepared {version} · {} of {total}", self.ready.len()),
+            Some(Phase::Switching) => format!("Switching to {version} · {} of {total} done", self.done),
+            Some(Phase::Done) if total == 1 => format!("Up to date on {version}"),
+            Some(Phase::Done) => format!("All {total} on {version}"),
+            Some(Phase::Waiting) | None => format!("{version} · {} of {total} up to date", self.done),
+        };
+        (title, self.stands())
     }
-}
 
-fn one_version<'a>(versions: &BTreeSet<Option<&'a str>>) -> Option<&'a str> {
-    if versions.len() != 1 {
-        return None;
+    /// Each computer that isn't up to date, by how it stands, as the update menu says it of one.
+    fn stands(&self) -> Option<String> {
+        let mut said = Vec::new();
+        let mut say = |names: &[&str], one: &str, more: &str| match names.len() {
+            0 => {}
+            1 => said.push(format!("{} {one}", names[0])),
+            2..=3 => said.push(format!("{} {more}", listed(names))),
+            count => said.push(format!("{count} computers {more}")),
+        };
+        say(&self.switching, "is switching versions.", "are switching versions.");
+        say(&self.preparing, "is preparing the update.", "are preparing the update.");
+        say(&self.ready, "has prepared the update and is waiting to switch.", "have prepared the update and are waiting to switch.");
+        let runs: BTreeSet<&str> = self.behind.iter().map(|(_, version)| *version).collect();
+        let (one, more) = match runs.first() {
+            Some(version) if runs.len() == 1 => (format!("still runs {}.", short(version)), format!("still run {}.", short(version))),
+            _ => (String::new(), "still run older versions.".into()),
+        };
+        say(&self.behind.iter().map(|(name, _)| *name).collect::<Vec<_>>(), &one, &more);
+        say(&self.unconfirmed, "hasn’t confirmed its running version.", "haven’t confirmed their running versions.");
+        say(&self.off, "updates when it’s back.", "update when they’re back.");
+        (!said.is_empty()).then(|| said.join(" "))
     }
-    versions.first().copied().flatten().map(short)
 }
 
 #[cfg(test)]
@@ -345,7 +316,7 @@ mod tests {
         // Not waiting (one is still getting ready, or one can't update): none, and it starts over.
         let preparing = Counts {
             done: 1,
-            preparing: 1,
+            preparing: vec!["ci"],
             off: vec!["lokum"],
             ..Counts::default()
         };
@@ -377,5 +348,25 @@ mod tests {
         assert_eq!(title, "beta.42 · 2 of 3 up to date");
         assert_eq!(waiting.note(detail.as_deref()), detail, "else the summary's own line");
         assert_eq!(detail.as_deref(), Some("lokum updates when it’s back."));
+    }
+    /// A user's screenshot: "Getting ready…" and "5 still to switch" with nothing under way.
+    #[test]
+    fn only_computers_that_say_so_count_as_updating() {
+        let behind = || Counts {
+            done: 1,
+            behind: vec![("lab", "0.8.0-beta.100"), ("ci", "0.8.0-beta.100")],
+            ..Counts::default()
+        };
+        assert_eq!((behind().phase(), behind().stage()), (None, Stage::Behind));
+        let preparing = Counts { preparing: vec!["mini"], ..behind() };
+        assert_eq!((preparing.phase(), preparing.stage()), (Some(Phase::GettingReady), Stage::Downloading));
+        // Prepared, it waits for its moment: nothing is under way.
+        let ready = Counts { ready: vec!["mini"], ..behind() };
+        assert_eq!((ready.phase(), ready.stage()), (Some(Phase::Ready), Stage::Waiting));
+        let switching = Counts { switching: vec!["studio"], ..preparing };
+        assert_eq!((switching.phase(), switching.stage()), (Some(Phase::Switching), Stage::Switching));
+        // One that hasn't said what it runs isn't said to be up to date, nor behind.
+        let unconfirmed = Counts { done: 2, unconfirmed: vec!["new"], ..Counts::default() };
+        assert_eq!((unconfirmed.phase(), unconfirmed.stage()), (None, Stage::Behind));
     }
 }

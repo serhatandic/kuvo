@@ -2,13 +2,15 @@
 
 use kuvo_keeper::fleet::Candidate;
 use kuvo_peers::{
-    directory::{CannotUpdate, PreparedRelease, UpdateFacts},
+    directory::{CannotUpdate, PreparedRelease, UpdateFacts, UpdaterFacts},
     reach::{SWITCH_GRACE, UpdatePresence},
 };
 use kuvo_protocol::{
     json::{Null, Nullable},
     routes::types::{
         PostKuvoUpdateRetryStatus202 as FleetRow,
+        PostKuvoUpdateRetryStatus202Behind as BehindRow,
+        PostKuvoUpdateRetryStatus202BehindState as BehindState,
         PostKuvoUpdateRetryStatus202Object as ProgressRow,
         PostKuvoUpdateRetryStatus202ObjectState as ProgressState,
         PostKuvoUpdateRetryStatus202UpToDate as CurrentRow,
@@ -25,6 +27,8 @@ use serde_json::Number;
 
 use super::retry;
 
+/// How far a computer is with `release`, by what it said itself. One that runs an older version and
+/// says nothing of an update under way is only behind (`FleetRow::Behind`), never getting ready.
 pub(super) fn row(
     release: &Candidate,
     facts: Option<&UpdateFacts>,
@@ -63,13 +67,17 @@ pub(super) fn row(
     };
     let ready = facts.staged.as_ref().is_some_and(matches);
     let switching = facts.switching.as_ref().is_some_and(matches);
+    // (Its own feed can have another version than this computer's: that one is prepared all the same.)
+    let another = |prepared: &PreparedRelease| prepared.version != version;
+    let prepared = ready || facts.staged.as_ref().is_some_and(another);
+    let updater = facts.updater.as_ref();
     let phase = match presence.away_for {
-        Some(age) if !up_to_date && (ready || switching) && age < SWITCH_GRACE => Phase::Switching,
+        Some(age) if !up_to_date && (ready || switching) && age < SWITCH_GRACE => Some(Phase::Switching),
         // Once reach says a computer is away, it is not preparing. Only a
         // matching readiness/switch receipt warrants the switch grace.
-        Some(_) => Phase::Off,
-        _ if up_to_date => Phase::Done,
-        _ if switching => Phase::Switching,
+        Some(_) => Some(Phase::Off),
+        _ if up_to_date => Some(Phase::Done),
+        _ if switching || facts.switching.as_ref().is_some_and(another) => Some(Phase::Switching),
         _ => {
             if let Some(failure) = retry::signed_failure(facts, release) {
                 return failure.row(
@@ -78,8 +86,8 @@ pub(super) fn row(
                     false,
                 );
             }
-            if ready {
-                Phase::Ready
+            if prepared {
+                Some(if updater.is_some_and(UpdaterFacts::installing) { Phase::Switching } else { Phase::Ready })
             } else if let Some(expected) = build.mismatch(version) {
                 return CannotUpdate {
                     release: PreparedRelease {
@@ -90,11 +98,11 @@ pub(super) fn row(
                     fixable: false,
                 }.row(facts.kuvo.clone(), facts.installed_sha256.clone(), false);
             } else {
-                Phase::GettingReady
+                updater.is_some_and(UpdaterFacts::under_way).then_some(Phase::GettingReady)
             }
         }
     };
-    let seen = if phase == Phase::Off {
+    let seen = if phase == Some(Phase::Off) {
         presence.heard
     } else {
         None
@@ -102,7 +110,7 @@ pub(super) fn row(
     let progress = facts
         .receiving
         .as_ref()
-        .filter(|progress| phase == Phase::GettingReady && matches(&progress.release))
+        .filter(|progress| phase == Some(Phase::GettingReady) && matches(&progress.release))
         .and_then(|progress| progress.fill.as_f64())
         .map(|fill| fill.clamp(0.0, 1.0));
     let line = line(phase, current, version, seen, now, progress);
@@ -129,23 +137,26 @@ pub(super) fn row(
         };
     }
     match phase {
-        Phase::Done => FleetRow::UpToDate(wire_row!(CurrentRow, CurrentState::UpToDate)),
-        Phase::Switching => FleetRow::Updating(wire_row!(
+        None => FleetRow::Behind(wire_row!(BehindRow, BehindState::Behind, reason: None)),
+        Some(Phase::Done) => FleetRow::UpToDate(wire_row!(CurrentRow, CurrentState::UpToDate)),
+        Some(Phase::Switching) => FleetRow::Updating(wire_row!(
             SwitchingRow,
             SwitchingState::Updating,
             stage: SwitchingStage::Switching,
             running_turns: None,
         )),
-        Phase::Ready => FleetRow::Object(wire_row!(ProgressRow, ProgressState::Ready)),
-        Phase::Off => FleetRow::Object(wire_row!(ProgressRow, ProgressState::Off)),
-        Phase::GettingReady => {
+        Some(Phase::Ready) => FleetRow::Object(wire_row!(ProgressRow, ProgressState::Ready)),
+        Some(Phase::Off) => FleetRow::Object(wire_row!(ProgressRow, ProgressState::Off)),
+        Some(Phase::GettingReady) => {
             FleetRow::Object(wire_row!(ProgressRow, ProgressState::GettingReady))
         }
     }
 }
 
+/// `phase`: none where it's only behind. What it says of its updater is put in as the list is asked
+/// for, with how long ago that was (`kuvo_peers`' `computer_words`).
 fn line(
-    phase: Phase,
+    phase: Option<Phase>,
     current: Option<&str>,
     target: &str,
     seen: Option<i64>,
@@ -154,25 +165,31 @@ fn line(
 ) -> Line {
     // (Its words, and the few at the right of a list of the computers.)
     let (words, brief, tone) = match phase {
-        Phase::Done => (
+        None => {
+            let runs = current.map_or("Version unknown", short).to_owned();
+            (runs.clone(), runs, Tone::Off)
+        }
+        Some(Phase::Done) => (
             format!("{} · Up to date", short(current.unwrap_or(target))),
             "Up to date".into(),
             Tone::Done,
         ),
-        Phase::Ready => (format!("Prepared for {}", short(target)), "Prepared".into(), Tone::Working),
-        Phase::Switching => (
+        Some(Phase::Ready) => (format!("Prepared for {}", short(target)), "Prepared".into(), Tone::Working),
+        Some(Phase::Switching) => (
             format!("Switching to {}…", short(target)),
             "Switching…".into(),
             Tone::Working,
         ),
-        Phase::GettingReady => {
-            let words: String = fill.filter(|fill| *fill < 1.0).map_or_else(
-                || "Getting ready…".into(),
-                |fill| format!("Getting ready · {:.0}%", (fill * 100.0).floor()),
-            );
+        Some(Phase::GettingReady) => {
+            // (As the update menu says it.)
+            let words: String = match fill {
+                Some(fill) if fill >= 1.0 => "Downloaded".into(),
+                Some(fill) => format!("Downloading {:.0}%", (fill * 100.0).floor()),
+                None => "Preparing…".into(),
+            };
             (words.clone(), words, Tone::Working)
         }
-        Phase::Off => {
+        Some(Phase::Off) => {
             let words = off_words(current, seen, now);
             // (Unheard from: that alone; else its version and when it was seen, as its words.)
             let brief = if seen.is_some() { words.clone() } else { "Can’t be reached".into() };
@@ -182,16 +199,14 @@ fn line(
     Line {
         words,
         tone,
-        phase: Some(phase),
+        phase,
         fill: fill.and_then(Number::from_f64),
         short: None,
         brief: Some(brief),
     }
 }
 
-pub(super) fn short(version: &str) -> &str {
-    version.split_once('-').map_or(version, |(_, short)| short)
-}
+pub(super) use kuvo_protocol::update_menu::short;
 
 fn off_words(current: Option<&str>, seen: Option<i64>, now: i64) -> String {
     let age = seen.map(|at| now.saturating_sub(at).max(0) / 60_000);
@@ -219,21 +234,24 @@ mod tests {
     #[test]
     fn every_row_has_its_few_words_for_a_list_of_the_computers() {
         let brief = |phase, seen: Option<i64>, fill| {
-            line(phase, Some("0.8.0-beta.41"), "0.8.0-beta.42", seen, NOW, fill).brief
+            line(Some(phase), Some("0.8.0-beta.41"), "0.8.0-beta.42", seen, NOW, fill).brief
         };
         assert_eq!(brief(Phase::Done, None, None).as_deref(), Some("Up to date"));
         assert_eq!(brief(Phase::Ready, None, None).as_deref(), Some("Prepared"));
         assert_eq!(brief(Phase::Switching, None, None).as_deref(), Some("Switching…"));
-        assert_eq!(brief(Phase::GettingReady, None, Some(0.62)).as_deref(), Some("Getting ready · 62%"));
-        assert_eq!(brief(Phase::GettingReady, None, None).as_deref(), Some("Getting ready…"));
+        assert_eq!(brief(Phase::GettingReady, None, Some(0.62)).as_deref(), Some("Downloading 62%"));
+        assert_eq!(brief(Phase::GettingReady, None, None).as_deref(), Some("Preparing…"));
         assert_eq!(
             brief(Phase::Off, Some(NOW - 2 * 3_600_000), None).as_deref(),
             Some("beta.41 · seen 2h ago")
         );
         assert_eq!(brief(Phase::Off, None, None).as_deref(), Some("Can’t be reached"));
         // (The whole line stays, for resting on it.)
-        let done = line(Phase::Done, Some("0.8.0-beta.42"), "0.8.0-beta.42", None, NOW, None);
+        let done = line(Some(Phase::Done), Some("0.8.0-beta.42"), "0.8.0-beta.42", None, NOW, None);
         assert_eq!(done.words, "beta.42 · Up to date");
         assert_eq!(done.short, None, "`short` stays a warning's");
+        // Only behind: what it runs, and no step.
+        let behind = line(None, Some("0.8.0-beta.41"), "0.8.0-beta.42", None, NOW, None);
+        assert_eq!((behind.words.as_str(), behind.phase), ("beta.41", None));
     }
 }
