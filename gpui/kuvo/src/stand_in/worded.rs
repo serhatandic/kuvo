@@ -89,6 +89,13 @@ pub(super) fn word(route: &str, value: &mut Value, now: f64) {
             value["words"] = json!(at_work(working, asking));
             value["rowWords"] = json!(subagents_row(working, asking, done));
         }
+        ["kuvo", "work", "subagents", _, "done"] => each(value, "done", |done| {
+            time_fields(done, "started", Ms, now, Past);
+            time_fields(done, "ended", Ms, now, Past);
+        }),
+        ["kuvo", "work", "background", _, "finished"] => each(value, "finished", |ended| {
+            time_fields(ended, "ended", Ms, now, Past);
+        }),
         ["kuvo", "work", "background", _] => {
             each(value, "commands", |command| {
                 time_fields(command, "started", Ms, now, Past);

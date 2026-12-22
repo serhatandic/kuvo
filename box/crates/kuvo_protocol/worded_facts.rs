@@ -145,6 +145,14 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &[], "rowWords", COUNTS)?;
                 add(answer, &[], "line", LINE)?;
             }
+            "GET kuvo/work/subagents/:session/done" => {
+                time(answer, &["done", "*"], "startedWords", "startedShort")?;
+                time(answer, &["done", "*"], "endedWords", "endedShort")?;
+            }
+            "GET kuvo/work/background/:session/finished" => {
+                add(answer, &["finished", "*"], "ended", r#""number""#)?;
+                time(answer, &["finished", "*"], "endedWords", "endedShort")?;
+            }
             "GET kuvo/work/background/:session" | "GET kuvo/work/background/:session/events" => {
                 // The heading over its sessions (its subagents are counted in their own).
                 add(answer, &["activity"], "words", COUNTS)?;

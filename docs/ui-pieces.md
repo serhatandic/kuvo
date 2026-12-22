@@ -38,7 +38,8 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `TextRow`: words in a row that never spill out of it (truncated or wrapped).
 - `card_piece`, `card_hairline`, `CardCorners`: a card drawn a row at a time, in a long list.
 - `PickerItem`, `PickerList`: choices in a popover, searched and walked by the keyboard (and a mention list). A picker with columns uses `picker_header` for each title, its search with `SearchField::header`, so their lines are one.
-- `PickerLine`: the line under a picker's list: when it was last checked, its refresh, and what came of the last one with at most one thing to do. One height in every state, so nothing moves.
+- `PickerRefresh`: reads a picker's list again, at the end of its search (`SearchField::trailing`). When it was last checked is in its tooltip; it turns and says "Checking…" beside it while it's under way, then "Nothing new" for a moment.
+- `PickerLine`: the line at a picker's foot, only for something the person can act on (a new version, a failure), with at most one thing to do. One height in every state, taken from the list, so the picker doesn't move.
 - `ListHeader`: a group's heading over its card or rows.
 - `Empty`: what's there when there's nothing, or it can't be done here. Use `Empty::reason` under an unavailable control, with the info icon in a list row.
 - `Card`: a card of parts under its header. `.featured` for the one to look at first among cards side by side; `.raised` for a plain card lifted on the lighter surface with no border or glow beside a plain card; `.fills` so cards side by side end on one line; `.band(…)` for a slim tinted band across the top saying what holds for that card alone (a plan's launch price, "Recommended" at its end), solid on a featured card.
@@ -91,6 +92,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 ## States
 
 - `LoadingRows`: a list being read, as its rows' still shapes. Give it the list's `RowShape` (tile, lines, spacing, the control at the end) and as many as it had last time; the real rows take their places and nothing moves.
+- `long_list::LongList`: rows in something that scrolls, of any height and in the thousands, drawing only those near what shows. `is_near_end` says when to read on.
 - `LoadingLabel`: quiet progress for anything else being read.
 - `CouldntLoad`: what couldn't be read, why, and Try Again. In a list's place use `.like_rows(shape)` with the same `RowShape`: one row like the list's own, its button turning in its place. Leave out Try Again only where it goes on by itself, and say so.
 - `PageLine`: the line under a page's title, always there: what the page is for, or in the same place what's late (`.late`), with Try Again only where trying now could help.

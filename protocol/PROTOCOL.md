@@ -1009,8 +1009,9 @@ its older reading.
 Each section of Activity comes as one line (`{words, count, mark}`): `activity.line` for its
 sessions and `commandsLine` in that feed, `line` in `kuvo/work/subagents/<session>` and in
 `kuvo/wakes`. `words` are drawn one right after the other, `count` is everything the line opens,
-what ended too, and `mark` is `waiting`, `failed` or `working` (none drawn for another). A client
-counts nothing itself. A session on a computer that can't be reached is in
+what ended too and whether or not it's listed, and `mark` is `waiting`, `failed` or `working` (none drawn for another). A client
+counts nothing itself. The feeds list the latest that ended (60 sessions, 100 subagents); the rest are read as they're scrolled
+to (`work.finished.pages`: `kuvo/work/background/<session>/finished`, `kuvo/work/subagents/<session>/done`). A session on a computer that can't be reached is in
 `activity.lastSeenSessions`, never in `finished`: draw it as away, with `activity.awayWords`.
 
 - A bot's `state` is the first of these that holds: `needsYou`; `thinking`; `working`; `blocked`

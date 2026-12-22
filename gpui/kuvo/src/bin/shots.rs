@@ -474,6 +474,22 @@ fn model_picker_accounts(workspace: &mut Workspace, window: &mut Window, cx: &mu
         picker.update(cx, |picker, cx| picker.show_rail("claude", cx));
     }
 }
+/// Every model, as ★ lists them where there's a star.
+fn model_look_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.show_rail("starred", cx));
+    }
+}
+fn model_look_antigravity(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.show_rail("antigravity", cx));
+    }
+}
+fn model_look_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.type_search("opus", cx));
+    }
+}
 fn model_picker_accounts_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(picker) = landing_model_picker(workspace, window, cx) {
         picker.update(cx, |picker, cx| {
@@ -675,6 +691,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "model-look-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-look-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-look-early", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-updated", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-silent", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-several", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_all) },
+    Screen { slug: "model-look-narrow", width: 720., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-antigravity", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_antigravity) },
+    Screen { slug: "model-look-names-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_search) },
+    Screen { slug: "model-look-names-starred", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_all) },
     Screen { slug: "model-picker-claude-code", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_claude_code) },
     Screen { slug: "model-picker-favourites", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_favourites) },
     Screen { slug: "model-picker-search-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search_all) },
@@ -1784,6 +1807,17 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity-case-wakes-late", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_case_wakes_late) },
     Screen { slug: "activity-case-narrow", width: 720., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
     Screen { slug: "activity-list-sessions", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-older-card", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-older-list", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-older-loading", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-search", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_search) },
+    Screen { slug: "activity-older-none", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_search) },
+    Screen { slug: "subagents-older-rest", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older) },
+    Screen { slug: "subagents-older-loading", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
+    Screen { slug: "subagents-older-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
+    Screen { slug: "subagents-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
     Screen { slug: "activity-list-commands", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_commands) },
     Screen { slug: "activity-list-wake-ups", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_wake_ups) },
     Screen { slug: "activity-list-files", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_files) },
@@ -2176,6 +2210,40 @@ fn activity_case_wakes_late(workspace: &mut Workspace, window: &mut Window, cx: 
 
 fn activity_list_sessions(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::Sessions, window, cx));
+}
+
+thread_local! {
+    /// The screen being drawn, for what differs between those posed by one function.
+    static SHOT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+/// The end of a bot's sessions read so far, of thousands: more being read, or not to be had.
+fn activity_older_end(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| {
+        card.show_list(Section::Sessions, window, cx);
+        if SHOT.with(|shot| shot.get()).ends_with("loading") { card.hold_older(cx); }
+        card.show_end("", cx);
+    });
+}
+
+fn activity_older_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| {
+        card.show_list(Section::Sessions, window, cx);
+        card.show_end(if SHOT.with(|shot| shot.get()).ends_with("none") { "nothing like it" } else { "prices" }, cx);
+    });
+}
+
+fn subagents_older(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_chat(workspace, window, cx);
+    workspace.arrive(kuvo::panel::Arrival::Subagents(None), cx);
+}
+
+fn subagents_older_end(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    subagents_older(workspace, window, cx);
+    let view = workspace.panel().read(cx).subagents();
+    if let Some(view) = view {
+        view.update(cx, |view, cx| view.show_end(SHOT.with(|shot| shot.get()).ends_with("loading"), cx));
+    }
 }
 
 fn activity_list_commands(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -6110,19 +6178,31 @@ fn main() -> anyhow::Result<()> {
                 let update = |label: &str| serde_json::json!({ "id": "update", "label": label, "providers": ["claude-code"] });
                 let news = match screen.slug.trim_start_matches("model-look-") {
                     "asking" => serde_json::json!({ "tone": "busy", "title": "Asking Claude Code…" }),
-                    "nothing" => serde_json::json!({ "tone": "quiet", "title": "Nothing new. Checked {ago}.", "since": NOW }),
+                    "nothing" => serde_json::json!({ "tone": "quiet", "title": "Nothing new. Checked {ago}.", "short": "Nothing new", "since": NOW }),
                     "new" => serde_json::json!({ "tone": "plain", "title": "Opus is new" }),
                     "out" => serde_json::json!({ "tone": "plain", "title": "Claude Code 2.4.2 is out", "detail": "You have 2.4.1", "action": update("Update") }),
                     "updating" => serde_json::json!({ "tone": "busy", "title": "Updating Claude Code…", "detail": "You can keep working" }),
+                    "updated" => serde_json::json!({ "tone": "plain", "title": "Claude Code is now 2.4.2", "detail": "No new models in it" }),
+                    "silent" => serde_json::json!({ "tone": "warning", "title": "Couldn’t ask Claude Code", "detail": "List from 2 hours ago",
+                        "action": { "id": "look", "label": "Try Again", "providers": ["claude-code"] } }),
+                    "several" => serde_json::json!({ "tone": "warning", "title": "Couldn’t ask Codex", "detail": "No new models from the others",
+                        "action": { "id": "look", "label": "Try Again", "providers": ["codex-cli"] } }),
                     "early" => serde_json::json!({ "tone": "plain", "title": "Codex 0.180.0-alpha.19", "detail": "Early version. Can have bugs.",
                         "action": { "id": "getEarly", "label": "Get It", "providers": ["codex-cli"] } }),
                     "failed" => serde_json::json!({ "tone": "warning", "title": "Update didn’t finish", "detail": "Claude Code is still 2.4.1 after “claude update”.", "action": update("Try Again") }),
                     _ => serde_json::Value::Null,
                 };
                 let mut lines = serde_json::json!({ "rest": { "tone": "quiet", "title": "Checked {ago}", "since": NOW - 7_200_000. } });
-                if !news.is_null() { lines["news"] = news; }
+                if !news.is_null() {
+                    lines["news"] = news;
+                    lines["newsAt"] = serde_json::json!(NOW + 1.);
+                }
+                if screen.slug.ends_with("antigravity") || screen.slug.contains("-names-") {
+                    stand_in.offers_antigravity();
+                    stand_in.set_starred(vec![("antigravity", "claude-opus-5-5"), ("antigravity", "gemini-3-pro"), ("claude-code", "opus")]);
+                }
                 let new = if screen.slug == "model-look-new" { serde_json::json!([{ "providerID": "claude-code", "id": "opus", "at": NOW + 1. }]) } else { serde_json::json!([]) };
-                stand_in.set_look(serde_json::json!({ "at": NOW, "agents": { "claude-code": lines, "claude-code@w0rk1a2b": lines }, "others": lines, "all": lines, "new": new }));
+                stand_in.set_look(serde_json::json!({ "at": NOW, "agents": { "claude-code": lines, "claude-code@w0rk1a2b": lines, "antigravity": lines }, "others": lines, "all": lines, "new": new }));
             },
             _ if screen.slug.starts_with("remove993") => {
                 // Each agent's own row offers Remove (#993), and says where its program is.
@@ -7042,6 +7122,12 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
             },
             _ if screen.slug.starts_with("activity-case-") => kuvo::stand_in::activity_cases::set(&stand_in, &screen.slug["activity-case-".len()..], NOW),
+            _ if screen.slug.starts_with("activity-older-") || screen.slug.starts_with("subagents-older-") => {
+                SHOT.with(|shot| shot.set(screen.slug));
+                kuvo::stand_in::activity_cases::set(&stand_in, "thousands", NOW);
+                stand_in.older_rows_fail(screen.slug.ends_with("failed"));
+                if screen.slug.ends_with("behind") { stand_in.set_lacks(&[kuvo_box::background::PAGES]); }
+            },
             _ if screen.slug.starts_with("activity-list-") || screen.slug.starts_with("activity-point-") => kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW),
             _ if screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW),
             _ if screen.slug.starts_with("activity-many") && !screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW),
