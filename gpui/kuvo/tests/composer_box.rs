@@ -434,13 +434,20 @@ fn a_subagents_composer_is_a_sessions(cx: &mut TestAppContext) {
     assert!(!shown(cx, "composer-card"));
     assert!(shown(cx, "open-parent"), "its note, with Open");
     // #5462: the row under it offers nothing that sends or changes: no +, no attach, no mode, no
-    // picker; the model and its level are still said, as they are.
+    // picker; the model and its level, where known, are still said, as they are.
     assert!(at(cx, "model-chip").top() >= note.bottom(), "the model on the row under its note");
     for gone in ["attach", "composer-attach", "mode-chip"] {
         assert!(!shown(cx, gone), "{gone} isn't offered where nothing can be sent");
     }
     assert!(shown(cx, "model-chip-name-Haiku 4.5"), "its model's name");
-    assert!(shown(cx, "model-chip-effort-Default"), "its level");
+    // Its level only once it's known: none was picked, and its box doesn't say which one it uses.
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
+    assert_eq!(composer.read_with(cx, |composer, _| composer.chip_words("Haiku 4.5".into()).effort), None);
+    assert!(!shown(cx, "model-chip-effort-Default"), "no level is made up");
+    stand_in.set_model_state("ses_sub", json!({ "model": { "providerID": "anthropic", "id": "claude-haiku-4-5" }, "name": "Haiku 4.5", "runs": true, "fixed": true, "effectiveEffort": "high" }));
+    composer.update(cx, |composer, cx| composer.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "model-chip-effort-High"), "a known level is said");
     click(cx, "model-chip");
     assert!(!shown(cx, "model-picker"), "the model isn't picked here");
     cx.simulate_keystrokes("cmd-shift-m");
