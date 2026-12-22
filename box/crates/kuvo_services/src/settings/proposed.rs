@@ -83,10 +83,11 @@ impl AgentSettings {
     async fn shown(&self, payload: &Value) -> Result<View, String> {
         let wanted = Wanted::read(payload)?;
         let ctx = self.context(None)?;
-        let where_ = pages::computer_title(&ctx).await;
+        let here = pages::computer_title(&ctx).await;
         let Some(Control { section, row, action, .. }) = self.control(&ctx, &wanted).await? else {
             return Ok(View { stale: Some(GONE.into()), ..View::default() });
         };
+        let where_ = owner_of(&row).unwrap_or(&here);
         let base = kit::revision(&row, action.as_ref()).as_str().unwrap_or_default().to_owned();
         let mut view = View { base, line: Some(format!("Setting on {where_}")), ..View::default() };
         let Some(action) = action else {
@@ -121,7 +122,9 @@ impl AgentSettings {
         }
         // (What its page asks says what it's about, and often how many and where.)
         if let Some(asks) = action["confirm"]["title"].as_str().filter(|asks| !asks.is_empty() && view.stale.is_none()) {
-            view.line = Some(if asks.contains(&where_) { asks.to_owned() } else { format!("{asks} · {where_}") });
+            // (Its own title may have a computer's name in it, which says nothing of where it is.)
+            let around = asks.replace(row["title"].as_str().filter(|title| !title.is_empty()).unwrap_or("\0"), "");
+            view.line = Some(if around.contains(where_) { asks.to_owned() } else { format!("{asks} · {where_}") });
         }
         let fields = action["form"]["fields"].as_array().map(Vec::as_slice).unwrap_or_default();
         for (id, value) in wanted.values.as_object().into_iter().flatten() {
@@ -144,7 +147,7 @@ impl AgentSettings {
     async fn carried_out(&self, payload: &Value, answer: Answer) -> Result<Done, Refusal> {
         let unread = |why: String| refused(StatusCode::SERVICE_UNAVAILABLE, why);
         let wanted = Wanted::read(payload).map_err(unread)?;
-        let ctx = self.context(Some(answer.request.caller)).map_err(unread)?;
+        let ctx = self.context(Some(answer.request)).map_err(unread)?;
         let Some(Control { section, page, row, action }) = self.control(&ctx, &wanted).await.map_err(unread)? else {
             return Err(refused(StatusCode::CONFLICT, GONE));
         };
@@ -156,7 +159,15 @@ impl AgentSettings {
             },
         }
         let title = heading(section, &page, &row, action.as_ref());
-        let after = mutate(ctx, section, wanted.row.clone(), wanted.action.clone(), body).await?;
+        let after = match mutate(ctx, section, wanted.row.clone(), wanted.action.clone(), body).await {
+            Ok(after) => after,
+            // (It's on its way: the card is answered, so nobody is told later that it was left as it was.)
+            Err(refusal) => {
+                let words = sent(refusal).await?;
+                let line = format!("You said yes to {}.", title.trim_end_matches('…'));
+                return Ok(Done { told: format!("{line} {words} settings_read says later how it is."), words, title: None, open: None, line });
+            }
+        };
         if action.is_none() {
             let words = |row: &Value| person_words(row, &row["value"]).unwrap_or_else(|| "not set".into());
             let after = find_row(&after, &wanted.row);

@@ -309,7 +309,7 @@ pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) ->
     let Ok(known) = facts(ctx).await else {
         return json!({"ready":false,"fields":[]});
     };
-    check_form(
+    let (mut answer, name) = check_form(
         &known,
         if action["id"] == "edit" {
             id.strip_prefix("skill-")
@@ -317,8 +317,11 @@ pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) ->
             None
         },
         values,
-    )
-    .0
+    );
+    if ctx.for_agent {
+        answer["saves"] = json!({"name":name});
+    }
+    answer
 }
 
 fn install(values: &Value) -> (Value, String, String) {

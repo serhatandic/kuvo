@@ -318,8 +318,8 @@ struct Context {
     /// Asked by an agent's tool (`by_agents.rs`): a search leaves the Vault out, and this setup's
     /// usage settings are sent to its main computer from any of its computers.
     for_agent: bool,
-    /// The person whose yes on a card a change is made on: its routes are asked as them.
-    person: Option<kuvo_server::Caller>,
+    /// The request a person said yes to a card with: the change is made as theirs (`asker`).
+    person: Option<DispatchRequest>,
 }
 
 impl Context {
@@ -355,6 +355,11 @@ impl Context {
         }
     }
 
+    /// Whose request a change is: the person's yes on a card, else what asked for the page.
+    fn asker(&self) -> &DispatchRequest {
+        self.person.as_ref().unwrap_or(&self.request)
+    }
+
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         // (What deleting sessions takes is only read too.)
         if self.tab_read && (method == Method::GET || path == "kuvo/sessions/deletes") {
@@ -380,7 +385,7 @@ impl Context {
             body: body
                 .map(|body| serde_json::to_vec(&body).expect("JSON value").into())
                 .unwrap_or_default(),
-            caller: self.person.as_ref().unwrap_or(&self.request.caller).clone(),
+            caller: self.asker().caller.clone(),
         };
         let mut extensions = http::Extensions::new();
         if path.starts_with("kuvo/vault") {

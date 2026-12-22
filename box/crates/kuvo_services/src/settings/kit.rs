@@ -366,6 +366,7 @@ enum Kind {
     Number,
     Folder,
     Text,
+    Lines,
     Switch,
     Choice,
     #[serde(other)]
@@ -377,6 +378,7 @@ struct Choice {
     id: String,
 }
 
+/// What a row, or a form's field, takes as its value.
 #[derive(Deserialize)]
 pub struct Rule {
     kind: Kind,
@@ -395,7 +397,7 @@ impl Rule {
                 }),
                 "Send a number within its limits.",
             ),
-            Kind::Folder | Kind::Text => (value.is_string(), "Send text."),
+            Kind::Folder | Kind::Text | Kind::Lines => (value.is_string(), "Send text."),
             Kind::Switch => (value.is_boolean(), "Send true or false."),
             Kind::Choice => (
                 self.choices.iter().any(|c| value == &c.id),

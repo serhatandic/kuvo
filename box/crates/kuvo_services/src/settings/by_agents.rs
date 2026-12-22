@@ -148,7 +148,10 @@ pub(super) fn person_words(field: &Value, value: &Value) -> Option<String> {
         Value::Bool(on) => Some(if *on { "On" } else { "Off" }.into()),
         Value::String(text) if field["kind"] == "choice" => Some(field["choices"].as_array().into_iter().flatten()
             .find(|each| each["id"] == *text).and_then(|each| each["title"].as_str()).unwrap_or(text).into()),
-        Value::String(text) if text.is_empty() => Some(field["placeholder"].as_str().unwrap_or("None").into()),
+        // (A folder's or a number's placeholder is what's used while it's empty; any other is an
+        // example.)
+        Value::String(text) if text.is_empty() => Some(field["placeholder"].as_str()
+            .filter(|_| field["kind"] == "folder" || field["unit"].is_object()).unwrap_or("Empty").into()),
         Value::String(text) => Some(match field["unit"]["name"].as_str() {
             Some("%") => format!("{text}%"),
             Some(unit) => format!("{text} {unit}"),
@@ -163,6 +166,11 @@ pub(super) fn person_words(field: &Value, value: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The computer a row says it's about, where its page has other computers' too.
+pub(super) fn owner_of(row: &Value) -> Option<&str> {
+    row["computer"]["name"].as_str().filter(|name| !name.is_empty())
 }
 
 fn says(mark: Mark) -> &'static str {
@@ -194,6 +202,9 @@ fn actions_of(row: &Value) -> Vec<&Value> {
 fn row_lines(section: Section, row: &Value, whole: bool, indent: &str) -> String {
     let id = row["id"].as_str().unwrap_or_default();
     let mut out = format!("{indent}- {id}: {}", row["title"].as_str().filter(|title| !title.is_empty()).unwrap_or(title_of(section)));
+    if let Some(computer) = owner_of(row) {
+        let _ = write!(out, " · on {computer}");
+    }
     let most = if whole { usize::MAX } else { SHORT };
     // (One with only actions says its size or count beside its title; its value is for its button.)
     if let Some(value) = value_words(row, &row["value"], most).filter(|_| row["kind"] != "actions") {
@@ -275,7 +286,9 @@ fn page_lines(section: Section, page: &Value, words: &[String]) -> String {
     let mut out = String::new();
     let (mut said, mut more) = (0, 0);
     let found = |row: &Value| {
-        let text = format!("{} {} {}", row["id"].as_str().unwrap_or_default(), row["title"].as_str().unwrap_or_default(), row["line"].as_str().unwrap_or_default()).to_lowercase();
+        // (Only in what's said of it: a match in a line that isn't would tell what's in it.)
+        let line = row["line"].as_str().filter(|_| !guarded(section)).unwrap_or_default();
+        let text = format!("{} {} {line}", row["id"].as_str().unwrap_or_default(), row["title"].as_str().unwrap_or_default()).to_lowercase();
         words.iter().all(|word| text.contains(word.as_str()))
     };
     for note in page["notes"].as_array().into_iter().flatten() {
@@ -327,7 +340,7 @@ impl AgentSettings {
 
     /// Pages are read as this computer describes them to another's app; a change the person said
     /// yes to is made as their own request (`person`).
-    pub(super) fn context(&self, person: Option<kuvo_server::Caller>) -> Result<Context, String> {
+    pub(super) fn context(&self, person: Option<DispatchRequest>) -> Result<Context, String> {
         let dispatcher = self.dispatcher.get().and_then(WeakDispatcher::upgrade).ok_or("Kuvo is still starting. Try again in a moment.")?;
         let mut ctx = Context::with_request(self.settings.clone(), dispatcher, DispatchRequest {
             method: Method::GET,
@@ -436,12 +449,12 @@ impl AgentSettings {
         if !still_as_read(row, given.action, &json!(was)) {
             return Err(format!("It has changed since you read it. Now:\n{}", row_lines(section, row, true, "")));
         }
-        let given_values = self.fits(&ctx, &given, row, action).await?;
+        let (given_values, filled_in) = self.fits(&ctx, &given, row, action).await?;
         let mark = judged(section, given.row, given.action, action);
         let lowers = given.value.as_f64().zip(row["confirmBelow"]["value"].as_f64()).is_some_and(|(value, limit)| value < limit);
         match mark {
             Mark::Never(why) => Err(why.into()),
-            Mark::Does if !lowers => self.done(ctx, &given, row, action, given_values, was).await.map(Asked::Done),
+            Mark::Does if !lowers => self.done(ctx, &given, row, action, filled_in, was).await.map(Asked::Done),
             _ => {
                 let title = heading(section, &page, row, action);
                 Ok(Asked::Card(Box::new(Wanted {
@@ -449,16 +462,16 @@ impl AgentSettings {
                     row: given.row.into(),
                     action: given.action.map(str::to_owned),
                     value: given.value.clone(),
-                    values: given.values.clone(),
+                    values: given_values,
                     title,
                 })))
             }
         }
     }
 
-    /// Whether the control takes what's given now, and its form filled in with it: what the agent
-    /// didn't give stays as the form has it.
-    async fn fits(&self, ctx: &Context, given: &Given<'_>, row: &Value, action: Option<&Value>) -> Result<Value, String> {
+    /// Whether the control takes what's given now. Its form's values given, as they'd be saved, and
+    /// the whole form filled in with them: what the agent didn't give stays as the form has it.
+    async fn fits(&self, ctx: &Context, given: &Given<'_>, row: &Value, action: Option<&Value>) -> Result<(Value, Value), String> {
         let Some(action) = action else {
             if row.get("can").is_none() || matches!(row["kind"].as_str(), Some("status" | "actions" | "list")) {
                 return Err("That isn't something to change: it has only what its actions do.".into());
@@ -475,7 +488,7 @@ impl AgentSettings {
                 return Err("It's already so. Nothing was changed.".into());
             }
             keyless(given.value)?;
-            return Ok(Value::Null);
+            return Ok((Value::Null, Value::Null));
         };
         if ["opens", "sheet", "copies", "accountAction"].iter().any(|key| action.get(key).is_some()) {
             return Err(format!("Only the person does that, in the app: Settings › {} › {}.", title_of(given.section), action["title"].as_str().unwrap_or_default()));
@@ -484,15 +497,25 @@ impl AgentSettings {
             return Err(why.into());
         }
         let Some(fields) = action["form"]["fields"].as_array() else {
-            return if given.values.is_null() { Ok(Value::Null) } else { Err("That has no form: leave out values.".into()) };
+            return if given.values.is_null() { Ok((Value::Null, Value::Null)) } else { Err("That has no form: leave out values.".into()) };
         };
         let values = filled(fields, given.values)?;
         let checked = pages::check(ctx, given.section, row, action, &values).await;
         if checked["ready"] != true {
-            let words = checked["fields"].as_array().into_iter().flatten().filter(|field| field["tone"] != "good").filter_map(|field| field["words"].as_str()).collect::<Vec<_>>();
+            let fields = checked["fields"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let warns = fields.iter().any(|field| field["tone"] == "warning");
+            let words = fields.iter().filter(|field| if warns { field["tone"] == "warning" } else { field["tone"] != "good" }).filter_map(|field| field["words"].as_str()).collect::<Vec<_>>();
             return Err(if words.is_empty() { "Fill in what its form needs: read the row for its fields.".into() } else { words.join(" ") });
         }
-        Ok(values)
+        // (A name or an address its page saves another way is shown and kept that way.)
+        let mut given = given.values.clone();
+        for (id, saved) in checked["saves"].as_object().into_iter().flatten().filter(|(_, saved)| saved.is_string()) {
+            if let Some(value) = given.get_mut(id) {
+                *value = saved.clone();
+            }
+        }
+        let values = filled(fields, &given)?;
+        Ok((given, values))
     }
 
     async fn done(&self, ctx: Context, given: &Given<'_>, row: &Value, action: Option<&Value>, values: Value, was: &str) -> Result<String, String> {
@@ -506,7 +529,10 @@ impl AgentSettings {
         let page = mutate(ctx, section, given.row.into(), given.action.map(str::to_owned), body).await;
         let page = match page {
             Ok(page) => page,
-            Err(refusal) => return Err(pages::said(refusal, "It couldn't be changed.").await),
+            Err(refusal) => return match sent(refusal).await {
+                Ok(words) => Ok(format!("{}: {words} Tell the user. Read it again later to see how it is; don't change it again before that.", heading(section, &Value::Null, row, action))),
+                Err(refusal) => Err(pages::said(refusal, "It couldn't be changed.").await),
+            },
         };
         let after = find_row(&page, given.row);
         let title = heading(section, &page, row, action);
@@ -526,6 +552,19 @@ impl AgentSettings {
     }
 }
 
+/// The words of a change that went to another computer, which hasn't said it's made (`sent`): it
+/// may be, or will be, so it's neither refused nor done. Anything else is the refusal it was.
+pub(super) async fn sent(refusal: Refusal) -> Result<String, Refusal> {
+    let reply = refusal.reply();
+    let status = reply.status;
+    let bytes = reply.body.collect().await.map_err(|error| refused(StatusCode::BAD_GATEWAY, error.to_string()))?.to_bytes();
+    let value: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    match value["message"].as_str().filter(|_| value["sent"] == true) {
+        Some(words) => Ok(words.to_owned()),
+        None => Err(Refusal::json(status, value)),
+    }
+}
+
 const KEYS: &str = "Kuvo takes no keys or passwords from an agent: the person fills that in themselves, on its page in Settings. Leave it out.";
 
 /// Refused where a text holds what looks like a key: a card, its record and a chat aren't for one.
@@ -538,7 +577,7 @@ fn keyless(value: &Value) -> Result<(), String> {
     }
 }
 
-/// A form's values as it has them, with those `given`.
+/// A form's values as it has them, with those `given`: each one its field takes, and one it uses.
 pub(super) fn filled(fields: &[Value], given: &Value) -> Result<Value, String> {
     let mut values: serde_json::Map<String, Value> = fields.iter().filter_map(|field| Some((field["id"].as_str()?.to_owned(), field.get("value")?.clone()))).collect();
     let given = match given {
@@ -555,8 +594,18 @@ pub(super) fn filled(fields: &[Value], given: &Value) -> Result<Value, String> {
         if let Some(why) = why_not(field) {
             return Err(why.into());
         }
+        let title = field["title"].as_str().unwrap_or(id);
+        let rule: Rule = serde_json::from_value(field.clone()).map_err(|error| error.to_string())?;
+        rule.fits(value).map_err(|why| format!("{title} ({id}): {why}"))?;
         keyless(value)?;
         values.insert(id.clone(), value.clone());
+    }
+    // (One the form hides beside the others isn't saved, so a card can't show it as if it were.)
+    for field in fields.iter().filter(|field| field["id"].as_str().is_some_and(|id| given.contains_key(id))) {
+        let (Some(by), Some(is)) = (field["shown"]["field"].as_str(), field["shown"]["is"].as_array()) else { continue };
+        if !is.contains(values.get(by).unwrap_or(&Value::Null)) {
+            return Err(format!("{} isn't used with {by} as it is. It needs {by} to be {}.", field["id"].as_str().unwrap_or_default(), json!(is)));
+        }
     }
     Ok(Value::Object(values))
 }
@@ -672,6 +721,17 @@ mod tests {
         assert_eq!(judged(Section::Storage, "used", Some("refresh"), Some(&plain)), Mark::Does);
         for warns in [json!({"id":"refresh","confirm":{"title":"Sure?"}}), json!({"id":"refresh","style":"destructive"}), json!({"id":"refresh","sheet":"x"})] {
             assert_eq!(judged(Section::Storage, "used", Some("refresh"), Some(&warns)), Mark::Asks, "{warns}");
+        }
+    }
+
+    #[test]
+    fn an_empty_value_is_said_as_empty_or_as_what_is_used_then_never_as_an_example() {
+        let words = |field: Value| person_words(&field, &json!("")).unwrap();
+        assert_eq!(words(json!({"kind":"text","placeholder":"Answer in Turkish."})), "Empty");
+        assert_eq!(words(json!({"kind":"lines"})), "Empty");
+        assert_eq!(words(json!({"kind":"folder","placeholder":"~/kuvo/worktrees"})), "~/kuvo/worktrees");
+        for row in crate::usage::caps::rows("cap-default-", &Default::default(), None, &json!(true), &Value::Null) {
+            assert_eq!(words(row), "Off");
         }
     }
 

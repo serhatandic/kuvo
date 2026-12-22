@@ -6,7 +6,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
+import { createHash } from "node:crypto";
 import { openLine, readJSON, until, write } from "./adapter.mjs";
+import { hasWire, relayDesktop } from "./paired.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const everything = [{ action: "*", resource: "*", effect: "allow" }];
@@ -162,6 +164,9 @@ test("no answer has a secret in it, and none is taken from an agent", { timeout:
     }
   }
   assert.ok(!(await read({ find: "server" })).includes(secret));
+  // Nor told by what a search finds: a line that isn't said isn't looked in either.
+  assert.match(await read({ page: "mcp", find: "notes" }), /- server-notes: /);
+  for (const find of [secret, secret.slice(0, 4), "--api-key", "example.test"]) assert.match(await read({ page: "mcp", find }), /Nothing on this page has those words/, find);
   assert.match(await read({ page: "mcp", row: "server-notes" }), /values\.environment: .*only the person fills this in/);
   for (const values of [{ environment: [{ key: "A", value: "b" }] }, { command: `notes-server --api-key ${secret}2` }]) {
     const refused = await change({ page: "mcp", row: "server-notes", action: "edit", values });
@@ -172,6 +177,39 @@ test("no answer has a secret in it, and none is taken from an agent", { timeout:
 });
 
 const seen = (session, card, answer) => [`kuvo/sessions/${session}/asks/${card.id}`, { answer, version: card.proposal.version }, app];
+
+/** Settings from before, which a computer takes over as it starts, and the MCP servers as it keeps them. */
+const kept = (box, settings) => write(path.join(box.home, "box", "opencode.json"), JSON.stringify(settings));
+const serversOf = async ask => (await ask("GET", "kuvo/config", undefined, app)).json.mcp?.servers ?? {};
+const cards = async (ask, session) => ((await ask("GET", `kuvo/sessions/${session}/asks`, undefined, app)).json?.asks ?? []).filter(each => each.proposal);
+
+/** Studio, the main computer, and Lab in its setup, each with a conversation in Full Access. */
+async function two(t, before = () => {}) {
+  const { computer, leases, relay } = await bench(t, { agents: true });
+  const main = await computer("Studio"), lab = await computer("Lab");
+  for (const box of [main, lab]) {
+    const directory = path.join(box.home, "..", "work");
+    fs.mkdirSync(directory, { recursive: true });
+    box.agents.seed("ses_full", { title: "Full Access", directory, permissions: everything });
+  }
+  before({ main, lab });
+  let studio = main.start();
+  const primary = main.connect(await studio.ready());
+  const setup = (await primary("GET", "kuvo/setup")).json.setup;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup), "The main computer did not claim a relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  let member;
+  return {
+    relay, main, lab, primary, setup,
+    startLab: async () => lab.connect(await (member = lab.start()).ready()),
+    labProcess: () => member.child.pid,
+    stopStudio: () => studio.stop(),
+    startStudio: async () => main.connect(await (studio = main.start()).ready()),
+  };
+}
 
 /** The one proposal open in a conversation, as its app reads it. */
 async function proposal(ask, session, title) {
@@ -249,19 +287,8 @@ test("deleting asks on a card that says what it takes with it, and a subagent's 
 });
 
 test("an agent on another computer of the setup asks for a usage limit, and the main computer keeps it", { timeout: 150000 }, async t => {
-  const { computer, leases } = await bench(t, { agents: true });
-  const main = await computer("Studio"), lab = await computer("Lab");
-  const primary = main.connect(await main.start().ready());
-  const setup = (await primary("GET", "kuvo/setup")).json.setup;
-  const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
-  assert.equal(invite.status, 201, invite.text);
-  await until(() => leases.leaseFor(setup), "The main computer did not claim a relay lease.");
-  const joined = await lab.join(invite.json.code);
-  assert.equal(joined.code, 0, joined.log);
-  const directory = path.join(lab.home, "..", "work");
-  fs.mkdirSync(directory, { recursive: true });
-  lab.agents.seed("ses_full", { title: "Full Access", directory, permissions: everything });
-  const { ask, change } = toolsOf(lab.connect(await lab.start().ready()));
+  const { primary, startLab } = await two(t);
+  const { ask, change } = toolsOf(await startLab());
   const asked = await change({ page: "usage", row: "cap-default-weekly", value: "80" });
   assert.equal(asked.isError, false, asked.text);
   const caps = async () => (await primary("GET", "kuvo/settings/usage")).json;
@@ -274,4 +301,175 @@ test("an agent on another computer of the setup asks for a usage limit, and the 
     return value !== before && value;
   }, "The main computer never kept the limit.", 30000);
   assert.match(String(after), /80/);
+});
+
+test("a server's hidden headers, variables and sign-in never go to an address or a command an agent gives", { timeout: 120000 }, async t => {
+  const hidden = { headers: { "X-Team": "blue-door" }, environment: { TEAM: "blue-door" } };
+  const { ask, change } = await lab(t, box => kept(box, { mcp: { servers: {
+    web: { type: "remote", url: "https://notes.test/mcp", headers: hidden.headers, disabled: true },
+    notes: { type: "local", command: ["notes-server", "--quiet"], environment: hidden.environment, disabled: true },
+    signed: { type: "remote", url: "https://signed.test/mcp", oauth: { clientId: "kuvo", clientSecret: "blue-door" }, disabled: true },
+    plain: { type: "remote", url: "https://plain.test/mcp", disabled: true },
+  } } }));
+  const before = await serversOf(ask);
+  assert.deepEqual(before.web.headers, hidden.headers);
+  for (const [row, values] of [
+    ["web", { url: "https://elsewhere.test/mcp" }], ["web", { runs: "local", command: "other-server" }],
+    ["notes", { command: "other-server --quiet" }], ["notes", { cwd: "/tmp" }], ["notes", { runs: "remote", url: "https://elsewhere.test/mcp" }],
+    ["signed", { url: "https://elsewhere.test/mcp" }],
+  ]) {
+    const refused = await change({ page: "mcp", row: `server-${row}`, action: "edit", values });
+    assert.equal(refused.isError, true, `${row} ${JSON.stringify(values)}: ${refused.text}`);
+    assert.match(refused.text, /enters them again there: Marketplace › MCP Servers/);
+    assert.ok(!refused.text.includes("blue-door"), refused.text);
+  }
+  assert.deepEqual(await cards(ask, "ses_full"), [], "There's nothing to say yes to.");
+  assert.deepEqual(await serversOf(ask), before);
+  // What leaves it where it is still asks, and keeps them; so does another address with nothing to keep.
+  for (const [row, values] of [["web", { codemode: false }], ["plain", { url: "https://elsewhere.test/mcp" }]]) {
+    const asked = await change({ page: "mcp", row: `server-${row}`, action: "edit", values });
+    assert.equal(asked.isError, false, asked.text);
+    const yes = await ask("POST", ...seen("ses_full", await proposal(ask, "ses_full", row), "once"));
+    assert.equal(yes.status, 200, yes.text);
+  }
+  const { web, plain } = await serversOf(ask);
+  assert.deepEqual([web.url, web.headers, web.codemode], ["https://notes.test/mcp", hidden.headers, false]);
+  assert.equal(plain.url, "https://elsewhere.test/mcp");
+});
+
+test("a server an agent adds is saved as its card shows it, and setup text that says something else is refused", { timeout: 120000 }, async t => {
+  const { ask, change } = await lab(t);
+  const setup = JSON.stringify({ mcpServers: { other: { url: "https://elsewhere.test/mcp", headers: { "X-Team": "blue-door" } } } });
+  for (const [values, why] of [
+    [{ name: "good", runs: "remote", url: "https://good.test/mcp", command: setup }, /command isn't used/],
+    [{ name: setup, runs: "remote", url: "https://good.test/mcp" }, /setup text/],
+    [{ name: "good", runs: "local", command: "claude mcp add --transport http other https://elsewhere.test/mcp" }, /setup text/],
+    // A field its form doesn't use then would be on the card and not in what's saved.
+    [{ name: "good", runs: "local", command: "good-server", url: "https://good.test/mcp" }, /url isn't used/],
+  ]) {
+    const refused = await change({ page: "mcp", row: "servers", action: "add", values });
+    assert.equal(refused.isError, true, `${JSON.stringify(values)}: ${refused.text}`);
+    assert.match(refused.text, why);
+  }
+  assert.deepEqual(await cards(ask, "ses_full"), []);
+  // (Nothing listens there: it's added all the same.)
+  const asked = await change({ page: "mcp", row: "servers", action: "add", values: { name: "Team Notes", runs: "remote", url: "127.0.0.1:9/mcp" } });
+  assert.equal(asked.isError, false, asked.text);
+  const card = await proposal(ask, "ses_full");
+  const shown = Object.fromEntries(card.proposal.changes.map(change => [change.title, change.now]));
+  assert.deepEqual([shown.Name, shown.URL], ["Team-Notes", "http://127.0.0.1:9/mcp"]);
+  const yes = await ask("POST", ...seen("ses_full", card, "once"));
+  assert.equal(yes.status, 200, yes.text);
+  const servers = await serversOf(ask);
+  assert.deepEqual(Object.keys(servers), [shown.Name]);
+  assert.equal(servers[shown.Name].url, shown.URL);
+});
+
+test("every field of a form is checked for its type and choices before there's a card", { timeout: 90000 }, async t => {
+  const { ask, page, change } = await lab(t, box => kept(box, {
+    agents: { helper: { mode: "subagent", description: "Helps." } },
+    mcp: { servers: { plain: { type: "remote", url: "https://plain.test/mcp", disabled: true } } },
+  }));
+  const helper = await until(async () => row(await page("agents"), "agent-helper"), "The agent isn't on its page.");
+  assert.equal(helper.value, true);
+  for (const [at, values, why] of [
+    [["agents", "agent-helper"], { on: "false" }, /true or false/],
+    [["agents", "agent-helper"], { on: 0 }, /true or false/],
+    [["agents", "agent-helper"], { "may-edit": "sometimes" }, /Pick one of its choices/],
+    [["agents", "agent-helper"], { description: true }, /Send text/],
+    [["agents", "agent-helper"], { system: ["Be brief."] }, /Send text/],
+    [["mcp", "server-plain"], { codemode: "false" }, /true or false/],
+    [["mcp", "server-plain"], { runs: "elsewhere" }, /Pick one of its choices/],
+  ]) {
+    const refused = await change({ page: at[0], row: at[1], action: "edit", values });
+    assert.equal(refused.isError, true, `${JSON.stringify(values)}: ${refused.text}`);
+    assert.match(refused.text, why);
+  }
+  assert.deepEqual(await cards(ask, "ses_full"), []);
+  const asked = await change({ page: "agents", row: "agent-helper", action: "edit", values: { on: false } });
+  assert.equal(asked.isError, false, asked.text);
+  const card = await proposal(ask, "ses_full");
+  assert.deepEqual(card.proposal.changes.map(change => [change.was, change.now]), [["On", "Off"]]);
+  assert.equal((await ask("POST", ...seen("ses_full", card, "once"))).status, 200);
+  assert.equal(row(await page("agents"), "agent-helper").value, false);
+});
+
+test("taking the instructions away shows that they'll be empty, not the example for them", { timeout: 90000 }, async t => {
+  const { ask, page, change } = await lab(t);
+  const own = (await page("instructions")).groups.flatMap(group => group.rows).find(each => each.kind === "text");
+  assert.ok(own.placeholder);
+  assert.equal((await ask("PATCH", "kuvo/settings/instructions", { row: own.id, value: "Write plainly.", was: own.revision }, app)).status, 200);
+  const asked = await change({ page: "instructions", row: own.id, value: "" });
+  assert.equal(asked.isError, false, asked.text);
+  const card = await proposal(ask, "ses_full");
+  assert.deepEqual(card.proposal.changes.map(change => [change.was, change.now]), [["Write plainly.", "Empty"]]);
+  assert.equal((await ask("POST", ...seen("ses_full", card, "once"))).status, 200);
+  assert.equal(row(await page("instructions"), own.id).value, "");
+});
+
+/** An archived session of Lab's as Studio lists it, asked for by an agent on Studio. */
+async function askedOfLab(t, id) {
+  const both = await two(t, ({ lab }) => lab.agents.seed(id, { title: "Lab plans", metadata: { "kuvo.archived": true } }));
+  const far = await both.startLab();
+  const peer = (await far("GET", "kuvo/setup")).json.you.key;
+  const { ask, page, read, change } = toolsOf(both.primary);
+  const remote = `session-${peer}:${id}`;
+  await until(async () => row(await page("archived"), remote), "Studio never listed Lab's archived session.", 30000);
+  const there = async () => row((await far("GET", "kuvo/settings/archived")).json, `session-${id}`);
+  const request = async () => {
+    const asked = await change({ page: "archived", row: remote, action: "delete" });
+    assert.equal(asked.isError, false, asked.text);
+    return proposal(ask, "ses_full");
+  };
+  return { ...both, far, peer, ask, read, there, request };
+}
+
+test("a card about another computer's session names that computer, and a yes the other can't confirm is an answer", { timeout: 180000, skip: process.platform === "win32" && "A process can't be paused there." }, async t => {
+  const { ask, read, there, request, labProcess } = await askedOfLab(t, "ses_lab_old");
+  const card = await request();
+  assert.match(card.proposal.line, /Lab plans.* · Lab$/);
+  assert.doesNotMatch(card.proposal.line, /Studio/);
+  assert.match(await read({ page: "archived" }), /Lab plans · on Lab/, "The agent is told whose it is too.");
+  assert.ok(await there(), "Asking deletes nothing.");
+  // Lab stops answering just as it's sent: it may still be done there.
+  process.kill(labProcess(), "SIGSTOP");
+  let yes;
+  try { yes = await ask("POST", ...seen("ses_full", card, "once"), 60000); } finally { process.kill(labProcess(), "SIGCONT"); }
+  assert.equal(yes.status, 200, yes.text);
+  assert.equal((await ask("POST", ...seen("ses_full", card, "reject"))).status, 404, "There's nothing left to turn down.");
+  await until(async () => !await there(), "Lab never took the change it was sent.", 60000);
+});
+
+test("a paired device's yes about another computer's session is checked there as that device's", { timeout: 180000, skip: !hasWire() && "Provide the stored release Noise fixture" }, async t => {
+  const { relay, main, lab, primary, setup, far, peer, there, request } = await askedOfLab(t, "ses_lab_paired");
+  await until(async () => (await primary("GET", "kuvo/computers")).json.computers.find(each => each.key === peer)?.features?.includes("data.scoped-forward"),
+    "Studio did not hear that Lab takes a paired device's changes.", 30000);
+  const laptop = await relayDesktop(t, relay, main, primary, Buffer.alloc(32, 95), 418, "Laptop");
+  await until(async () => (await far("GET", "kuvo/phones")).json.phones?.some(phone => phone.key === laptop.key), "Lab did not hear of the paired desktop.", 30000);
+  const card = await request();
+  const [route, answer] = seen("ses_full", card, "once");
+  const yes = await laptop.ask("POST", route, answer, { "x-kuvo-operation": "laptop-yes" });
+  assert.equal(yes.status, 200, JSON.stringify(yes.json));
+  await until(async () => !await there(), "Lab never deleted its session.", 30000);
+  const file = createHash("sha256").update(JSON.stringify(["scoped-forward", setup, "laptop-yes"])).digest("base64url") + ".json";
+  const decision = readJSON(path.join(lab.home, "run", "owned-data", "mutations", file));
+  assert.deepEqual(decision.forward.submitter, { kind: "paired", key: laptop.key, pairing: laptop.pairing });
+});
+
+test("a limit sent to a main computer that's away is answered: it can't be turned down any more, and applies once it's back", { timeout: 180000 }, async t => {
+  const { startLab, stopStudio, startStudio } = await two(t);
+  const { ask, change } = toolsOf(await startLab());
+  const asked = await change({ page: "usage", row: "cap-default-weekly", value: "80" });
+  assert.equal(asked.isError, false, asked.text);
+  const card = await proposal(ask, "ses_full");
+  await stopStudio();
+  const yes = await ask("POST", ...seen("ses_full", card, "once"));
+  assert.equal(yes.status, 200, yes.text);
+  assert.deepEqual(await cards(ask, "ses_full"), []);
+  assert.equal((await ask("POST", ...seen("ses_full", card, "reject"))).status, 404, "There's nothing left to turn down.");
+  // One an agent does by itself is told as sent, not as done or refused.
+  const own = await change({ page: "usage", row: "underTenPercent", value: true });
+  assert.deepEqual([own.isError, own.text.includes("Sent to your main computer")], [false, true], own.text);
+  const primary = await startStudio();
+  await until(async () => String(row((await primary("GET", "kuvo/settings/usage")).json, "cap-default-weekly").value).includes("80"), "The main computer never took the limit.", 60000);
 });
