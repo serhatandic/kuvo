@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Marketplace now has four skills: **Fix a bug at its cause**, **First principles**, **Every interaction** and **Export bots to Kuvo**. The other eight ready-made skills are no longer listed; any you already installed keep working.
+
 - On a Mac you added to your setup with an earlier beta, agents and their commands could run two to four times slower after a restart, because macOS kept them on its slowest cores. They use all cores again, usually as soon as the Mac has updated, and otherwise the next time Kuvo starts there. An agent that’s already running speeds up the next time it starts.
 - If Kuvo on your Mac stops and doesn’t come back by itself, the app says so and offers **Start Kuvo**. If it can’t start, you’ll see why and can try again.
 - While Kuvo on your Mac isn’t running, Settings lists your other computers by name and says when it last checked them, instead of showing old states as current.

@@ -524,26 +524,26 @@ async fn a_daily_check_tells_once_for_new_skill_updates_and_stays_quiet_for_the_
 #[tokio::test]
 async fn a_newer_catalog_version_is_marked_and_installs_with_its_checked_revision() {
     let b = boxes(None).await;
-    let (_, listed) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/review-changes", None).await;
+    let (_, listed) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/bugfix", None).await;
     let (status, added) = call(
         &b.dispatcher,
         Method::POST,
-        "kuvo/marketplace/skills/review-changes/add",
+        "kuvo/marketplace/skills/bugfix/add",
         Some(json!({ "version": listed["available"]["version"], "revision": listed["available"]["revision"] })),
     )
     .await;
     assert_eq!(status, 200, "{added}");
-    let (_, details) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/review-changes", None).await;
+    let (_, details) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/bugfix", None).await;
     assert!(details.get("available").is_none(), "installed at the catalog's version: {details}");
     let (_, page) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
-    assert!(!row_update(&page, "review-changes"), "{page}");
+    assert!(!row_update(&page, "bugfix"), "{page}");
     let (home, account) = (b.home.clone(), b.account.clone());
 
-    // The catalog refreshes with a newer version of review-changes.
+    // The catalog refreshes with a newer version of bugfix.
     let mut catalog: Value = serde_json::from_str(include_str!("../../../../../catalog/index.json")).unwrap();
     catalog["revision"] = json!(catalog["revision"].as_u64().unwrap_or(0) + 1);
-    let newer = kuvo_setup::marketplace_data::pack_file("SKILL.md", b"---\nname: review-changes\ndescription: Review a change.\n---\nA newer checklist.\n");
-    if let Some(skill) = catalog["skills"].as_array_mut().unwrap().iter_mut().find(|skill| skill["id"] == "review-changes") {
+    let newer = kuvo_setup::marketplace_data::pack_file("SKILL.md", b"---\nname: bugfix\ndescription: Fix a bug.\n---\nA newer checklist.\n");
+    if let Some(skill) = catalog["skills"].as_array_mut().unwrap().iter_mut().find(|skill| skill["id"] == "bugfix") {
         skill["version"] = json!("1.1.0");
         skill["files"] = json!([newer]);
     }
@@ -551,8 +551,8 @@ async fn a_newer_catalog_version_is_marked_and_installs_with_its_checked_revisio
     std::fs::write(home.join("box/marketplace/catalog-v1.json"), catalog.to_string()).unwrap();
     let next = boxes_in(Some((&home, &account)), None).await;
     let (_, page) = call(&next.dispatcher, Method::GET, "kuvo/marketplace", None).await;
-    assert!(row_update(&page, "review-changes"), "{page}");
-    let (_, details) = call(&next.dispatcher, Method::GET, "kuvo/marketplace/skills/review-changes", None).await;
+    assert!(row_update(&page, "bugfix"), "{page}");
+    let (_, details) = call(&next.dispatcher, Method::GET, "kuvo/marketplace/skills/bugfix", None).await;
     let available = &details["available"];
     assert_eq!(available["version"], json!("1.1.0"), "{details}");
     assert_eq!(available["changes"][0]["path"], json!("SKILL.md"));
@@ -560,13 +560,13 @@ async fn a_newer_catalog_version_is_marked_and_installs_with_its_checked_revisio
     let (status, updated) = call(
         &next.dispatcher,
         Method::POST,
-        "kuvo/marketplace/skills/review-changes/add",
+        "kuvo/marketplace/skills/bugfix/add",
         Some(json!({ "version": available["version"], "revision": available["revision"], "was": details["revision"] })),
     )
     .await;
     assert_eq!(status, 200, "{updated}");
-    let (_, details) = call(&next.dispatcher, Method::GET, "kuvo/marketplace/skills/review-changes", None).await;
+    let (_, details) = call(&next.dispatcher, Method::GET, "kuvo/marketplace/skills/bugfix", None).await;
     assert!(details.get("available").is_none(), "{details}");
     let (_, page) = call(&next.dispatcher, Method::GET, "kuvo/marketplace", None).await;
-    assert!(!row_update(&page, "review-changes"), "{page}");
+    assert!(!row_update(&page, "bugfix"), "{page}");
 }
