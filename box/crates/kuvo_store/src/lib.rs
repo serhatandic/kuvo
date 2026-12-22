@@ -9,6 +9,7 @@ pub mod diff;
 pub mod fence;
 pub mod file_kinds;
 pub mod files;
+pub mod folders;
 pub mod plan_refusal;
 pub mod message_files;
 pub mod message_origin;
