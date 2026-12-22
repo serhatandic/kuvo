@@ -60,7 +60,7 @@ pub use answer::{AnswerKind, AnswerLine};
 pub use dialog::{ConfirmDialog, InlineConfirm, Modal, ModalWidth};
 pub use dropdown::{Dropdown, DropdownStyle};
 pub use picker::{PickerItem, PickerList};
-pub use picker_line::{LineTone, PickerLine};
+pub use picker_line::{LineTone, PickerLine, PickerRefresh};
 pub use popover::{PopoverCard, Raised};
 pub use card::Card;
 pub use proposal::ProposalCard;

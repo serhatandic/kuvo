@@ -474,6 +474,22 @@ fn model_picker_accounts(workspace: &mut Workspace, window: &mut Window, cx: &mu
         picker.update(cx, |picker, cx| picker.show_rail("claude", cx));
     }
 }
+/// Every model, as ★ lists them where there's a star.
+fn model_look_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.show_rail("starred", cx));
+    }
+}
+fn model_look_antigravity(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.show_rail("antigravity", cx));
+    }
+}
+fn model_look_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.type_search("opus", cx));
+    }
+}
 fn model_picker_accounts_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(picker) = landing_model_picker(workspace, window, cx) {
         picker.update(cx, |picker, cx| {
@@ -675,6 +691,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "model-look-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-look-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-look-early", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-updated", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-silent", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-several", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_all) },
+    Screen { slug: "model-look-narrow", width: 720., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-antigravity", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_antigravity) },
+    Screen { slug: "model-look-names-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_search) },
+    Screen { slug: "model-look-names-starred", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_all) },
     Screen { slug: "model-picker-claude-code", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_claude_code) },
     Screen { slug: "model-picker-favourites", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_favourites) },
     Screen { slug: "model-picker-search-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search_all) },
@@ -6075,19 +6098,31 @@ fn main() -> anyhow::Result<()> {
                 let update = |label: &str| serde_json::json!({ "id": "update", "label": label, "providers": ["claude-code"] });
                 let news = match screen.slug.trim_start_matches("model-look-") {
                     "asking" => serde_json::json!({ "tone": "busy", "title": "Asking Claude Code…" }),
-                    "nothing" => serde_json::json!({ "tone": "quiet", "title": "Nothing new. Checked {ago}.", "since": NOW }),
+                    "nothing" => serde_json::json!({ "tone": "quiet", "title": "Nothing new. Checked {ago}.", "short": "Nothing new", "since": NOW }),
                     "new" => serde_json::json!({ "tone": "plain", "title": "Opus is new" }),
                     "out" => serde_json::json!({ "tone": "plain", "title": "Claude Code 2.4.2 is out", "detail": "You have 2.4.1", "action": update("Update") }),
                     "updating" => serde_json::json!({ "tone": "busy", "title": "Updating Claude Code…", "detail": "You can keep working" }),
+                    "updated" => serde_json::json!({ "tone": "plain", "title": "Claude Code is now 2.4.2", "detail": "No new models in it" }),
+                    "silent" => serde_json::json!({ "tone": "warning", "title": "Couldn’t ask Claude Code", "detail": "List from 2 hours ago",
+                        "action": { "id": "look", "label": "Try Again", "providers": ["claude-code"] } }),
+                    "several" => serde_json::json!({ "tone": "warning", "title": "Couldn’t ask Codex", "detail": "No new models from the others",
+                        "action": { "id": "look", "label": "Try Again", "providers": ["codex-cli"] } }),
                     "early" => serde_json::json!({ "tone": "plain", "title": "Codex 0.180.0-alpha.19", "detail": "Early version. Can have bugs.",
                         "action": { "id": "getEarly", "label": "Get It", "providers": ["codex-cli"] } }),
                     "failed" => serde_json::json!({ "tone": "warning", "title": "Update didn’t finish", "detail": "Claude Code is still 2.4.1 after “claude update”.", "action": update("Try Again") }),
                     _ => serde_json::Value::Null,
                 };
                 let mut lines = serde_json::json!({ "rest": { "tone": "quiet", "title": "Checked {ago}", "since": NOW - 7_200_000. } });
-                if !news.is_null() { lines["news"] = news; }
+                if !news.is_null() {
+                    lines["news"] = news;
+                    lines["newsAt"] = serde_json::json!(NOW + 1.);
+                }
+                if screen.slug.ends_with("antigravity") || screen.slug.contains("-names-") {
+                    stand_in.offers_antigravity();
+                    stand_in.set_starred(vec![("antigravity", "claude-opus-5-5"), ("antigravity", "gemini-3-pro"), ("claude-code", "opus")]);
+                }
                 let new = if screen.slug == "model-look-new" { serde_json::json!([{ "providerID": "claude-code", "id": "opus", "at": NOW + 1. }]) } else { serde_json::json!([]) };
-                stand_in.set_look(serde_json::json!({ "at": NOW, "agents": { "claude-code": lines, "claude-code@w0rk1a2b": lines }, "others": lines, "all": lines, "new": new }));
+                stand_in.set_look(serde_json::json!({ "at": NOW, "agents": { "claude-code": lines, "claude-code@w0rk1a2b": lines, "antigravity": lines }, "others": lines, "all": lines, "new": new }));
             },
             _ if screen.slug.starts_with("remove993") => {
                 // Each agent's own row offers Remove (#993), and says where its program is.
