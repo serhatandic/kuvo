@@ -154,7 +154,8 @@ pub trait Agent: Adoption {
         self.models(false)
     }
 
-    /// A tool-free answer outside any saved conversation.
+    /// A tool-free answer outside any saved conversation, at the model's level (`variant`) where
+    /// one is given. Dropping the call stops it.
     fn can_generate(&self) -> bool {
         false
     }
@@ -162,7 +163,7 @@ pub trait Agent: Adoption {
         &'a self,
         _prompt: &'a str,
         _model: Option<&'a crate::session::ModelRef>,
-    ) -> AdapterCall<'a, String> {
+    ) -> AdapterCall<'a, crate::generate::OneOff> {
         Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
     }
 

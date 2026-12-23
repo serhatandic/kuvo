@@ -512,6 +512,7 @@ pub(crate) fn said_line(activity: Activity, steps: Option<usize>) -> (LineWords,
             verb: line.verb.into(),
             object: line.object.into(),
             running: line.running,
+            strong: false,
             note: line.note.map(Into::into),
             timed: line.timed.and_then(|words| timed(words, line.since, line.from)),
         };
@@ -1035,10 +1036,13 @@ pub fn message_body(
 
 /// Words `n` of `step`, of row `key`, as [`message_body`] draws them, for a view that sets a step's
 /// words out itself (a group chat's result); none where there are none. [`message_units`] has them.
-pub fn step_words(key: &str, step: &Step, n: usize, selection: &SelectionState, looks: &Looks) -> Option<AnyElement> {
+pub fn step_words(key: &str, step: &Step, n: usize, quiet: bool, selection: &SelectionState, looks: &Looks) -> Option<AnyElement> {
     let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.to_owned()), base);
     match step.content.get(n)? {
-        Content::Text(text) if !text.trim().is_empty() => Some(words_block(step, n, text, &sel, looks)),
+        Content::Text(text) if !text.trim().is_empty() => {
+            let words = markdown_block(step, n, text, &sel, looks);
+            Some(if quiet { words.quiet() } else { words }.into_any_element())
+        }
         _ => None,
     }
 }
@@ -1084,7 +1088,7 @@ fn framed(ix: usize, key: &str, body: AnyElement, gap: gpui::Pixels, actions: Op
 }
 
 /// The height of a message's actions row: the gap under a row, which it fills without growing.
-const ACTIONS: gpui::Pixels = space::S5;
+pub(crate) const ACTIONS: gpui::Pixels = space::S5;
 
 /// What a message's row can do under the pointer: its time, Copy and Quote, and Edit on one of
 /// yours its box can take again.
@@ -1995,12 +1999,16 @@ fn posted_letter(step: &Step, parts: &[usize]) -> Option<Letter> {
 
 /// Block `n` of a step's words, as Markdown, with the pictures written in it.
 fn words_block(step: &Step, n: usize, text: &str, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks) -> AnyElement {
+    div().child(markdown_block(step, n, text, sel, looks)).into_any_element()
+}
+
+fn markdown_block(step: &Step, n: usize, text: &str, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks) -> Markdown {
     let mut words = with_items(Markdown::from_blocks(SharedString::from(format!("{}:{n}", step.id)), parsed(looks.items.as_deref(), text)).selectable(sel(&[n as u32])), looks);
     // (Pictures written in its words, drawn as the conversation reads them.)
     if text.contains("![") {
         words = words.pictures(crate::pictures::words_pictures(&step.id, n, text, MADE.0, looks));
     }
-    div().child(words).into_any_element()
+    words
 }
 
 /// The adapted shown file for tool item `(step, n)`, when it is a completed
@@ -2554,7 +2562,11 @@ pub fn letters(user: &kuvo_box::messages::UserMessage) -> Vec<Letter> {
             .collect();
     }
     let parts = user.parts();
-    let Some(mail) = parts.mail else { return Vec::new() };
+    let Some(mail) = parts.mail else {
+        // Of a kind this app doesn't know: a line like the others, never a message of yours.
+        if !user.is_passed_on() { return Vec::new() }
+        return vec![Letter { kind: Kind::Mail, from: "Kuvo".into(), status: None, said: parts.words.trim().to_owned(), preview: None, target: None, busy: false, error: None, note: None }];
+    };
     let from = crate::tool_step::clean_person(&mail.name).unwrap_or_else(|| "Another agent".to_owned());
     let target = Some(mail.session).filter(|session| session != "unknown" && !session.is_empty()).map(Opens::Session);
     vec![Letter { kind: Kind::Mail, from, status: None, said: parts.words.trim().to_owned(), preview: None, target, busy: false, error: None, note: None }]

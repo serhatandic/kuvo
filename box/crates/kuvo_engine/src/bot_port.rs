@@ -247,6 +247,28 @@ impl BotEngine {
         crate::queue::limit::automatic_resume(&self.engine, session, error).await
     }
 
+    /// Whether a turn that ended at a limit at `ended` goes on by itself, as its queue is now.
+    pub async fn limit_goes_on(&self, session: &str, ended: u64) -> bool {
+        crate::queue::limit::goes_on_still(&self.engine, session, ended).await
+    }
+
+    /// Whether the conversation is held at a usage limit or cap it goes on after by itself: when,
+    /// where that's known.
+    pub async fn limit_until(&self, session: &str) -> Option<Option<u64>> {
+        let queue = self.engine.queues.get(session).await.ok()?;
+        queue.limit_until()
+    }
+
+    /// Told as any conversation's queue changes.
+    pub fn queue_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.engine.queues.changes()
+    }
+
+    /// Told as any conversation stops at a limit or goes on.
+    pub fn limit_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.engine.queues.limit_changes()
+    }
+
     /// Why the conversation's line is held at a usage limit, in words; none where it isn't.
     pub async fn limit_stop(&self, session: &str) -> Option<String> {
         let queue = self.engine.queues.get(session).await.ok()?;
@@ -447,16 +469,21 @@ impl BotEngine {
     /// Start the new bot with the user's job under a normal conversation message id.
     pub async fn start_job(&self, session: &str, text: &str) -> bool {
         let Ok(message) = crate::send::new_id(&self.engine) else { return false };
-        self.agent_prompt(session, &message, text).await
+        self.prompt_as(session, &message, text, true).await
     }
 
     /// `text` sent into the conversation as `message`, its turn started; whether it got there.
     pub async fn agent_prompt(&self, session: &str, message: &str, text: &str) -> bool {
+        self.prompt_as(session, message, text, false).await
+    }
+
+    /// `person`: whether the person wrote it.
+    async fn prompt_as(&self, session: &str, message: &str, text: &str, person: bool) -> bool {
         let Ok(_rental) = kuvo_os::rental::enter() else { return false; };
         let Some(source) = self.theirs(session).await else {
             return false;
         };
-        let parts = serde_json::json!({ "kuvo": { "parts": crate::parts::read_parts(text) } });
+        let parts = serde_json::json!({ "kuvo": { "parts": crate::parts::read_parts(text), "person": person } });
         let prompt = crate::AgentPrompt {
             id: message.to_owned(),
             text: text.to_owned(),

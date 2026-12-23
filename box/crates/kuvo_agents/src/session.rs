@@ -694,6 +694,8 @@ pub struct LimitWindow {
 /// has it: what it was already writing comes from before it read the message.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MessageRead {
+    /// Replay starts with this message. Earlier steps of the same turn won't be repeated.
+    ReplayStart,
     /// It has read it: all it writes from here on comes after.
     Now,
     /// It took it and doesn't say when it reads it: that's once the step under way has ended,

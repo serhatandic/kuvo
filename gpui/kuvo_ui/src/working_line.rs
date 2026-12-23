@@ -54,6 +54,8 @@ pub struct LineWords {
     pub object: SharedString,
     /// Whether it still goes on.
     pub running: bool,
+    /// The verb stands out from what follows it: it says who is waited for.
+    pub strong: bool,
     /// Said after them at once ("failed").
     pub note: Option<SharedString>,
     /// Said after them, in the note's place, once it has been a while.
@@ -441,7 +443,7 @@ impl RenderOnce for WorkingLine {
             .when(you, |d| d.medium())
             .when(!words.verb.is_empty(), |d| {
                 let verb = if both { SharedString::from(format!("{}\u{a0}", words.verb)) } else { words.verb.clone() };
-                d.child(div().when(both, |d| d.flex_none()).when(!both, |d| d.min_w_0().truncate()).opacity(verb_in).child(verb))
+                d.child(div().when(both, |d| d.flex_none()).when(!both, |d| d.min_w_0().truncate()).when(words.strong, |d| d.text_color(c.text)).opacity(verb_in).child(verb))
             })
             .when(!words.object.is_empty(), |d| d.child(div().min_w_0().truncate().relative().left(further).opacity(object_in).child(words.object.clone())));
         let after = after.map(|after| {

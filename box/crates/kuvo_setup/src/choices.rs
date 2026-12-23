@@ -10,6 +10,8 @@ use serde_json::{Map, Value, json};
 
 pub const MODEL: &str = "model";
 pub const SUBAGENT_MODEL: &str = "subagentModel";
+/// The model that suggests what to write next. None: nothing is suggested.
+pub const SUGGESTION_MODEL: &str = "suggestionModel";
 /// The coding agent a new session starts on where no model is chosen.
 pub const AGENT: &str = "agent";
 pub const THINKING: &str = "thinking";
@@ -41,6 +43,13 @@ pub fn of_computer(name: &str, key: &str) -> String {
 pub fn whose(choice: &str) -> Option<&str> {
     let (name, key) = choice.split_once(':')?;
     ([KEEP_AWAKE, OTHER_COMPUTERS].contains(&name) && kuvo_wire::keys::decode_exact::<32>(key).is_some()).then_some(key)
+}
+
+/// A standalone computer reports these from its own files each time it joins.
+pub(crate) fn only_own(fields: &Map<String, Value>, own: &str) -> bool {
+    !fields.is_empty() && fields.iter().all(|(key, value)| {
+        whose(key) == Some(own) && value["by"] == own && accepted(key, value).as_ref() == Some(value)
+    })
 }
 
 /// Who made a choice (a computer, by its key), and when (Unix ms, by its clock).
@@ -124,7 +133,7 @@ pub fn checked(key: &str, value: &Value) -> Option<Value> {
         return fits.then(|| value.clone());
     }
     let fits = match key {
-        MODEL | SUBAGENT_MODEL => value.is_null() || text(value, 300) && value != "",
+        MODEL | SUBAGENT_MODEL | SUGGESTION_MODEL => value.is_null() || text(value, 300) && value != "",
         // (Empty is a choice of its own: branches start with nothing.)
         BRANCH_PREFIX => value.is_null() || text(value, 200),
         AGENT | THINKING => value.is_null() || text(value, 200) && value != "",
@@ -149,10 +158,30 @@ mod tests {
     const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
     #[test]
+    fn only_local_settings_reported_by_their_owner_are_bootstrap_data() {
+        let other = kuvo_wire::keys::encode(&[1; 32]);
+        let setting = of_computer(OTHER_COMPUTERS, KEY);
+        let mut fields = Map::from_iter([
+            (setting.clone(), made(json!(true), KEY, 1)),
+            (of_computer(KEEP_AWAKE, KEY), made(json!({"keepsAwake": false}), KEY, 1)),
+        ]);
+        assert!(only_own(&fields, KEY));
+        assert!(!only_own(&fields, &other));
+        fields.insert(setting.clone(), made(json!(true), &other, 2));
+        assert!(!only_own(&fields, KEY));
+        fields.insert(setting.clone(), made(Value::Null, KEY, 3));
+        assert!(!only_own(&fields, KEY));
+        fields.insert(setting, made(json!(false), KEY, 4));
+        fields.insert(BRANCH_PREFIX.into(), made(json!("dev/"), KEY, 5));
+        assert!(!only_own(&fields, KEY));
+    }
+
+    #[test]
     fn a_choice_is_only_what_its_page_can_offer() {
         for (key, good, bad) in [
             (MODEL, json!("anthropic/claude"), json!("")),
             (SUBAGENT_MODEL, Value::Null, json!(3)),
+            (SUGGESTION_MODEL, json!("codex-cli/gpt"), json!("")),
             (BRANCH_PREFIX, json!(""), json!("a\nb")),
             (SEARCH_ENGINE, json!("kagi"), json!("")),
             (OFFERS_TO_SAVE, json!(false), json!("no")),

@@ -398,6 +398,8 @@ export function agentsOn(home, env) {
     sent: (method) => agents.heard().filter((line) => line.message?.method === method).map((line) => line.message),
     /** The words of each prompt the agent was handed, in order. */
     prompts: () => agents.sent("session/prompt").map((message) => message.params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n")),
+    /** New input in order. A prompt can quote earlier messages before its own. */
+    inputs: () => agents.prompts().map(text => text.split("\n\nUser message:\n").at(-1)),
     /** Record the queue links exactly when a prompt reaches the agent, before it does any work. */
     observeQueuePrompts: folder => write(path.join(root, "acp-observe-queue.json"), JSON.stringify(folder)),
     /** The steps of a turn that waits on a subagent until `gate`: the only time `agy` takes a

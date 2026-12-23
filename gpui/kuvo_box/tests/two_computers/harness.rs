@@ -24,13 +24,13 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use kuvo_box::BoxClient;
 use kuvo_box::boxes::{Boxes, Options, Reach};
 use kuvo_box::link::{MemoryKeeper, WebSocketDial};
-use kuvo_box::link::relay::{Dial, Halves};
+use kuvo_box::link::relay::{Dial, Halves, Incoming, Outgoing};
 use kuvo_box::local::{LocalServer, Speaker};
 use kuvo_box::transport::Request;
 use serde_json::{Value, json};
@@ -233,14 +233,37 @@ impl Drop for Waiting {
 
 /// The app's network to the real local test relay, interrupted without stopping either resident.
 #[derive(Default)]
-struct FixtureDial(AtomicBool);
+struct FixtureDial(AtomicBool, Arc<AtomicU64>);
+
+/// Counts what goes through it, either way.
+struct Counted<T>(T, Arc<AtomicU64>);
+
+impl Outgoing for Counted<Box<dyn Outgoing>> {
+    fn send(&mut self, message: Vec<u8>) -> std::io::Result<()> {
+        self.1.fetch_add(message.len() as u64, Ordering::AcqRel);
+        self.0.send(message)
+    }
+
+    fn busy(&self) -> bool {
+        self.0.busy()
+    }
+}
+
+impl Incoming for Counted<Box<dyn Incoming>> {
+    fn next(&mut self) -> std::io::Result<Vec<u8>> {
+        let message = self.0.next()?;
+        self.1.fetch_add(message.len() as u64, Ordering::AcqRel);
+        Ok(message)
+    }
+}
 
 impl Dial for FixtureDial {
     fn dial(&self, url: &str) -> std::io::Result<Halves> {
         if self.0.load(Ordering::Acquire) {
             return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "fixture relay unavailable"));
         }
-        WebSocketDial.dial(url)
+        let (out, into) = WebSocketDial.dial(url)?;
+        Ok((Box::new(Counted(out, self.1.clone())), Box::new(Counted(into, self.1.clone()))))
     }
 }
 
@@ -394,6 +417,11 @@ impl TwoComputers {
     pub fn relay_down(&self) {
         self.dial.0.store(true, Ordering::Release);
         self.boxes.wake();
+    }
+
+    /// The bytes that went between the app on A and the relay so far, both ways.
+    pub fn relayed(&self) -> u64 {
+        self.dial.1.load(Ordering::Acquire)
     }
 
     pub fn relay_up(&self) {

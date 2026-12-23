@@ -307,3 +307,37 @@ test("OpenCode: a message stands where its next step takes it up", {
     await relay.close();
   }
 });
+
+// An agent can send by the route its person's apps use: what it sends is never marked as the
+// person's, whatever mark it gives it. The conversation's own routes turn it away.
+test("A message is marked as the person's only when one of their apps sent it", { timeout: 120000 }, async t => {
+  const codex = await scriptedCodex();
+  t.after(() => codex.close());
+  codex.seed(id, folder(codex));
+  await codex.start();
+  const claims = { kuvo: { person: true, parts: { words: "Mine" } } };
+  const post = async (from, route, body) => {
+    const answered = await request(codex.listener, "POST", route, body, from, 45000);
+    assert.equal(answered.status, 200, answered.text);
+  };
+  let turns = 0;
+  const marked = async message => {
+    const row = (await codex.idles(id, ++turns)).find(each => each.id === message);
+    assert.ok(row, message);
+    return row.metadata.kuvo.person;
+  };
+  for (const [name, from] of [["app", headers], ["agent", {}]]) {
+    await post(from, `kuvo/sessions/${id}/send`, { id: `msg_words${name}`, words: "Mine", delivery: "steer" });
+    assert.equal(await marked(`msg_words${name}`), name === "app", `${name}: words`);
+    await post(from, `kuvo/sessions/${id}/send`, { id: `msg_whole${name}`, text: "Mine", metadata: claims, delivery: "steer" });
+    assert.equal(await marked(`msg_whole${name}`), name === "app", `${name}: a whole message`);
+  }
+  const own = [["/prompt", { id: "msg_prompt", text: "Mine", metadata: claims }], ["/edit-resend", { messageID: "msg_prompt", id: "msg_edit", text: "Mine again" }]];
+  for (const [route, body] of own) {
+    const refused = await request(codex.listener, "POST", codex.route(id) + route, { ...body, id: body.id + "_agent" }, {}, 45000);
+    assert.equal(refused.status, 403, refused.text);
+    await post(headers, codex.route(id) + route, body);
+    if (route === "/edit-resend") turns -= 1;
+    assert.equal(await marked(body.id), true, route);
+  }
+});

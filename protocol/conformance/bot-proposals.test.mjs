@@ -602,6 +602,29 @@ test("a bot keeping or clearing its own job offers Undo in its conversation", { 
   }
 });
 
+test("a job a bot changed while the person edits it is asked about by the bot's name", { timeout: 200000 }, async t => {
+  const d = await desk(t);
+  await d.agent(propose());
+  assert.equal((await d.yes(await d.card())).status, 200);
+  const [id] = d.bots();
+  const bot = await d.bot(id);
+  await d.begun(bot);
+  await until(async () => (await d.rows(bot.session)).at(-1)?.type === "idle", "First job did not end.", 30000);
+  const save = body => d.call("PATCH", `kuvo/bots/${id}`, body, app, 30000);
+  const [changed] = await d.agentIn(bot.session, ["set_job", { summary: "Read", details: "Only read the board." }]);
+  assert.equal(changed.isError, false, changed.text);
+  const asked = await save({ jobDetails: "Mine.", jobBase: JOB });
+  assert.deepEqual([asked.status, asked.json.by, asked.json.text], [409, "Scout", "Only read the board."], asked.text);
+  assert.match(asked.json.message, /^Scout changed this job/);
+  assert.equal((await d.bot(id)).jobDetails, "Only read the board.");
+  // The person's own change since is nobody's to name, and neither is one by a plain conversation.
+  assert.equal((await save({ jobDetails: "Mine.", jobBase: asked.json.text })).status, 200);
+  assert.equal((await save({ jobDetails: "Again.", jobBase: JOB })).json.by, undefined);
+  await d.agent(["bot_change", { bot: "Scout", job: "Rest." }]);
+  const other = await save({ jobDetails: "Again.", jobBase: "Mine." });
+  assert.deepEqual([other.status, other.json.by, other.json.text], [409, undefined, "Rest."], other.text);
+});
+
 test("a bot is changed and paused at once, and the person can undo it until something else changes it", { timeout: 240000 }, async t => {
   const d = await desk(t);
   await d.agent(propose({ wakes: [{ when: "+1d", every: "1d", note: "Look" }] }));

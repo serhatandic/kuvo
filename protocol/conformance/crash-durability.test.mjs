@@ -65,8 +65,8 @@ test("seeded resident crashes preserve confirmed work, messages, wakes and outpu
     return reply.json;
   };
   await queueReady(ask);
-  // What reached the model.
-  const said = () => here.agents.prompts();
+  // A later turn may carry an unread message in its history. Only new inputs count as sends.
+  const said = here.agents.inputs;
   const heard = words => said().filter(text => text.includes(words)).length;
   const verify = async (released = false) => {
     const rows = (await ok("GET", "kuvo/work-queue?owner=all")).items;
@@ -85,7 +85,8 @@ test("seeded resident crashes preserve confirmed work, messages, wakes and outpu
         messages = await here.agents.rows(record, busy);
         const sent = messages.filter(row=>row.type==="user" && row.id===saved.message);
         const queued = (snapshot.items ?? []).filter(row=>row.id===saved.message);
-        assert.ok(sent.length<=1 && queued.length<=1 && heard(saved.words)<=1, "duplicate message");
+        assert.ok(sent.length <= 1 && queued.length <= 1, "duplicate message row " + saved.message);
+        assert.ok(heard(saved.words) <= 1, "duplicate delivery " + saved.message);
         if (released && saved.steered) {
           return heard(saved.words)===1 || queued.some(row=>/not confirmed/i.test(row.deliveryLine ?? ""));
         }

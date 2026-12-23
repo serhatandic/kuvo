@@ -16,6 +16,7 @@ const RECOVERS: &[&str] = &[
     "schedule_wake_up",
     "watch_for_change",
     "cancel_wake_up",
+    "user_at_computer",
 ];
 
 pub struct Operation {

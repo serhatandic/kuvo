@@ -5,15 +5,48 @@ use crate::{
     session::{
         Answer, AskSink, EventEnvelope, ModelRef, Outcome, PermissionAsk, PermissionMode,
         PermissionReply, Preflight, Prompt, QuestionAsk, TextKind, TurnEvent, TurnInput, TurnKind,
-        TurnResult, TurnSink, VendorState,
+        TurnResult, TurnSink, Usage, VendorState,
     },
 };
 use std::{
+    future::Future,
     io,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+/// What a one-off call came to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OneOff {
+    pub text: String,
+    /// The tokens it used, where its agent says and keeps no record of its own that Usage reads
+    /// (the others are counted from that).
+    pub usage: Option<Usage>,
+}
+
+impl From<String> for OneOff {
+    fn from(text: String) -> Self {
+        Self { text, usage: None }
+    }
+}
+
+/// Runs a one-off call in a task of its own. Dropping what's returned tells the call to stop, and
+/// the task still cleans up after itself: its turn stopped, its conversation and folder gone.
+pub(crate) async fn stoppable<F>(run: impl FnOnce(CancellationToken) -> F) -> io::Result<OneOff>
+where
+    F: Future<Output = io::Result<OneOff>> + Send + 'static,
+{
+    let stop = CancellationToken::new();
+    let running = tokio::spawn(run(stop.clone()));
+    let _stop = stop.drop_guard();
+    running.await.map_err(io::Error::other)?
+}
+
+pub(crate) fn stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "The one-off answer was stopped.")
+}
 
 pub(crate) struct Collect {
     text: Mutex<String>,
@@ -29,10 +62,12 @@ impl Collect {
         })
     }
 
-    pub async fn result(&self, within: Duration) -> io::Result<String> {
+    pub async fn result(&self, within: Duration, stop: &CancellationToken) -> io::Result<String> {
         let mut done = self.done.subscribe();
-        let result = tokio::time::timeout(within, done.wait_for(Option::is_some))
+        let result = stop
+            .run_until_cancelled(tokio::time::timeout(within, done.wait_for(Option::is_some)))
             .await
+            .ok_or_else(stopped)?
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "The one-off answer took too long."))?
             .map_err(|_| io::Error::other("The agent stopped before answering."))?;
         let result = result.as_ref().cloned().expect("finished");
@@ -44,10 +79,7 @@ impl Collect {
                 .trim()
                 .to_owned()),
             Outcome::Failed(error) => Err(io::Error::other(error.message)),
-            Outcome::Interrupted => Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "The one-off answer was stopped.",
-            )),
+            Outcome::Interrupted => Err(stopped()),
             Outcome::AgentExited(error) => Err(io::Error::other(error.map_or_else(
                 || "The agent exited before answering.".to_owned(),
                 |error| error.message,

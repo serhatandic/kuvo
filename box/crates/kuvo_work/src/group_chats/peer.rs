@@ -73,7 +73,7 @@ fn journal(
     acknowledged: bool,
 ) -> Reply<PeerJournal> {
     Ok(PeerJournal {
-        kuvo: 1,
+        kuvo: 2,
         peer: peer.to_owned(),
         direction,
         digest: digest(&mail)?,
@@ -227,7 +227,6 @@ impl GroupChats {
                 .values()
                 .filter_map(|j| {
                     if let MailKind::Grant { grant, .. } = &j.mail.body
-                        && grant.answer_by > self.now()
                         && b.sent
                             .get(&(j.peer.clone(), format!("reply_{}", j.mail.delivery)))
                             .is_some_and(|answer| {
@@ -363,9 +362,10 @@ impl GroupChats {
                     let b = group_chats.0.network.book.lock().unwrap();
                     let done = b.sent.get(&key).is_none_or(|j| j.acknowledged);
                     let blocked = !priority(&mail.body)
-                        && b.sent
-                            .values()
-                            .any(|j| !j.acknowledged && j.peer == peer && priority(&j.mail.body));
+                        && b.sent.values().any(|j| {
+                            !j.acknowledged && j.peer == peer
+                                && (priority(&j.mail.body) || goes_before(&j.mail.body, &mail.body))
+                        });
                     (done, blocked)
                 };
                 if done {
@@ -381,26 +381,24 @@ impl GroupChats {
                 if connected && !blocked && next.is_none() {
                     if let MailKind::Invite { invitation } | MailKind::Start { invitation, .. } =
                         &mail.body
-                        && (invitation.answer_by <= group_chats.now()
-                            || group_chats.0.actor.watch(&invitation.group_chat).is_ok_and(|rx| {
-                                !rx.borrow().members.iter().any(|m| {
-                                    m.admission.operation == invitation.operation
-                                        && m.answer_by.is_some()
-                                })
-                            }))
+                        && group_chats.0.actor.watch(&invitation.group_chat).is_ok_and(|rx| {
+                            !rx.borrow().members.iter().any(|m| {
+                                m.admission.operation == invitation.operation
+                                    && m.invited_at.is_some()
+                            })
+                        })
                     {
                         let _ = group_chats.mark_sent(&key);
                         break;
                     }
                     if let MailKind::Grant { grant, .. } = &mail.body
-                        && (grant.answer_by <= group_chats.now()
-                            || view::owner(&reader, &grant.key.member)
+                        && (view::owner(&reader, &grant.key.member)
                                 .is_ok_and(|owner| owner != peer)
                             || group_chats
                                 .0
                                 .actor
                                 .watch(&grant.key.group_chat)
-                                .is_ok_and(|rx| rx.borrow().grant.as_ref() != Some(grant)))
+                                .is_ok_and(|rx| rx.borrow().grant.as_ref().is_none_or(|g| g.key != grant.key)))
                     {
                         let _ = group_chats.mark_sent(&key);
                         break;
@@ -529,8 +527,7 @@ impl GroupChats {
         let weak = Arc::downgrade(&self.0);
         let voice = self.0.voice.clone();
         tokio::spawn(async move {
-            let outcome = voice
-                .follow(key.clone())
+            let outcome = noting_limits(&weak, &voice, &key, voice.follow(key.clone()))
                 .await
                 .unwrap_or(Settlement::Failed);
             let Some(inner) = weak.upgrade() else { return };
@@ -549,6 +546,52 @@ impl GroupChats {
             group_chats.0.network.book.lock().unwrap().following.remove(&id);
         });
         Ok(())
+    }
+
+    /// Whether the computer of `grant` has it, to be answered when that conversation gets to it.
+    pub(super) fn arrived(&self, grant: &Grant) -> bool {
+        let key = &grant.key;
+        key.computer == self.here() || self.0.network.book.lock().unwrap().sent.values().any(|j| {
+            j.acknowledged && j.peer == key.computer && matches!(&j.mail.body, MailKind::Grant { grant, .. } if &grant.key == key)
+        })
+    }
+
+    /// Whether that task was handed to the computer `peer`.
+    pub(super) fn handed(&self, peer: &str, group_chat: &GroupChatRef, task: &str) -> bool {
+        self.0.network.book.lock().unwrap().sent.values().any(|j| {
+            j.peer == peer && matches!(&j.mail.body, MailKind::StartTask { part } if part.group_chat == *group_chat && part.task == task)
+        })
+    }
+
+    pub(super) async fn noting_limits<T>(&self, key: &GrantKey, work: Pending<'_, T>) -> Reply<T> {
+        noting_limits(&Arc::downgrade(&self.0), &self.0.voice, key, work).await
+    }
+
+    /// What this computer last said of that turn's limit, and how often.
+    fn last_limit(&self, key: &GrantKey) -> (u64, Option<Limit>) {
+        if key.group_chat.host == self.here() {
+            return self.0.actor.watch(&key.group_chat).ok()
+                .and_then(|chat| chat.borrow().limited.clone())
+                .filter(|l| l.grant == key.grant)
+                .map_or((0, None), |l| (l.n, l.limit));
+        }
+        let book = self.0.network.book.lock().unwrap();
+        book.sent.values()
+            .filter_map(|j| match &j.mail.body {
+                MailKind::Limited { key: of, n, limit } if of == key => Some((*n, limit.clone())),
+                _ => None,
+            })
+            .max_by_key(|(n, _)| *n)
+            .unwrap_or_default()
+    }
+
+    async fn say_limit(&self, key: &GrantKey, n: u64, limit: Option<Limit>) -> Reply<()> {
+        let (host, key) = (key.group_chat.host.clone(), key.clone());
+        if host == self.here() {
+            self.submit(key.group_chat.clone(), Command::Limited { key, n, limit }).await.map(drop)
+        } else {
+            self.enqueue(host, digest(&("limited", &key, n))?, MailKind::Limited { key, n, limit })
+        }
     }
 
     pub(super) async fn incoming(&self, sender: String, mail: GroupChatMail) -> Reply<()> {
@@ -801,6 +844,7 @@ impl GroupChats {
                 Cancel { .. }
                 | Result { .. }
                 | Settle { .. }
+                | Limited { .. }
                 | CheckTask { .. }
                 | StartTask { .. }
                 | TaskReport { .. },
@@ -869,8 +913,7 @@ impl GroupChats {
             }),
             Invite { invitation } | Start { invitation, .. }
                 if invitation.group_chat.host == sender
-                    && invitation.computer == self.here()
-                    && invitation.answer_by > self.now() =>
+                    && invitation.computer == self.here() =>
             {
                 let fresh = if let Start { fresh, .. } = &mail.body {
                     Some(fresh.clone())
@@ -893,15 +936,14 @@ impl GroupChats {
             Grant { grant, page }
                 if grant.key.group_chat.host == sender
                     && grant.key.computer == self.here()
-                    && grant.key.group_chat == page.group_chat
-                    && grant.answer_by > self.now() =>
+                    && grant.key.group_chat == page.group_chat =>
             {
                 let key = &grant.key;
                 self.require_owner(&key.member, &self.here())?;
                 if cancelled(&self.0.network.book.lock().unwrap(), key) {
                     return Err(GroupChatError::Conflict);
                 }
-                self.0.voice.prompt(grant.clone(), page.clone()).await?;
+                self.noting_limits(key, self.0.voice.prompt(grant.clone(), page.clone())).await?;
                 if cancelled(&self.0.network.book.lock().unwrap(), key) {
                     self.0.voice.cancel(key.clone()).await?;
                     return Err(GroupChatError::Conflict);
@@ -915,8 +957,8 @@ impl GroupChats {
                 self.0.voice.cancel(key.clone()).await?;
                 Ok(ack)
             }
+            // (The turn was given to that computer, even if the member has moved since.)
             Settle { key, outcome } if key.computer == sender && key.group_chat.host == self.here() => {
-                self.require_owner(&key.member, sender)?;
                 self.submit(
                     key.group_chat.clone(),
                     Command::Settled {
@@ -927,42 +969,30 @@ impl GroupChats {
                 .await?;
                 Ok(ack)
             }
+            Limited { key, n, limit } if key.computer == sender && key.group_chat.host == self.here() => {
+                let limited = Command::Limited { key: key.clone(), n: *n, limit: limit.clone() };
+                self.submit(key.group_chat.clone(), limited).await?;
+                Ok(ack)
+            }
             CheckTask { part } | StartTask { part } => {
                 // Work must refer to the exact immutable result already
-                // committed by this host and delivered to this member.
-                let known = {
-                    let book = self.0.network.book.lock().unwrap();
-                    let received = || book.received.values().filter(|j| j.peer == sender);
-                    let invited = received().any(|j| match &j.mail.body {
-                        Invite { invitation } | Start { invitation, .. } => {
-                            invitation.group_chat == part.group_chat
-                                && invitation.leader == part.leader
-                                && invitation.member == part.assignment.member
-                        }
-                        _ => false,
-                    });
-                    if !invited {
-                        return Err(GroupChatError::Conflict);
-                    }
-                    received().any(|j| {
-                        let Result {
-                            group_chat,
-                            member,
-                            result,
-                        } = &j.mail.body
-                        else {
-                            return false;
-                        };
-                        group_chat == &part.group_chat
+                // committed by this host and delivered to this member. That
+                // says all there is to know of the chat: who leads it, and
+                // who was invited where, can have changed since it joined.
+                if part.group_chat.host != sender {
+                    return Err(GroupChatError::Conflict);
+                }
+                let known = self.0.network.book.lock().unwrap().received.values().any(|j| {
+                    j.peer == sender && matches!(&j.mail.body, Result { group_chat, member, result, .. }
+                        if group_chat == &part.group_chat
                             && member == &part.assignment.member
                             && result.id == part.result
                             && !result.fallback
                             && result.assignments.iter().enumerate().any(|(i, a)| {
                                 a == &part.assignment
                                     && part.task == format!("{}_task_{i}", result.id)
-                            })
-                    })
-                };
+                            }))
+                });
                 if !known {
                     return Err(GroupChatError::Unavailable(
                         "Waiting for the saved result.".into(),
@@ -980,16 +1010,44 @@ impl GroupChats {
                 group_chat,
                 member,
                 result,
+                tell,
             } if group_chat.host == sender => {
                 self.require_owner(member, &self.here())?;
                 self.0
                     .voice
-                    .inform(group_chat.clone(), member.clone(), Some(result.clone()))
+                    .inform(group_chat.clone(), member.clone(), tell.clone().map(|name| (name, result.clone())))
                     .await?;
                 Ok(ack)
             }
             _ => Err(GroupChatError::Conflict),
         }
+    }
+}
+/// Does `work` for that turn, and says meanwhile when its conversation stops at a usage limit it
+/// goes on after by itself.
+async fn noting_limits<T>(
+    chats: &std::sync::Weak<service::Inner>,
+    voice: &Arc<dyn Voice>,
+    key: &GrantKey,
+    mut work: Pending<'_, T>,
+) -> Reply<T> {
+    let (mut n, mut was) = match chats.upgrade() {
+        Some(inner) => GroupChats(inner).last_limit(key),
+        None => return Err(GroupChatError::Unsupported),
+    };
+    let mut readable = true;
+    loop {
+        let limit = tokio::select! {
+            done = &mut work => return done,
+            limit = voice.limited(key.clone(), was.clone()), if readable => limit,
+        };
+        let (Ok(limit), Some(inner)) = (limit, chats.upgrade()) else {
+            readable = false;
+            continue;
+        };
+        n += 1;
+        readable = GroupChats(inner).say_limit(key, n, limit.clone()).await.is_ok();
+        was = limit;
     }
 }
 const INITIAL_RETRY: Duration = Duration::from_secs(15);
@@ -1010,6 +1068,10 @@ fn cancelled(b: &Book, key: &GrantKey) -> bool {
     b.received
         .values()
         .any(|j| matches!(&j.mail.body,MailKind::Cancel{key:k} if k==key && j.peer==key.group_chat.host))
+}
+/// What a turn posted arrives before the word that it ended, which would close it to the post.
+fn goes_before(post: &MailKind, end: &MailKind) -> bool {
+    matches!((post, end), (MailKind::Action { call }, MailKind::Settle { key, .. }) if call.grant.as_ref() == Some(key))
 }
 fn priority(body: &MailKind) -> bool {
     matches!(

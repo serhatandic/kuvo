@@ -615,7 +615,7 @@ impl View {
         features.extend(SETUP_VALUES);
         features.push("box.atWork");
         if self.group_chats_enabled() {
-            features.push(crate::GROUP_CHATS_V1);
+            features.push(crate::GROUP_CHATS_PEER);
         }
         // Peer mail capabilities, not new client route features.
         features.push(crate::setup_lists::LIST_DELTA_FEATURE);

@@ -4,7 +4,7 @@
 //! what deleting each takes with it, in its words; and a bot's sessions
 //! (`kuvo/work?bot=`). As a box does, it decides what a bot may be: the app draws what it says.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use kuvo_protocol::bot_words;
 use serde_json::{Map, Value, json};
@@ -35,8 +35,7 @@ pub struct Bots {
     /// The bots of your other computers, as each last told this box: a change to one is held for
     /// its computer.
     pub elsewhere: Vec<Value>,
-    /// Each bot's memory files, indexed by the names on its page.
-    pub memory: HashMap<String, BTreeMap<String, String>>,
+    pub(super) notes: super::bot_notes::BotNotes,
     /// New Bot requests answered, by their id.
     made: HashMap<String, Value>,
     edited_personality: Option<Value>,
@@ -48,6 +47,12 @@ pub struct Bots {
     pub pending: Vec<String>,
     /// The Work Queue as a bot's page reads it (`Null`: the read failed); none, an empty list.
     pub page_queue: Option<Value>,
+    /// The bots that can hand a bot work, by its id.
+    pub sources: HashMap<String, Vec<String>>,
+    /// What a bot can be set to can't be read.
+    pub offers_fail: bool,
+    /// COMPAT(2027-06-22): it lists a bot's work whole, as a box from before `work=short`.
+    pub lists_work_whole: bool,
     /// It can't check what it holds now: `held` and `refused` are left out of its list.
     pub unsealed: bool,
     /// Nothing can be made or changed now (503, as with its engine stopped).
@@ -57,6 +62,10 @@ pub struct Bots {
     /// (`bots.make.job`); without, it makes a bot as a box from before did.
     pub keeps_job: bool,
     pub started_job: Option<(String, String)>,
+    /// When a bot's job last changed, by its id (`jobChanged`).
+    pub job_changed: HashMap<String, f64>,
+    /// The bot that last changed each one's job, by name.
+    pub job_by: HashMap<String, String>,
     /// Chief, the setup's main bot, where it names one (`bots.primary`).
     pub primary: Option<Primary>,
     /// Who New Bot's sentence goes to (`kuvo/bots/describe`); none, a box from before.
@@ -183,17 +192,22 @@ impl Bots {
                 },
             ],
             last_replies: HashMap::new(),
-            memory: HashMap::new(),
+            notes: Default::default(),
             made: HashMap::new(),
             edited_personality: None,
             next: 1,
             down: false,
             pending: Vec::new(),
             page_queue: None,
+            sources: HashMap::new(),
+            offers_fail: false,
+            lists_work_whole: false,
             unsealed: false,
             stopped: false,
             keeps_job: true,
             started_job: None,
+            job_changed: HashMap::new(),
+            job_by: HashMap::new(),
             primary: None,
             describe: None,
         }
@@ -206,7 +220,7 @@ impl Bots {
             "id": "bot_chief", "session": "ses_chief", "name": "Chief",
             "look": { "color": "indigo", "shape": "round", "face": "bright" },
             "job": "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you, and shows new users around",
-            "jobDetails": "", "paused": false, "watching": 0, "agents": false, "personality": "preset.mentor",
+            "jobDetails": "Do quick things yourself, and hand bigger work to sessions and the other bots.\n\n- Keep track of it, and say when something needs you.\n- Show new people around.", "paused": false, "watching": 0, "agents": false, "personality": "preset.mentor",
             "folder": format!("{HOME}/.kuvo-code/bots/chief"), "created": made_at(now - 60_000.0),
             "now": { "working": 0, "asking": 0, "finished": now - 60_000.0, "state": "done", "since": now - 60_000.0 },
         }));
@@ -357,7 +371,8 @@ impl Bots {
                         && row["unlisted"] != true
                         && row["name"].is_string()
                 }).collect();
-                let choices: Vec<Value> = others.iter().map(|row| {
+                let sources = self.sources.get(*id).cloned().unwrap_or_default();
+                let choices: Vec<Value> = others.iter().filter(|row| !sources.iter().any(|source| row["id"] == json!(source))).map(|row| {
                     let id = row["id"].as_str().unwrap_or_default();
                     // Only a name two bots share shows its computer.
                     let twin = others.iter().filter(|other| other["name"] == row["name"]).count() > 1;
@@ -367,32 +382,38 @@ impl Bots {
                 let sources = json!({
                     "id":"sources","title":"Takes work from",
                     "note":format!("These bots can hand {} work that fits its job. Only you can change this list.", bot["name"].as_str().unwrap_or_default()),
-                    "rows":[]
+                    "rows":others.iter().filter(|row| sources.iter().any(|source| row["id"] == json!(source))).map(|row| json!({"id":row["id"],"kind":"source","title":row["name"],"detail":"","meta":"","action":"remove","label":"Remove"})).collect::<Vec<_>>()
                 });
                 let picker = json!({"id":"choices","title":"Add Bot…","rows":choices});
-                let files = self.memory.entry(id.to_string()).or_insert_with(sample_memory);
-                let selected = query("memoryFile").filter(|file| files.contains_key(file)).or_else(|| files.keys().next().cloned());
-                let rows: Vec<_> = files.iter().map(|(file, text)| {
-                    let open = Some(file) == selected.as_ref();
-                    let mut row = json!({"id":file,"title":file,"kind":"file","detail":if open {text.as_str()} else {""},
-                        "meta":if open {format!("revision-{text}")} else {String::new()},"action":if open {"edit"} else {"select"}});
-                    if file == "MEMORY.md" {
-                        row["label"] = json!("Main notes");
-                    }
-                    row
-                }).collect();
-                let mut memory = json!({"id":"memory","title":"Memory","rows":rows});
-                if files.is_empty() {
-                    memory["empty"] = json!("Nothing saved in memory yet.");
+                let memory = self.notes.on_page(id, query("memory").as_deref() == Some("apart"), query("memoryFile"), now);
+                answer["sections"].as_array_mut().unwrap().extend([sources, picker].into_iter().chain(memory));
+                if !self.lists_work_whole && query("work").as_deref() == Some("short") {
+                    let ended = sessions.iter().filter(|session| !matches!(session["state"].as_str(), Some("working" | "asking" | "idle"))).count();
+                    kuvo_protocol::bot_page::short(&mut answer, Some(ended));
                 }
-                answer["sections"].as_array_mut().unwrap().extend([sources, picker, memory]);
+                match self.job_changed.get(*id) {
+                    Some(at) => answer["jobChanged"] = json!(at),
+                    None if self.primary.as_ref().is_some_and(|primary| primary.bot == *id) => answer["jobBy"] = json!("kuvo"),
+                    None => {}
+                }
                 (200,answer)
             }
+            ("POST", ["kuvo", "bots", id, "sources"]) => {
+                let sources = self.sources.entry((*id).to_owned()).or_default();
+                let source = body["id"].as_str().unwrap_or_default().to_owned();
+                sources.retain(|each| *each != source);
+                if body["add"] == true {
+                    sources.push(source);
+                }
+                (200, json!({}))
+            }
+            ("GET" | "PUT" | "DELETE", ["kuvo", "bots", id, "memory"]) | ("POST", ["kuvo", "bots", id, "memory", "restore"]) => self.notes_answer(method, id, query, body, now),
             // (None: a box from before.)
             ("GET", ["kuvo", "bots", "describe"]) => match &self.describe {
                 Some(said) => (200, said.clone()),
                 None => (404, json!({ "message": "No such route." })),
             },
+            ("GET", ["kuvo", "bots", "templates"]) if self.offers_fail => (503, json!({ "message": "Not now." })),
             ("GET", ["kuvo", "bots", "templates"]) => {
                 let mut offered = templates(projects, market);
                 if let Some(edited) = &self.edited_personality
@@ -486,8 +507,14 @@ impl Bots {
         Some((activity["sessions"].as_array().cloned().unwrap_or_default(), finished))
     }
 
-    pub fn set_work(&mut self, bot: &str, sessions: Vec<Value>) {
+    pub fn set_work(&mut self, bot: &str, mut sessions: Vec<Value>) {
         self.stopped_work.remove(bot);
+        // (What the box says of every session, where a test leaves it out: one it started itself.)
+        for session in sessions.iter_mut().filter_map(Value::as_object_mut) {
+            for (field, value) in [("startedBy", json!(bot)), ("depth", json!(1)), ("tokens", json!(0))] {
+                session.entry(field).or_insert(value);
+            }
+        }
         self.work_overrides.insert(bot.to_owned(), sessions);
     }
 
@@ -579,9 +606,10 @@ impl Bots {
     }
 
     fn change(&mut self, id: &str, body: &Value, now: f64) -> (u16, Value) {
-        let Some(change) = body.as_object().filter(|change| !change.is_empty()) else {
+        let Some(mut change) = body.as_object().filter(|change| !change.is_empty()).cloned() else {
             return (400, json!({ "message": "Say what to change." }));
         };
+        let base = change.remove("jobBase");
         if body.get("name").is_some_and(|name| name.as_str().is_none_or(|name| name.trim().is_empty())) {
             return (400, explained(bot_words::NEEDS_NAME));
         }
@@ -611,7 +639,10 @@ impl Bots {
         }
         // One that lives on another computer: held for it, a later change on top.
         if let Some(computer) = self.there(id).map(|there| there["computer"].as_str().unwrap_or_default().to_owned()) {
-            return (202, json!({ "held": self.hold(id, &computer, Some(change), false, now) }));
+            if base.is_some() {
+                return (409, json!({ "message": "Open the bot on its current computer to edit its job." }));
+            }
+            return (202, json!({ "held": self.hold(id, &computer, Some(&change), false, now) }));
         }
         if self.stopped {
             return (503, json!({ "message": "The bot couldn’t be changed: the engine isn’t running." }));
@@ -620,14 +651,9 @@ impl Bots {
             return (404, json!({ "message": "There’s no such bot here." }));
         };
         if let Some(edit) = change.get("memory") {
-            let files = self.memory.entry(id.to_owned()).or_insert_with(sample_memory);
-            let Some(text) = files.get_mut(edit["file"].as_str().unwrap_or_default()) else {
-                return (400, json!({"message":"Choose a memory file."}));
-            };
-            if edit["revision"] != format!("revision-{text}") {
-                return (409, json!({"message":"This file changed."}));
+            if let Err(refused) = self.notes.save_on_page(id, edit, now) {
+                return refused;
             }
-            *text = edit["text"].as_str().unwrap().to_owned();
             return (200, json!({"bot":said(bot),"memorySaved":edit["file"]}));
         }
         // An effort is one of its model's own (the one it has, or the one the change names).
@@ -642,7 +668,25 @@ impl Bots {
         if change.contains_key("model") || change.contains_key("effort") {
             bot.as_object_mut().map(|bot| bot.remove("modelWords"));
         }
-        for (field, value) in change {
+        if let Some(base) = base.as_ref().and_then(Value::as_str) {
+            let job = bot["jobDetails"].as_str().unwrap_or_default().to_owned();
+            match kuvo_protocol::bot_memory::over_job(base, change["jobDetails"].as_str().unwrap_or_default(), &job) {
+                Ok(both) => change["jobDetails"] = json!(both),
+                Err((theirs, yours)) => {
+                    let by = self.job_by.get(id);
+                    let mut changed = json!({ "message": format!("{} changed this job while you were editing.", by.map_or("Someone", String::as_str)), "text": job, "theirs": theirs, "yours": yours });
+                    if let Some(by) = by {
+                        changed["by"] = json!(by);
+                    }
+                    return (409, changed);
+                }
+            }
+        }
+        if change.get("jobDetails").is_some_and(|details| *details != bot["jobDetails"]) {
+            self.job_changed.insert(id.to_owned(), now);
+            self.job_by.remove(id);
+        }
+        for (field, value) in &change {
             match field.as_str() {
                 // (Done above: it's its model's variant.)
                 "effort" => {}
@@ -855,11 +899,4 @@ pub fn conversation(session: &str, now: f64) -> Option<Vec<Value>> {
         ]),
         _ => None,
     }
-}
-
-fn sample_memory() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        ("MEMORY.md".into(), "# Notes".into()),
-        ("memory/releases.md".into(), "Ship on Friday.".into()),
-    ])
 }

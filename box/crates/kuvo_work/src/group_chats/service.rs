@@ -28,7 +28,7 @@ impl Dispatch for Effects {
         Box::pin(async move {
             let group_chats = GroupChats(self.0.upgrade().ok_or(GroupChatError::Unsupported)?);
             match delivery.effect {
-                Effect::Note(_) | Effect::Observe(_) | Effect::Task(_) => {
+                Effect::Note { .. } | Effect::Observe(_) | Effect::Task(_) => {
                     if let Some(other) = &self.1 {
                         other.deliver(group_chat, delivery).await
                     } else {
@@ -51,10 +51,15 @@ pub(super) fn target(command: &ClientCommand) -> Reply<(&str, &str, Option<Group
         ClientCommand::Send(c) => (&c.operation, &c.group_chat),
         ClientCommand::Stop(c) => (&c.operation, &c.group_chat),
         ClientCommand::Viewed(c) => (&c.operation, &c.group_chat),
-        ClientCommand::StartWork(c) => (&c.operation, &c.group_chat),
+        ClientCommand::Answer(c) => (&c.operation, &c.group_chat),
+        ClientCommand::GoOn(c) => (&c.operation, &c.group_chat),
+        ClientCommand::Lead(c) => (&c.operation, &c.group_chat),
     };
     Ok((&link.host, operation, Some(view::reference(link)?)))
 }
+
+/// How long a fresh session may take to show up in the directory.
+const LISTED: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 fn operation(id: &str) -> Reply<()> {
     if id.trim().is_empty() || id.len() > 256 {
@@ -194,11 +199,11 @@ impl GroupChats {
             )),
             GroupChatTool::GroupChatRead(read) => Ok(read.group_chat.clone()),
             GroupChatTool::GroupChatRequestFloor(request) => Ok(request.group_chat.clone()),
-            _ => call
-                .grant
-                .as_ref()
-                .map(|g| g.group_chat.clone())
-                .ok_or(GroupChatError::Conflict),
+            tool => match (call.grant.as_ref().map(|g| &g.group_chat), tool.named()) {
+                (Some(given), Some(named)) if given != named => Err(GroupChatError::Conflict),
+                (Some(id), _) | (None, Some(id)) => Ok(id.clone()),
+                (None, None) => Err(GroupChatError::Conflict),
+            },
         }
     }
 
@@ -215,7 +220,11 @@ impl GroupChats {
         if group_chat.host != self.here() || call.computer != sender {
             return Err(GroupChatError::Conflict);
         }
-        self.require_owner(&call.member, sender)?;
+        // A turn is the computer's it was given to until it ends, wherever its member is by then.
+        // The actor knows whether it's still that turn.
+        if call.grant.as_ref().is_none_or(|key| key.computer != sender) {
+            self.require_owner(&call.member, sender)?;
+        }
         if !matches!(call.tool, GroupChatTool::GroupChatOpen(_)) {
             let snapshot = self.0.actor.watch(&group_chat)?.borrow().clone();
             if !snapshot.members.iter().any(|m| {
@@ -228,8 +237,8 @@ impl GroupChats {
             if !matches!(
                 call.tool,
                 GroupChatTool::GroupChatRead(_) | GroupChatTool::GroupChatRequestFloor(_)
-            ) {
-                let key = call.grant.as_ref().ok_or(GroupChatError::Conflict)?;
+            ) && let Some(key) = &call.grant
+            {
                 if key.computer != sender
                     || key.member != call.member
                     || key.prompt != call.prompt
@@ -247,8 +256,8 @@ impl GroupChats {
     }
 
     // A resident can restart before the engine or the other computers
-    // have republished ownership. The actor already owns the deadline and
-    // aborts this future on stop, expiry or supersession.
+    // have republished ownership. The actor aborts this future on stop or
+    // when that turn is no longer the one it waits for.
     async fn destination(&self, id: &MemberId) -> Reply<String> {
         let mut reader = self.0.reader.clone();
         loop {
@@ -263,7 +272,7 @@ impl GroupChats {
     }
 
     // Starting a session can finish before its owner publishes the new
-    // directory row. Wait on directory changes, bounded by the admission.
+    // directory row. Wait on directory changes, but never lose the admission.
     pub(super) async fn admitted(
         &self,
         invitation: &Invitation,
@@ -291,9 +300,7 @@ impl GroupChats {
                     }
                 }
             };
-            let remaining = invitation.answer_by.saturating_sub(self.now());
-            let _ =
-                tokio::time::timeout(std::time::Duration::from_millis(remaining), available).await;
+            let _ = tokio::time::timeout(LISTED, available).await;
         }
         self.submit(invitation.group_chat.clone(), Command::Admitted(receipt))
             .await?;
@@ -337,10 +344,19 @@ impl GroupChats {
             }
             Effect::Prompt(grant) => {
                 if self.destination(&grant.key.member).await? != grant.key.computer {
+                    if delivery.status == DeliveryStatus::Accepted {
+                        // It moved after its turn began. The computer that had it says how that
+                        // ended, after what it posted. From this one, or one that left, nobody does.
+                        if grant.key.computer == self.here() || matches!(self.computer(&grant.key.computer), Err(GroupChatError::Missing)) {
+                            let settled = Command::Settled { key: grant.key, outcome: Settlement::Unavailable };
+                            self.submit(group_chat.group_chat.clone(), settled).await?;
+                        }
+                        return Ok(());
+                    }
                     return Err(GroupChatError::Conflict);
                 }
                 let snapshot = self.0.actor.watch(&group_chat.group_chat)?.borrow().clone();
-                if snapshot.grant.as_ref() != Some(&grant) || grant.answer_by <= self.now() {
+                if snapshot.grant.as_ref() != Some(&grant) {
                     return Err(GroupChatError::Conflict);
                 }
                 let page = prompt_page(&snapshot, &grant);
@@ -355,7 +371,7 @@ impl GroupChats {
                                 .await?;
                         }
                         let through = page.through;
-                        self.0.voice.prompt(grant, page).await?;
+                        self.noting_limits(&key, self.0.voice.prompt(grant, page)).await?;
                         self.submit(
                             group_chat.group_chat.clone(),
                             Command::Delivered {
@@ -377,17 +393,19 @@ impl GroupChats {
                 }
                 (key.computer.clone(), MailKind::Cancel { key })
             }
-            Effect::Card(member) => {
+            Effect::Card { member, result, tell } => {
+                let result = group_chat.recorded(&result).map(|r| r.result.clone());
+                let tell = tell.then(|| group_chat.name.clone());
                 let peer = self.destination(&member).await?;
                 if peer == self.here() {
                     self.0
                         .voice
-                        .inform(group_chat.group_chat.clone(), member, group_chat.result.clone())
+                        .inform(group_chat.group_chat.clone(), member, tell.zip(result))
                         .await?;
                     return self.confirm(&group_chat.group_chat, delivery).await;
                 }
-                // A remote admission places the initial, silent group chat reference.
-                let Some(result) = group_chat.result.clone() else {
+                // A remote admission lets its member know the chat.
+                let Some(result) = result else {
                     return self.confirm(&group_chat.group_chat, delivery).await;
                 };
                 (
@@ -396,6 +414,7 @@ impl GroupChats {
                         group_chat: group_chat.group_chat.clone(),
                         member,
                         result,
+                        tell,
                     },
                 )
             }
@@ -411,7 +430,7 @@ impl GroupChats {
         if !self.queued(&peer, &id) {
             self.enqueue(peer.clone(), id.clone(), body.1)?;
         }
-        if matches!(delivery.effect, Effect::Cancel(_) | Effect::Card(_)) {
+        if matches!(delivery.effect, Effect::Cancel(_) | Effect::Card { .. }) {
             let response = self
                 .response(&peer, &id, std::time::Duration::from_secs(24 * 60 * 60))
                 .await?;
@@ -432,15 +451,20 @@ impl GroupChats {
     }
 }
 
-fn prompt_page(group_chat: &GroupChat, grant: &Grant) -> ReadPage {
+pub(super) fn prompt_page(group_chat: &GroupChat, grant: &Grant) -> ReadPage {
     let after = group_chat
         .members
         .iter()
         .find(|m| m.admission.member.as_ref() == Some(&grant.key.member))
         .map_or(0, |m| m.read_through);
-    let (rows, more) = view::page(group_chat, after);
+    // Only what was there when the turn was given, however late or often it's sent: what came
+    // later gets a turn of its own.
+    let (rows, _) = view::page(group_chat, after);
+    let rows = &rows[..rows.partition_point(|m| m.sequence <= grant.through)];
+    let through = rows.last().map_or(after, |m| m.sequence);
     let leader = grant.key.member == MemberId::Bot(group_chat.leader.clone());
     ReadPage {
+        name: Some(group_chat.name.clone()),
         group_chat: group_chat.group_chat.clone(),
         revision: group_chat.revision,
         state: group_chat.state,
@@ -469,10 +493,10 @@ fn prompt_page(group_chat: &GroupChat, grant: &Grant) -> ReadPage {
         } else {
             vec![]
         },
-        messages: rows.to_vec(),
-        through: rows.last().map_or(after, |m| m.sequence),
-        more,
-        result: group_chat.result.clone(),
+        messages: rows.iter().map(|m| Message { turn: None, ..m.clone() }).collect(),
+        through,
+        more: through < grant.through,
+        result: group_chat.result().cloned(),
     }
 }
 
@@ -538,6 +562,7 @@ impl GroupChatService for GroupChats {
                 return self.hosted_tool(&here, call).await;
             }
             self.require_owner(&call.member, &here)?;
+            let reads = matches!(call.tool, GroupChatTool::GroupChatRead(_));
             let id = digest(&("action", &call.conversation, &call.operation))?;
             self.enqueue(group_chat.host.clone(), id.clone(), MailKind::Action { call })?;
             match self
@@ -546,8 +571,10 @@ impl GroupChatService for GroupChats {
             {
                 Some(MailKind::Receipt { receipt, .. }) => Ok(receipt),
                 Some(MailKind::Refused { reason, .. }) => Err(GroupChatError::Refused(reason)),
+                _ if reads => Err(GroupChatError::Unavailable("The group chat’s computer can’t be reached now.".into())),
+                // It stays in this computer's outbox, whatever the turn does next.
                 _ => Err(GroupChatError::Unavailable(
-                    "Waiting for the group chat’s computer.".into(),
+                    "The group chat’s computer can’t be reached now. This is kept and goes there once it’s back, so don’t send it again.".into(),
                 )),
             }
         })
@@ -595,7 +622,7 @@ pub fn member(
                 if saved.group_chat == *group_chat
                     && saved.members.iter().any(|m| {
                         m.admission.operation == operation
-                            && (m.admission.status == Admission::Joined || m.answer_by.is_some())
+                            && (m.admission.status == Admission::Joined || m.invited_at.is_some())
                             && m.admission.member == member.admission.member
                     }) =>
             {

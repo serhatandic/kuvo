@@ -179,6 +179,7 @@ impl StandIn {
                 let path: &[&str] = match body["row"].as_str() {
                     Some("new-model") => &["model"],
                     Some("title-model") => &["agents", "title", "model"],
+                    Some("suggestion-model") => &["suggestion_model"],
                     Some("subagent-model") => &["subagent_model"],
                     _ => return Some(answer(404, json!({ "message": "There's no such setting." }))),
                 };
@@ -312,12 +313,14 @@ impl StandIn {
         let thinking = rows(&thinking).find(|row| row["id"] == "thinking").and_then(|row| row["value"].as_str()).filter(|level| *level != kuvo_protocol::settings_pages::new_sessions::AUTOMATIC).map(kuvo_protocol::settings_pages::new_sessions::thinking_title);
         let offered = offered.unwrap_or(Value::Null);
         let choices = kuvo_protocol::settings_pages::model_choices(&offered);
-        let settings: [(&str, &[&str], &str, &str, &str); 3] = [
+        let settings: [(&str, &[&str], &str, &str, &str); 4] = [
             ("new-model", &["model"], "Default model", "", "The engine’s choice"),
             ("title-model", &["agents", "title", "model"], "Model for session titles", "A small, fast model is enough for titles.", "The session’s model"),
             ("subagent-model", &["subagent_model"], "Subagents use", "For the parts of a task an agent hands off.", "Same as the conversation"),
+            ("suggestion-model", &["suggestion_model"], "Suggest what to write next", "Recent messages go to the model you pick. Each suggestion uses a little of its plan.", "Off"),
         ];
-        let rows: Vec<Value> = settings.iter().map(|(id, path, title, line, none)| {
+        let (stopped, none_here) = { let state = self.state(); (state.suggestions_stopped.clone(), state.no_suggestions) };
+        let rows: Vec<Value> = settings.iter().filter(|(id, ..)| !(none_here && *id == "suggestion-model")).map(|(id, path, title, line, none)| {
             let raw = path.iter().fold(&config, |at, key| &at[*key]);
             let current = raw.as_str().unwrap_or("automatic").to_owned();
             let can = if offered["known"]["engine"] != true && offered["known"]["agents"] != true { json!({ "why": "The models offered couldn’t be read." }) } else if !raw.is_null() && !raw.is_string() { json!({ "why": "This model is set in the settings file." }) } else { json!(true) };
@@ -333,6 +336,12 @@ impl StandIn {
             let mut row = json!({ "id": id, "title": title, "kind": "choice", "value": current, "choices": all, "can": can, "words": words, "revision": format!("{id}-{current}") });
             if !line.is_empty() {
                 row["line"] = json!(line);
+            }
+            if let Some((why, sign_in)) = stopped.as_ref().filter(|_| *id == "suggestion-model") {
+                row["notice"] = json!({ "words": why, "tone": "warning" });
+                if let Some(sign_in) = sign_in {
+                    row["actions"] = json!([sign_in]);
+                }
             }
             row
         }).collect();

@@ -210,7 +210,7 @@ impl Service {
         if prompt.len() > BUDGET {
             return true;
         }
-        !matches!(entry.agent.generate(&prompt, Some(&model)).await, Ok(answer) if answer.trim() == "DEFER")
+        !matches!(entry.agent.generate(&prompt, Some(&model)).await, Ok(answer) if answer.text.trim() == "DEFER")
     }
 }
 

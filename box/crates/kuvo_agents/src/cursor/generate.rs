@@ -1,21 +1,26 @@
 //! A tool-free one-off answer from Cursor's SDK in a disposable sidecar call.
 
 use super::{Shared, projection, worker};
-use crate::session::ModelRef;
+use crate::{
+    generate::OneOff,
+    session::ModelRef,
+};
 use serde_json::json;
 use std::{
     io,
     sync::Arc,
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
 
 const ANSWER: Duration = Duration::from_secs(120);
 
 pub(super) async fn answer(
     shared: Arc<Shared>,
-    prompt: &str,
-    model: Option<&ModelRef>,
-) -> io::Result<String> {
+    prompt: String,
+    model: Option<ModelRef>,
+    stop: CancellationToken,
+) -> io::Result<OneOff> {
     let Some((api_key, credential)) = shared.api_key() else {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -30,7 +35,7 @@ pub(super) async fn answer(
     };
     let selection = {
         let cat = shared.current_catalog(&api_key, &credential, false).await?;
-        shared.validated_selection(&cat, model)?
+        shared.validated_selection(&cat, &model)?
     };
     let (bun, runtime_dir) = shared.ensure_runtime().await?;
     let scratch = shared.home.run().join("agents/tmp");
@@ -45,13 +50,14 @@ pub(super) async fn answer(
         "store": store.to_string_lossy(),
         "prompt": prompt,
     });
-    let result = worker::call_oneshot(
+    let result = worker::call_stoppable(
         bun.executable().to_owned(),
         runtime_dir,
         shared.environment(),
         "answer",
         params,
         ANSWER,
+        stop,
     )
     .await?
     .map_err(|error| {
@@ -62,6 +68,6 @@ pub(super) async fn answer(
     if text.trim().is_empty() {
         Err(io::Error::other("Grok Build didn't answer."))
     } else {
-        Ok(text.to_owned())
+        Ok(text.to_owned().into())
     }
 }

@@ -647,14 +647,21 @@ impl Workspace {
 
         area_subscriptions.extend(areas.iter().map(|(_, view)| {
             cx.subscribe_in(view, window, |this: &mut Workspace, view, go: &Go, window, cx| match go {
-                Go::AddBotItem(id) => {
-                    this.show_area(Area::Queue, window, cx);
-                    if let Some(queue) = this.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()) {
-                        queue.update(cx, |queue, cx| queue.new_for_bot(id, cx));
+                Go::BotItems { bot, name } => {
+                    if let Some(area) = this.area_view(Area::Queue).cloned() {
+                        area.update(cx, |area, cx| area.select(None, cx));
+                        this.show_area(Area::Queue, window, cx);
+                        if let Some(queue) = area.read(cx).queue_page().cloned() {
+                            queue.update(cx, |queue, cx| queue.show_bot(bot, name, cx));
+                        }
                     }
                 }
                 Go::BotItem(id) => this.open_queue_reference(id, window, cx),
                 Go::BotChat { bot, session, draft } => this.open_bot_chat(bot, session, draft.as_deref(), window, cx),
+                Go::BotFile { bot, session, path } => {
+                    this.panel_shown_later.insert(session.clone(), (Kind::File(path.clone()), None));
+                    this.open_bot_chat(bot, session, None, window, cx);
+                }
                 Go::AskBot { bot, session, text } => this.ask_bot(bot, session, text, window, cx),
                 Go::Started { started, text } => this.open_started(started, text, window, cx),
                 Go::BotRehomed => {

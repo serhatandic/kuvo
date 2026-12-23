@@ -321,8 +321,8 @@ impl RenderOnce for CouldntLoad {
                         .gap(space::S0_5)
                         // (As tall as its rows' words, with nothing said under it too.)
                         .when(shape.lines > 1, |d| d.min_h(TypeSize::Body.line_height() + space::S0_5 + TypeSize::Small.line_height()))
-                        .child(div().debug_selector(move || words).truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.words))
-                        .children(self.then.map(|then| div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(then))),
+                        .child(div().debug_selector(move || words).when(!shape.ruled, |d| d.truncate()).text_ui(TypeSize::Body).medium().text_color(c.text).child(self.words))
+                        .children(self.then.map(|then| div().when(!shape.ruled, |d| d.truncate()).text_ui(TypeSize::Small).text_color(c.text_muted).child(then))),
                 );
             let row = match self.retry {
                 Some(retry) => row.end_slot(Button::new(SharedString::from(format!("{selector}-retry")), retry.label).size(ButtonSize::Row).in_place().loading(retry.busy).on_click(retry.on_click)),

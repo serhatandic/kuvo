@@ -1526,7 +1526,12 @@ test("a computer is getting a release ready only while its updater works on it",
   assert.equal(known.runningRelease, version);
   assert.equal(known.releaseStep, "getting-ready", "its pack is being downloaded");
   packs[0].writeHead(404).end();
-  const idle = await until(async () => (await request(resident, "GET", "kuvo/update")).json.updating === null && says(), () => child.log());
+  // The updater stops before its failure reaches the published computer row.
+  const idle = await until(async () => {
+    if ((await request(resident, "GET", "kuvo/update")).json.updating !== null) return false;
+    const info = await says();
+    return info.releaseProblem && info;
+  }, () => child.log());
   assert.equal(idle.releaseTarget, next, "it still knows which release is next");
   assert.equal(idle.releaseStep, undefined, "the failed download is no longer in progress");
   assert.ok(idle.releaseProblem, "the computer explains why it couldn't get the release");

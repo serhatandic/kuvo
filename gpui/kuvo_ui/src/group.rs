@@ -11,6 +11,8 @@
 //!   ([`Empty::whole`]); filling its room quietly, smaller ([`Empty::quiet`]: a side panel, a new
 //!   conversation).
 //!   In a dense list (the sidebar, a menu) it's one quiet line at the rows' size ([`Empty::dense`]).
+//!   One of a page's views with nothing in it yet says so where its rows would start
+//!   ([`Empty::page`]).
 //!   On a page, under what it's about, it's a quiet line ([`Empty::line`]); in a picture's or a
 //!   file's place, a sunken tile ([`Empty::tile`]); over a picture in the viewer, whose chrome is
 //!   dark in every theme, a dark box ([`Empty::viewer`]); in a list whose rows are all one height
@@ -35,16 +37,25 @@ pub struct ListHeader {
     count: Option<SharedString>,
     meta: Option<SharedString>,
     end_slot: Vec<AnyElement>,
+    /// Over ruled rows; whether it's the page's first.
+    ruled: Option<bool>,
 }
 
 impl ListHeader {
     /// A header always has its title: a group's rows are drawn under one.
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, title: title.into(), count: None, meta: None, end_slot: Vec::new() }
+        Self { id: id.into(), selector: None, title: title.into(), count: None, meta: None, end_slot: Vec::new(), ruled: None }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
         self.selector = Some(selector.into());
+        self
+    }
+
+    /// Over rows on the page itself ([`crate::ListRow::ruled`]), which keep their own room above
+    /// them. `first`: nothing of the page's is over it.
+    pub fn ruled(mut self, first: bool) -> Self {
+        self.ruled = Some(first);
         self
     }
 
@@ -79,8 +90,8 @@ impl RenderOnce for ListHeader {
         div()
             .id(self.id)
             .debug_selector(move || selector)
-            .pt(space::S6)
-            .pb(space::S2)
+            .pt(if self.ruled == Some(true) { space::S4 } else { space::S6 })
+            .when(self.ruled.is_none(), |d| d.pb(space::S2))
             .flex()
             .flex_col()
             .child(
@@ -115,6 +126,8 @@ enum Form {
     Dense,
     /// A line of words on a page, under what it's about.
     Line,
+    /// In a page's place, from the left, what can be done under the words.
+    Page,
     Reason,
     /// In a picture's or a file's place, filling the room kept for it.
     Tile,
@@ -249,6 +262,13 @@ impl Empty {
         self
     }
 
+    /// One of a page's views with nothing in it yet: what's so, what will be there, and what can be
+    /// done, one under the other from the left, where its rows would start.
+    pub fn page(mut self) -> Self {
+        self.form = Form::Page;
+        self
+    }
+
     /// Why a control is unavailable. In a row, add the info icon. Under a full-width
     /// field, leave a little more space and align the words with the field.
     pub fn reason(mut self) -> Self {
@@ -355,6 +375,20 @@ impl RenderOnce for Empty {
                         .children(self.then.map(|then| div().debug_selector(move || then_selector).text_ui(TypeSize::Small).text_color(c.text_faint).child(then))),
                 )
                 .when(!actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(space::S2).children(actions)))
+                .into_any_element(),
+            Form::Page => div()
+                .id(self.id)
+                .debug_selector(move || selector)
+                .w_full()
+                .max_w(px(520.))
+                .pt(space::S8)
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(space::S1)
+                .child(div().debug_selector(move || words_selector).text_ui(TypeSize::Body).medium().text_color(c.text).child(self.words))
+                .children(self.then.map(|then| div().debug_selector(move || then_selector).text_ui(TypeSize::Body).text_color(c.text_muted).child(then)))
+                .when(!actions.is_empty(), |d| d.child(div().pt(space::S2).flex().flex_wrap().gap(space::S2).children(actions)))
                 .into_any_element(),
             Form::Quiet => div()
                 .id(self.id)

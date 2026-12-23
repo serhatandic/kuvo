@@ -106,7 +106,9 @@ test("three computers keep every choice while the main one is away, and agree on
   await choose(lab.ask, "browser", "search-engine", "duckDuckGo");
   await choose(attic.ask, "rules", "when-webfetch", "deny");
   // (Both change the same one too: one of them counts, on all three.)
-  await choose(lab.ask, "git", "branch-prefix", "lab/");
+  const local = await choose(lab.ask, "git", "branch-prefix", "lab/");
+  assert.equal(local.value, "lab/");
+  assert.equal(local.said?.undo, undefined, "Lab's own edit cannot undo Studio's earlier change");
   await choose(attic.ask, "git", "branch-prefix", "attic/");
   const waits = await until(async () => {
     const row = await rowOf(lab.ask, "git", "branch-prefix");

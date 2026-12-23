@@ -119,7 +119,7 @@ fn no_key_is_a_card_whose_add_ssh_key_opens_the_vault(cx: &mut TestAppContext) {
     assert!(stand_in.project_calls().is_empty(), "no call: the Vault opens");
     let place = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place())));
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
-    assert_eq!(place.as_deref(), Some("box//vault"), "the Vault is open");
+    assert_eq!(place.as_deref(), Some("yours/vault"), "the Vault is open");
 }
 
 #[gpui::test]

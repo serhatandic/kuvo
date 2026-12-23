@@ -1,9 +1,11 @@
 //! Kuvo Code's own tools that aren't about other agents: a conversation's wake-ups and watches
-//! (schedule_wake_up, watch_for_change, list_wake_ups, cancel_wake_up), through this computer's
+//! (schedule_wake_up, watch_for_change, list_wake_ups, cancel_wake_up, and user_at_computer, which
+//! can set one for when the person is back), through this computer's
 //! `kuvo-wake` as an agent's own command would run it, and a bot's job (set_job).
 
 use std::{future::Future, path::Path, pin::Pin, time::Duration};
 
+use kuvo_store::at_computer::Presence;
 use kuvo_os::{
     platform::{Environment, which},
     process::{Priority, Spawn, Stdio},
@@ -140,6 +142,16 @@ impl Work {
                 .filter(|text| !text.is_empty())
         };
         let owned = |text: &str| text.to_owned();
+        let mut standing = None;
+        if name == "user_at_computer" {
+            let presence = self.list.wakes().person().map(|person| *person.borrow()).unwrap_or_default();
+            let words = presence.told(kuvo_store::now_ms());
+            match (given("wake_when_back"), presence) {
+                (None, _) => return said(words),
+                (Some(_), Presence::Here) => return said(format!("{words} No wake-up was set.")),
+                (Some(_), _) => standing = Some(words),
+            }
+        }
         let (verb, native): (Vec<&str>, Verb) = match name {
             "schedule_wake_up" => {
                 let Some(when) = given("when") else {
@@ -186,6 +198,10 @@ impl Work {
                 };
                 (verb, native)
             }
+            "user_at_computer" => (
+                vec![],
+                Verb::WhenBack { summary: given("summary").map(owned), note: given("wake_when_back").map(owned).unwrap_or_default() },
+            ),
             "list_wake_ups" => (vec!["list"], Verb::List),
             _ => {
                 let Some(id) = given("id") else {
@@ -194,7 +210,7 @@ impl Work {
                 (vec!["cancel", id], Verb::Cancel { id: owned(id) })
             }
         };
-        let schedule = if matches!(&native, Verb::Add { .. } | Verb::Watch { .. }) {
+        let schedule = if matches!(&native, Verb::Add { .. } | Verb::Watch { .. } | Verb::WhenBack { .. }) {
             match self.list.wakes().roots().scheduling(owner) {
                 Ok(guard) => guard,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return refused(crate::bots::BOT_GONE),
@@ -239,14 +255,14 @@ impl Work {
             Verb::Watch { .. } => Some(kuvo_telemetry::catalog::Feature::WatchScheduled),
             _ => None,
         };
-        let directly = cfg!(windows) || matches!(&native, Verb::Cancel { .. } | Verb::Add { .. });
+        let directly = cfg!(windows) || matches!(&native, Verb::Cancel { .. } | Verb::Add { .. } | Verb::WhenBack { .. });
         let run: Pin<Box<dyn Future<Output = Said> + Send>> = if directly {
             let (bot, owner) = (bot.map(|bot| bot.folder), owner.to_owned());
             Box::pin(async move {
                 let _schedule = schedule;
                 let mut wake = Default::default();
                 match wakes.run_verb(bot.as_deref(), &owner, native, &mut wake).await {
-                    Ok(text) => Said { wake, ..said(text) },
+                    Ok(text) => Said { wake, ..said(standing.map_or_else(|| text.clone(), |standing| format!("{standing} {text}"))) },
                     Err(why) => refused(why),
                 }
             })

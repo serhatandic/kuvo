@@ -84,6 +84,24 @@ fn a_finished_bot_and_an_unread_session_show_blue_dots(cx: &mut TestAppContext) 
     assert_eq!(dot(cx, "sessions"), Some("new"));
 }
 
+/// A bot's reply you haven't read, with a session of its still at work: its row says the work, so
+/// the rail doesn't point at news no row shows.
+#[gpui::test]
+fn a_finished_bot_with_a_session_at_work_shows_no_blue_dot_until_that_ends(cx: &mut TestAppContext) {
+    for (working, shown) in [(1, None), (0, Some("new"))] {
+        let stand_in = quiet();
+        stand_in.set_bot_now("bot_release", json!({ "working": working, "asking": 0, "state": "done", "since": NOW - 300_000. }));
+        let (workspace, cx) = open(cx, stand_in, Area::Bots);
+        // (The group chat's own news, read.)
+        let at = bounds(cx, "group-grp_launch").expect("the chat's row");
+        cx.simulate_click(at.center(), Modifiers::default());
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Queue, window, cx));
+        cx.run_until_parked();
+        assert_eq!(dot(cx, "bots"), shown, "{working} at work");
+    }
+}
+
 #[gpui::test]
 fn a_question_waiting_shows_over_whats_new_and_not_on_the_open_area(cx: &mut TestAppContext) {
     let stand_in = quiet();

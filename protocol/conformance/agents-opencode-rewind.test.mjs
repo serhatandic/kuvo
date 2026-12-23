@@ -171,9 +171,13 @@ exec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"
         return all.some(row => row.type === "idle" && row.outcome === "succeeded") && all;
       }, "The original task finished naturally, but the absent steer kept it running", 15000);
       assert.ok(JSON.stringify(done).includes("Finished naturally."));
-      assert.equal(done.filter(row => row.id === "msg_steer").length, 0);
-      const still = await until(async () => (await queue()).find(item => item.id === "msg_steer" && /not confirmed/i.test(item.deliveryLine ?? "")), "The absent input was not retained for Resend");
-      assert.match(still.deliveryLine, /not confirmed/i);
+      // OpenCode doesn't have it: it stands once at the end of that turn, and the next is told it.
+      assert.equal(done.filter(row => row.id === "msg_steer").length, 1);
+      await until(async () => !(await queue()).some(item => item.id === "msg_steer"), "It stayed in the line too");
+      const next = await call("POST", route + "/send", {id: "msg_next", words: "And now?", delivery: "steer"});
+      assert.equal(next.status, 200, next.text);
+      const told = await until(() => heard().find(row => row.kind === "prompt" && row.id === "msg_next"), () => box.log(), 15000);
+      assert.equal(told.text.split("Send these words now.").length, 2, told.text);
       assert.equal(heard().filter(row => row.kind === "prompt" && row.id === "msg_steer").length, 1);
       return;
     }

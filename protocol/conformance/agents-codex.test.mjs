@@ -749,6 +749,7 @@ describe("Codex, more of what it does", () => {
     box.codex.go("cache-answered");
     let rows = await box.codex.idles(id);
     const [first] = yours(rows);
+    assert.equal(rows.find((row) => row.id === first.id).metadata.kuvo.person, true);
     assertMatch(first, { title: "Which cache?", words: "Redis", change: { id: first.id, questions: [{ key, question: "Which cache?", picked: "Redis", options: [{ value: "Redis" }, { value: "Memory" }] }] } });
     // Where it was asked says so, and which message answers it.
     assert.deepEqual(rows.flatMap((row) => row.metadata?.kuvo?.asked ?? []), [{ line: "Asked: Which cache?", answer: first.id }]);
@@ -765,6 +766,7 @@ describe("Codex, more of what it does", () => {
     rows = await until(async () => { const now = await box.codex.rows(id); return yours(now).length === 2 && now; }, "The new answer isn't in the chat.");
     const [old, changed] = yours(rows);
     assert.equal(old.change, undefined);
+    assert.equal(rows.find((row) => row.id === changed.id).metadata.kuvo.person, true);
     assertMatch(changed, { title: "Changed: Which cache?", words: "Memory", change: { questions: [{ picked: "Memory" }] } });
     const late = await answer(first.id, { answers: { [key]: "Memory" } });
     assert.equal(late.status, 409, late.text);

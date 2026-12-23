@@ -26,7 +26,12 @@ pub(super) struct ActivityReply {
 }
 
 pub(super) type ActivityWaiters =
-    Mutex<HashMap<String, (ComputerKey, String, oneshot::Sender<Option<Vec<Value>>>)>>;
+    Mutex<HashMap<String, (ComputerKey, String, oneshot::Sender<ActivityAnswer>)>>;
+
+pub(super) enum ActivityAnswer {
+    Reply(Option<Vec<Value>>),
+    Retry,
+}
 
 // An HTTP request may be cancelled while waiting for a peer. Its waiter must
 // not retain a channel until the resident is restarted.
@@ -52,6 +57,7 @@ impl Fleet {
             .into_iter()
             .map(|peer| {
                 let host = if view.relay_connected
+                    && !view.away(&peer.key)
                     && !view.standing(peer.key, now).away()
                     && view.advertises(&peer.key, ACTIVITY_FEATURE)
                 {
@@ -156,29 +162,57 @@ impl Fleet {
         filter: Filter,
         by: String,
     ) -> Option<Vec<Value>> {
-        let id = token().ok()?;
-        let (send, read) = oneshot::channel();
-        {
-            let mut waiting = self.activity_waiters.lock().ok()?;
-            if waiting.len() >= MAX_WAITERS {
-                return None;
-            }
-            waiting.insert(id.clone(), (host.key, setup.clone(), send));
-        }
-        let _guard = ReadGuard {
-            waiting: &self.activity_waiters,
-            id: id.clone(),
-        };
-        let query = ActivityQuery {
+        let mut query = ActivityQuery {
             setup,
-            id,
+            id: token().ok()?,
             filter,
             by,
         };
-        self.send(host, &json!({"kind":"activityQuery","query":query}))
-            .await
-            .ok()?;
-        read.await.ok()?
+        loop {
+            let (send, read) = oneshot::channel();
+            {
+                let mut waiting = self.activity_waiters.lock().ok()?;
+                if waiting.len() >= MAX_WAITERS {
+                    return None;
+                }
+                waiting.insert(query.id.clone(), (host.key, query.setup.clone(), send));
+            }
+            let _guard = ReadGuard {
+                waiting: &self.activity_waiters,
+                id: query.id.clone(),
+            };
+            self.send(host.clone(), &json!({"kind":"activityQuery","query":query}))
+                .await
+                .ok()?;
+            match read.await.ok()? {
+                ActivityAnswer::Reply(entries) => return entries,
+                ActivityAnswer::Retry => {
+                    if !self
+                        .setup
+                        .vault_setup()
+                        .is_some_and(|s| s.id == query.setup)
+                    {
+                        return None;
+                    }
+                    query.id = token().ok()?;
+                }
+            }
+        }
+    }
+
+    // A replaced connection never shows as away. Retire its query IDs and
+    // ask the new connection immediately. On a disconnect, dropping the
+    // senders releases the slots until the peer view reports a return.
+    pub(super) fn end_activity_reads(&self, peer: Option<ComputerKey>, retry: bool) {
+        if let Ok(mut waiting) = self.activity_waiters.lock() {
+            for (_, (_, _, ready)) in
+                waiting.extract_if(|_, (key, _, _)| peer.is_none_or(|p| p == *key))
+            {
+                if retry {
+                    let _ = ready.send(ActivityAnswer::Retry);
+                }
+            }
+        }
     }
 
     pub(super) async fn serve_activity(
@@ -247,7 +281,7 @@ impl Fleet {
                     .as_array()
                     .cloned()
             });
-            let _ = ready.send(entries);
+            let _ = ready.send(ActivityAnswer::Reply(entries));
         }
     }
 }
@@ -337,7 +371,7 @@ impl Resident {
                             }
                             heard = changes.changed() => {
                                 let view = changes.view();
-                                if heard.is_err() || !view.relay_connected || view.standing(peer,changes.now()).away() || fleet.host(&peer).is_none() {
+                                if heard.is_err() || !view.relay_connected || view.away(&peer) || view.standing(peer,changes.now()).away() || fleet.host(&peer).is_none() {
                                     return Err("This computer is away.".into());
                                 }
                             }

@@ -3171,9 +3171,13 @@ dependencies = [
  "smol",
  "tempfile",
  "url",
+ "wayland-client",
+ "wayland-protocols",
  "windows 0.61.3",
  "windows-future 0.2.1",
  "windows-sys 0.61.2",
+ "x11rb",
+ "zbus 5.19.0",
 ]
 
 [[package]]

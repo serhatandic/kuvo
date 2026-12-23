@@ -49,6 +49,11 @@ pub(super) fn instruction_job(mut job: super::kit::JobText, primary: bool, activ
     job
 }
 
+/// Whether a job is still the one Kuvo gave Chief.
+pub(super) fn wrote(details: &str) -> bool {
+    [ORIGINAL_INSTRUCTIONS, INSTRUCTIONS].contains(&details.trim())
+}
+
 pub(super) fn onboarding_active(bot: &BotHere) -> bool {
     bot.field("primarySetup").is_some()
         && bot.described.get("onboardingDismissed") != Some(&Value::Bool(true))

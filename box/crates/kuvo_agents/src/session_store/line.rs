@@ -230,7 +230,8 @@ impl SessionStore {
     /// Admit a provider completion before acknowledging its holder. This deliberately
     /// writes through the same conversation lock as the line actor, without waiting on
     /// that actor (it may itself be waiting for the native thread to start a user turn).
-    pub(crate) async fn admit_completion(&self, session: &str, input: Input) -> io::Result<()> {
+    pub(crate) async fn admit_completion(&self, session: &str, mut input: Input) -> io::Result<()> {
+        kuvo_store::message_origin::mark_unsaid(&mut input.metadata);
         let saved = input.clone();
         let waiting = self
             .edit_line(session, move |line| {

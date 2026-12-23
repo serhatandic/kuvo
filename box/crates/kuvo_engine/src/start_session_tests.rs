@@ -143,14 +143,14 @@ async fn a_start_names_its_skills_as_its_agent_knows_them_and_refuses_one_not_he
             .clone()
     };
 
-    super::create(&engine, &start("claude-code", json!(["ux-copy"]))).await.ok().expect("started on Claude Code");
+    super::create(&engine, &start("claude-code", json!(["ux-copy"])), true).await.ok().expect("started on Claude Code");
     assert_eq!(
         agents.told.lock().unwrap().last().unwrap(),
         "Words for this error\n\nUse this skill for this task: kuvo:ux-copy."
     );
     // (Named as a lead on Claude Code lists them, for a session on Codex.)
     for name in ["kuvo:ux-copy", "kuvo-code:ux-copy"] {
-        super::create(&engine, &start("codex-cli", json!([name, "design-critique"])))
+        super::create(&engine, &start("codex-cli", json!([name, "design-critique"])), true)
             .await
             .ok()
             .expect("started on Codex");
@@ -168,13 +168,13 @@ async fn a_start_names_its_skills_as_its_agent_knows_them_and_refuses_one_not_he
     };
     let made = agents.made.lock().unwrap().len();
     assert_eq!(
-        refused(super::create(&engine, &start("codex-cli", json!(["ux-copy", "frontend-design"]))).await).await,
+        refused(super::create(&engine, &start("codex-cli", json!(["ux-copy", "frontend-design"])), true).await).await,
         (StatusCode::BAD_REQUEST, "There's no skill called frontend-design on Studio. Skills there: design-critique, ux-copy.".to_owned())
     );
     std::fs::create_dir_all(home.path().join("box/marketplace")).unwrap();
     std::fs::write(home.path().join("box/marketplace/removed-skills.json"), r#"["ux-copy","design-critique"]"#).unwrap();
     assert_eq!(
-        refused(super::create(&engine, &start("claude-code", json!(["ux-copy"]))).await).await,
+        refused(super::create(&engine, &start("claude-code", json!(["ux-copy"])), true).await).await,
         (StatusCode::BAD_REQUEST, "Studio has no skills added in Marketplace.".to_owned())
     );
     assert_eq!(agents.made.lock().unwrap().len(), made, "nothing was started for a refused one");
@@ -204,7 +204,7 @@ async fn a_chat_with_a_folder_is_refused_and_a_chat_without_one_starts() {
     .as_object()
     .unwrap()
     .clone();
-    let refusal = super::create(&engine, &with_folder)
+    let refusal = super::create(&engine, &with_folder, true)
         .await
         .err()
         .expect("a chat with a folder is refused");
@@ -215,7 +215,7 @@ async fn a_chat_with_a_folder_is_refused_and_a_chat_without_one_starts() {
         .as_object()
         .unwrap()
         .clone();
-    let started = super::create(&engine, &chat).await.ok().expect("a chat starts");
+    let started = super::create(&engine, &chat, true).await.ok().expect("a chat starts");
     assert!(started["session"].as_str().is_some_and(|id| id.starts_with("ses_")));
     assert_eq!(
         std::path::Path::new(started["folder"].as_str().unwrap()),
@@ -385,7 +385,7 @@ async fn a_new_session_starts_on_the_configured_agent_default_model() {
         .with_agent_sessions(agents.clone())
         .with_agent_model_source(Arc::new(ClaudeModels));
     let given = json!({ "task": "Hello", "chat": true });
-    let made = super::create(&engine, given.as_object().unwrap()).await.ok().expect("started");
+    let made = super::create(&engine, given.as_object().unwrap(), true).await.ok().expect("started");
     assert!(made["session"].as_str().is_some(), "{made}");
     let created = agents.made.lock().unwrap().clone();
     assert_eq!(created.len(), 1);

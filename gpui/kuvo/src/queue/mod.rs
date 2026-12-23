@@ -1179,13 +1179,11 @@ impl QueueView {
 
     // MARK: Changes
 
-    /// Open New Item from a bot’s own queue with that bot selected.
-    pub(crate) fn new_for_bot(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.act(Act::New, cx);
-        if self.sheet == Some(Sheet::New) && self.return_to_draft.is_none() {
-            self.draft.assignee = Some(("bot".into(), id.to_owned()));
-            cx.notify();
-        }
+    /// Lists only what a bot is to do.
+    pub(crate) fn show_bot(&mut self, bot: &str, name: &str, cx: &mut Context<Self>) {
+        self.act(Act::ClearSearch, cx);
+        self.act(Act::ClearFilters, cx);
+        self.act(Act::AddFilter(Filter::Owner { owner: bot.to_owned(), name: name.to_owned() }), cx);
     }
 
     /// What a control asked for.
