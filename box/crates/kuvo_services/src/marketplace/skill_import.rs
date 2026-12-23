@@ -958,7 +958,7 @@ mod tests {
             [Some("real-notes")]
         );
         assert!(cursor["skills"][0].get("state").is_none());
-        assert_eq!(cursor["blocked"], json!([{ "name": "linked-notes", "state": "linked" }]));
+        assert_eq!(cursor["blocked"], json!([{ "name": "linked-notes", "title": "Linked notes", "state": "linked" }]));
     }
 
     #[cfg(unix)]
@@ -1127,7 +1127,7 @@ mod tests {
 
         let (status, out) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "notes" }] })).await;
         assert_eq!(status, 200, "{out}");
-        assert_eq!(out["copied"], json!([{ "agent": "cursor", "source": "Cursor", "name": "notes", "from": "notes" }]));
+        assert_eq!(out["copied"], json!([{ "agent": "cursor", "source": "Cursor", "name": "notes", "title": "Notes", "from": "notes" }]));
         assert_eq!(out["skipped"], json!([]));
         assert_eq!(out["failed"], json!([]));
         let destination = tmp.path().join("box/config/opencode/skills/notes");
@@ -1207,7 +1207,7 @@ mod tests {
         assert_eq!(status, 200, "{kept}");
         assert_eq!(
             kept["copied"],
-            json!([{ "agent": "cursor", "source": "Cursor", "name": "frontend-design-cursor", "from": "frontend-design" }])
+            json!([{ "agent": "cursor", "source": "Cursor", "name": "frontend-design-cursor", "title": "Frontend design cursor", "from": "frontend-design" }])
         );
         assert_eq!(std::fs::read(kuvo_folder.join("SKILL.md")).unwrap(), existing_md);
         assert_eq!(walk_bytes(&source), source_before);
@@ -1366,7 +1366,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200, "{out}");
-        assert_eq!(out["copied"], json!([{ "agent": "cursor", "source": "Cursor", "name": "alpha", "from": "alpha" }]));
+        assert_eq!(out["copied"], json!([{ "agent": "cursor", "source": "Cursor", "name": "alpha", "title": "Alpha", "from": "alpha" }]));
         assert_eq!(out["failed"].as_array().unwrap().len(), 1);
         assert_eq!(out["failed"][0]["agent"], "cursor");
         assert_eq!(out["failed"][0]["source"], "Cursor");
