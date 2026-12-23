@@ -41,8 +41,10 @@ function botHarness(env = {}, routineVerdict) {
     if (typeof content === "string") return [content];
     return (content ?? []).filter(part => part.type === "text").map(part => part.text);
   });
+  /** The last line of a message that comes without the person: whether they're at a computer. */
+  const ofThePerson = /\n\n\[(?:Kuvo can't tell whether the user is at a computer|The user (?:is at a computer now|has been away from their computers since|is back))[^\]]*\]$/;
   /** What the bot was woken with of `session`, a line each (news that came together is one message). */
-  const wakes = session => said().flatMap(text => text.split(/\n\n(?=\[Session )/))
+  const wakes = session => said().flatMap(text => text.replace(ofThePerson, "").split(/\n\n(?=\[Session )/))
     .filter(text => text.startsWith("[Session ") && text.includes(`(address ${session})`));
   /** A session the bot starts, its task `task` (scripted as `steps`). */
   const start = async (task, steps, more = {}) => {
