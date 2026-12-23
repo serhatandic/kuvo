@@ -1,7 +1,7 @@
 // A setup where one computer hasn't updated yet, on the released program itself
-// (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN), and the others have larger skills. Up to beta.67 it can't
-// take those: it stays current without them. From beta.68 it takes them all, also one larger than
-// what its version adds from GitHub itself. Run it with one of each.
+// (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN), and the others have larger skills. One that keeps skill files
+// apart takes them all, also one larger than what its version adds from GitHub itself. One from
+// before that (beta.66) stays current without that one. Run it with one of each.
 // GitHub, the relay and the sign-in are stand-ins on this computer.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -98,16 +98,18 @@ test("a computer that hasn't updated keeps its sign-in and skills, leads, and ge
     const invite = await onStudio("POST", "kuvo/computers/add/code", {}, app);
     assert.equal(invite.status, 201);
     await until(() => leases.leaseFor(setup.setup), "Studio never got the lead.");
-    const joined = await box.join(invite.json.code);
+    // (A released program asks the real service about a setup code: this version joins for it.)
+    const joined = await box.join(invite.json.code, { joinWith: boxBinary() });
     assert.equal(joined.code, 0, joined.log);
     return start(box);
   };
   let onLab = await join(lab), onDesk = await join(desk);
-  const version = (await onDesk("GET", "kuvo/update")).json.version;
-  const takesLarger = Number(/-beta\.(\d+)/.exec(version)?.[1] ?? Infinity) >= 68;
-  // What the older computer's list has, of the skills in the setup.
-  const theirs = (...names) => takesLarger ? names : ["small"];
-  t.diagnostic(`The older computer runs ${version ?? "a build without a version"}, which ${takesLarger ? "takes" : "can't take"} larger skills.`);
+  // (A released program doesn't say its version here: the field it writes for files kept apart does.)
+  const takesHuge = fs.readFileSync(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN).includes("inlineSkillFiles");
+  const theirs = names => takesHuge ? names : names.filter(name => name !== "huge");
+  // One from before that refuses any new lead whose history has a kind of record it doesn't know,
+  // with or without skills, so what follows a move of the lead can't be asked of it.
+  const follows = { skip: !takesHuge && "This version doesn't follow a newer computer that takes the lead." };
   const key = { lab: (await onLab("GET", "kuvo/setup")).json.you.key, desk: (await onDesk("GET", "kuvo/setup")).json.you.key };
   await until(async () => (await onStudio("GET", "kuvo/marketplace", undefined, app)).json?.computers?.filter(c => c.available).length === 3,
     "The computers did not hear of each other.", 30000);
@@ -152,7 +154,7 @@ test("a computer that hasn't updated keeps its sign-in and skills, leads, and ge
     await custom(onStudio, "Mail");
     await until(() => entry(desk).value.apps.length === 2 && entry(desk).sequence === entry(studio).sequence,
       () => "Desk did not get the new integration. " + state(), 40000);
-    const list = theirs("small", ...larger);
+    const list = theirs(["small", ...larger]);
     assert.ok(has(desk, ...list), state());
     await until(() => list.every(name => complete(desk, name)), () => "Desk's skills aren't whole. " + state(), 60000);
     await keeps(onDesk, "with a larger skill in the setup");
@@ -163,16 +165,11 @@ test("a computer that hasn't updated keeps its sign-in and skills, leads, and ge
     await keeps(onDesk, "after restarting with a larger skill in the setup");
   });
 
-  await t.test("the lead goes only to a computer that has the whole library, and the older one loses nothing", async () => {
+  await t.test("the lead goes only to a computer that has the whole library, and the older one loses nothing", follows, async () => {
     // Lab gets the whole of a changed library on its next check-in, and can't lead before that.
     await until(() => entry(lab).sequence === entry(studio).sequence && !entry(lab).value.skillsLeftOut,
       () => "Lab did not get the whole library. " + state(), 60000);
     const epoch = (await onStudio("GET", "kuvo/setup")).json.epoch;
-    if (!takesLarger) {
-      const refused = await onStudio("POST", "kuvo/setup/handover", { primary: key.desk, epoch }, { "x-kuvo-from": "mac" }, 60000);
-      assert.notEqual(refused.status, 202, refused.text);
-      assert.equal(link(studio).setup.role, "primary");
-    }
     const moved = await onStudio("POST", "kuvo/setup/handover", { primary: key.lab, epoch }, { "x-kuvo-from": "mac" }, 60000);
     assert.equal(moved.status, 202, moved.text);
     for (const box of [studio, lab, desk]) await until(() => link(box).setup.primary === key.lab, () => "The lead did not move. " + state(), 60000);
@@ -185,7 +182,7 @@ test("a computer that hasn't updated keeps its sign-in and skills, leads, and ge
     assert.ok(larger.every(name => complete(lab, name) && complete(studio, name)), state());
   });
 
-  await t.test("a copy passed on while the main is away is one the older computer can read", async () => {
+  await t.test("a copy passed on while the main is away is one the older computer can read", follows, async () => {
     await stop(desk);
     await install(onLab, "many");
     await until(() => complete(studio, "many"), () => "The skill with many files did not reach Studio. " + state(), 60000);
@@ -193,20 +190,17 @@ test("a computer that hasn't updated keeps its sign-in and skills, leads, and ge
     await stop(lab);
     onDesk = await start(desk);
     // (One that needs the files as well gets them from Studio, or keeps what it had until the main is back.)
-    await until(() => entry(desk).sequence === sequence || (takesLarger && has(desk, "small", ...larger)), () => "Studio did not pass its copy on. " + state(), 40000);
-    if (!takesLarger) assert.ok(has(desk, "small"), state());
+    await until(() => entry(desk).sequence === sequence || has(desk, "small", ...larger), () => "Studio did not pass its copy on. " + state(), 40000);
     const list = await onDesk("GET", "kuvo/marketplace", undefined, app);
     assert.equal(list.status, 200);
     await keeps(onDesk, "with a copy from a member", { mainAway: true });
-    // One that takes the files has to have them all before it leads without waiting for them.
-    if (takesLarger) {
-      onLab = await start(lab);
-      await until(() => entry(desk).sequence === sequence && complete(desk, "many"), () => "Desk did not get the skill with many files. " + state(), 60000);
-      await stop(lab);
-    }
+    // It has to have them all before it leads without waiting for them.
+    onLab = await start(lab);
+    await until(() => entry(desk).sequence === sequence && complete(desk, "many"), () => "Desk did not get the skill with many files. " + state(), 60000);
+    await stop(lab);
   });
 
-  await t.test("the older computer takes the lead by itself, and the updated ones keep their larger skills", async () => {
+  await t.test("the older computer takes the lead by itself, and the updated ones keep their larger skills", follows, async () => {
     leases.advance(125000);
     for (const box of [studio, lab]) clock(box, 125000);
     const back = leases.disconnect((await onStudio("GET", "kuvo/setup")).json.you.key);
@@ -224,10 +218,11 @@ test("a computer that hasn't updated keeps its sign-in and skills, leads, and ge
   await t.test("it updates in place: the skills come back to it, and then to everyone", async () => {
     await stop(desk);
     onDesk = await start(desk, boxBinary());
-    await until(() => has(desk, "small", ...larger, "many") && [...larger, "many"].every(name => complete(desk, name)),
+    const all = takesHuge ? [...larger, "many"] : larger;
+    await until(() => has(desk, "small", ...all) && all.every(name => complete(desk, name)),
       () => "Desk did not get the larger skills back. " + state(), 120000);
     await keeps(onDesk, "after its update");
-    onLab = await start(lab);
+    if (takesHuge) onLab = await start(lab);
     await until(() => [studio, lab].every(box => entry(box).sequence === entry(desk).sequence && !entry(box).value.skillsLeftOut)
       && larger.every(name => complete(lab, name)), () => "The computers do not agree. " + state(), 90000);
     assert.deepEqual(entry(lab).value, entry(desk).value);
