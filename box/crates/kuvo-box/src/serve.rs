@@ -227,6 +227,9 @@ pub async fn run(
     // Enrollment is available on every computer. Use its registered routes for
     // both kuvo/info and the feature list peers need when they start.
     let mut routes = Registry::new();
+    let at_computer = kuvo_peers::at_computer::AtComputer::open(home.join("run"), std::sync::Arc::new(kuvo_peers::setup_lists::system_clock));
+    at_computer.register(&mut routes);
+    let app_lines = routes.app_lines();
     setup.handle().register_enrollment(&mut routes);
     let group_chats = features::GROUP_CHATS;
     // Exercise the real Group chats service in the disposable inventory fixture
@@ -467,6 +470,7 @@ pub async fn run(
                     .with_unreadable(vault.requests_unreadable()),
             )
             .await?;
+        runs.use_person(at_computer.presence());
         agent_handover = Some((runs.clone(), runtime.clone()));
         if analytics.is_some() {
             analytics::watch_stalls(runs.changes());
@@ -926,6 +930,7 @@ pub async fn run(
     proposals.attach_engine(engine.clone());
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
     wakes.register(&mut routes);
+    wakes.use_person(at_computer.presence());
     // (A machine names itself on its asks; a Mac's own aren't named.)
     let asks_machine = (kind != ComputerKind::Mac).then(|| bot_name.clone());
     kuvo_work::asks::Asks::new(home, asks_machine, engine.clone())
@@ -1296,6 +1301,7 @@ pub async fn run(
             resets.clone(),
         ))
     });
+    let at_computer = tokio::spawn(at_computer.follow(peers.reader(), peers.relay_handle(), app_lines));
     let history_peers = peers.relay_handle().map(|relay| {
         tokio::spawn(usage_history_peers::follow(
             insights,
@@ -1780,6 +1786,7 @@ pub async fn run(
     if let Some(task) = price_watch {
         task.abort();
     }
+    at_computer.abort();
     if let Some(task) = limits_peers {
         task.abort();
     }

@@ -11,6 +11,7 @@ pub mod app_menu;
 pub mod area;
 pub mod areas;
 pub mod ask_card;
+pub mod at_computer;
 pub mod blocked;
 pub mod chrome;
 pub mod bot_face;

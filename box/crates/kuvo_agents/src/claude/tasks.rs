@@ -1042,8 +1042,8 @@ pub(super) fn completion_outcome(message: &Value) -> CompletionOutcome {
 
 fn exit_code(summary: &str) -> Option<i32> {
     let lower = summary.to_lowercase();
-    let at = lower.find("exit code")?;
-    let rest = summary[at + "exit code".len()..].trim_start();
+    let (_, rest) = lower.split_once("exit code")?;
+    let rest = rest.trim_start();
     let end = rest
         .char_indices()
         .find(|(index, char)| !(char.is_ascii_digit() || (*index == 0 && *char == '-')))
@@ -1186,6 +1186,8 @@ mod tests {
     fn exit_codes_as_summaries_say_them() {
         assert_eq!(exit_code("exit code 0"), Some(0));
         assert_eq!(exit_code("Failed with Exit Code -1."), Some(-1));
+        assert_eq!(exit_code("İş Exit Code12"), Some(12));
+        assert_eq!(exit_code("İş exit code"), None);
         assert_eq!(exit_code("done"), None);
     }
 

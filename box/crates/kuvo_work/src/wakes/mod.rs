@@ -6,6 +6,7 @@
 //! the same round in-process (`fire`), on the same files, so an agent's own `kuvo-wake add` keeps
 //! working beside it, and native Windows needs no shell for its wake-ups.
 
+mod back;
 pub mod check;
 pub mod clock;
 pub(crate) mod fire;
@@ -23,6 +24,7 @@ use std::{
 
 use kuvo_engine::Engine;
 use kuvo_server::Registry;
+use kuvo_store::at_computer::Presence;
 use tokio::{sync::watch, task::JoinHandle};
 
 pub use fire::{next_wake, now};
@@ -44,6 +46,9 @@ struct Inner {
     roots: Roots,
     engine: Engine,
     changes: watch::Sender<u64>,
+    /// One that waits for the person was kept.
+    waiting: watch::Sender<u64>,
+    person: std::sync::OnceLock<watch::Receiver<Presence>>,
 }
 
 impl Wakes {
@@ -53,12 +58,23 @@ impl Wakes {
                 roots: Roots::of(home),
                 engine,
                 changes: watch::channel(0).0,
+                waiting: watch::channel(0).0,
+                person: std::sync::OnceLock::new(),
             }),
         }
     }
 
     pub fn roots(&self) -> &Roots {
         &self.inner.roots
+    }
+
+    /// Whether the person is at one of their computers, for those that wait for them.
+    pub fn use_person(&self, person: watch::Receiver<Presence>) {
+        let _ = self.inner.person.set(person);
+    }
+
+    pub(crate) fn person(&self) -> Option<watch::Receiver<Presence>> {
+        self.inner.person.get().cloned()
     }
 
     /// Tells those following wake-ups (and bots) that some changed here.
@@ -78,7 +94,13 @@ impl Wakes {
     /// Sends this computer's wake-ups and watches at their time, until stopped.
     pub fn start(&self, bots: crate::bots::Bots) -> Firing {
         let (stop, stopping) = watch::channel(false);
-        let task = tokio::spawn(self.clone().fire(stopping, bots));
+        let wakes = self.clone();
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                () = wakes.clone().fire(stopping, bots) => {},
+                () = wakes.follow_return() => {},
+            }
+        });
         Firing { stop, task }
     }
 

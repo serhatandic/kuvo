@@ -410,12 +410,10 @@ describe("OpenCode conversations", { skip }, () => {
     const file = path.join(work, "edit-undo.txt");
     fs.writeFileSync(file, "before\n");
     const id = await begin();
-    script.push({ text: ["Working on original.", { wait: "edit-undo-finish" }, "Original done."] });
+    script.push({ tools: [{ name: "shell", args: { command: "echo after > edit-undo.txt", description: "Change the file" } }] }, { text: "Original done." });
     await send(id, "Original editable words", "msg_originalEdit");
-    try {
-      await answered(id, "Working on original.");
-      fs.writeFileSync(file, "after\n");
-    } finally { model.open("edit-undo-finish"); }
+    await answered(id, "Original done.");
+    assert.equal(fs.readFileSync(file, "utf8").trim(), "after");
     const note = path.join(home, "agents/sessions", id, "agent.json");
     await until(() => {
       try { return Array.isArray(JSON.parse(fs.readFileSync(note, "utf8")).snapshots.msg_originalEdit.files); }

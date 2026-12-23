@@ -141,6 +141,22 @@ struct Codex {
 }
 
 impl Codex {
+    async fn conversation(&self, context: SessionContext) -> thread::Conversation {
+        let mut threads = self.threads.lock().await;
+        let session = context.session_id.clone();
+        // A reader can die while its native thread and shared app-server live on.
+        // Keep its tools registered and resume from the saved thread on the next turn.
+        let holder = match threads.get(&session) {
+            Some(thread) if !thread.is_closed() => return thread.clone(),
+            Some(thread) => thread.holder,
+            None => self.relay.as_ref().map_or(0, ToolRelay::allocate_holder),
+        };
+        let thread =
+            thread::Conversation::spawn(self.shared.clone(), self.relay.clone(), holder, context);
+        threads.insert(session, thread.clone());
+        thread
+    }
+
     /// Its conversations let go of, and their app-server stopped: they're loaded again in a new one
     /// as they're next used.
     async fn stop_all(&self, signed_out: bool) {
@@ -636,18 +652,9 @@ impl Agent for Codex {
     }
 
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
-        Box::pin(async move {
-            let mut threads = self.threads.lock().await;
-            if let Some(thread) = threads.get(&context.session_id) {
-                return Ok(Arc::new(thread.clone()) as Arc<dyn Thread>);
-            }
-            let session = context.session_id.clone();
-            let thread =
-                thread::Conversation::spawn(self.shared.clone(), self.relay.clone(), context);
-            threads.insert(session, thread.clone());
-            Ok(Arc::new(thread) as Arc<dyn Thread>)
-        })
+        Box::pin(async move { Ok(Arc::new(self.conversation(context).await) as Arc<dyn Thread>) })
     }
+
     fn open_sessions(&self) -> AdapterCall<'_, Vec<String>> {
         Box::pin(async move {
             let threads = self.threads.lock().await;
@@ -669,6 +676,12 @@ impl Agent for Codex {
         Box::pin(async move {
             let thread = self.threads.lock().await.remove(&session);
             match thread {
+                Some(thread) if thread.is_closed() => {
+                    if let Some(relay) = &self.relay {
+                        relay.drop_relayed(&session, thread.holder);
+                    }
+                    Ok(())
+                }
                 Some(thread) => thread.close(false).await,
                 None => Ok(()),
             }
@@ -751,20 +764,8 @@ impl Adoption for Codex {
                     else {
                         continue;
                     };
-                    let thread = {
-                        let mut threads = self.threads.lock().await;
-                        threads
-                            .entry(session.clone())
-                            .or_insert_with(|| {
-                                thread::Conversation::spawn(
-                                    self.shared.clone(),
-                                    self.relay.clone(),
-                                    context,
-                                )
-                            })
-                            .clone()
-                    };
-                    thread
+                    self.conversation(context)
+                        .await
                         .restore_idle(
                             snapshot.clone(),
                             store.clone(),

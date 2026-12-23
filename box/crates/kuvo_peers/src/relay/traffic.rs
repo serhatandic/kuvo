@@ -56,6 +56,7 @@ fn field(mail: &Envelope) -> &'static str {
         "workQueue",
         "docs",
         "limits",
+        "atComputer",
         PEER_MAIL_PART,
         PEER_MAIL,
         "groupChats",

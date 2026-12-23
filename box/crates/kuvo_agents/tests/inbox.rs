@@ -1559,6 +1559,8 @@ async fn a_messages_metadata_stays_with_it_waiting_and_sent() {
     );
     marked.metadata = metadata.as_object().cloned();
     case.runs.prompt(id.clone(), marked, None).await.unwrap();
+    // (It didn't say it's the person's, so it isn't.)
+    let metadata = json!({"kuvo": {"note": {"from": "Goal", "line": "Goal started"}, "person": false}});
     let listed = case.inbox(&id).await[0].listed(&id);
     assert_eq!(listed["payload"]["metadata"], metadata);
     let enqueued = loop {
@@ -4477,6 +4479,7 @@ async fn posted_answers_in_the_conversation_keep_their_author_and_are_readable_b
         let saved = &row["metadata"]["kuvo"]["questionAnswer"];
         assert_eq!(saved["by"], if lead { json!("Mira") } else { Value::Null });
         assert_eq!(saved["id"], "call_one");
+        assert_eq!(row["metadata"]["kuvo"]["person"], !lead, "a lead's answer isn't the person's");
         let page = case.store.conversation_page(&id, None, 20, MessageOrder::NewestFirst)
             .await.unwrap().unwrap();
         let cards: Vec<_> = page.messages.iter().filter_map(|row| row["metadata"]["kuvo"]["news"].as_array()).flatten().collect();

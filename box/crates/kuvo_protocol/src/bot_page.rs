@@ -187,7 +187,7 @@ pub fn page_with_computer_names<'a>(
                 item[time]
                     .as_f64()
                     .and_then(|t| until(t * 1000., now))
-                    .map(|w| format!("Next {}", w.words))
+                    .map(|w| if w.words == crate::display_words::WHEN_BACK_WORDS { "When you’re back".into() } else { format!("Next {}", w.words) })
                     .unwrap_or_default()
             };
             let mut row = json!({"id":item[id],"kind":kind,"title":item["summary"].as_str().unwrap_or(if kind=="wake"{"Wake-up"}else{"Watch"}),"detail":schedule(&item["every"]),"meta":next});
