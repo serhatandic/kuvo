@@ -9,7 +9,7 @@ use kuvo_box::follow::{ConversationUpdate, ListUpdate, Timing};
 use kuvo_box::messages::{Content, Message};
 use kuvo_box::{BoxClient, Delivery, Draft, Error, Gate, Sent, Where};
 use serde_json::{Value, json};
-use support::{Answer, ServeProcess, StandInBox, app_box, current_features, held, home, mac_info, write_record};
+use support::{Answer, Seen, ServeProcess, StandInBox, app_box, current_features, held, home, mac_info, write_record};
 
 /// No waiting between tries: each one follows from what the stand-in does.
 fn at_once() -> Timing {
@@ -287,7 +287,7 @@ fn a_conversation_on_another_computer_opens_in_one_trip() {
         match route {
             "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
             "kuvo/sessions/ses_codex/open" => {
-                assert!(seen.path == "kuvo/sessions/ses_codex/open?limit=100" || seen.path == format!("kuvo/sessions/ses_codex/open?limit=100&computer={computer}"));
+                assert!(seen.path == "kuvo/sessions/ses_codex/open?limit=100&since=" || seen.path == format!("kuvo/sessions/ses_codex/open?limit=100&since=&computer={computer}"));
                 Answer::json(200, json!({
                     "on": { "id": computer, "name": "Mini", "away": false, "actions": ["open", "manage"] },
                     "workingTitle": "Working…", "place": "agents", "running": true, "cursor": {},
@@ -331,17 +331,20 @@ fn a_conversation_on_a_computer_thats_away_opens_at_its_last_copy() {
     let computer = "a".repeat(43);
     let opened = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let asked = opened.clone();
+    let given = std::sync::Mutex::new(kuvo_wire::page::Given::default());
     let stand_in = StandInBox::start(move |seen| match seen.route() {
         "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
         "kuvo/sessions/ses_codex/open" => {
             asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Answer::json(200, json!({
+            let mut answer = json!({
                 "workingTitle": "Working…",
                 "on": { "id": computer, "name": "Mini", "away": true, "actions": [] },
                 "data": [assistant("msg_kept", "Kept from before.", 2.0)],
                 "away": { "computer": { "id": computer, "name": "Mini" }, "lastSeen": 1.0 },
                 "parts": [],
-            }))
+            });
+            given.lock().unwrap().answer(&mut answer, "ses_codex", had_by(seen));
+            Answer::json(200, answer)
         }
         _ => Answer::json(404, json!({"message": "Not found."})),
     });
@@ -353,10 +356,117 @@ fn a_conversation_on_a_computer_thats_away_opens_at_its_last_copy() {
     assert_eq!(chat.away.map(|away| away.computer.name).as_deref(), Some("Mini"));
     assert!(!chat.running);
     // Opened again, as its computer may answer now.
-    while opened.load(std::sync::atomic::Ordering::SeqCst) < 2 {
-        follow.next_blocking().unwrap();
+    while opened.load(std::sync::atomic::Ordering::SeqCst) < 4 {
+        assert_eq!(last_words(&follow.next_blocking().unwrap()).as_deref(), Some("Kept from before."));
     }
     assert!(stand_in.seen_routes().iter().all(|route| !route.contains("peer-session")), "{:?}", stand_in.seen_routes());
+    // Only the first time whole: after that its box is told which page is here already.
+    let had = pages_had(&stand_in);
+    assert!(had[0].is_empty() && !had[1].is_empty() && had[1..].iter().all(|page| *page == had[1]), "{had:?}");
+}
+
+// The app only reaches the owner through its nearest computer. The first copy has the parts
+// of an older phone message. Later copies name the rows they have in common with it.
+#[test]
+fn a_computer_coming_back_keeps_the_parts_of_unchanged_messages() {
+    let computer = "a".repeat(43);
+    let events = format!("kuvo/peer-session/{computer}/ses_codex/events");
+    let given = std::sync::Mutex::new(kuvo_wire::page::Given::default());
+    let reads = std::sync::atomic::AtomicUsize::new(0);
+    let stand_in = StandInBox::start(move |seen| match seen.route() {
+        "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
+        "kuvo/sessions/ses_codex/open" => {
+            let n = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let away = n < 2;
+            let mut answer = json!({
+                "workingTitle": "Working…",
+                "on": { "id": computer, "name": "Mini", "away": away, "actions": ["open"] },
+                "data": [user("msg_edit", if away { PHONED } else { "Edited" }, 2.0), user("msg_phone", PHONED, 1.0)],
+                "parts": [],
+            });
+            // This row disappears from the saved page. On its return the parts lookup is
+            // unavailable, so it must fall back to its text, as any new message would.
+            if n != 1 {
+                answer["data"].as_array_mut().unwrap().push(user("msg_back", PHONED, 0.5));
+            }
+            if away {
+                answer["away"] = json!({ "computer": { "id": computer, "name": "Mini" }, "lastSeen": 1.0 });
+            } else {
+                answer["place"] = json!("agents");
+                answer["running"] = json!(false);
+            }
+            given.lock().unwrap().answer(&mut answer, "ses_codex", had_by(seen));
+            if n == 0 {
+                answer["parts"] = json!(["msg_phone", "msg_edit", "msg_back"].map(|id| json!({
+                    "id": id, "text": PHONED, "parts": { "words": "Hello", "phone": true }
+                })));
+            }
+            Answer::json(200, answer)
+        }
+        _ => Answer::json(404, json!({"message": "Not found."})),
+    });
+    let _events = stand_in.stream_for(&events);
+    let (_home, _serve, client) = this_mac(&stand_in);
+    client.connect().unwrap();
+    let _guard = guard("the conversation didn't come back");
+    let follow = client.follow_conversation("ses_codex", at_once());
+    loop {
+        let ConversationUpdate::Conversation(chat) = follow.next_blocking().unwrap() else { panic!("the conversation") };
+        if chat.away.is_some() {
+            continue;
+        }
+        let [Message::User(back), Message::User(phone), Message::User(edited)] = chat.messages.as_slice() else { panic!("the three messages") };
+        assert_eq!((phone.parts().words.as_str(), phone.parts().phone), ("Hello", true));
+        assert_eq!((edited.parts().words.as_str(), edited.parts().phone), ("Edited", false));
+        assert_eq!((back.parts().words.as_str(), back.parts().phone), (PHONED, false));
+        break;
+    }
+    assert!(pages_had(&stand_in)[1..].iter().all(|page| !page.is_empty()));
+}
+
+/// The page a read of a conversation says it has.
+fn had_by(seen: &Seen) -> &str {
+    seen.path.split("since=").nth(1).unwrap_or_default().split('&').next().unwrap_or_default()
+}
+
+/// The page each opening of a conversation said it had, in order.
+fn pages_had(stand_in: &StandInBox) -> Vec<String> {
+    stand_in.seen().iter().filter(|seen| seen.route().ends_with("/open")).map(|seen| had_by(seen).to_owned()).collect()
+}
+
+// What changed put together wrong is told by the page's name: it's read whole at once, and never
+// shown.
+#[test]
+fn a_page_that_comes_together_wrong_is_read_whole_and_shown_right() {
+    let given = std::sync::Mutex::new(kuvo_wire::page::Given::default());
+    let stand_in = StandInBox::start(move |seen| match seen.route() {
+        "kuvo/info" => Answer::json(200, mac_info(json!([current_features().as_array().unwrap().clone(), vec![json!("sessions.open")]].concat()))),
+        "kuvo/sessions/ses_codex/open" => {
+            let mut answer = json!({
+                "workingTitle": "Working…", "place": "agents", "running": true, "cursor": {}, "parts": [],
+                "data": [assistant("msg_2", "Then this.", 2.0), assistant("msg_1", "First this.", 1.0)],
+            });
+            given.lock().unwrap().answer(&mut answer, "ses_codex", had_by(seen));
+            if answer.get("since").is_some() {
+                assert_eq!(answer["data"], json!([[0, 1]]));
+                answer["data"] = json!([[1, 1], [0, 0]]);
+            }
+            Answer::json(200, answer)
+        }
+        _ => Answer::json(404, json!({"message": "Not found."})),
+    });
+    let _events = stand_in.stream_for(&Where::Agents.events_route());
+    let (_home, _serve, client) = this_mac(&stand_in);
+    client.connect().unwrap();
+    let _guard = guard("the conversation wasn't read again");
+    let follow = client.follow_conversation("ses_codex", at_once());
+    // As it opens, then as it's read again once its events are watched.
+    for _ in 0..2 {
+        let ConversationUpdate::Conversation(chat) = follow.next_blocking().unwrap() else { panic!("the conversation") };
+        assert_eq!(chat.messages.iter().map(Message::id).collect::<Vec<_>>(), ["msg_1", "msg_2"]);
+    }
+    let had = pages_had(&stand_in);
+    assert!(had.len() >= 3 && had[0].is_empty() && !had[1].is_empty() && had[2].is_empty(), "{had:?}");
 }
 
 /// Ends the run, saying `what`, unless it's dropped within a minute: a guard against a follow that
