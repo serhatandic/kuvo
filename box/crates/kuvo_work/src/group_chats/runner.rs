@@ -402,7 +402,8 @@ mod tests {
             let (id, name) = match spec {
                 MemberSpec::Bot(id) => (MemberId::Bot(id.clone()), id),
                 MemberSpec::Session(id) => (MemberId::Session(id.clone()), id),
-                MemberSpec::Fresh(f) => (MemberId::Session(f.title.clone()), &f.title),
+                // Every invitation reserves an identity of its own, as the real directory does.
+                MemberSpec::Fresh(f) => (MemberId::Session(format!("{}_{op}", f.title)), &f.title),
             };
             let computer =
                 if name == "review" || name == "builder" && self.moved.load(Ordering::SeqCst) {
@@ -1327,7 +1328,7 @@ mod tests {
         let grant = s.grant();
         s.send(Command::Admitted(admission)).await;
         assert_eq!(grant, s.grant());
-        assert_eq!(grant.key.member, MemberId::Session("expert".into()));
+        assert_eq!(Some(&grant.key.member), admissions[0].member.as_ref());
         assert_eq!(grant.question, "Which year?");
         s.act("group_chat_say", json!({"text":"2024."})).await;
         s.finish().await;
@@ -1598,6 +1599,59 @@ mod tests {
         assert_eq!(s.group_chat().messages.iter().filter(|m| m.text == "late joined the group chat.").count(), 1);
     }
 
+    fn invites(title: &str, source: &str) -> Value {
+        json!({"additions":[{"member":{"fresh":{"title":title,"computer":"A","chat":true,"model":"small"}},"need":need(source)}],
+            "floor":{"point":"p","question":"What about it?","needs":[need(source)]}})
+    }
+
+    /// Nobody is there, and the leader invites one new session after another.
+    #[tokio::test(start_paused = true)]
+    async fn a_chat_where_nobody_answers_stops_asking_by_itself() {
+        for joins in [false, true] {
+            let s = Script::new();
+            s.open(json!([])).await;
+            s.plan(json!([{"id":"a","role":"Builder"}])).await;
+            let before = s.prompts();
+            let mut turns = 0;
+            while s.group_chat().grant.is_some() {
+                turns += 1;
+                assert!(turns < 20, "it goes on by itself");
+                let ToolOutcome::Added { admissions, .. } = s.act("group_chat_add", invites(&format!("try {turns}"), "a")).await else { panic!() };
+                let status = if joins { Admission::Joined } else { Admission::Failed };
+                s.send(Command::Admitted(AdmissionReceipt { status, reason: Some("No such model.".into()), ..admissions[0].clone() })).await;
+                if joins {
+                    s.settle(Settlement::NoReply).await;
+                }
+            }
+            s.rests(RestReason::NoAnswer);
+            let asked = s.prompts() - before;
+            assert!(asked <= 2 * discussion::ALONE as usize, "{asked}");
+            // You're back: it goes on, for as many turns again.
+            s.say_as_user("back", "Try once more.", json!([])).await;
+            s.finish().await;
+        }
+    }
+
+    /// Everyone asked is still starting. That's no silence, however many they are.
+    #[tokio::test(start_paused = true)]
+    async fn questions_that_wait_for_people_still_joining_use_up_no_turns() {
+        let s = Script::new();
+        s.open(json!([])).await;
+        let ids = ["a", "b", "c", "d", "e", "f", "g"];
+        s.plan(json!(ids.map(|id| json!({"id":id,"role":"Builder"})))).await;
+        let mut invited = vec![];
+        for id in ids {
+            let ToolOutcome::Added { admissions, .. } = s.act("group_chat_add", invites(id, id)).await else { panic!() };
+            invited.push(admissions[0].clone());
+        }
+        let chat = s.group_chat();
+        assert_eq!((chat.reserved.len(), chat.rest.is_some()), (ids.len(), false));
+        // None of them could start. The leader still gets a turn to say what comes of it.
+        for receipt in invited {
+            s.send(Command::Admitted(AdmissionReceipt { status: Admission::Failed, reason: Some("No such model.".into()), ..receipt })).await;
+        }
+        s.finish().await;
+    }
 
     /// Its answers to a task it's given, one after another. Then it takes it.
     struct Answers(Mutex<std::collections::VecDeque<GroupChatError>>, mpsc::UnboundedSender<String>);

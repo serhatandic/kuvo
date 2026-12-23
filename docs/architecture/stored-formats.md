@@ -165,6 +165,8 @@ Reading one starts nothing: a closed chat rests until someone writes in it.
   `asked` (the person’s messages, with who is still to answer), `reserved` (questions given to
   someone, who may still be joining) and `scopes` (messages that allow a new plan) are what a
   next turn can come from. With none of them no turn is given, also after a restart.
+  `alone` counts the leader’s turns in a row in which nobody answered, without those whose question
+  is still open. After five the chat rests.
 - `messages` holds public rows in host sequence order, with references for
   attachments. `viewedThrough` tracks the user.
   `grant` fences one live prompt by group chat, revision, grant ID, member, computer,

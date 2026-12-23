@@ -270,6 +270,10 @@ pub struct GroupChat {
     pub reserved: Vec<Reserved>,
     /// Something new happened that the leader hasn't had a turn for.
     pub leader_due: bool,
+    /// The leader's turns in a row in which nobody answered and nothing else came in. One whose
+    /// question is still open isn't counted.
+    #[serde(default)]
+    pub alone: u32,
     pub grant: Option<Grant>,
     /// The live turn's conversation stopped at a usage limit.
     pub limited: Option<Limited>,

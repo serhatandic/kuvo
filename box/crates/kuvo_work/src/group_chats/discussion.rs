@@ -13,6 +13,10 @@ fn member_id(p: &Pick) -> MemberId {
     }
 }
 
+/// How many turns in a row a chat gives its leader while nobody answers. Whatever the leader
+/// tries, it then waits for the person.
+pub(super) const ALONE: u32 = 5;
+
 impl GroupChat {
     pub(super) fn post(
         &mut self,
@@ -82,8 +86,13 @@ impl GroupChat {
         m.admission.operation = operation.clone();
         m.read_through = 0;
         m.invited_at = None;
+        // A session that couldn't start is the same member when it's invited again, though each
+        // invitation reserves another conversation for it.
         let known = self.members.iter().position(|old| {
             old.admission.member.is_some() && old.admission.member == m.admission.member
+                || old.admission.status == Admission::Failed
+                    && matches!(old.spec, MemberSpec::Fresh(_))
+                    && old.spec == m.spec
         });
         if let Some(i) = known
             && self.members[i].admission.status != Admission::Failed
@@ -116,10 +125,23 @@ impl GroupChat {
         }
         // One that couldn't join before is invited anew, in its old place.
         match known {
-            Some(i) => self.members[i] = m.clone(),
+            Some(i) => {
+                let old = std::mem::replace(&mut self.members[i], m.clone());
+                self.renamed(&old.admission.member, &m.admission.member);
+            }
             None => self.members.push(m.clone()),
         }
         Ok(m.admission)
+    }
+
+    /// What's said of a member stays true of it under its new conversation.
+    fn renamed(&mut self, old: &Option<MemberId>, new: &Option<MemberId>) {
+        let missed = self.agenda.iter_mut().flat_map(|p| &mut p.needs).flat_map(|o| &mut o.missed).map(|m| &mut m.member);
+        for id in missed.chain(self.messages.iter_mut().map(|m| &mut m.author)) {
+            if id.is_some() && id == old {
+                id.clone_from(new);
+            }
+        }
     }
 
     fn joined(&self) -> impl Iterator<Item = &MemberId> {
@@ -496,7 +518,8 @@ impl GroupChat {
         }
         // Whoever you asked answers before the leader goes on, also when they're still joining.
         let first = self.asked.iter().any(|a| !a.to.is_empty());
-        if !first && (self.leader_due || !self.asked.is_empty()) {
+        let due = !first && (self.leader_due || !self.asked.is_empty());
+        if due && self.alone < ALONE {
             let choices = rules::eligible(self);
             let settled = self.agenda.iter().all(|p| p.recorded.is_some());
             let kind = if self.agenda.is_empty() || settled {
@@ -515,6 +538,10 @@ impl GroupChat {
                     question.push_str(&format!("\n{} — {} (message {})", b.id, b.text, b.message));
                 }
             }
+            self.alone += 1;
+            if self.alone == ALONE {
+                question.push_str("\nNobody has answered for a while. Write the result now with what there is. You get no other turn until something new comes in.");
+            }
             let leader = self.leader_id();
             self.leader_due = false;
             if self.grant(host, leader.clone(), kind, question, choices, self.grant_id(), None) {
@@ -530,6 +557,10 @@ impl GroupChat {
             self.rest = None;
             self.state = GroupChatState::Discussing;
         } else if self.state != GroupChatState::Resting {
+            if due {
+                self.leader_due = false;
+                self.post(MessageKind::Notice, None, "Nobody answered several times in a row, so the chat waits for you.".into());
+            }
             let leader = self.leader_id();
             self.settle_down(RestReason::NoAnswer, Some(leader));
         }
@@ -608,6 +639,7 @@ impl GroupChat {
             CheckOutcome::Overdue => format!("{} missed the check-in.", op.event),
         };
         c.outcome = Some(outcome);
+        self.alone = 0;
         for d in &mut self.outbox {
             if d.effect == Effect::Observe(c.wait.clone()) {
                 d.status = DeliveryStatus::Accepted
@@ -673,6 +705,11 @@ impl GroupChat {
         }
         let p = self.point_mut(&f.point)?;
         let advanced = p.advance(to)?;
+        if advanced {
+            // A point has only so many stages.
+            self.alone = 0;
+        }
+        let p = self.point_mut(&f.point)?;
         if let Some(finding) = f.finding.as_ref().filter(|s| !s.trim().is_empty()) {
             p.findings.push(finding.clone());
         }
@@ -720,6 +757,10 @@ impl GroupChat {
                 question: text,
                 needs: f.needs.clone(),
             });
+            // Not a turn that came to nothing while the question waits. A miss counts it again.
+            if self.alone < ALONE {
+                self.alone = self.alone.saturating_sub(1);
+            }
             // Someone still joining holds up only their own question.
             let joining = self.member(member).is_some_and(|m| m.invited_at.is_some());
             self.leader_due |= joining && !rules::eligible(self).is_empty();
@@ -791,6 +832,7 @@ impl GroupChat {
                 )?;
                 // The leader can say something and still choose what's next.
                 if speaking {
+                    self.alone = 0;
                     self.take_grant()?;
                     rules::settle(self, g, Disposition::Said(sequence), s.objections)?;
                     self.leader_due = true;
@@ -801,6 +843,7 @@ impl GroupChat {
                 self.take_grant()?;
                 self.post(MessageKind::Pass, Some(call.member.clone()), String::new());
                 if speaking {
+                    self.alone = 0;
                     rules::settle(self, g, Disposition::Passed, vec![])?;
                     self.leader_due = true;
                 } else {
@@ -991,6 +1034,7 @@ impl GroupChat {
                 )?;
                 // The leader hears of it once. Its own words wake nobody.
                 if !leads {
+                    self.alone = 0;
                     self.asked.push(Asked { message: sequence, to: vec![] });
                     self.scopes.push(sequence);
                 }
@@ -1040,6 +1084,9 @@ impl GroupChat {
             host: self.group_chat.host.clone(),
             id: self.group_chat.id.to_string(),
         };
+        if !matches!(c, ClientCommand::Viewed(_)) {
+            self.alone = 0;
+        }
         let sequence = match c {
             ClientCommand::Create(c) if c.host == group_chat.host && self.revision == 1 => {
                 self.invite(host, MemberSpec::Bot(self.leader.clone()), None)?;
@@ -1282,6 +1329,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         scopes: vec![],
         reserved: vec![],
         leader_due: false,
+        alone: 0,
         grant: None,
         limited: None,
         requests: vec![],
