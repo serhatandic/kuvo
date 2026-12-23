@@ -1131,6 +1131,15 @@ impl BoxClient {
         self.get(&format!("kuvo/settings/tabs/{}", segment(tab)))
     }
 
+    /// The same, where its answer comes by itself later ([`crate::transport::Transport::later`]).
+    pub fn settings_tab_later(&self, tab: &str) -> Option<impl Future<Output = Result<Tab>> + use<>> {
+        let answer = self.later(&Request::get(format!("kuvo/settings/tabs/{}", segment(tab))))?;
+        Some(async move {
+            let answer = answer.recv().await.map_err(|_| Error::Unreachable("The connection closed.".into()))?;
+            crate::client::decode(&answer?)
+        })
+    }
+
     /// Follows a computer's Settings tab: whole as it is now, then whole again as it changes.
     pub fn follow_settings_tab(&self, tab: &str) -> Follow<Followed<Tab>> {
         let events = format!("kuvo/settings/tabs/{}/events", segment(tab));

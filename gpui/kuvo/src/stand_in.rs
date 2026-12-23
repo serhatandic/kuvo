@@ -5988,6 +5988,10 @@ impl Transport for StandIn {
         !self.state().stopped
     }
 
+    fn later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
+        self.tab_later(request)
+    }
+
     fn send(&self, request: &Request) -> Result<Response> {
         if self.state().stopped {
             return Err(kuvo_box::Error::NotRunning("Kuvo on this Mac isn't running.".into()));

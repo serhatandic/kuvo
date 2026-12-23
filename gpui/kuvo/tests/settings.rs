@@ -27,7 +27,6 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
 }
 
 fn open_client(cx: &mut TestAppContext, client: BoxClient) -> (Entity<Workspace>, &mut VisualTestContext) {
-    // (A computer's tab is read whole on a thread of its own: `park` waits for it.)
     cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
@@ -57,28 +56,9 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     park(cx);
 }
 
-/// The window run until it's parked, the tabs it asked for first let answer: a computer's tab is
-/// read whole on a thread of its own, and what it answers is drawn before this returns.
+/// The window run until it's parked, with what the tabs it asked for answered drawn.
 fn park(cx: &mut VisualTestContext) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        let asked = tabs_on_their_way(cx);
-        cx.run_until_parked();
-        if !asked && !tabs_on_their_way(cx) {
-            return;
-        }
-        assert!(std::time::Instant::now() < deadline, "a tab asked for never answered");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-}
-
-/// Whether the settings in the window (a workspace's, or the live tests' own) wait on a tab.
-fn tabs_on_their_way(cx: &mut VisualTestContext) -> bool {
-    cx.update(|window, cx| {
-        let settings = window.root::<Workspace>().flatten().and_then(|workspace| workspace.read(cx).area_view(Area::Settings)).and_then(|view| view.read(cx).settings().cloned());
-        let settings = settings.or_else(|| window.root::<live::Host>().flatten().map(|host| host.read(cx).settings.clone()));
-        settings.is_some_and(|settings| settings.read(cx).tabs_on_their_way())
-    })
+    cx.run_until_parked();
 }
 
 fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
@@ -1547,8 +1527,7 @@ mod live {
     }
 
     fn open_accounts(cx: &mut TestAppContext, client: BoxClient) -> (Entity<Host>, &mut VisualTestContext) {
-        // (A computer's tab is read whole on a thread of its own: `park` waits for it.)
-        cx.executor().allow_parking();
+            cx.executor().allow_parking();
         cx.update(|cx| {
             Theme::init(Appearance::Light, cx);
             kuvo::bind_keys(cx);

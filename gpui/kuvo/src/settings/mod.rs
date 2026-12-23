@@ -212,15 +212,6 @@ struct Confirm {
     calm: bool,
 }
 
-/// Counts a tab asked for whole until its answer is taken (or its ask dropped).
-struct OnTheirWay(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-impl Drop for OnTheirWay {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
     /// Your computers' view: a computer's Overview is its page, and Add a Computer and Plans are
@@ -256,9 +247,6 @@ pub struct SettingsView {
     overview_confirmed: bool,
     /// The tab open that hasn't been read yet, and how its wait stands.
     tab_wait: Option<(String, Waiting)>,
-    /// How many tabs asked for whole are on their way on threads of their own (for tests, which
-    /// wait for them).
-    tabs_asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// The tab open, followed while it's shown (where the box streams).
     tab_follow: Option<(String, Follow<Followed<kuvo_box::settings_pages::Tab>>)>,
     /// Rows whose change was answered, busy until the whole tab is read again.
@@ -570,7 +558,6 @@ impl SettingsView {
             tabs_read: Default::default(),
             overview_confirmed: false,
             tab_wait: None,
-            tabs_asked: Default::default(),
             tab_follow: None,
             awaiting_tab: Vec::new(),
             fresh: Default::default(),
@@ -2054,12 +2041,6 @@ impl SettingsView {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(Row::changes)
     }
 
-    /// Whether a tab asked for whole hasn't answered yet (for tests: tabs are read on threads of
-    /// their own, which a test waits for).
-    pub fn tabs_on_their_way(&self) -> bool {
-        self.tabs_asked.load(std::sync::atomic::Ordering::SeqCst) > 0
-    }
-
     /// Whether Try Again is under way on the page shown.
     pub fn stale_retrying(&self) -> bool {
         self.fresh.is_retrying()
@@ -2361,8 +2342,8 @@ impl SettingsView {
         self.tasks.insert("tab-follow".into(), task);
     }
 
-    /// Asks for the tab whole, once: on a thread of its own, so a computer that's slow to answer
-    /// holds nothing up (the page draws its wait meanwhile).
+    /// Asks for the tab whole, once: behind the window, so a computer that's slow to answer holds
+    /// nothing up (the page draws its wait meanwhile).
     fn ask_tab(&mut self, tab: String, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         self.start_waiting(&tab, cx);
@@ -2371,16 +2352,12 @@ impl SettingsView {
             self.pending.insert(name.clone());
             self.watch_slow(cx);
         }
-        let (sender, answer) = async_channel::bounded(1);
         let asked = tab.clone();
-        self.tabs_asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let on_their_way = OnTheirWay(self.tabs_asked.clone());
-        std::thread::spawn(move || {
-            let _ = sender.send_blocking(client.settings_tab(&asked));
-        });
         let task = cx.spawn(async move |this, cx| {
-            let _on_their_way = on_their_way;
-            let Ok(read) = answer.recv().await else { return };
+            let read = match client.settings_tab_later(&asked) {
+                Some(later) => later.await,
+                None => cx.background_executor().spawn(async move { client.settings_tab(&asked) }).await,
+            };
             this.update(cx, |this, cx| {
                 if this.pending.remove(&name) && this.pending.is_empty() {
                     this.waiting_since = None;

@@ -911,22 +911,13 @@ fn a_session_opened_while_its_computer_is_away_still_has_its_model_control(cx: &
     assert!(!shown(cx, "composer-status"), "no context reading has ever been received");
 }
 
-/// Keep the test scheduler alive until the Accounts worker has sent its answer
-/// and the window has handled it, including any follow-up read.
+/// Where Settings is, its tab read.
 fn accounts_place(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
     let settings = workspace.read_with(cx, |workspace, cx| {
         workspace.area_view(kuvo::area::Area::Settings)?.read(cx).settings().cloned()
     })?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        let waiting = settings.read_with(cx, |view, _| view.tabs_on_their_way());
-        cx.run_until_parked();
-        if !waiting && !settings.read_with(cx, |view, _| view.tabs_on_their_way()) {
-            return Some(settings.read_with(cx, |view, _| view.place()));
-        }
-        assert!(std::time::Instant::now() < deadline, "the Accounts tab never answered");
-        std::thread::yield_now();
-    }
+    cx.run_until_parked();
+    Some(settings.read_with(cx, |view, _| view.place()))
 }
 
 /// A bot's model on a computer where its agent isn't signed in (#5533): the chip names it and says
