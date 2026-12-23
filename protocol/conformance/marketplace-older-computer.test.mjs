@@ -107,7 +107,7 @@ test("a computer that hasn't updated keeps its sign-in and skills, leads, and ge
   const takesLarger = Number(/-beta\.(\d+)/.exec(version)?.[1] ?? Infinity) >= 68;
   // What the older computer's list has, of the skills in the setup.
   const theirs = (...names) => takesLarger ? names : ["small"];
-  t.diagnostic(`The older computer runs ${version}, which ${takesLarger ? "takes" : "can't take"} larger skills.`);
+  t.diagnostic(`The older computer runs ${version ?? "a build without a version"}, which ${takesLarger ? "takes" : "can't take"} larger skills.`);
   const key = { lab: (await onLab("GET", "kuvo/setup")).json.you.key, desk: (await onDesk("GET", "kuvo/setup")).json.you.key };
   await until(async () => (await onStudio("GET", "kuvo/marketplace", undefined, app)).json?.computers?.filter(c => c.available).length === 3,
     "The computers did not hear of each other.", 30000);
@@ -198,6 +198,12 @@ test("a computer that hasn't updated keeps its sign-in and skills, leads, and ge
     const list = await onDesk("GET", "kuvo/marketplace", undefined, app);
     assert.equal(list.status, 200);
     await keeps(onDesk, "with a copy from a member", { mainAway: true });
+    // One that takes the files has to have them all before it leads without waiting for them.
+    if (takesLarger) {
+      onLab = await start(lab);
+      await until(() => entry(desk).sequence === sequence && complete(desk, "many"), () => "Desk did not get the skill with many files. " + state(), 60000);
+      await stop(lab);
+    }
   });
 
   await t.test("the older computer takes the lead by itself, and the updated ones keep their larger skills", async () => {
