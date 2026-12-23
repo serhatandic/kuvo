@@ -90,6 +90,8 @@ pub const SAID_MS: i64 = 24 * 3_600_000;
 /// What the pages say of the choices, beside their values.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Said {
+    /// Values the notices describe, read together with their authors.
+    pub agreed: Map<String, Value>,
     pub changed: BTreeMap<String, Changed>,
     /// Made here, and not at the main computer yet.
     pub waiting: BTreeMap<String, Waiting>,
@@ -109,6 +111,7 @@ pub struct Waiting {
 pub fn said(home: &Path, now: i64) -> Said {
     let common = read(home).unwrap_or_default();
     Said {
+        agreed: common.agreed,
         changed: common.changed.into_iter().filter(|(_, changed)| now - changed.at < SAID_MS).collect(),
         waiting: common.sent.into_iter().map(|(key, sent)| (key, Waiting { value: sent.value, updates: sent.held })).collect(),
         before: common.before,
