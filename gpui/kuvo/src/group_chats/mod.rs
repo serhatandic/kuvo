@@ -24,7 +24,7 @@ pub(crate) const NEW: &str = "new-group-chat";
 pub(crate) fn key(group_chat: &Reference) -> String {
     format!("group_chat:{}:{}", group_chat.id, group_chat.host)
 }
-fn reference(key: &str) -> Option<Reference> {
+pub(crate) fn reference(key: &str) -> Option<Reference> {
     let (id, host) = key.strip_prefix("group_chat:")?.split_once(':')?;
     Some(Reference {
         id: id.into(),
@@ -38,7 +38,6 @@ pub(crate) fn is_group_chat(key: &str) -> bool {
 pub(crate) enum Event {
     Pick(String),
     Back,
-    Answer(String, String),
     Item(String),
 }
 
@@ -130,7 +129,6 @@ impl GroupChats {
                 .or_insert_with(|| cx.new(|cx| Chat::new(self.client.clone(), group_chat, self.live, cx)))
                 .clone();
             self.links.push(cx.subscribe(&chat, |_, _, event: &Event, cx| match event {
-                Event::Answer(bot, session) => cx.emit(Event::Answer(bot.clone(), session.clone())),
                 Event::Item(id) => cx.emit(Event::Item(id.clone())),
                 _ => {}
             }));
@@ -273,11 +271,13 @@ fn bot_look(p: &Person) -> Option<kuvo_box::areas::Look> {
     })
 }
 fn face(p: &Person, size: Pixels, cx: &App) -> AnyElement {
-    match (&p.member, bot_look(p)) {
-        (Member::Bot(id), Some(look)) => crate::areas::bot_face(&id.bot, &look, size),
-        (Member::Bot(_), _) => AvatarFrame::blank(size).into_any_element(),
-        (Member::Session(s), _) => crate::groups::avatars::session_face(&s.session, p.provider.as_deref(), size, false, None, cx),
+    match &p.member {
+        Member::Bot(id) => bot_face(&id.bot, bot_look(p), size),
+        Member::Session(s) => crate::groups::avatars::session_face(&s.session, p.provider.as_deref(), size, false, None, cx),
     }
+}
+fn bot_face(bot: &str, look: Option<kuvo_box::areas::Look>, size: Pixels) -> AnyElement {
+    look.map_or_else(|| AvatarFrame::blank(size).into_any_element(), |look| crate::areas::bot_face(bot, &look, size))
 }
 /// Whose working line it is: the one speaking, or nobody's.
 fn worker(p: Option<&Person>) -> Worker {
@@ -303,11 +303,10 @@ fn computer_notice(computer: &Computer) -> Option<String> {
     })
 }
 fn leader(detail: &GroupChatDetail) -> Option<&Person> {
-    detail
-        .members
-        .iter()
-        .map(|m| &m.person)
-        .find(|p| matches!(&p.member, Member::Bot(b) if b.bot==detail.summary.leader))
+    bot(detail, &detail.summary.leader)
+}
+fn bot<'a>(detail: &'a GroupChatDetail, id: &str) -> Option<&'a Person> {
+    detail.members.iter().map(|m| &m.person).find(|p| matches!(&p.member, Member::Bot(b) if b.bot == id))
 }
 fn person<'a>(d: &'a GroupChatDetail, id: &Member) -> Option<&'a Person> {
     d.members.iter().map(|m| &m.person).find(|p| &p.member == id)

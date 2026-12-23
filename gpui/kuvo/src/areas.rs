@@ -397,7 +397,6 @@ impl AreaView {
             groups_subscriptions.push(cx.subscribe(view, |this: &mut Self, _, event: &group_chats::Event, cx| match event {
                 group_chats::Event::Pick(key) => this.pick(key.clone(), cx),
                 group_chats::Event::Back => cx.emit(Go::Back),
-                group_chats::Event::Answer(bot, session) => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: None }),
                 group_chats::Event::Item(id) => cx.emit(Go::BotItem(id.clone())),
             }));
         }

@@ -1322,6 +1322,21 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     // A session answering its group chat's leader, including both member stacks.
     Screen { slug: "group-chat-live", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    // Waiting for a member; its result with what it asks; answered, who does what; handed out.
+    Screen { slug: "group-chat-waits", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-offline", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-limit", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-working-pointed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-leaders", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-stale", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-leaders-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-leader-missing", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-leader-failed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-waits-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-asks", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-split", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-handed-out", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-asks-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_live) },
     // Group chats (`kuvo/src/groups`): one mid-discussion, "@" offering its bots, one paused with
     // a wrap-up and a bot that left, an empty one, its editor and deletion.
     Screen { slug: "group-chat", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
@@ -6878,6 +6893,17 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             "group-chat-live" => stand_in.live_group_chat(),
+            "group-chat-waits" | "group-chat-waits-narrow" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Task),
+            "group-chat-offline" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Computer),
+            "group-chat-limit" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Limit),
+            "group-chat-working-pointed" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Turn),
+            "group-chat-leaders" | "group-chat-leaders-narrow" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Leaders),
+            "group-chat-stale" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Host),
+            "group-chat-leader-missing" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Leader),
+            "group-chat-leader-failed" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::FailedLeader),
+            "group-chat-asks" | "group-chat-asks-narrow" => stand_in.rested_group_chat(0),
+            "group-chat-split" => stand_in.rested_group_chat(1),
+            "group-chat-handed-out" => stand_in.rested_group_chat(2),
             "group-busy" => stand_in.group_busy("grp_launch", "bot_docs", false),
             "bot-unfinished-elsewhere" => stand_in.set_bot_unfinished("bot_wren"),
             "bot-unfinished-here" => stand_in.set_bot_unfinished("bot_docs"),
@@ -9379,6 +9405,20 @@ fn main() -> anyhow::Result<()> {
             // Catch the working label at the bright part of its pulse.
             if screen.slug == "group-chat-live" {
                 cx.advance_clock(std::time::Duration::from_millis(350));
+            }
+            // Pointed at, what a turn does also shows the way on without it; pressed, who could lead.
+            if matches!(screen.slug, "group-chat-working-pointed" | "group-chat-leaders") {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+                let position = gpui::point(px(1050.), px(770.));
+                cx.update_window(any, |_, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                    if screen.slug == "group-chat-leaders" {
+                        mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                        mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
+                    }
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
             }
             // A menu or card that just opened is shown fully in, not on the first frame of its
             // entry motion: its clock is the executor's, moved on by just the motion's length.

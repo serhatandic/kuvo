@@ -3535,7 +3535,8 @@ impl Render for Composer {
         } else if stop {
             div().debug_selector(|| "composer-stop".into()).child(
                 Button::icon_only("stop", IconName::Stop, "Stop").style(kuvo_ui::ButtonStyle::Secondary).pill()
-                    .disabled(self.read_only).on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                    // (It goes once pressed: what's typed next still lands in the field.)
+                    .keeps_focus().disabled(self.read_only).on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
             ).into_any_element()
         } else {
             // While the agent works, 0.7's words: Return steers it in, ⌘Return waits for the run.

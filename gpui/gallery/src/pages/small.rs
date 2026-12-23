@@ -247,6 +247,7 @@ fn working() -> impl IntoElement {
         (Look::Work, says("Waiting for a subagent:", "Look for what still reads the old settings file", true)),
         (Look::You, LineWords::plain("Needs your answer")),
         (Look::Shut, noted(says("Ran", "the tests", false), "no word for 2 min")),
+        (Look::Shut, LineWords { strong: true, ..says("Waiting for Neon", "since 12:58 · no reply yet", false) }),
         // (Its words have gone into its reply.)
         (Look::Rest, LineWords::default()),
     ];

@@ -105,7 +105,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Content
 
-- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. Your own message sits on `colors.bubble`. For links of the app's own (from one note to another), parse with `parse_with` and give `.on_link`.
+- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. `.quiet()` draws it small and muted, for what says more about the words above it. Your own message sits on `colors.bubble`. For links of the app's own (from one note to another), parse with `parse_with` and give `.on_link`.
 - `CodeBlock`: code, highlighted, numbered where asked, scrolling sideways.
 - `OutputWell`: a command's output in a sunken well.
 - `DiffView`: a file's changes. `.prose()` for words rather than code: lines wrap, with no line numbers.

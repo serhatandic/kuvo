@@ -12,8 +12,8 @@ impl Work {
         let _ = self.group_chats.set(Arc::downgrade(service));
     }
 
-    pub fn group_chat_voice(&self, store: kuvo_agents::session_store::SessionStore) -> voice::GroupChatVoice {
-        voice::GroupChatVoice::new(self.clone(), self.list.engine().clone(), store)
+    pub fn group_chat_voice(&self) -> voice::GroupChatVoice {
+        voice::GroupChatVoice::new(self.clone(), self.list.engine().clone())
     }
 
     pub(crate) async fn group_chat_conversation(&self, member: &MemberId) -> Reply<String> {
@@ -238,14 +238,17 @@ impl Work {
         if let ToolOutcome::Said { sequence } = receipt.outcome
             && let Some(source) = self.list.engine().agent_source()
         {
-            let _ = source
-                .mark_row(
-                    &conversation,
-                    &prompt,
-                    "groupChatPosted",
-                    json!({"groupChat":receipt.group_chat,"sequence":sequence}),
-                )
-                .await;
+            let post = json!({"groupChat":receipt.group_chat,"sequence":sequence});
+            let rows = self.list.engine().turn_prompts(&conversation).await.unwrap_or_default();
+            let mut posts = rows
+                .iter()
+                .find(|row| row["id"] == prompt)
+                .and_then(|row| row["metadata"]["kuvo"]["groupChatPosted"].as_array().cloned())
+                .unwrap_or_default();
+            if !posts.contains(&post) {
+                posts.push(post);
+                let _ = source.mark_row(&conversation, &prompt, "groupChatPosted", posts.into()).await;
+            }
         }
         Ok(receipt)
     }
@@ -261,7 +264,7 @@ impl Work {
         let session = session.ok_or_else(denied)?;
         let engine = self.list.engine();
         let input = Value::Object(args.clone());
-        let tool: GroupChatTool = serde_json::from_value(json!({"name": name, "arguments":input}))?;
+        let mut tool: GroupChatTool = serde_json::from_value(json!({"name": name, "arguments":input}))?;
         let active = engine
             .active_tool(session, name, &input)
             .await
@@ -298,6 +301,9 @@ impl Work {
             .ok_or_else(denied)?;
         let first = prompts.last().ok_or_else(denied)?;
         let prompt = first["id"].as_str().ok_or_else(denied)?.to_owned();
+        if let GroupChatTool::GroupChatOpen(open) = &mut tool {
+            open.asked &= prompts.iter().any(kuvo_store::message_origin::persons_word);
+        }
         let mut work_source = None;
         let grant = match &tool {
             GroupChatTool::GroupChatOpen(open) => {
@@ -319,6 +325,20 @@ impl Work {
                 None
             }
             GroupChatTool::GroupChatRead(_) | GroupChatTool::GroupChatRequestFloor(_) => None,
+            // A turn of its own. One a group gave can't pass for it.
+            _ if !first["metadata"]["kuvo"]["groupChatGrant"].is_object() => {
+                if tool.named().is_none() {
+                    return Err(GroupChatError::Refused(
+                        "This works in a turn the group chat gives you. From your own turn, name the chat as groupChat in group_chat_say or, as its leader, in group_chat_plan.".into(),
+                    ));
+                }
+                if engine.turn_group(&conversation).await.is_some() {
+                    return Err(GroupChatError::Refused(
+                        "Do this from a turn in your own conversation.".into(),
+                    ));
+                }
+                None
+            }
             _ => {
                 let key: GrantKey =
                     serde_json::from_value(first["metadata"]["kuvo"]["groupChatGrant"].clone())
@@ -327,9 +347,18 @@ impl Work {
                     || key.conversation != conversation
                     || key.prompt != prompt
                     || key.computer != computer
-                    || prompts.len() != 1
                 {
                     return Err(denied());
+                }
+                if prompts.len() != 1 {
+                    return Err(GroupChatError::Refused(
+                        "This turn also got another message, so it no longer speaks for the group chat. Finish it, then use group_chat_say with groupChat from a turn of your own.".into(),
+                    ));
+                }
+                if tool.named().is_some_and(|named| *named != key.group_chat) {
+                    return Err(GroupChatError::Refused(
+                        "This turn is for another group chat. Leave groupChat out to answer it.".into(),
+                    ));
                 }
                 if !matches!(tool, GroupChatTool::GroupChatSay(_) | GroupChatTool::GroupChatPass {})
                     && !matches!(member, MemberId::Bot(_))

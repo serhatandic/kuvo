@@ -1,4 +1,4 @@
-//! Group chats v1. All times are Unix milliseconds. Sequences start at one and
+//! Group chats v2. All times are Unix milliseconds. Sequences start at one and
 //! after=0 reads from the beginning. Names are display data, never authority.
 //! The client routes are generated from group_chats.rs. Reuse the same enums in
 //! agent calls, peer mail and the durable host record.
@@ -30,10 +30,12 @@ pub use crate::routes::{
 impl GroupChatSummary {
     /// The mark beside it in a list, from what its computer last said of it.
     pub fn mark(&self) -> Option<crate::bot_words::Mark> {
-        let asking = self.state == GroupChatState::AwaitingPurpose;
+        let waiting = self.waiting == Some(true);
+        let first = self.state == GroupChatState::AwaitingPurpose;
         crate::bot_words::Chat {
-            asking,
-            working: !asking && self.state != GroupChatState::Closed,
+            asking: first || self.waits_for_you.as_ref().and_then(|n| n.as_u64()).is_some_and(|n| n > 0),
+            working: !first && !waiting && self.state != GroupChatState::Resting,
+            waiting,
             unread: self.unread,
             away: self.freshness != Freshness::Fresh,
         }
@@ -42,7 +44,8 @@ impl GroupChatSummary {
 }
 
 pub const FEATURE: &str = "group_chats";
-pub const PEER_FEATURE: &str = "group_chats.v1";
+/// Shapes are read strictly, so computers take part together only on the same version.
+pub const PEER_FEATURE: &str = "group_chats.v2";
 
 /// Host-generated opaque component. Never accept paths or the peer spool.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -117,6 +120,21 @@ pub struct Message {
     pub mentions: Vec<MemberId>,
     pub attachments: Vec<String>,
     pub result_id: Option<String>,
+    /// The question of a result the person answers with this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<String>,
+    /// The turn that wrote it. The host stamps it from the authenticated call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
+}
+
+/// One exact turn in a member's own conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    pub computer: String,
+    pub conversation: String,
+    pub prompt: String,
 }
 
 /// Host binds the decision revision and selected voice. Destination owner
@@ -134,8 +152,22 @@ pub struct GrantKey {
     pub prompt: String,
 }
 
-/// The actor chooses purpose, need, question and deadline. Only public
-/// context is forwarded, with eligible choices computed by the host.
+impl GrantKey {
+    /// The leader's own turn that opened the chat. It can plan in it, and is
+    /// asked to once if that turn ends without a plan.
+    pub fn opening(group_chat: &GroupChatRef) -> String {
+        format!("{}_open", group_chat.id.as_str())
+    }
+
+    pub fn opens(&self) -> bool {
+        self.grant == Self::opening(&self.group_chat)
+    }
+}
+
+/// The actor chooses purpose, need and question. Only public context is
+/// forwarded, with eligible choices computed by the host. `since` is when the
+/// turn was given and never moves. No amount of time ends a turn by itself.
+/// `through` is the last message there was then.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
@@ -143,7 +175,10 @@ pub struct Grant {
     pub kind: GrantKind,
     pub question: String,
     pub needs: Vec<Need>,
-    pub answer_by: u64,
+    #[serde(default)]
+    pub since: u64,
+    #[serde(default)]
+    pub through: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,9 +204,10 @@ pub struct Need {
     pub rebuttal: bool,
 }
 
-/// The leader supplies findings. The actor validates and freezes them,
-/// stamps the ID and outcome and fills in any partial record on stop/loss.
-/// Task IDs and delivery progress live separately from the immutable result.
+/// The leader supplies findings. The actor validates and freezes them and
+/// stamps the ID and outcome. A chat can have several, each saying what
+/// changed. Task IDs and delivery progress live beside the immutable result.
+/// `fallback` marks records an older version wrote by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupChatResult {
@@ -193,5 +229,7 @@ pub enum ClientCommand {
     Send(crate::routes::post_kuvo_group_chats_id_send::Request),
     Stop(crate::routes::post_kuvo_group_chats_id_stop::Request),
     Viewed(crate::routes::post_kuvo_group_chats_id_viewed::Request),
-    StartWork(crate::routes::post_kuvo_group_chats_id_start_work::Request),
+    Answer(crate::routes::post_kuvo_group_chats_id_answer::Request),
+    GoOn(crate::routes::post_kuvo_group_chats_id_go_on::Request),
+    Lead(crate::routes::post_kuvo_group_chats_id_lead::Request),
 }

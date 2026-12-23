@@ -2891,6 +2891,45 @@ mod tests {
         }
     }
 
+    /// A turn a group chat gave is the group's: it leaves your dot where your own turns put it.
+    #[tokio::test]
+    async fn a_group_chats_turn_is_no_news_of_the_conversation_itself() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let session = "ses_bot";
+        store.create(json!({
+            "id": session, "location": {"directory": home.path()}, "time": {"created": 1, "updated": 1}, "metadata": {}
+        }).as_object().unwrap().clone()).await.unwrap();
+        let grant = json!({"kuvo":{"groupChatGrant":{"grant":"g"},"informationOnly":true}});
+        let result = json!({"kuvo":{"groupResult":{"result":"r"},"note":{"from":"Group Chat","line":"Launch"}}});
+        let failed = || Outcome::Failed(TurnError { kind: "limit".into(), message: "Usage limit reached".into(), status: None, limit: None });
+        let (mut news, mut last) = (None, 0);
+        for (id, marks, outcome, is_news) in [
+            ("msg_you", json!({}), Outcome::Succeeded, false),
+            ("msg_group", grant.clone(), Outcome::Succeeded, false),
+            ("msg_limited", grant, failed(), true),
+            ("msg_on", json!({"kuvo":{"goesOn":true,"note":{"from":"Kuvo","line":""}}}), Outcome::Succeeded, false),
+            ("msg_result", result, Outcome::Succeeded, true),
+        ] {
+            store.write_messages(session, vec![json!({"type":"user","id":id,"text":"Go","metadata":marks,"time":{"created":last + 1}})]).await.unwrap();
+            let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &input(id), None, None).await.unwrap();
+            projection.apply(&EventEnvelope {
+                position: None, delivery: crate::session::Delivery::Live,
+                event: TurnEvent::Finished(TurnResult { outcome, took_prompt: true, missed: vec![] }),
+            }).await.unwrap();
+            let rows = store.message_page(session, None, 1, crate::session_store::MessageOrder::NewestFirst).await.unwrap().unwrap().messages;
+            let ended = rows[0]["time"]["created"].as_u64().unwrap();
+            if id == "msg_group" {
+                news = Some(last);
+            } else if is_news {
+                news = Some(ended);
+            }
+            last = ended;
+            let header = Value::Object(store.read(session).await.unwrap().unwrap().into_fields());
+            assert_eq!(header["time"]["news"].as_u64(), news, "after {id}");
+        }
+    }
+
     #[tokio::test]
     async fn a_limit_before_the_first_step_keeps_its_original_model() {
         let home = tempfile::tempdir().unwrap();

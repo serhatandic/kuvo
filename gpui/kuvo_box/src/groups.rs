@@ -149,7 +149,7 @@ pub struct Group {
 impl Group {
     /// The mark beside it in a list, by the rule every chat has.
     pub fn mark(&self) -> Option<Mark> {
-        bot_words::Chat { asking: self.asking, working: self.speaking.is_some() || (self.discussing && !self.paused), unread: self.unread, away: false }.mark()
+        bot_words::Chat { asking: self.asking, working: self.speaking.is_some() || (self.discussing && !self.paused), unread: self.unread, waiting: false, away: false }.mark()
     }
 
     /// One of its bots, by id.

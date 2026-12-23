@@ -1159,9 +1159,6 @@ impl Engine {
             }
             return Err(Refusal::new(StatusCode::CONFLICT, "That conversation already exists."));
         }
-        if invitation.answer_by <= kuvo_store::now_ms_u64() {
-            return Err(bad("The invitation has expired."));
-        }
         let model = match &fresh.account {
             Some(account) => {
                 let Some((provider, model)) = fresh.model.split_once('/') else {

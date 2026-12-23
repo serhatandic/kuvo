@@ -30,13 +30,15 @@ pub struct Member {
     pub computer_name: Option<String>,
     pub model: Option<String>,
     pub admission: AdmissionReceipt,
-    pub answer_by: Option<u64>,
+    /// Set while its computer hasn't answered the invitation, from when.
+    pub invited_at: Option<u64>,
     pub unavailable: Option<String>,
     pub read_through: u64,
 }
 
-/// The reducer reserves and settles keys, including a pass or a missing
-/// reply. The replacement of a role never changes its spend history.
+/// The reducer reserves and settles keys. Someone who didn't answer stays in
+/// `missed` and leaves the question open: the leader asks someone else or
+/// records it as unresolved. Nobody is asked the same thing twice by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Obligation {
@@ -44,6 +46,16 @@ pub struct Obligation {
     pub member: Option<MemberId>,
     pub grant: Option<String>,
     pub settled: Option<Disposition>,
+    pub missed: Vec<Miss>,
+}
+
+/// `message` is the last one there was then. A newer message from the person
+/// allows asking the same member again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Miss {
+    pub member: Option<MemberId>,
+    pub how: Settlement,
+    pub message: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +63,6 @@ pub struct Obligation {
 pub enum Disposition {
     Said(u64),
     Passed,
-    Unavailable(Settlement),
     Evidence(String),
 }
 
@@ -80,6 +91,9 @@ pub struct AgendaPoint {
     pub findings: Vec<String>,
     pub objections: Vec<Objection>,
     pub decision: Option<Decision>,
+    /// The result that recorded this point. A later result leaves it alone
+    /// unless it says something about it.
+    pub recorded: Option<String>,
 }
 
 /// The host binds the wait. The operation owner supplies the durable outcome.
@@ -129,6 +143,74 @@ pub enum Response {
     Tool(ToolReceipt),
 }
 
+/// Why nothing is due, and since when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rest {
+    pub reason: RestReason,
+    pub at: u64,
+    pub member: Option<MemberId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RestReason {
+    Result,
+    /// The leader said something and had nothing more to do.
+    Answered,
+    Stopped,
+    /// The leader's turn ended without anything for the group chat.
+    NoAnswer,
+    Failed,
+    Unavailable,
+    /// An older version closed it.
+    Earlier,
+}
+
+/// `to` are the members still to answer, in order. Empty: it's for the leader.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    pub message: u64,
+    pub to: Vec<MemberId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reserved {
+    pub id: String,
+    pub member: MemberId,
+    pub question: String,
+    pub needs: Vec<Need>,
+}
+
+/// One result with what followed from it. `leader` wrote it, and its work is
+/// checked against that bot's permissions even if another leads later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recorded {
+    pub result: GroupChatResult,
+    pub at: u64,
+    pub leader: String,
+    pub tasks: Vec<Task>,
+    /// What the person made of the questions it left to them.
+    pub answers: Vec<Answered>,
+    /// The person doesn't want its work handed out now.
+    pub aside: bool,
+}
+
+/// `question` is its place among the open ones. None: the person skipped it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answered {
+    pub question: usize,
+    pub text: Option<String>,
+    pub at: u64,
+}
+
+/// `n` counts what was said of this turn's limit. Its last word is the one that counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limited {
+    pub grant: String,
+    pub n: u64,
+    pub limit: Option<Limit>,
+}
+
 /// Actor allocates a deterministic delivery ID and persists intent. Only
 /// the appropriate adapter changes status after an acknowledgement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,15 +228,18 @@ pub enum Effect {
     Prompt(Grant),
     Cancel(GrantKey),
     Observe(Wait),
-    Card(MemberId),
-    Note(ItemLink),
+    /// `tell`: it's the bot the person asked, which tells them.
+    Card { member: MemberId, result: String, #[serde(default)] tell: bool },
+    Note { item: ItemLink, result: String },
     Task(String),
 }
 
-/// Sealed v1 document. Host sets the header, revision and clock. The actor
+/// Sealed v2 document. Host sets the header, revision and clock. The actor
 /// orders all public rows and user reply targets, tracks the live grant,
 /// requests and wait, and commits closure, result, tasks and outbox together.
 /// Only a validated first send supplies purpose in a user-created group chat.
+/// A group chat never ends. It works, waits for someone, or rests: then nothing
+/// is due, and only a message or a member's own words take it up again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupChat {
@@ -165,20 +250,32 @@ pub struct GroupChat {
     pub name: String,
     pub item: Option<ItemLink>,
     pub purpose: Option<String>,
+    /// Who the person asked for this chat, in that bot's own conversation. It tells them the
+    /// first result there, whoever leads by then.
+    pub asked_of: Option<MemberId>,
     pub created_at: u64,
     pub updated_at: u64,
     pub revision: u64,
     pub state: GroupChatState,
+    pub rest: Option<Rest>,
     pub members: Vec<Member>,
     pub agenda: Vec<AgendaPoint>,
     pub messages: Vec<Message>,
     pub viewed_through: u64,
-    pub mentions: Vec<MemberId>,
+    /// Messages from the person not dealt with yet, in order.
+    pub asked: Vec<Asked>,
+    /// Messages that may still change what is discussed.
+    pub scopes: Vec<u64>,
+    /// Questions the leader gave to someone who hasn't joined yet.
+    pub reserved: Vec<Reserved>,
+    /// Something new happened that the leader hasn't had a turn for.
+    pub leader_due: bool,
     pub grant: Option<Grant>,
+    /// The live turn's conversation stopped at a usage limit.
+    pub limited: Option<Limited>,
     pub requests: Vec<RequestFloor>,
     pub checks: Vec<Check>,
-    pub result: Option<GroupChatResult>,
-    pub tasks: Vec<Task>,
+    pub results: Vec<Recorded>,
     pub outbox: Vec<Delivery>,
     pub receipts: Vec<Receipt>,
 }

@@ -90,6 +90,7 @@ impl SidebarMark {
             MarkKind::AtWork => "at-work",
             MarkKind::Wake => "wake",
             MarkKind::Blocked => "blocked",
+            MarkKind::Waits => "waits",
             MarkKind::Offline => "offline",
             MarkKind::ChangeWaiting => "change-waiting",
             MarkKind::ChangeRefused => "change-refused",
@@ -178,6 +179,15 @@ impl SidebarMark {
                 .w(px(16.))
                 .child(Icon::new(IconName::Warning).size(IconSize::Nav).color(on_row(colors.warning, APCA_MARK)))
                 .into_any_element(),
+            MarkKind::Waits => div()
+                .debug_selector(|| "bot-avatar-waits".into())
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(16.))
+                .child(StatusDot::new(on_row(colors.text_faint, APCA_MARK)).size(DotSize::Large).hollow())
+                .into_any_element(),
             MarkKind::Offline => div()
                 .debug_selector(|| "bot-avatar-offline".into())
                 .flex_none()
@@ -243,6 +253,11 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .child(Icon::new(IconName::Warning).size(IconSize::Indicator).color(colors.warning))
+                .into_any_element(),
+            MarkKind::Waits => div()
+                .debug_selector(|| "bot-avatar-waits".into())
+                .flex_none()
+                .child(StatusDot::new(colors.text_faint).size(DotSize::Small).hollow())
                 .into_any_element(),
             MarkKind::Offline => div()
                 .debug_selector(|| "bot-avatar-offline".into())
