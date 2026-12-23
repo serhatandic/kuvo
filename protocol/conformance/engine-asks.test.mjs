@@ -51,7 +51,7 @@ async function asking(t, name, conversations) {
 test("ask cards show the files it edits, its whole command and its question, and take only fitting answers", { timeout: 60000 }, async t => {
   const id = "ses_cards";
   const asked = { id: "color", question: "Which color?", options: [{ label: "Blue", description: "Calm" }] };
-  const { here, go, card, asks, answer, answers } = await asking(t, "engine-ask-cards", { [id]: {} });
+  const { here, record, go, card, asks, answer, answers } = await asking(t, "engine-ask-cards", { [id]: {} });
   // (The file it edits, in its folder.)
   const file = path.join(here.home, "src", "app.txt");
   here.agents.script(`go ${id}`, [...editing("t1", file), ...running("t2", "cd app && git status --short", "Run `git status`"), question("q1", asked), words("Done.")]);
@@ -73,6 +73,10 @@ test("ask cards show the files it edits, its whole command and its question, and
   assert.deepEqual(command.choices[1], { answer: "always", title: "Always Allow", named: "git status", placeholder: null,
     help: "Don’t ask again before running git status commands in this conversation", spoken: "Always allow git status commands" });
   assert.equal((await answer(id, command.id, { answer: "once" })).status, 200);
+  // Each step says what the person answered, also once the agent's own words for it are saved over it.
+  const marks = async () => ((await request(record, "GET", `kuvo/agents/api/session/${id}/message?limit=50`, undefined, headers)).json?.data ?? [])
+    .flatMap(row => row.content ?? []).filter(step => step.type === "tool").map(step => step.youAnswered ?? null);
+  await until(async () => (await marks()).filter(said => said === "You allowed it once").length === 2, "The steps don't say what was answered.", 20000);
 
   const pick = await card(id, ask => ask.kind === "question", "No card for the question.");
   assert.deepEqual(pick.questions, [{ key: "color", title: "Question 1", question: "Which color?",
@@ -88,6 +92,7 @@ test("ask cards show the files it edits, its whole command and its question, and
   assert.equal(answers()[2].outcome, "accepted");
   assert.equal(answers()[2].answers["Which color?"].length, 1);
   await until(async () => (await asks(id)).length === 0, "The asks stayed.", 20000);
+  assert.deepEqual((await marks()).filter(Boolean), ["You allowed it once", "You allowed it once"]);
 });
 
 test("asks report a missing conversation, and an answer to an ask no longer waiting", { timeout: 45000 }, async t => {

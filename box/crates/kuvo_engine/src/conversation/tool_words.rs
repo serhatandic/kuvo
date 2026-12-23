@@ -124,6 +124,7 @@ impl ToolWords {
             let answers = row["metadata"]["kuvo"]["answeredSessions"].clone();
             let results = row["metadata"]["kuvo"]["toolResults"].clone();
             let sends = row["metadata"]["kuvo"]["sendResults"].clone();
+            let asks = row["metadata"]["kuvo"]["answeredAsks"].clone();
             let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) else {
                 continue;
             };
@@ -181,6 +182,9 @@ impl ToolWords {
                 if let Some((said, doing)) = words {
                     step["title"] = Value::String(said.into_owned());
                     step["doing"] = Value::String(doing.into_owned());
+                }
+                if let Some(said) = step["id"].as_str().and_then(|id| you_answered(asks[id].as_str()?)) {
+                    step["youAnswered"] = Value::String(said.to_owned());
                 }
                 if let Some(started) = started {
                     step["startedSession"] = started;
@@ -523,6 +527,17 @@ fn printed(state: &Value) -> String {
         .filter_map(|block| block["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// What a step says of the permission the person answered for it.
+fn you_answered(answer: &str) -> Option<&'static str> {
+    Some(match answer {
+        "once" => "You allowed it once",
+        "always" => "You allowed it from now on",
+        "reject" => "You didn’t allow it",
+        "instead" => "You told it what to do instead",
+        _ => return None,
+    })
 }
 
 /// What a tool that asks you and goes on is called once it asked, as it says so itself.

@@ -1162,6 +1162,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 .as_deref()
                 .map(api::folder_header)
                 .unwrap_or_default();
+            let mut step = None;
             // (A coding agent keeps what Always allows itself.)
             if matches!(found.answer, Answer::Permission)
                 && let Some(decision) = body.as_ref().and_then(|body| body["decision"].as_str())
@@ -1170,6 +1171,10 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 let pending = target.call::<Vec<Value>>(&here, &route).await.map_err(|_| {
                     Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "This computer couldn’t verify the live permission.")
                 })?;
+                step = pending.iter().find(|each| each["id"] == ask[..]).and_then(|each| {
+                    let source = &each["source"];
+                    Some((source["messageID"].as_str()?.to_owned(), source["id"].as_str()?.to_owned()))
+                });
                 crate::consent::allowed(&here, &pending, &ask, decision).await?;
                 crate::consent::live(&here, &call.request.caller, &call.cancel, [&session, &found.session])?;
             }
@@ -1185,6 +1190,12 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 api::Error::Status(_, message) => Refusal::new(StatusCode::BAD_GATEWAY, message),
                 _ => unavailable(),
             })?;
+            // The step says what the person answered. (One allowed by a rule was never asked.)
+            if let (Some((row, call)), Some(answer), Some(source)) = (step, given["answer"].as_str(), here.agent_source())
+                && let Err(error) = source.mark_row(&found.session, &row, "answeredAsks", json!({ call: answer })).await
+            {
+                eprintln!("Kuvo could not mark an answered step: {error}");
+            }
             // (What was chosen, never what was typed: a question's answer stays in its conversation.)
             let answered = match (&found.answer, given["answer"].as_str()) {
                 (Answer::Questions(..), _) | (Answer::Elicitation(_), Some("accept")) => crate::group_turn::Answered::Answered,

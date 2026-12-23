@@ -144,6 +144,9 @@ pub struct SessionStore {
     deleting: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
+/// What the box marks on a row by its steps' calls, kept as the agent rewrites the row.
+const STEP_MARKS: [&str; 5] = ["startedSessions", "answeredSessions", "sendResults", "toolResults", "answeredAsks"];
+
 impl SessionStore {
     pub fn new(root: PathBuf) -> Self {
         let snapshot_root = if root.ends_with("agents/sessions") {
@@ -2096,7 +2099,7 @@ fn write_messages_waiting(
                     .optional().map_err(io::Error::other)?.flatten();
                 if let Some(prior) = prior {
                     let mut metadata: Map<String, Value> = serde_json::from_str(&prior)?;
-                    for key in ["startedSessions", "answeredSessions", "sendResults", "toolResults"] {
+                    for key in STEP_MARKS {
                         let Some(Value::Object(mut marks)) = metadata.remove(key) else { continue; };
                         if !body["metadata"].is_object() { body["metadata"] = serde_json::json!({}); }
                         if !body["metadata"]["kuvo"].is_object() { body["metadata"]["kuvo"] = serde_json::json!({}); }

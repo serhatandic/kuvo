@@ -1983,6 +1983,14 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             let item = (failure.is_none()).then(|| crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(&step.content[n]))).flatten()
                 .and_then(|number| looks.items.as_ref().and_then(|items| Some((items.row_chip(number, &key, cx)?, number))));
             let mut said = [Some(&pres.label), pres.target.as_ref()].into_iter().flatten().map(|words| words.as_ref()).collect::<Vec<_>>().join(" ");
+            // What you answered when it asked, in the box's words.
+            let you_answered = match &step.content[n] {
+                Content::Tool { you_answered, .. } => you_answered.clone(),
+                _ => None,
+            };
+            if let Some(answer) = &you_answered {
+                said.push_str(&format!(". {answer}"));
+            }
             if failed && failure.is_none() {
                 said.push_str(", failed");
             }
@@ -2009,6 +2017,10 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             };
             if let (Some((path, preview)), Some(named)) = (file, pres.target.clone()) {
                 row = row.trailing(file_link(SharedString::from(format!("tool-file-{key}")), named, path, preview, cx));
+            }
+            if let Some(answer) = you_answered {
+                let selector = format!("tool-answered-{key}");
+                row = row.trailing(div().flex_none().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(answer).into_any_element());
             }
             // One with something to show opens to it.
             if opens {
