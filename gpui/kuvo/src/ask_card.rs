@@ -924,7 +924,7 @@ impl AskCard {
         }
         if modifiers.modified() { return; }
         if key == "escape" {
-            self.fold(cx);
+            if !self.row_closed(cx) { self.fold(cx); }
             cx.stop_propagation();
             return;
         }
@@ -1003,7 +1003,10 @@ impl Render for AskCard {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.key_down(event, window, cx)))
             .on_hover(cx.listener(|this, on: &bool, _, _| this.pointed = *on))
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| if this.settles(cx) { cx.stop_propagation(); }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.proposal_seen(cx);
+                if this.settles(cx) { cx.stop_propagation(); }
+            }))
             .min_h_0()
             .flex()
             .flex_col()
@@ -1055,7 +1058,7 @@ mod tests {
                 let refused = kuvo_box::Refusal::from_answer(503, br#"{"message":"The engine isn't answering."}"#);
                 card.answered("frm_cms", Err(kuvo_box::Error::Refused(refused)), cx);
                 assert!(card.is_asking());
-                let incomplete = Asks { asks: vec![], unreadable: Some("Couldn't read the vault's requests.".into()) };
+                let incomplete = Asks { asks: vec![], unreadable: Some("Couldn't read the vault's requests.".into()), undos: vec![] };
                 card.take_for(incomplete, group, cx);
                 assert!(!card.is_asking());
             });

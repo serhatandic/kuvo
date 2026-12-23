@@ -206,6 +206,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                     add(answer, &[rows, "*"], "wakeScheduled", r#""string""#)?;
                     add(answer, &[rows, "*"], "wakeChip", r#""string""#)?;
                     add(answer, &[rows, "*"], "lastReply", r#""string""#)?;
+                    add(answer, &[rows, "*"], "first", r#"{"object":{"state":"string","words":"string","result?":"string"}}"#)?;
                     // Done, after work that took a while.
                     add(answer, &[rows, "*", "now"], "longWork", r#""bool""#)?;
                     add(answer, &[rows, "*"], "line", BOT_LINE)?;

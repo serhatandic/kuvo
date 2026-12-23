@@ -2811,3 +2811,61 @@ fn a_first_queue_item_starts_assigned_to_its_bot(cx: &mut TestAppContext) {
     });
     assert_eq!(assignee, Some(("bot".into(), "bot_release".into())));
 }
+
+/// New Bot takes a sentence: the box says who it goes to. Chief's chat opens with it sent.
+#[gpui::test]
+fn a_described_bot_goes_to_chief_in_your_words(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.with_chief(true);
+    stand_in.describe_bots(Some(json!({ "to": "chief", "words": "Describe it to Chief. You see the bot before it’s made.", "button": "Ask Chief", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" })));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    assert!(shown(cx, "new-describe-field"));
+    let field = page(&workspace, cx).read_with(cx, |page, _| page.describe_field().clone());
+    cx.simulate_input("Every Monday, tell me what changed");
+    cx.run_until_parked();
+    click(cx, "new-describe");
+    assert!(!shown(cx, "new-describe-field"));
+    assert!(workspace.read_with(cx, |workspace, _| workspace.bot_chat().is_some_and(|(bot, _)| bot == "bot_chief")), "Chief's chat");
+    let sent = bodies(&stand_in, "POST", "kuvo/sessions/ses_chief/send");
+    assert!(sent.iter().any(|body| body.to_string().contains("Make a bot: Every Monday, tell me what changed")), "{sent:?}");
+    assert!(field.read_with(cx, |field, _| field.text().is_empty()));
+}
+
+/// Chief can't: the box offers a session instead, and one that couldn't start keeps the sentence.
+#[gpui::test]
+fn a_described_bot_starts_a_session_where_chief_cant(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.describe_bots(Some(json!({ "to": "session", "words": "Describe it in a session. You see the bot before it’s made.", "button": "Start a Session", "asks": "Make a bot: " })));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    cx.simulate_input("Watch the build");
+    cx.run_until_parked();
+    click(cx, "new-describe");
+    let session = workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).expect("the session");
+    let sent = bodies(&stand_in, "POST", &format!("kuvo/sessions/{session}/send"));
+    assert!(sent.iter().any(|body| body.to_string().contains("Make a bot: Watch the build")), "{sent:?}");
+}
+
+/// While it isn't known who takes it there's nothing to press, and an older computer has no field.
+#[gpui::test]
+fn describing_a_bot_waits_until_its_known_who_takes_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.describe_bots(Some(json!({ "looking": true, "words": "Looking for Chief" })));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    let field = page(&workspace, cx).read_with(cx, |page, _| page.describe_field().clone());
+    field.update(cx, |field, cx| field.set_text("Watch the build", cx));
+    cx.run_until_parked();
+    click(cx, "new-describe");
+    assert!(shown(cx, "new-describe-field") && field.read_with(cx, |field, _| field.text() == "Watch the build"));
+    stand_in.describe_bots(None);
+    click(cx, "new-cancel");
+    click(cx, "new-bot");
+    assert!(!shown(cx, "new-describe-field") && shown(cx, "new-create"));
+    cx.simulate_input("Scout");
+    assert!(page(&workspace, cx).read_with(cx, |page, cx| page.new_fields().0.read(cx).text() == "Scout"));
+}

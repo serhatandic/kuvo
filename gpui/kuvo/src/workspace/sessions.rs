@@ -166,6 +166,11 @@ impl Workspace {
                 };
                 this.new_session(Some(project), window, cx);
             }
+            crate::proposal::Opens::Bot(bot) => {
+                if let Some(session) = this.bot_session(bot, cx) {
+                    this.open_bot_chat(bot, &session, None, window, cx);
+                }
+            }
         }).detach();
         let computer_key = self.place_key.clone();
         let workspace = cx.entity().downgrade();

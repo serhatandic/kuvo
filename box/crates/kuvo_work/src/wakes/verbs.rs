@@ -211,7 +211,7 @@ pub struct WakeResult {
     wake_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cancel_summary: Option<String>,
-    /// What `bot_change` did, with its Undo.
+    /// What `bot_change` did, with its Undo, or the bot `bot_propose` suggested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<serde_json::Value>,
 }

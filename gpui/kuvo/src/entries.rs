@@ -68,6 +68,8 @@ pub enum Entry {
     Asked { key: String, line: String, answer: String },
     /// What an agent proposed, as you answered it.
     Proposed { id: String, record: Box<kuvo_box::asks::ProposalRecord> },
+    /// Something the agent changed at once, with its way back; or that it was taken back.
+    Changed { key: String, record: Box<kuvo_box::asks::ProposalRecord> },
     /// How a turn ended, at its end, where its box words it (stopped, or failed): its `line`, in
     /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
@@ -280,7 +282,7 @@ impl Entry {
             Entry::Count(count) => &count.key,
             Entry::Message(message) => message.id(),
             Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } | Entry::Proposed { id, .. } => id,
-            Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Asked { key, .. } => key,
+            Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Asked { key, .. } | Entry::Changed { key, .. } => key,
         }
     }
 
@@ -415,6 +417,15 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
         if turn.over && matches!(&message, Message::User(_)) {
             group = None;
             turn.close(false, &mut rows, &mut revisions);
+        }
+        // Taken back: said where the change stands.
+        if let Some(undone) = message.proposal().filter(|record| record.undone)
+            && let Some(at) = rows.iter().position(|row| matches!(row, Entry::Changed { record, .. } if record.id == undone.id))
+            && let Some(Entry::Changed { record, .. }) = rows.get_mut(at)
+        {
+            **record = undone;
+            revisions[at] = revisions[at].max(revision);
+            continue;
         }
         let row = match &message {
             // (Answered, or left until it ended by itself.)
@@ -660,6 +671,14 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                         revisions.push(revision);
                     }
                 }
+                if let Content::Tool { changed, .. } = content && !changed.is_empty() {
+                    flush(&mut words, false, n, rows, revisions);
+                    *group = None;
+                    for record in changed {
+                        rows.push(Entry::Changed { key: format!("changed-{}", record.id), record: Box::new(record.clone()) });
+                        revisions.push(revision);
+                    }
+                }
             }
             _ => {}
         }
@@ -893,6 +912,11 @@ pub fn render(
             let whole = open.contains(&fold);
             crate::proposal::record(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
         }
+        Entry::Changed { key, record } => {
+            let fold = Fold::Card(key.clone(), 0);
+            let whole = open.contains(&fold);
+            crate::proposal::changed(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
+        }
         Entry::Count(count) => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
             let did = entry.opened(open).map(|(turn, did)| opened_steps(turn, &did.did(), did.whole, open, toggle.clone(), around, &sel, looks, cx));
@@ -1053,6 +1077,8 @@ pub fn reply_ends(rows: &[Entry]) -> Vec<Option<usize>> {
                     close(&mut ends, start.take(), last_words.take(), ix + 1);
                 }
             }
+            // (What it changed stands among its words: its turn goes on.)
+            Entry::Changed { .. } => {}
             // (Under way: it has no end yet.)
             Entry::Working(_) => (start, last_words) = (None, None),
             _ => {

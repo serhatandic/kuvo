@@ -793,10 +793,23 @@ words what stopped it and the card stays: what it's about changed (the card says
 `field` names the text to put right. Without `accept` only not now is offered. The answer's message in
 the conversation carries the answered card as `metadata.kuvo.proposal` (`{id, kind, title, line?,
 changes, words, open?, again?}`): draw it where that message is. `again` offers to open it again with
-`{answer:"again"}`. A `bot` proposal has the bot's `look` (`{color, shape, face}`). For a new one,
-`wakes` says when it works and each `wake:<n>` has in `now` what it's told then (its `title` says when): show them
-all before Create. Create may be pressed again after a lost answer: it's the same bot, as it was accepted the
-first time, so nothing on that card is `editable`. A client that doesn't know `proposal` shows the card's title and message, and
+`{answer:"again"}`. While it `holds` there's no yes: say why (`holds`), and only not now is offered; the
+agent is reading what the person wrote, and may propose it again as the same card. A change may have
+`fact`, one line `now` says whole, with what it's about for an icon (`time`, `model:<provider>`,
+`computer`, `project`, `personality`; a plain one for any other); `more`, shown once the person asks
+for details; `changed`, different from what the card said before: mark it until they've seen it; and
+`first`, how many of its lines to show, with all of them a press away. A `bot` proposal has the bot's
+`look` (`{color, shape, face}`). For a new one, `when` says when it works and each `wake:<n>` has in
+`now` what it's told then: show them all before Create. The bot it made (`open`: `bot:<id>`) says in
+`kuvo/bots` how its first work goes (`first: {state, words, result?}`, `state` being `working`, `done` or
+`stopped`): show that on the answered card in place of `words`. Create may be pressed again after a lost answer: it's the same bot, as it was accepted the
+first time, so nothing on that card is `editable`.
+Several things proposed together have `rows` (`{id, title, look?, words?, small?, picked?, made?, failed?,
+open?, changes?}`): draw those and not `changes`, which say the same to read for a client from before them.
+A row with `picked` can be left out, and `accepts` has the yes's words for one of them, for two and so on.
+Opened, a row shows its own `changes`. Answer with the ids left in as `picked` (all of them without it) and a
+row's changed text as `<id>/<key>`. When only some could be made, the card stays: those are `made`, with
+`open`, the others say why (`failed`), and the yes tries only them. The kept record has `rows` too. A client that doesn't know `proposal` shows the card's title and message, and
 dismissing it means not now.
 A project, a limit reset, a Vault request answered after its agent went on and a question that was
 skipped leave the same record, with no `changes`: draw one as a line with its title and `words`. `open`
@@ -812,10 +825,18 @@ can't be changed. The message that asked carries `metadata.kuvo.asked: [{line, a
 shows the message `answer`.
 
 What an agent may do at once (changing or pausing a bot: `bots.by-agents`) asks nothing. Its step
-carries `changed`: `{id, kind, title, line?, changes, words, open?, undo}`, drawn like an answered
-card. `undo` offers `{answer:"undo"}` on that `id`, by the same route, for a month. A 409 says why it
-can't be undone (it was changed since) and a 404 that it's undone or gone. The conversation then
-carries an answered card with the same `id`: a step with one offers no Undo.
+carries `changed`, one `{id, kind, title, line?, look?, changes, words, open?, undo}` for each thing it
+changed: draw each as a line with its title and `words`, and its `changes` under it. The conversation's
+asks say in `undos` (`{id, past?}`) which can still be taken back, for a month: only those offer `undo`,
+`{answer:"undo"}` on that `id` by the same route. With `past`, something changed it since: say that in place
+of `words`, without the button. A 409 says why it can't be undone and a 404 that it's undone or gone.
+Once undone, the conversation carries an answered card with the same `id` and `undone`: its `words` then
+stand where the change was said, and it isn't drawn a second time.
+One with `show` was only offered (a bot an agent suggests): nothing was done. `show` offers
+`{answer:"show"}`, which puts it on a card, and `undo` is the no. After a no its entry in `undos` has
+`past` and `undo` together. Send `{answer:"restore"}` to undo that refusal. Repeating either action
+leaves the decision unchanged. Hide an offer without a current entry in `undos`, including when
+suggestions are switched off.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys
@@ -1597,6 +1618,12 @@ What a client must know that the routes don't say.
 - **Bots on another computer** (`bots.held`). Any box takes a change to a bot that lives elsewhere
   (`202 {held}`), and delivers it by id, once. Each field carries its age, so no box reads another's
   clock, and a field changed there since is never overwritten by an older one.
+- **A bot described in a sentence** (`bots.describe`). `GET kuvo/bots/describe` says who New Bot's one
+  sentence goes `to` now, with the line under the field (`words`) and its `button`. `chief`: send it in
+  Chief's `session`, `asks` in front of it. `session`: start one on this computer (on `model`, where one
+  is named) and send it there the same way. `accounts`: open Accounts. The bot then comes as a proposal
+  card in that conversation. While `looking` it isn't known: nothing can be pressed, and it's asked again.
+  `bot` is Chief, for its face, also where a session takes over. Ask again as bots or computers change.
 - **Chief** (`bots.primary`). `GET kuvo/bots` and its events can name `primaryBot`
   (a bot ID from `bots` or `elsewhere`). Follow its ordinary conversation; no separate greeting
   call. Absence is not a request to create one, including on a joined computer.

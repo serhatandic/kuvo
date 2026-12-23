@@ -912,6 +912,34 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking-page", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-other", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What an agent proposes, a skill, in each state of its card.
+    Screen { slug: "proposal-bot", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-all", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-held", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-changed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-changed-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-cut-short", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-failed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-failed-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-created", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-first-done", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-first-done-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-first-stopped", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-delete", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team-out", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team-one", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team-part", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team-created", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bot-suggested", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bot-suggested-narrow", width: 620., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bot-suggested-no", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed-narrow", width: 620., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed-past", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed-undone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-not-created", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-new", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-new-edited", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-new-narrow", width: 860., height: 700., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1127,6 +1155,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
     Screen { slug: "bot-new-suggestion", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
     Screen { slug: "bot-new-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
+    Screen { slug: "bot-describe-chief", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-looking", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-offline", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-used", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-none", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-older", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
     Screen { slug: "bot-new-refused", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_refused) },
     Screen { slug: "bot-rename", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_rename) },
     Screen { slug: "bot-job", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
@@ -2611,6 +2646,11 @@ fn import_bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
+}
+/// New Bot's sentence, written, for whoever takes it.
+fn bot_describe(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "new", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.describe_field().clone().update(cx, |field, cx| field.set_text("Every Monday, tell me what changed in our repositories", cx)));
 }
 /// New Bot, filled in by hand: a name, a job, its face and a personality.
 fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -6027,7 +6067,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1019);
+    assert_eq!(screens(&[]).count(), 1025);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -6494,6 +6534,18 @@ fn main() -> anyhow::Result<()> {
                 ]),
                 _ => {}
             },
+            _ if screen.slug.starts_with("bot-describe-") => {
+                stand_in.with_chief(true);
+                let session = |words: &str| serde_json::json!({ "to": "session", "words": words, "button": "Start a Session", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" });
+                stand_in.describe_bots(match screen.slug.trim_start_matches("bot-describe-") {
+                    "looking" => Some(serde_json::json!({ "looking": true, "words": "Looking for Chief" })),
+                    "offline" | "narrow" => Some(session("Chief is on studio-mini, offline since 12:03. A session on this Mac can do it now.")),
+                    "used" => Some(session("Chief’s Claude account is at its usage limit until 17:40. A session with Codex can do it now.")),
+                    "older" => Some(session("Chief can do this once studio-mini has updated. A session on this Mac can do it now.")),
+                    "none" => { let mut said = session("Describe it in a session. You see the bot before it’s made."); let fields = said.as_object_mut().unwrap(); fields.remove("bot"); fields.remove("session"); Some(said) }
+                    _ => Some(serde_json::json!({ "to": "chief", "words": "Describe it to Chief. You see the bot before it’s made.", "button": "Ask Chief", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" })),
+                });
+            },
             "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker" => stand_in.catalog_bots(vec![StandIn::catalog_bot()]),
             _ if screen.slug.starts_with("settings-agents") => stand_in.show_agents(),
             _ if screen.slug.starts_with("settings-vault") => {
@@ -6667,10 +6719,30 @@ fn main() -> anyhow::Result<()> {
             },
             "feedback-unread" => stand_in.feedback_unread(true),
             "asking-project" | "asking-project-folder" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::project_ask(screen.slug == "asking-project-folder")]),
+            _ if screen.slug.starts_with("bot-suggested") => {
+                stand_in.suggested_bot("ses_dark", NOW);
+                if screen.slug.ends_with("-no") {
+                    BoxClient::new(stand_in.clone()).answer_ask("ses_dark", "prp_suggest", &kuvo_box::asks::Answer::undo()).expect("said no to");
+                }
+            },
+            _ if screen.slug.starts_with("bots-changed") => {
+                stand_in.changed_bots("ses_dark", screen.slug.ends_with("-past"), NOW);
+                if screen.slug.ends_with("-undone") {
+                    let client = BoxClient::new(stand_in.clone());
+                    for id in ["prp_model", "prp_pause"] { client.answer_ask("ses_dark", id, &kuvo_box::asks::Answer::undo()).expect("undone"); }
+                }
+            },
             _ if screen.slug.starts_with("proposal-") => {
                 use kuvo::stand_in::proposals::Proposal;
                 stand_in.proposing("ses_dark", match screen.slug.trim_start_matches("proposal-") {
                     "change" | "change-whole" | "saved" => Proposal::Change,
+                    "bot-held" => Proposal::BotHeld,
+                    "bot-changed" | "bot-changed-narrow" => Proposal::BotChanged,
+                    "bot-cut-short" => Proposal::BotCutShort,
+                    "bot-delete" | "bot-kept" => Proposal::BotDelete,
+                    "bot-team-part" => Proposal::BotTeamPart,
+                    team if team.starts_with("bot-team") => Proposal::BotTeam,
+                    bot if bot.starts_with("bot") => Proposal::Bot,
                     "since" => Proposal::Since,
                     "theirs" => Proposal::Theirs,
                     "by-hand" | "by-hand-changed" => Proposal::ByHand,
@@ -6679,6 +6751,13 @@ fn main() -> anyhow::Result<()> {
                     "setting-gone" => Proposal::SettingGone,
                     _ => Proposal::New,
                 }, NOW);
+                match screen.slug.trim_start_matches("proposal-") {
+                    "bot-created" => stand_in.digest_works(serde_json::json!({ "state": "working", "words": "Created. It’s on its first work." }), NOW),
+                    "bot-first-done" | "bot-first-done-narrow" => stand_in.digest_works(serde_json::json!({ "state": "done", "words": "Its first work is done.", "result": "Customers can now pay with a saved card. Search on the phone finds past orders, and two checkout errors are fixed. 14 more changes are internal." }), NOW),
+                    "bot-team-created" => stand_in.team_works(NOW),
+                    "bot-first-stopped" => stand_in.digest_works(serde_json::json!({ "state": "stopped", "words": "Created, but its first work stopped. Its chat says why." }), NOW),
+                    _ => {}
+                }
                 if screen.slug.starts_with("proposal-left") { stand_in.offer_left("ses_dark", NOW); }
             },
             "asking-folded" => {
@@ -7830,6 +7909,7 @@ fn main() -> anyhow::Result<()> {
             cx.run_until_parked();
             if let Some(state) = screen.slug.strip_prefix("proposal-") {
                 match state {
+                    "bot-failed" | "bot-failed-narrow" => agents.refuse_proposal(409, "studio-mini has no space left, so the bot couldn’t be made.", None),
                     "name-taken" => agents.refuse_proposal(409, "You already have a skill called Release checklist. Give this one another name.", Some("name")),
                     "not-saved" => agents.refuse_proposal(503, "The main computer couldn’t be reached, so nothing was saved. What you changed is still here.", None),
                     _ => {}
@@ -7846,6 +7926,11 @@ fn main() -> anyhow::Result<()> {
                         match state {
                             "new-edited" => write(card, "description", ", or says one is ready to go out.", ".", cx),
                             "change-whole" => card.edit_proposal(cx),
+                            "bot-all" => card.open_proposal(true, None, cx),
+                            "bot-failed" | "bot-failed-narrow" | "bot-created" | "bot-first-done" | "bot-first-done-narrow" | "bot-first-stopped" | "bot-team-created" => card.accept_proposal(cx),
+                            "bot-not-created" => card.turn_down_proposal(cx),
+                            "bot-team-out" => card.pick_row("bot_deps", false, cx),
+                            "bot-team-one" => card.open_row(Some("bot_review"), cx),
                             "by-hand-changed" => write(card, "instructions", "more than 5%", "more than 2%", cx),
                             "name-taken" | "not-saved" | "added" | "saved" => card.accept_proposal(cx),
                             "not-added" => card.turn_down_proposal(cx),
@@ -7854,8 +7939,11 @@ fn main() -> anyhow::Result<()> {
                     });
                 })?;
                 cx.run_until_parked();
-                if matches!(state, "added" | "saved" | "not-added") {
-                    cx.update_window(any, |root, window, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| workspace.open_read_at_once("ses_dark", window, cx)))?;
+                if matches!(state, "added" | "saved" | "not-added" | "bot-created" | "bot-first-done" | "bot-first-done-narrow" | "bot-first-stopped" | "bot-not-created" | "bot-team-created") {
+                    cx.update_window(any, |root, window, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| {
+                        workspace.open_read_at_once("ses_dark", window, cx);
+                        workspace.read_bots_at_once(cx);
+                    }))?;
                     cx.run_until_parked();
                 }
             }

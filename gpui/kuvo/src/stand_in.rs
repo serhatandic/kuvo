@@ -255,6 +255,8 @@ struct State {
     asks: HashMap<String, Vec<Value>>,
     /// The answered proposals' cards, for Show Again; and how the next answer to one is turned down.
     proposals_kept: HashMap<String, Value>,
+    /// What agents did at once and can be taken back, by conversation (`undos` beside its asks).
+    undos: HashMap<String, Vec<Value>>,
     proposal_refused: Option<(u16, String, Option<String>)>,
     /// Each conversation's queue, in the order the box shows it (`kuvo/sessions/<id>/queue`).
     queues: HashMap<String, Vec<Value>>,
@@ -1817,6 +1819,11 @@ impl StandIn {
     /// `kuvo/bots` while it can't check its seals).
     pub fn bots_held_sayable(&self, sayable: bool) {
         self.state().bots.unsealed = !sayable;
+    }
+
+    /// Who New Bot's sentence goes to, as its box says it (none: a box from before).
+    pub fn describe_bots(&self, said: Option<Value>) {
+        self.state().bots.describe = said;
     }
 
     /// Chief, made as a fresh setup makes it, first among its bots: its greeting there, with
@@ -3719,7 +3726,9 @@ impl State {
                 }
             }
         }
-        json!({ "asks": asks })
+        let mut said = json!({ "asks": asks });
+        if let Some(undos) = self.undos.get(session).filter(|undos| !undos.is_empty()) { said["undos"] = json!(undos); }
+        said
     }
 
     /// A conversation's asks, queue, or wake-ups, as its follower reads them.

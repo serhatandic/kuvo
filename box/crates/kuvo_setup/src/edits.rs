@@ -437,6 +437,9 @@ fn checked_usage(key: &str, value: &Value) -> Option<Value> {
     if key == crate::activity_card::UNIT {
         return crate::activity_card::checked(value);
     }
+    if key == crate::bot_suggestions::UNIT {
+        return crate::bot_suggestions::checked(value);
+    }
     if key == "pauseCaps" {
         return crate::pause_caps::checked(value);
     }

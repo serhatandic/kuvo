@@ -25,7 +25,7 @@ Each computer keeps these for itself. Pick the computer in the sidebar, then a t
 
 - **Overview**: the computer, the version of Kuvo it runs, whether it stays awake while agents work, and whether your other computers can start work there. The last two can be changed while it's away: they count once it's back.
 - **Accounts**: the coding agents' sign-ins.
-- **Agents**: **Conversations** (when long ones are summarized).
+- **Agents**: **Conversations** (when long ones are summarized, and whether agents suggest bots).
 - **Permissions**: how much new sessions ask.
 - **Projects**: **New Projects** (where projects your bots make go).
 - **Vault**.

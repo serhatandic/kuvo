@@ -756,7 +756,8 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
         }
     });
     let here = wakes.clone();
-    routes.register::<pause::Spec, _, _>(Access::Any, move |call| {
+    // (An agent pauses a bot with `bot_change`, which keeps how to undo it.)
+    routes.register::<pause::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let wakes = here.clone();
         async move {
             let session = session_of(&call)?;

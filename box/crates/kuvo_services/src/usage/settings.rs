@@ -23,6 +23,7 @@ const PARTS: &[&str] = &[
     "notifications",
     "pauseCaps",
     kuvo_setup::activity_card::UNIT,
+    kuvo_setup::bot_suggestions::UNIT,
     kuvo_setup::ring_pins::UNIT,
 ];
 const LAYOUT: &[&str] = &[
@@ -173,6 +174,9 @@ fn checked(name: &str, value: &Value) -> Option<Value> {
     }
     if name == kuvo_setup::activity_card::UNIT {
         return kuvo_setup::activity_card::checked(value);
+    }
+    if name == kuvo_setup::bot_suggestions::UNIT {
+        return kuvo_setup::bot_suggestions::checked(value);
     }
     if name == kuvo_setup::ring_pins::UNIT {
         return kuvo_setup::ring_pins::checked(value);
@@ -335,7 +339,7 @@ pub struct Service {
     /// The activity card's choice sent to the setup's main computer and not yet accepted there:
     /// shown here meanwhile.
     pending_card: Arc<std::sync::Mutex<Option<Value>>>,
-    /// Bumped when the pause caps change, here or in the shared setup.
+    /// Bumped when the pause caps or bot suggestions change, here or in the shared setup.
     changes: tokio::sync::watch::Sender<u64>,
 }
 impl Service {
@@ -354,9 +358,9 @@ impl Service {
             let watch = service.clone();
             runtime.spawn(async move {
                 let mut setup = watch.setup.clone();
-                let mut known = watch.pause_caps();
+                let mut known = (watch.pause_caps(), watch.bot_suggestions());
                 while setup.changed().await {
-                    let now = watch.pause_caps();
+                    let now = (watch.pause_caps(), watch.bot_suggestions());
                     if now != known {
                         known = now;
                         watch.changes.send_modify(|n| *n = n.wrapping_add(1));
@@ -367,7 +371,7 @@ impl Service {
         service
     }
 
-    pub(super) fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()
     }
 
@@ -405,6 +409,37 @@ impl Service {
             *self.pending_card.lock().expect("pending card") = Some(value);
         }
         Ok(())
+    }
+    /// Whether bots may be suggested, and what's kept of those that were. None while that can't be
+    /// read.
+    pub fn bot_suggestions(&self) -> Option<kuvo_setup::bot_suggestions::Suggestions> {
+        let settings = self.read(self.shared().as_ref()).ok()?;
+        match settings.units.get(kuvo_setup::bot_suggestions::UNIT) {
+            Some(unit) => serde_json::from_value(unit.value.clone()).ok(),
+            None => Some(Default::default()),
+        }
+    }
+
+    /// Keeps that for all their computers. Whether it's so already: false while it's on its way to
+    /// the main computer.
+    pub async fn set_bot_suggestions(&self, before: &kuvo_setup::bot_suggestions::Suggestions, now: &kuvo_setup::bot_suggestions::Suggestions) -> Result<bool, Refusal> {
+        use kuvo_setup::bot_suggestions::UNIT;
+        // A slow suggestion must not overwrite a switch or refusal from another conversation.
+        let shared = self.shared();
+        let settings = self.read(shared.as_ref())?;
+        let previous = settings.units.get(UNIT);
+        let stale = || Refusal::new(StatusCode::CONFLICT, "Suggestions changed. Try again.");
+        if previous.map(|unit| unit.value.clone()).unwrap_or_else(|| json!(kuvo_setup::bot_suggestions::Suggestions::default())) != json!(before) {
+            return Err(stale());
+        }
+        if shared.is_none() {
+            let based = previous.map(|unit| unit.stamp.version());
+            let saved = self.route(Some(json!({ UNIT: now, "based": { UNIT: based } })), false).await?;
+            if saved.get("stale").is_some() { return Err(stale()); }
+            return Ok(true);
+        }
+        let (status, _) = self.setup.edit_usage_unit(UNIT, json!(now), shared).await?;
+        Ok(status == 200)
     }
     /// Only accepted preferences drive archival, never an optimistic proposal.
     pub fn auto_archive(&self) -> (Option<u64>, bool) {
@@ -741,7 +776,7 @@ impl Service {
             }
             let save = !changed.is_empty() || import && !settings.imported;
             // In a shared setup the setup view's update wakes it once; here only the local file does.
-            caps_changed = shared.is_none() && changed.iter().any(|name| name.as_str() == "pauseCaps");
+            caps_changed = shared.is_none() && changed.iter().any(|name| matches!(name.as_str(), "pauseCaps" | kuvo_setup::bot_suggestions::UNIT));
             if import {
                 settings.imported = true;
                 extra.insert("took".into(), json!(changed));

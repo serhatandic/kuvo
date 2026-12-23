@@ -248,6 +248,7 @@ pub(super) fn advertised(
         "agent-tools",
         "agent-tools.own",
         kuvo_peers::calls::BOTS_FEATURE,
+        kuvo_peers::calls::DELETE_NAMED,
         "letters-read",
         "messages.session-news",
         "messages.wake-cards",

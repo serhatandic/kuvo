@@ -289,7 +289,7 @@ impl Work {
                         ));
                     }
                     let active = match (name, session) {
-                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "bot_change", Some(session)) => work.list.engine()
+                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "bot_change" | "bot_propose" | "set_job", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };
@@ -309,7 +309,7 @@ impl Work {
                         Ok(answer) => {
                             let mut value = json!({ "text": answer.text, "isError": answer.refused });
                             if let Some(source) = source { value["workSource"] = json!(source); }
-                            if matches!(name, "schedule_wake_up" | "cancel_wake_up" | "bot_change")
+                            if (matches!(name, "schedule_wake_up" | "cancel_wake_up") || answer.wake.changed.is_some())
                                 && let Some((row, step)) = active.as_ref().and_then(|tool| tool.call.as_ref())
                             {
                                 value["wakeResult"] = json!(answer.wake);

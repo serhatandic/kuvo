@@ -115,6 +115,14 @@ impl AskCard {
     /// which nothing an agent asks can have; a page, an integration and what's proposed have their
     /// own icon too, but for a proposal where others can propose.
     pub(super) fn lead(&self, ask: &Ask, shown: &Shown, size: gpui::Pixels) -> AskLead {
+        // A new bot, or one that would go: the card is about its face.
+        if size == kuvo_ui::ask::LEAD && let Some((id, look)) = self.row_look() {
+            return AskLead::Face(crate::areas::bot_face(id, look, proposal::FACE));
+        }
+        if let Ask::Other { id, proposal: Some(proposal), .. } = ask && let Some(look) = &proposal.look {
+            let size = if size == kuvo_ui::ask::LEAD { proposal::FACE } else { size };
+            return AskLead::Face(crate::areas::bot_face(id, look, size));
+        }
         let proposed = matches!(ask, Ask::Other { proposal: Some(_), .. });
         let own = matches!(ask, Ask::Vault(_) | Ask::Browser(_) | Ask::Elicitation(_)) || shown.about == "page";
         match &self.asker {
