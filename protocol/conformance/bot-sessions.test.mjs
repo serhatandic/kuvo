@@ -958,12 +958,13 @@ describe("a bot that asks before it makes a project", () => {
   const heard = words => until(() => said().some(text => text.startsWith("[The user answered]") && text.includes(words)),
     () => `The bot never heard of ${words}:\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
   /** The answered card, where its conversation has the answer. */
-  const landed = async (title, words) => {
+  const landed = async (title, words, opens) => {
     const kept = async () => (await h.claude.rows(h.bot.session)).map(row => row.metadata?.kuvo?.proposal).filter(card => card?.title === title);
     const cards = await until(async () => { const found = await kept(); return found.length && found; }, `${title} left nothing in the chat.`, 20000, 100);
     assert.equal(cards.length, 1);
     assert.equal(cards[0].kind, "project");
     assert.match(cards[0].words, words);
+    assert.equal(cards[0].open?.split(":")[0], opens);
   };
   /** The tool's answer, which must come without the user's. */
   const asked = async args => {
@@ -1002,7 +1003,7 @@ describe("a bot that asks before it makes a project", () => {
     assert.equal((await answer(card, { answer: "once", folder: picked })).status, 200);
     await heard("Harbor Notes");
     assert.ok(fs.existsSync(path.join(picked, "harbor-notes")));
-    await landed("Project Harbor Notes", /^Made at ~\/Work\/harbor-notes on .+\.$/);
+    await landed("Project Harbor Notes", /^Made at ~\/Work\/harbor-notes on .+\.$/, "project");
     assert.equal((await ask("GET", "kuvo/work/settings")).json.projectsFolder, picked);
     assert.deepEqual(await cards(), []);
     await until(async () => (await bot()).asking === 0, "The answered question still counted.", 20000, 100);

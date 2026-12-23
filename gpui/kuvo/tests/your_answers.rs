@@ -166,3 +166,44 @@ fn the_next_card_takes_no_press_meant_for_the_one_before(cx: &mut TestAppContext
     click(cx, "ask-option-0");
     assert_eq!(sent(&stand_in, "frm_two").len(), 1);
 }
+
+/// A project you said yes to: Open starts a session in it.
+#[gpui::test]
+fn a_made_project_opens(cx: &mut TestAppContext) {
+    const WEBSITE: &str = "/Users/sam/Projects/website";
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let record = |id: &str, open: Option<&str>| {
+        let mut card = json!({ "id": id, "kind": "project", "title": "Project website", "changes": [], "words": "Made at ~/Projects/website on This Mac." });
+        if let Some(open) = open { card["open"] = json!(open); }
+        json!({ "type": "user", "id": format!("msg_{id}"), "time": { "created": NOW - 8_000.0 }, "text": "The project is made.", "metadata": { "kuvo": { "proposal": card } } })
+    };
+    stand_in.add_message(CHAT, record("made", Some(&format!("project:{WEBSITE}"))));
+    stand_in.add_message(CHAT, record("later", Some("planet:mars")));
+    let (workspace, cx) = open(cx, &stand_in);
+    assert!(at(cx, "proposed-later-open").is_none(), "what a newer computer names can't be opened here");
+    click(cx, "proposed-made-open");
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.landing_place(), kuvo_box::models::StartIn::Project(WEBSITE.into()));
+    });
+}
+
+/// What a session it started asks shows in the chat too, with the way to that session.
+#[gpui::test]
+fn an_ask_from_a_session_it_started_opens_that_session(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut ask = json!({ "id": "frm_far", "kind": "question", "session": "ses_api", "title": "Question", "posted": false,
+        "questions": [{ "key": "q0", "title": null, "question": "Keep the old route?", "multiple": false, "custom": false, "required": true,
+            "options": [{ "value": "Yes", "label": "Yes", "description": null }, { "value": "No", "label": "No", "description": null }] }],
+        "shown": { "title": "Keep the old route?", "line": "In Fix the upload tests: Codex asks", "about": "question", "waits": true,
+            "from": { "name": "Codex", "provider": "codex-cli" }, "in": { "session": "ses_api", "title": "Fix the upload tests" } } });
+    stand_in.set_asks(CHAT, vec![ask.clone()]);
+    let (workspace, cx) = open(cx, &stand_in);
+    click(cx, "ask-place");
+    let session = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).session().to_owned());
+    assert_eq!(session, "ses_api");
+    // (In its own conversation there's nowhere else to go.)
+    ask["shown"].as_object_mut().unwrap().remove("in");
+    stand_in.set_asks(CHAT, vec![ask]);
+    read(&workspace, cx);
+    assert!(at(cx, "ask-card").is_some() && at(cx, "ask-place").is_none());
+}

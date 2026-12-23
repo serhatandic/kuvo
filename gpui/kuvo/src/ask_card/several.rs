@@ -60,6 +60,10 @@ impl Several {
         self.open = open;
         let index = self.place.index()?;
         let one = &all[index];
+        // (Another's card, where one was just answered.)
+        if was.is_some_and(|was| was != one.id && !all.iter().any(|one| one.id == was)) {
+            cards[one.card].update(cx, |card, cx| card.follows(cx));
+        }
         let among = Among { index, count: all.len(), waits: all.iter().any(|one| one.waits), show: Rc::new(show) };
         for (n, card) in cards.iter().enumerate() {
             if card.read(cx).is_asking() && card.read(cx).is_open() != open {

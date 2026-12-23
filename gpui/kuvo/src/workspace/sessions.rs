@@ -153,9 +153,19 @@ impl Workspace {
         cx.subscribe_in(view, window, |this, _, _: &crate::conversation::OpenVault, window, cx| {
             this.show_setting("Vault", window, cx);
         }).detach();
-        cx.subscribe_in(view, window, |this, _, open: &crate::conversation::OpenSkill, window, cx| {
-            this.marketplace.update(cx, |view, cx| view.open_skill_page(&open.0, window, cx));
-            this.show_area(Area::Marketplace, window, cx);
+        cx.subscribe_in(view, window, |this, view, open: &crate::conversation::OpenMade, window, cx| match &open.0 {
+            crate::proposal::Opens::Skill(name) => {
+                this.marketplace.update(cx, |view, cx| view.open_skill_page(name, window, cx));
+                this.show_area(Area::Marketplace, window, cx);
+            }
+            // (Where a session in it starts. The lists name another computer's by its key too.)
+            crate::proposal::Opens::Project(directory) => {
+                let project = match view.read(cx).computer() {
+                    Some(computer) => format!("{computer}:{directory}"),
+                    None => directory.clone(),
+                };
+                this.new_session(Some(project), window, cx);
+            }
         }).detach();
         let computer_key = self.place_key.clone();
         let workspace = cx.entity().downgrade();

@@ -184,6 +184,12 @@ pub struct Proposed {
     /// It stays as it is: shown only with all of the texts.
     #[serde(default)]
     pub same: bool,
+    /// It's this bot's (its part of a split), drawn with its face.
+    #[serde(default)]
+    pub bot: Option<String>,
+    /// Under what it says ("After Mira").
+    #[serde(default)]
+    pub small: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

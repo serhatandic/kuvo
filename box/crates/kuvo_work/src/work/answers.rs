@@ -78,17 +78,19 @@ pub(super) struct Came {
     pub text: String,
     pub failed: bool,
     line: Option<String>,
+    /// What it made, for the card's Open.
+    open: Option<String>,
 }
 
 impl Came {
     fn no(text: String, line: &str) -> Self {
-        Self { text, failed: true, line: Some(line.to_owned()) }
+        Self { text, failed: true, line: Some(line.to_owned()), open: None }
     }
 }
 
 impl From<(String, bool)> for Came {
     fn from((text, failed): (String, bool)) -> Self {
-        Self { text, failed, line: None }
+        Self { text, failed, line: None, open: None }
     }
 }
 
@@ -101,7 +103,11 @@ fn landed(ask: &Value, came: &Came) -> Value {
     } else {
         ("project", format!("Project {about}"))
     };
-    json!({ "id": ask["id"], "kind": kind, "title": title, "changes": [], "words": came.line.as_ref().unwrap_or(&came.text) })
+    let mut card = json!({ "id": ask["id"], "kind": kind, "title": title, "changes": [], "words": came.line.as_ref().unwrap_or(&came.text) });
+    if let Some(open) = &came.open {
+        card["open"] = json!(open);
+    }
+    card
 }
 
 /// An answer taken, to be carried out (`finish_ask`): no other is taken meanwhile.
@@ -213,6 +219,7 @@ impl Work {
                     text: projects::made_words(&made, settings.account(), here),
                     failed: false,
                     line: Some(projects::made_line(&made, settings.account(), here)),
+                    open: made.project["directory"].as_str().map(|directory| format!("project:{directory}")),
                 }
             }
             Err((500, why)) => (format!("Couldn't do it: {why}"), true).into(),

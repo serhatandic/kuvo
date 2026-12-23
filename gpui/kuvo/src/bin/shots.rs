@@ -925,6 +925,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "proposal-not-added", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting-delete", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // Where what you answered lands.
+    Screen { slug: "landed-answer", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-answer-narrow", width: 760., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-changing", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-lines", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-lines-narrow", width: 760., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-steps", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("m2", 1)], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-elsewhere", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting-gone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What the box asks itself: an item from the vault.
     Screen { slug: "asking-project", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1149,6 +1157,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-ask-two", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "group-ask-two-clicked", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_card_clicked) },
     Screen { slug: "group-ask-answered", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "group-split", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "group-split-narrow", width: 820., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "group-split-started", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "group-ask-folded", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_folded) },
     Screen { slug: "group-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     // The Work Queue (`kuvo/src/queue`): the queue under each scope, filtered and searched, an
@@ -1988,6 +1999,51 @@ fn site_chief_phone(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
     workspace.open_bot_chat("bot_chief", "ses_chief", None, window, cx);
     workspace.toggle_sidebar(window, cx);
 }
+/// A conversation with what was answered in it: a question (`answer`, `changing`), the lines other
+/// asks leave (`lines`), or what was said on the steps that asked (`steps`).
+fn landed(stand_in: &StandIn, slug: &str) {
+    use serde_json::json;
+    const ASKED: &str = "Where should the rate limits live?";
+    let step = |id: &str, at: f64, content: serde_json::Value, asked: serde_json::Value| json!({ "type": "assistant", "id": id, "time": { "created": NOW - at, "completed": NOW - at + 500. }, "agent": "build", "finish": "stop",
+        "content": content, "metadata": { "kuvo": { "asked": asked } } });
+    let says = |words: &str| json!([{ "type": "text", "text": words }]);
+    let answer = |id: &str, at: f64, title: String, words: &str, change: bool| {
+        let mut yours = json!({ "title": title, "words": words });
+        if change {
+            yours["change"] = json!({ "id": id, "session": "ses_dark", "title": ASKED, "posted": true,
+                "questions": [{ "key": "q0", "title": null, "question": ASKED, "multiple": false, "custom": true, "required": true, "picked": words,
+                    "options": [{ "value": "In Redis", "label": "In Redis", "description": "Shared by every server" }, { "value": "In memory", "label": "In memory", "description": "One count for each server" }] }],
+                "shown": { "title": ASKED, "line": format!("You answered: {words}"), "about": "question", "waits": false, "no": "Cancel", "yes": "Change" } });
+        }
+        json!({ "type": "user", "id": id, "time": { "created": NOW - at }, "text": words, "metadata": { "kuvo": { "note": "askAnswer", "yourAnswer": yours } } })
+    };
+    let record = |id: &str, kind: &str, title: &str, words: &str, open: Option<&str>| {
+        let mut card = json!({ "id": id, "kind": kind, "title": title, "changes": [], "words": words });
+        if let Some(open) = open { card["open"] = json!(open); }
+        stand_in.add_message("ses_dark", json!({ "type": "user", "id": format!("msg_{id}"), "time": { "created": NOW - 5_000. }, "text": words, "metadata": { "kuvo": { "proposal": card } } }));
+    };
+    let asked = json!([{ "line": format!("Asked: {ASKED}"), "answer": "msg_ask_a" }]);
+    stand_in.add_message("ses_dark", step("m1", 60_000., says("One thing first: where the limits are counted decides the rest."), asked));
+    if slug.starts_with("landed-lines") {
+        record("project", "project", "Project harbor-notes", "Made at ~/Projects/harbor-notes on This Mac.", Some("project:/Users/sam/Projects/harbor-notes"));
+        record("reset", "reset", "Limit reset for Codex", "Used one. 2 are left.", None);
+        record("key", "vault", "Search API key", "You added it to your Vault.", None);
+        record("skipped", "question", "Which name should the button have?", "Skipped", None);
+        return;
+    }
+    if slug == "landed-steps" {
+        let ran = |id: &str, command: &str, said: &str| json!({ "type": "tool", "id": id, "name": "bash", "youAnswered": said, "state": { "status": "completed", "input": { "command": command }, "content": [{ "type": "text", "text": "ok" }] } });
+        stand_in.add_message("ses_dark", step("m2", 50_000., json!([ran("t1", "redis-cli flushdb", "You allowed it once"), ran("t2", "rm -rf build", "You said no")]), json!([])));
+        return;
+    }
+    stand_in.add_message("ses_dark", step("m2", 50_000., says("Meanwhile I moved the counter out of the request handler."), json!([])));
+    stand_in.add_message("ses_dark", answer("msg_ask_a", 40_000., ASKED.into(), "In Redis", slug == "landed-changing"));
+    if slug != "landed-changing" {
+        stand_in.add_message("ses_dark", step("m3", 30_000., says("Redis it is. The counters now live there."), json!([])));
+        stand_in.add_message("ses_dark", answer("msg_ask_b", 20_000., format!("Changed: {ASKED}"), "In memory", true));
+    }
+}
+
 /// The "Release 2.4" group chat, the sidebar folded.
 fn site_group(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "group:grp_release", window, cx);
@@ -6661,6 +6717,21 @@ fn main() -> anyhow::Result<()> {
                 "shown": { "until": NOW + 14. * 60_000., "note": "The code goes into the page, not the chat." },
                 "questions": [{ "key": "code", "question": "Code", "masked": false, "multiple": false, "required": true, "custom": true }]
             })]),
+            _ if screen.slug.starts_with("landed-") => landed(&stand_in, screen.slug),
+            _ if screen.slug.starts_with("group-split") => {
+                stand_in.group_splits(true);
+                if screen.slug.ends_with("-started") {
+                    let client = BoxClient::new(stand_in.clone());
+                    let split = client.group_chat("grp_launch").ok().and_then(|chat| chat.messages?.pop()).expect("the split");
+                    client.start_work("grp_launch", &split.id).expect("started");
+                }
+            },
+            "asking-elsewhere" => {
+                let mut ask = kuvo::stand_in::redis_permission();
+                ask["shown"] = serde_json::json!({ "title": ask["title"], "line": "In Fix the upload tests: Codex says: “The tests need a fresh database”", "about": "command", "waits": true,
+                    "from": { "name": "Codex", "provider": "codex-cli" }, "in": { "session": "ses_api", "title": "Fix the upload tests" } });
+                stand_in.set_asks("ses_limits", vec![ask]);
+            },
             "asking-step" => {
                 let mut ask = kuvo::stand_in::redis_permission();
                 ask["title"] = serde_json::json!("Do one step on bank.example");
@@ -7680,6 +7751,9 @@ fn main() -> anyhow::Result<()> {
                             "asking-failed" => card.choose(0, window, cx),
                             _ => {}
                         });
+                        if screen.slug == "landed-changing" {
+                            view.update(cx, |view, cx| view.change_answer("msg_ask_a", window, cx));
+                        }
                         // (It asked, then its computer went away.)
                         if screen.slug == "asking-away" {
                             agents.peer_box("key_devbox").expect("devbox").set_down(true);

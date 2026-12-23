@@ -122,10 +122,10 @@ pub struct OpenVault;
 
 impl gpui::EventEmitter<OpenVault> for ConversationView {}
 
-/// A skill's page, from the record of the card that made it.
-pub struct OpenSkill(pub String);
+/// What the record of an answered card made.
+pub struct OpenMade(pub crate::proposal::Opens);
 
-impl gpui::EventEmitter<OpenSkill> for ConversationView {}
+impl gpui::EventEmitter<OpenMade> for ConversationView {}
 
 pub struct ConversationView {
     session: String,
@@ -1692,7 +1692,7 @@ impl ConversationView {
     }
 
     /// Your answer in message `id`, asked again over the message box with what you picked.
-    fn change_answer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn change_answer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let question = self.entries.iter().find_map(|entry| match entry {
             Entry::Message(message) if message.id() == id => match &**message {
                 Message::User(user) => user.your_answer()?.change,
@@ -3045,8 +3045,8 @@ impl Render for ConversationView {
                         show: Rc::new({
                             let view = list_view.downgrade();
                             move |what: &str, _: &mut Window, cx: &mut App| {
-                                let Some(name) = crate::proposal::opens(what).map(str::to_owned) else { return };
-                                view.update(cx, |_, cx| cx.emit(OpenSkill(name))).ok();
+                                let Some(made) = crate::proposal::opens(what) else { return };
+                                view.update(cx, |_, cx| cx.emit(OpenMade(made))).ok();
                             }
                         }),
                         change: Rc::new({

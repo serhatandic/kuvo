@@ -598,6 +598,11 @@ sent to the box that lists `to`.
   group, with no `session`); `kuvo/groups` says `asking: true` while the bell has one. Once one is
   answered, the box adds the group one `note` saying what was chosen (never what was typed), which
   the group's bots don't read; a host from before this leaves none.
+- **A split that waits for your yes** is the group's own ask: `asks` on `kuvo/groups/:id` has it as
+  `split:<message id>`, a card with `proposal` whose `changes` are the bots' parts (`bot` for the face,
+  `small` for whose part comes first). `POST kuvo/groups/:id/start {message}` answers it. Show it with
+  the bots' asks, and the message's `tasks` in the chat once it isn't asked any more. A host from
+  before this says no `asks`: offer the start at the message's `tasks`.
 - **Posted answers.** A bot is never told its own lines again: its conversation has them. Once
   the host posts a bot's answer it marks the rows the words came from (`metadata.kuvo.posted`,
   `{group, title}`) where the bot lives, by word (`posted`, once, to a home that knows it) for a
@@ -744,6 +749,9 @@ who asks, never a reason of Kuvo's. What's special to a kind (a command, fields,
 kind's own fields. `asks` come sorted: those that can be answered, what something waits for, then the
 oldest. A box before `shown` sends none: draw the same from the kind's own fields, whose `title` and
 `message` stay for clients from before it.
+A session's asks also have what the sessions it started on the same computer wait for, once their
+starter had a minute to answer: `shown.in: {session, title}` is where one is asked, and its answer goes
+to the conversation it's shown in, as any other's. An offer nobody waits for stays with its own session.
 A code or a step a page needs (`browser_ask_code`, `browser_ask_user`) is asked here too: the code as a
 `browser` card with one field, `code`, and `until`; the step as a permission, `once` for done and `reject`
 for not now.
@@ -774,6 +782,18 @@ the conversation carries the answered card as `metadata.kuvo.proposal` (`{id, ki
 changes, words, open?, again?}`): draw it where that message is. `again` offers to open it again with
 `{answer:"again"}`. A client that doesn't know `proposal` shows the card's title and message, and
 dismissing it means not now.
+A project, a limit reset, a Vault request answered after its agent went on and a question that was
+skipped leave the same record, with no `changes`: draw one as a line with its title and `words`. `open`
+is what it made, `skill:<name>` or `project:<folder>` on the conversation's computer; offer Open only
+for one the client knows.
+
+**Your answer** to a posted question is a message of the person's own. It carries
+`metadata.kuvo.yourAnswer: {title, words, change?}`: draw `words` as theirs, under `title` (its `news`,
+for clients from before it, says the same as a card). `change` is the question again with what was
+`picked`: another answer to it goes to `kuvo/sessions/:id/asks/<the message's id>` with `{answers}`, comes
+as a new message and wakes the agent, and the old one stays without `change`. A 404 or 409 says why it
+can't be changed. The message that asked carries `metadata.kuvo.asked: [{line, answer}]`: a line that
+shows the message `answer`.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys

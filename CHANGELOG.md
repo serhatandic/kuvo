@@ -12,6 +12,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A card now shows who asks, with the bot’s face or the agent’s logo, and quotes the agent’s reason if it gave one. If your answer doesn’t get through, the card says why in plain words and offers **Try Again**. While a computer is away, its card says so, and you can answer once it’s back. If something is answered elsewhere while you’re on its card, the card stays until you close it.
 - When a website sends you a code, or needs a step only you can do, the agent’s request now shows as a card in its chat. It used to go unseen in most cases, and the agent waited up to 15 minutes for nothing.
 - In a group chat, everything the bots ask you is one card with “1 of 2” instead of a pile. What a bot is waiting for comes first.
+- What you answer now lands at the end of the chat. Your answer to a question is a message of yours, and **Change** lets you pick another choice later: the old answer stays, and the agent goes on from the new one. Where it was asked keeps a line that shows your answer.
+- A step you were asked about says what you answered, like “You allowed it once”. A project, a limit reset or a Vault request leaves a line, and **Open** starts a session in a project you said yes to.
+- If a session your agent started waits on you for a minute, its question also shows in the chat that started it, with where it comes from and a way there.
+- In a group chat, how the work is split is asked on the card over the message box too. **Start** hands it out, and the split stays in the chat with how each part goes.
+- After an answer, the next card takes no click for a moment, so a double click can’t answer both.
 - A new skill’s card shows its text with headings and lists, the first lines at first. **Edit Text** lets you change it.
 - An agent’s questions show together on one card instead of one page at a time. A question with one answer to pick is answered with one press. What you picked is kept until you answer, also after a restart.
 

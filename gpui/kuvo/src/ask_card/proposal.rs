@@ -247,6 +247,15 @@ impl AskCard {
                 };
                 continue;
             }
+            if let Some((bot, faces)) = change.bot.as_deref().zip(self.faces.as_ref()) {
+                let id = self.named(&format!("proposal-{}", change.key));
+                let row = kuvo_ui::AskRow::new(id, faces(bot, px(20.)), change.title.clone(), change.now.clone().unwrap_or_default());
+                card = card.row(match change.small.clone() {
+                    Some(small) => row.small(small),
+                    None => row,
+                });
+                continue;
+            }
             let view = cx.entity().downgrade();
             let key = change.key.clone();
             let lines = proposal::Lines {

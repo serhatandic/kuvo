@@ -2202,6 +2202,15 @@ impl StandIn {
         state.group_changed(group);
     }
 
+    /// Release Captain splits the work in Launch crew's chat, and nobody starts before your yes.
+    /// `asked`: its box says so as an ask (an older one leaves it to the split in the chat).
+    pub fn group_splits(&self, asked: bool) {
+        self.group_says("grp_launch", "bot_release", "Here’s how I’d split the launch:");
+        let mut state = self.state();
+        state.groups.split(asked);
+        state.group_changed("grp_launch");
+    }
+
     /// Its terminals' sockets can't be opened (`Some`: why, as the box's way there says it), or
     /// can again.
     pub fn terminals_not_here(&self, why: Option<&str>) {

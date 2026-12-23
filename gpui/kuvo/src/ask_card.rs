@@ -165,6 +165,7 @@ struct Held {
 /// Keep the prompt and options out of the file. A replacement can reuse the same ID
 /// and field keys. Position labels, on the other hand, can change while typing.
 type Opens = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+type Faces = Rc<dyn Fn(&str, gpui::Pixels) -> AnyElement>;
 
 fn question_prefix(scope: &str, question: &Question) -> String {
     let fields: Vec<_> = question.questions.iter().map(|asked| {
@@ -241,6 +242,10 @@ pub struct AskCard {
     /// One of several cards (a group chat's): its parts are named under this.
     beside: Option<String>,
     asker: Option<Asker>,
+    /// Any bot's face, for what each has a part in.
+    faces: Option<Faces>,
+    /// The group chat whose own asks these are: its split is answered by starting it.
+    chat: Option<String>,
     /// Opens a session one of these is asked in, where that isn't this conversation.
     opens: Option<Opens>,
     /// The computer that asks, by its name.
@@ -320,6 +325,8 @@ impl AskCard {
             scroll: gpui::ScrollHandle::new(),
             beside: None,
             asker: None,
+            faces: None,
+            chat: None,
             opens: None,
             tasks: Vec::new(),
             _words: subscription,
@@ -335,6 +342,22 @@ impl AskCard {
     /// How to open the session an ask came from.
     pub fn opens(&mut self, open: impl Fn(&str, &mut Window, &mut App) + 'static) {
         self.opens = Some(Rc::new(open));
+    }
+
+    /// What the group chat `chat` asks itself.
+    pub fn of_chat(mut self, chat: String) -> Self {
+        self.chat = Some(chat);
+        self
+    }
+
+    /// How its bots look now.
+    pub fn set_faces(&mut self, faces: impl Fn(&str, gpui::Pixels) -> AnyElement + 'static) {
+        self.faces = Some(Rc::new(faces));
+    }
+
+    /// The card before this one was just answered: a press meant for that one isn't this one's.
+    fn follows(&mut self, cx: &App) {
+        self.moved_on = Some(cx.background_executor().now());
     }
 
     /// Whose asks these are, as they look now.
@@ -589,8 +612,13 @@ impl AskCard {
         self.failed = None;
         cx.notify();
         let prefix = self.prefixes.get(&ask).cloned();
-        let (client, session, id) = (self.client.clone(), self.session.clone(), ask.clone());
-        let task = cx.background_executor().spawn(async move { client.answer_ask(&session, &id, &answer) });
+        let (client, session, chat, id) = (self.client.clone(), self.session.clone(), self.chat.clone(), ask.clone());
+        let task = cx.background_executor().spawn(async move {
+            match chat.as_deref().zip(kuvo_box::groups::split_of(&id)) {
+                Some((chat, message)) => client.start_work(chat, message),
+                None => client.answer_ask(&session, &id, &answer),
+            }
+        });
         self.tasks.retain(|task| !task.is_ready());
         self.tasks.push(cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -640,7 +668,7 @@ impl AskCard {
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
         if self.place.shown() != before.as_deref() {
             self.reset(cx);
-            self.moved_on = Some(cx.background_executor().now());
+            self.follows(cx);
         }
     }
 

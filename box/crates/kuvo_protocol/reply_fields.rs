@@ -134,7 +134,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         }
         match route.route.as_str() {
             "GET kuvo/groups/:id" | "GET kuvo/groups/:id/events" => {
-                add(answer, &[], "busy", r#""bool""#)?
+                add(answer, &[], "busy", r#""bool""#)?;
+                // (What the chat itself asks: whether to start with the work as it's split.)
+                add(answer, &[], "asks", &format!(r#"{{"list":{{"object":{{"id":"string","kind":{{"literal":"other"}},"session":"string",
+                    "title":"string","message":"string","dismiss":"bool","shown":{SHOWN},"proposal":{PROPOSAL}}}}}}}"#))?
             }
             // (A group waiting on you: the bell has an ask of one of its bots, in its turn.)
             "GET kuvo/groups" | "GET kuvo/groups/events" => {
@@ -390,10 +393,11 @@ const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","why?":"stri
 /// and these words said, once the person changes a text. `style` is `title` (the card's own, as a
 /// field), `line`, `text`, `markdown` or `diff` (the lines of `patch`); a client shows one it
 /// doesn't know as text. One that's `same` doesn't change: it's shown only with the whole text.
+/// One that's a `bot`'s is drawn with its face, `title` its name, and `small` under its words.
 const PROPOSAL: &str = r#"{"object":{"kind":"string","version":"string","line?":"string","reason?":"string",
     "accept?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string",
     "changes":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",
-        "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool"}}}}}"#;
+        "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string"}}}}}"#;
 
 /// A queue's actions (#5616): each waiting message's, where it's drawn, and the queue's own.
 fn queue_actions(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
