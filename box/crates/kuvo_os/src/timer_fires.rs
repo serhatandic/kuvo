@@ -104,6 +104,7 @@ timers! {
     UsageResetDeadline => "usage.reset-deadline",
     UsageInsightsRefresh => "usage.insights-refresh",
     UsageInsightsKeep => "usage.insights-keep",
+    UsageInsightsSettle => "usage.insights-settle",
     UsagePriceFeed => "usage.price-feed",
     UsageLimitHeartbeat => "usage.limit-heartbeat",
     UsageDemand => "usage.demand",

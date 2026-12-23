@@ -655,7 +655,9 @@ fn is_shared_memory(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.strip_suffix("-shm"))
-        .is_some_and(|database| database.contains('.'))
+        .is_some_and(|database| {
+            [".db", ".sqlite", ".sqlite3"].iter().any(|kind| database.ends_with(kind))
+        })
 }
 
 fn mode(recursive: bool) -> RecursiveMode {
@@ -1248,7 +1250,9 @@ mod report_tests {
         assert!(sessions.try_recv().is_err(), "a read was told as a change");
         registry.event(data, &["/home/ada/sessions/ses_1/messages-v1.sqlite-wal"]);
         assert_eq!(told(&mut sessions), ["changed ses_1/messages-v1.sqlite-wal"]);
-        // A folder of that name is one like any other.
+        // Any other name of that ending is a file like any other.
+        registry.event(data, &["/home/ada/sessions/ses_1/config.test-shm"]);
+        assert_eq!(told(&mut sessions), ["changed ses_1/config.test-shm"]);
         registry.event(EventKind::Remove(RemoveKind::Folder), &["/home/ada/sessions/posix-shm"]);
         assert_eq!(told(&mut sessions), ["changed posix-shm"]);
         assert_eq!(told(&mut shared), ["failed"]);

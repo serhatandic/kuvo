@@ -184,6 +184,10 @@ pub struct Service {
     local_counted: Arc<std::sync::atomic::AtomicI64>,
     // No-op file observations not written yet, tied to the durable checkpoint they extend.
     observed_stamps: Arc<Mutex<BTreeMap<String, (TranscriptCheckpoint, TranscriptCheckpoint)>>>,
+    // The transcripts to look at once more, with their stamp and when it was first seen
+    // (`Service::settled`), and word that one was added.
+    unsettled: Arc<Mutex<BTreeMap<String, (String, i64)>>>,
+    look_again: Arc<tokio::sync::Notify>,
     #[cfg(test)]
     transcripts_opened: Arc<std::sync::atomic::AtomicUsize>,
     // A maker can stream words without new usage. Observe its cursor in memory
@@ -232,6 +236,8 @@ impl Service {
             caught_up: Arc::default(),
             local_counted: Arc::default(),
             observed_stamps: Arc::default(),
+            unsettled: Arc::default(),
+            look_again: Arc::default(),
             #[cfg(test)]
             transcripts_opened: Arc::default(),
             native_observations: Arc::default(),
@@ -641,9 +647,14 @@ impl Service {
             let mut open = true;
             while open {
                 if pending.is_empty() {
-                    match notices.recv().await {
-                        Some(notice) => pending.add(notice),
-                        None => break,
+                    let settles = service.settles_in(kuvo_store::now_ms());
+                    tokio::select! {
+                        notice = notices.recv() => match notice {
+                            Some(notice) => pending.add(notice),
+                            None => break,
+                        },
+                        () = service.look_again.notified() => continue,
+                        () = timer_fires::sleep(Timer::UsageInsightsSettle, settles.unwrap_or_default()), if settles.is_some() => {}
                     }
                 }
                 // File writes arrive in bursts (SQLite WALs and metadata). Batch a burst,
@@ -658,12 +669,15 @@ impl Service {
                         }
                     }
                 }
+                let again = service.settling(kuvo_store::now_ms());
+                pending.changed.extend(again.keys().cloned());
                 if pending.is_empty() {
                     continue;
                 }
                 let Batch { changed, rescan } = std::mem::take(&mut pending);
-                let service = service.clone();
+                let worker = service.clone();
                 let scan = tokio::task::spawn_blocking(move || {
+                    let service = worker;
                     let _gate = service.hold();
                     let mut db = service.open().map_err(|e| e.to_string())?;
                     let now = kuvo_store::now_ms();
@@ -697,6 +711,7 @@ impl Service {
                         },
                     }
                 };
+                service.looked_again(&again);
                 if !matches!(result, Ok(Ok(()))) {
                     eprintln!("Couldn't fold Insights updates: {result:?}");
                 }

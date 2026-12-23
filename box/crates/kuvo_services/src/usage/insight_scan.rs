@@ -97,7 +97,7 @@ impl Service {
             if agent.is_some_and(|agent| agent.kind == kuvo_agents::accounts::AgentKind::OpenCode) {
                 continue;
             }
-            let stamp = hash(&json!(
+            let mut stamp = hash(&json!(
                 [
                     "session.json",
                     "agent.json",
@@ -145,8 +145,15 @@ impl Service {
                 "skills-v1-buckets-v2",
                 threads
             ]));
-            if before.is_some_and(|b| b.header == header && b.stamp == stamp) {
+            let known = |stamp: &str| before.is_some_and(|b| b.header == header && b.stamp == stamp);
+            if known(&stamp) {
                 continue;
+            }
+            if !self.settled(id, &stamp, &folder.join("messages-v1.sqlite-wal"), now) {
+                stamp.push_str(UNSETTLED);
+                if known(&stamp) {
+                    continue;
+                }
             }
             let mut decoded = 0;
             let mut cursor = None;
@@ -419,8 +426,66 @@ fn checkpoint_key(id: &str) -> String {
     format!("{CHECKPOINTS}{id}")
 }
 
+/// The checkpoint kept, if there's one that can be read: without it the conversation is read again.
 fn kept_checkpoint(db: &Connection, key: &str) -> Result<Option<TranscriptCheckpoint>> {
-    Ok(get(db, key)?.and_then(|value| serde_json::from_value(value).ok()))
+    let body: Option<String> = db
+        .prepare_cached("SELECT body FROM state WHERE key=?")?
+        .query_row([key], |row| row.get(0))
+        .optional()?;
+    Ok(body.and_then(|body| serde_json::from_str(&body).ok()))
+}
+
+/// Ends the stamp of a transcript that's to be looked at once more, whatever happens before.
+const UNSETTLED: &str = "+";
+/// A writer's rows are in the WAL a moment before SQLite shows them to a reader. One that looks in
+/// between sees the file as it stays, without what's in it.
+const SETTLES: i64 = 2000;
+
+impl Service {
+    /// Whether what a reader finds in the transcript now is all its files hold: its WAL wasn't
+    /// written just now, or the same files were already looked at `SETTLES` ago (whatever time the
+    /// WAL gives itself, so one more look is always the last). If not, it's looked at again then.
+    fn settled(&self, id: &str, stamp: &str, wal: &Path, now: i64) -> bool {
+        let written = file_stamp(wal)
+            .filter(|(len, _)| *len != 0)
+            .and_then(|(_, at)| i64::try_from(at? / 1_000_000).ok());
+        if written.is_none_or(|at| at <= now - SETTLES) {
+            return true;
+        }
+        let mut unsettled = self.unsettled.lock().expect("transcripts to look at again");
+        let first = unsettled
+            .get(id)
+            .filter(|(seen, at)| seen == stamp && *at <= now)
+            .map(|(_, at)| *at);
+        if first.is_none() {
+            unsettled.insert(id.to_owned(), (stamp.to_owned(), now));
+            self.look_again.notify_one();
+        }
+        first.is_some_and(|at| at <= now - SETTLES)
+    }
+    /// How long until a transcript is to be looked at again, if any is.
+    pub(super) fn settles_in(&self, now: i64) -> Option<std::time::Duration> {
+        let unsettled = self.unsettled.lock().expect("transcripts to look at again");
+        let first = unsettled.values().map(|(_, at)| *at).min()?;
+        let wait = (first + SETTLES - now).clamp(0, SETTLES);
+        Some(std::time::Duration::from_millis(wait as u64))
+    }
+    /// The transcripts to look at again now, each with when it was first seen as it is.
+    pub(super) fn settling(&self, now: i64) -> BTreeMap<String, i64> {
+        let unsettled = self.unsettled.lock().expect("transcripts to look at again");
+        unsettled
+            .iter()
+            .filter(|(_, (_, at))| *at <= now - SETTLES || *at > now)
+            .map(|(id, (_, at))| (id.clone(), *at))
+            .collect()
+    }
+    /// They've been looked at again: once, whatever came of it. (One written since stays.)
+    pub(super) fn looked_again(&self, looked: &BTreeMap<String, i64>) {
+        self.unsettled
+            .lock()
+            .expect("transcripts to look at again")
+            .retain(|id, (_, at)| looked.get(id) != Some(at));
+    }
 }
 
 /// The conversations whose folders are gone, of those looked at: `listed` is every one there is,

@@ -1385,14 +1385,17 @@ mod transcripts_opened {
     }
 
     impl Computer {
-        /// `MANY` conversations of one counted step each.
         async fn new() -> Self {
+            Self::with(MANY).await
+        }
+        /// `many` conversations of one counted step each.
+        async fn with(many: usize) -> Self {
             let temp = tempfile::tempdir().unwrap();
             let now = kuvo_store::now_ms();
             let this = Self { service: service(temp.path()), temp, now };
             this.header(&id(0));
             this.write(&id(0), vec![step("msg_first", now - 60_000)]).await;
-            for n in 1..MANY {
+            for n in 1..many {
                 this.header(&id(n));
                 std::fs::copy(this.transcript(&id(0)), this.transcript(&id(n))).unwrap();
             }
@@ -1420,11 +1423,10 @@ mod transcripts_opened {
             file.set_modified(at + std::time::Duration::from_secs(1)).unwrap();
         }
         /// A look at everything, or at `changed` alone: how many transcripts it opened.
-        fn look(&self, changed: Option<&str>) -> usize {
+        fn look(&self, changed: Option<&BTreeSet<String>>) -> usize {
             let before = self.service.transcripts_opened.load(Relaxed);
-            let changed = changed.map(|id| BTreeSet::from([id.to_owned()]));
             let mut db = self.service.open().unwrap();
-            self.service.scan_changed(&mut db, self.now, changed.as_ref(), false).unwrap();
+            self.service.scan_changed(&mut db, self.now, changed, false).unwrap();
             self.service.transcripts_opened.load(Relaxed) - before
         }
         fn restart(&mut self) {
@@ -1462,16 +1464,17 @@ mod transcripts_opened {
     }
 
     #[tokio::test]
-    async fn what_was_learned_one_conversation_at_a_time_outlives_a_restart() {
+    async fn what_was_learned_from_single_changes_outlives_a_restart() {
         let mut computer = Computer::new().await;
         computer.look(None);
-        for n in 0..600 {
-            computer.tidy(&id(n));
-            assert_eq!(computer.look(Some(&id(n))), 1);
+        for part in 0..4 {
+            let changed = (part * 150..(part + 1) * 150).map(id).collect::<BTreeSet<_>>();
+            changed.iter().for_each(|id| computer.tidy(id));
+            assert_eq!(computer.look(Some(&changed)), 150);
         }
         // (The next conversation with something to count writes what the others taught.)
         computer.write(&id(900), vec![step("msg_second", computer.now - 1000)]).await;
-        assert_eq!(computer.look(Some(&id(900))), 1);
+        assert_eq!(computer.look(Some(&BTreeSet::from([id(900)]))), 1);
         computer.restart();
         assert_eq!(computer.look(None), 0);
     }
@@ -1505,9 +1508,115 @@ mod transcripts_opened {
         for (gone, told) in [("ses_brought", true), ("ses_fixture0009", false)] {
             assert!(computer.remembered(gone));
             std::fs::remove_dir_all(computer.folder(gone)).unwrap();
-            assert_eq!(computer.look(told.then_some(gone)), 0);
+            let changed = told.then(|| BTreeSet::from([gone.to_owned()]));
+            assert_eq!(computer.look(changed.as_ref()), 0);
             assert!(!computer.remembered(gone));
         }
+        assert_eq!(computer.look(None), 0);
+    }
+
+    #[tokio::test]
+    async fn a_saved_record_that_cant_be_read_is_read_again() {
+        let computer = Computer::with(3).await;
+        computer.look(None);
+        let db = computer.service.open().unwrap();
+        db.execute("UPDATE state SET body='{\"stamp\":' WHERE key='scan/rust-transcript-v1/ses_fixture0001'", [])
+            .unwrap();
+        assert_eq!(computer.look(None), 1, "that conversation, and the others go on");
+        assert_eq!(computer.look(None), 0);
+        assert_eq!(computer.calls(&id(1)), 1);
+    }
+
+    /// A transcript held open by its writer, which has written a step to its files that SQLite
+    /// doesn't show readers yet: its shared memory is as before the step until `show`.
+    #[cfg(unix)]
+    struct Writing {
+        _writer: Connection,
+        memory: PathBuf,
+        shown: Vec<u8>,
+    }
+
+    #[cfg(unix)]
+    impl Writing {
+        /// The start of the shared memory: how much of the WAL readers see, said twice.
+        const SEEN: usize = 136;
+
+        fn begin(computer: &Computer, id: &str) -> Self {
+            let writer = Connection::open(computer.transcript(id)).unwrap();
+            writer.execute_batch("PRAGMA wal_autocheckpoint=0; UPDATE message SET artifacts=NULL").unwrap();
+            let memory = computer.folder(id).join("messages-v1.sqlite-shm");
+            let before = std::fs::read(&memory).unwrap()[..Self::SEEN].to_vec();
+            let body = step("msg_second", computer.now - 1000).to_string();
+            writer
+                .execute(
+                    "INSERT INTO message(position,id,body,insight) SELECT MAX(position)+1,'msg_second',?1,?1 FROM message",
+                    [body],
+                )
+                .unwrap();
+            let shown = std::fs::read(&memory).unwrap()[..Self::SEEN].to_vec();
+            assert_ne!(before, shown);
+            let this = Self { _writer: writer, memory, shown };
+            this.put(&before);
+            this
+        }
+        fn put(&self, seen: &[u8]) {
+            use std::os::unix::fs::FileExt;
+            let memory = std::fs::File::options().write(true).open(&self.memory).unwrap();
+            memory.write_all_at(seen, 0).unwrap();
+        }
+        fn show(&self) {
+            self.put(&self.shown);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_step_being_saved_as_its_conversation_is_read_is_counted() {
+        let computer = Computer::with(2).await;
+        computer.look(None);
+        let writing = Writing::begin(&computer, &id(1));
+        let (notices, taken) = tokio::sync::mpsc::unbounded_channel();
+        let follower = tokio::spawn(computer.service.clone().fold_notices(taken));
+        let opened = || computer.service.transcripts_opened.load(Relaxed);
+        let before = opened();
+        let until = async |done: &dyn Fn() -> bool, what: &str| {
+            let end = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !done() {
+                assert!(tokio::time::Instant::now() < end, "{what}");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        // The writer's one notice comes while the step is still to be shown, and nothing after it.
+        let path = PathBuf::from(id(1)).join("messages-v1.sqlite-wal");
+        notices.send(kuvo_os::watch::Notice::Changed { paths: vec![path] }).unwrap();
+        until(&|| !computer.service.unsettled.lock().unwrap().is_empty() && opened() == before + 1, "the look at the change").await;
+        assert_eq!(computer.calls(&id(1)), 1);
+        writing.show();
+        until(&|| computer.calls(&id(1)) == 2, "the step was never counted").await;
+        until(&|| computer.service.unsettled.lock().unwrap().is_empty(), "it's looked at again and again").await;
+        assert_eq!(opened(), before + 2, "one more look");
+        assert_eq!(computer.look(None), 0);
+        follower.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_dated_ahead_of_the_clock_settles_after_one_more_look() {
+        let mut computer = Computer::with(2).await;
+        computer.look(None);
+        let writing = Writing::begin(&computer, &id(1));
+        writing.show();
+        let wal = std::fs::File::options().write(true).open(computer.folder(&id(1)).join("messages-v1.sqlite-wal")).unwrap();
+        wal.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600)).unwrap();
+        assert_eq!(computer.look(None), 1);
+        assert_eq!(computer.look(None), 0, "not yet");
+        computer.now += 2000;
+        assert_eq!(computer.look(None), 1, "one more look");
+        for _ in 0..3 {
+            computer.now += 2000;
+            assert_eq!(computer.look(None), 0);
+        }
+        computer.restart();
         assert_eq!(computer.look(None), 0);
     }
 }
