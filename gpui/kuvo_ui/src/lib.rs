@@ -75,7 +75,7 @@ pub use notice::{Notice, NoticeSlot, Said, Tone};
 pub use segmented::{Segment, Segmented, SegmentedSize};
 pub use row::{ColumnAlign, ColumnRowHeight, ListRow, NavRow, column, column_row, column_row_of, pressable_column_row, pressable_column_row_of, selectable_column_row, selectable_column_row_of, RowSpacing, SectionHeader, TextRow, TextRowMode};
 pub use marks::{Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, FadeEdge, Meter, OpensMark, ScrollFade, StatusDot, StatusKind, StatusMark, status_dot};
-pub use loading_rows::{LoadingRows, RowShape};
+pub use loading_rows::{LoadingRows, LoadingWords, RowShape};
 pub use page_line::PageLine;
 pub use keys::{KeyCap, Keystrokes};
 pub use file_card::FileCard;

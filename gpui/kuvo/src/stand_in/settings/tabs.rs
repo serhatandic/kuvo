@@ -4,7 +4,7 @@
 //! routes as the box builds them from its own. A test can hold the tabs' answers back, as a slow
 //! computer does.
 
-use std::sync::{Condvar, Mutex};
+use std::sync::Mutex;
 
 use kuvo_box::Result;
 use kuvo_box::transport::{Request, Response};
@@ -12,11 +12,14 @@ use serde_json::{Value, json};
 
 use crate::stand_in::{Seen, StandIn, answer, decoded};
 
-/// Whether the tabs' answers are held back for now, and what lets them go.
+/// The tabs' answers held back for now, and who waits for each.
 #[derive(Default)]
-pub struct Gate {
-    pub held: Mutex<bool>,
-    pub released: Condvar,
+pub struct Gate(Mutex<Held>);
+
+#[derive(Default)]
+struct Held {
+    held: bool,
+    waiting: Vec<(Request, async_channel::Sender<Result<Response>>)>,
 }
 
 /// Each tab's sections, in order, as the box has them.
@@ -50,8 +53,31 @@ impl StandIn {
 
     /// Its tabs' answers are held back (a computer slow to answer), or let go.
     pub fn hold_settings_tabs(&self, held: bool) {
-        *self.inner.gate.held.lock().unwrap() = held;
-        self.inner.gate.released.notify_all();
+        let waiting = {
+            let mut gate = self.inner.gate.0.lock().unwrap();
+            gate.held = held;
+            if held { Vec::new() } else { std::mem::take(&mut gate.waiting) }
+        };
+        for (request, waits) in waiting.into_iter().filter(|(_, waits)| !waits.is_closed()) {
+            let _ = waits.try_send(kuvo_box::transport::Transport::send(self, &request));
+        }
+    }
+
+    /// The tabs asked for and held back now, each as often as it was asked for.
+    pub fn settings_tabs_held(&self) -> Vec<String> {
+        let gate = self.inner.gate.0.lock().unwrap();
+        gate.waiting.iter().map(|(request, _)| request.path.clone()).collect()
+    }
+
+    /// What a held tab's answer comes by, once it's let go.
+    pub(crate) fn tab_later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
+        let mut gate = self.inner.gate.0.lock().unwrap();
+        if !gate.held || !request.route().starts_with("kuvo/settings/tabs/") {
+            return None;
+        }
+        let (waits, later) = async_channel::bounded(1);
+        gate.waiting.push((request.clone(), waits));
+        Some(later)
     }
 
     /// A route of its own, read as the box reads its own: its answer, and nothing kept of the ask.
@@ -102,12 +128,6 @@ impl StandIn {
             // (Followed, a tab is answered once as it stands, as a section's events are.)
             ("GET", ["kuvo", "settings", "tabs", tab] | ["kuvo", "settings", "tabs", tab, "events"]) => {
                 note(self);
-                // (Held back: the answer waits, as a slow computer's does.)
-                let mut held = self.inner.gate.held.lock().unwrap();
-                while *held {
-                    held = self.inner.gate.released.wait(held).unwrap();
-                }
-                drop(held);
                 if self.state().down {
                     return Some(Err(kuvo_box::Error::Unreachable("The computer is away.".into())));
                 }

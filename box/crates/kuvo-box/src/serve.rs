@@ -691,6 +691,7 @@ pub async fn run(
     });
     setup_routes.register_management(&mut routes, Some(work_queue.record_edits()));
     setup.handle().register_ssh(&mut routes, home);
+    let worktrees = kuvo_services::git::Worktrees::new(engine.clone(), home.to_owned());
     let archives = kuvo_services::settings::register(
         &mut routes,
         home.to_owned(),
@@ -704,6 +705,7 @@ pub async fn run(
         sessions.clone(),
         agent_settings_feed.clone(),
         work_queue.archive_forward(),
+        worktrees.clone(),
     );
     let auto_archive = tokio::spawn({
         let engine = engine.clone();
@@ -753,6 +755,7 @@ pub async fn run(
         home: account.clone(),
         box_home: home.to_owned(),
         platform: kuvo_os::platform::Platform::current(),
+        worktrees: Some(worktrees.clone()),
     };
     kuvo_services::files::register(&mut routes, places.clone(), sessions.clone());
     kuvo_work::session_mentions::register(
@@ -766,6 +769,7 @@ pub async fn run(
         account.clone(),
         peers.reader(),
         memory.clone(),
+        worktrees,
     );
     let library_reader = library_artifacts.clone();
     let marketplace_reader = Arc::new(std::sync::OnceLock::<Arc<kuvo_services::marketplace::routes::MarketplaceService>>::new());
@@ -801,7 +805,7 @@ pub async fn run(
     if memory_reads.is_some() {
         peers.advertise_conversation_search().await?;
     }
-    let terminals = kuvo_services::terminals::register(&mut routes, home);
+    let terminals = kuvo_services::terminals::register(&mut routes, home, engine.folders().clone());
     kuvo_services::programs::register(&mut routes, account.clone());
     kuvo_services::browser::register(&mut routes, home);
     let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;

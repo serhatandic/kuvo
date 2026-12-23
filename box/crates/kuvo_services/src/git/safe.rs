@@ -229,6 +229,18 @@ pub async fn run(
     env: &[(&str, &str)],
     limit: Duration,
 ) -> Result<std::process::Output, String> {
+    run_at(folder, args, intent, env, limit, false).await
+}
+
+/// [`run`], yielding to everything else on this computer where it's `low`.
+pub(super) async fn run_at(
+    folder: &Path,
+    args: &[&str],
+    intent: Intent,
+    env: &[(&str, &str)],
+    limit: Duration,
+    low: bool,
+) -> Result<std::process::Output, String> {
     let at = folder.to_owned();
     let mut args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
     if kuvo_os::platform::Platform::current() == kuvo_os::platform::Platform::Wsl
@@ -264,7 +276,9 @@ pub async fn run(
         }
     }
     let path = environment.get(std::ffi::OsStr::new("PATH")).cloned().unwrap_or_default();
-    let mut command = tokio::process::Command::new(kuvo_os::git::program_under(&path));
+    let program = kuvo_os::git::program_under(&path);
+    let mut command =
+        if low { kuvo_os::process::background_command(program) } else { tokio::process::Command::new(program) };
     command
         .args(args)
         .current_dir(folder)

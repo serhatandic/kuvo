@@ -310,6 +310,8 @@ async fn delete_held(
     )?;
     // (As it was read with its side chats and whether any is at work, as Storage does.)
     let whole = given.get("was").is_some_and(|was| was.get("running").is_some());
+    // (What the answered question named of its worktree.)
+    let named = given.get("named").or_else(|| given.get("was")?.get("confirm")?.get("named")).and_then(Value::as_str);
     if whole && let Some(source) = engine.agent_sessions.get() {
         // (One of OpenCode's older ones is taken in before it's compared, and deleted.)
         source.prepare_archive(&id).await.map_err(|error| undeleted(&error))?;
@@ -333,13 +335,14 @@ async fn delete_held(
                 if running || beside.running {
                     return Err(stale());
                 }
-                delete_as_read(&engine, source.as_ref(), &cancel, &session, beside.changed).await?;
+                delete_as_read(&engine, source.as_ref(), &cancel, &session, beside.changed, named).await?;
                 return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
             }
         }
         // (Its side chats first: stopped partway, it's still there to delete again, and
         // none is left without it.)
         delete_sides(&engine, Some(&list), &id).await;
+        engine.lets_go(&[&session.id], session.directory(), named).await;
         let deleted = source.delete(&id).await.map_err(|error| undeleted(&error))?;
         if !deleted && given.contains_key("was") {
             return Err(stale());
@@ -369,6 +372,7 @@ async fn delete_as_read(
     cancel: &tokio_util::sync::CancellationToken,
     session: &Session,
     sides: BTreeMap<String, Option<u64>>,
+    named: Option<&str>,
 ) -> Result<(), Refusal> {
     // Each side chat's turn after its conversation's, as a start of one takes them, and before the
     // queue's: a send has its own turn, then the queue's.
@@ -381,6 +385,8 @@ async fn delete_as_read(
     let Some((_leaving, decided)) = engine.queues.leave(all).await.map_err(|error| undeleted(&error))? else {
         return Err(stale());
     };
+    let going: Vec<&str> = sides.keys().map(String::as_str).chain([session.id.as_str()]).collect();
+    engine.lets_go(&going, session.directory(), named).await;
     let gone = source
         .delete_idle(&session.id, session.time.updated, sides, decided)
         .await
@@ -453,6 +459,12 @@ fn check_was(
             {
                 now.remove("running");
                 now.remove("sides");
+            }
+            // (A client that didn't read what its worktree is like exactly.)
+            if was["confirm"].get("named").is_none()
+                && let Some(confirm) = now.get_mut("confirm").and_then(Value::as_object_mut)
+            {
+                confirm.remove("named");
             }
             // (A queue state some unreleased builds put in `was` says nothing: a waiting
             // message refuses a delete on its own.)

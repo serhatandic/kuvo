@@ -1129,7 +1129,7 @@ fn a_sessions_menu_is_what_its_box_says_and_does() {
     assert_eq!(client.pin_session("ses_a", true).expect("pinned")["id"], "ses_a");
     client.archive_session("ses_a", true).expect("archived");
     client.rename_session("ses_a", "Ship it").expect("renamed");
-    client.delete_session("ses_a").expect("deleted");
+    client.delete_session("ses_a", None).expect("deleted");
     let sent: Vec<(String, String, Option<Value>)> = stand_in.seen().into_iter().filter(|seen| seen.route() != "kuvo/info").map(|seen| (seen.method.clone(), seen.route().to_owned(), seen.body.clone())).collect();
     assert_eq!(sent[1..], [
         ("POST".into(), "kuvo/sessions/ses_a/pin".into(), Some(json!({ "pinned": true }))),

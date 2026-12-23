@@ -94,11 +94,11 @@ pub const SECTIONS: [Described; 20] = [
     },
     Described {
         id: "worktrees",
-        title: "Worktrees",
+        title: "New Projects",
         group: "Projects",
         icon: "folder",
-        line: "Where new projects and worktrees go, and sessions’ own copies of a project.",
-        keywords: &["projects", "folders", "branches", "remove"],
+        line: "Where projects your bots make go.",
+        keywords: &["projects", "folder"],
         tab: Some("projects"),
     },
     Described {
@@ -106,8 +106,8 @@ pub const SECTIONS: [Described; 20] = [
         title: "Storage",
         group: "System",
         icon: "drive",
-        line: "How much Kuvo keeps on this computer, its outputs’ older versions, and what to clean up.",
-        keywords: &["outputs", "copies", "older versions", "budget", "disk", "clear", "space", "size", "folder", "worktrees", "archived"],
+        line: "How much is free on this computer, what can go to make room, and where new worktrees go.",
+        keywords: &["disk", "space", "free", "full", "size", "clear", "clean up", "make room", "worktrees", "worktree folder", "branches", "merged", "put away", "remove", "unused", "old sessions", "archived", "delete", "older versions", "outputs", "copies", "downloads", "folder"],
         tab: Some("storage"),
     },
     Described {

@@ -28,6 +28,7 @@ mod naming;
 pub use naming::{Kind as MentionKind, Name as MentionName};
 mod notes;
 pub mod old_seat;
+mod open_sessions;
 mod opencode_server;
 mod ownership;
 mod parts;
@@ -135,7 +136,7 @@ pub use transcript::{TranscriptError, TranscriptScope, folded};
 pub use waiting::{PeerWaiting, QueueItems, queue_count_from_files, queue_item_waits};
 pub use bot_port::BotEngine;
 pub use wake_port::{BoxMessage, LateAnswer, Delivered as WakeDelivered, SESSION_NEWS_FROM, Unreachable, WAKE_MARKER, WakeEngine, routine_at};
-pub use worktree_notes::{WorktreeConversation, WorktreeGit};
+pub use worktree_notes::{WorktreeConversation, WorktreeGit, WorktreeUse, mark, new_mark, set_mark};
 
 impl Engine {
     pub fn register(&self, routes: &mut Registry) -> LocalSessions {

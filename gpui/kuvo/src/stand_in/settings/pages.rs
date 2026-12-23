@@ -129,8 +129,9 @@ impl Settings {
                 if !offered.into_iter().any(|each| each["id"] == json!(action) && each.get("form").is_some()) {
                     return Some(refused(404, "That isn’t offered now."));
                 }
-                // Fixed empty-form response: section validation is tested on the service.
-                (200, json!({"ready": false, "fields": []}))
+                // Fixed empty-form response: section validation is tested on the service. (Storage's
+                // only form is a question, with nothing to fill in.)
+                (200, json!({"ready": *section == "storage", "fields": []}))
             }
             ("POST", [section, id, action]) => {
                 let Some(page) = self.page(section, name, here) else { return Some(refused(404, "This computer has no settings by that name.")) };

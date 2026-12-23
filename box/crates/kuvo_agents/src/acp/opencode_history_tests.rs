@@ -46,6 +46,24 @@ async fn its_conversations_are_listed_as_opencode_gave_them_without_starting_it(
     assert_eq!(rest[0]["id"], "ses_child");
 }
 
+/// Whoever would take one that isn't listed for deleted is told where one can't be read.
+#[tokio::test]
+async fn one_that_cant_be_read_is_left_out_of_the_list_and_an_error_for_all_of_them() {
+    let home = home_with_two();
+    let store = SessionStore::new(home.path().join("agents/sessions"));
+    let history = OpenCodeHistory::new(home.path(), None, store.clone());
+    assert_eq!(history.every(BTreeSet::new()).await.unwrap().len(), 2);
+    let database = home.path().join("data/opencode/opencode.db");
+    Connection::open(&database).unwrap().execute("UPDATE session_v2 SET directory = x'ff' WHERE id = 'ses_child'", []).unwrap();
+    let history = OpenCodeHistory::new(home.path(), None, store.clone());
+    assert_eq!(history.listed(BTreeSet::new()).await.unwrap().len(), 1);
+    assert!(history.every(BTreeSet::new()).await.is_err());
+    std::fs::write(&database, "not a database, but long enough to be read as one").unwrap();
+    assert!(OpenCodeHistory::new(home.path(), None, store.clone()).every(BTreeSet::new()).await.is_err());
+    std::fs::remove_file(&database).unwrap();
+    assert!(OpenCodeHistory::new(home.path(), None, store).every(BTreeSet::new()).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_home_without_its_database_lists_none_and_takes_none() {
     let home = tempfile::tempdir().unwrap();

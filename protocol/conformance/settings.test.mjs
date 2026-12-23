@@ -957,7 +957,7 @@ test("MCP forms check and save a remote server, with independent timeout changes
   assert.equal(row(off.json,"servers").items.find(i=>i.id===server.id).value,false);
 });
 
-test("Storage measures files by category and only the recorded outside worktree", async t => {
+test("Storage says how much is free and what Kuvo takes, with only the recorded worktree outside its folder", async t => {
   const { computer } = await bench(t);
   const box = await computer("Storage");
   const outside=path.join(path.dirname(box.home),"projects");
@@ -966,62 +966,23 @@ test("Storage measures files by category and only the recorded outside worktree"
   write(path.join(tree,"work"),Buffer.alloc(120000,9));
   write(path.join(outside,"mine","unrelated"),Buffer.alloc(3000000,3));
   write(path.join(box.home,"box","worktrees.json"),JSON.stringify({worktrees:[{root:tree,project:outside,branch:"topic"}]}));
-  // (A coding agent's session as the Rust box keeps it, and logs: Kuvo's and the engine's.)
   write(path.join(box.home,"agents","sessions","ses_sized","messages.json"),Buffer.alloc(200000,5));
   write(path.join(box.home,"run","sized.log"),Buffer.alloc(90000,4));
   write(path.join(box.home,"data","opencode","log","engine.log"),Buffer.alloc(80000,6));
-  // (The Library's own copies of images are their own part, #5367.)
   write(path.join(box.home,"library","images","copy.png"),Buffer.alloc(110000,8));
   const ask=box.connect(await box.start().ready());
   const page=await until(async()=>{
     const reply=await ask("GET","kuvo/settings/storage");
     assert.equal(reply.status,200,reply.text);
-    return row(reply.json,"used")?.parts && reply.json;
+    return row(reply.json,"used")?.parts.some(p=>p.id==="kuvo") && reply.json;
   },"Storage did not measure its files.");
   const used=row(page,"used");
-  assert.deepEqual(used.parts.map(p=>p.id),["sessions","worktrees","made","browser","library","logs","other"]);
-  const library=used.parts.find(p=>p.id==="library").value;
-  assert.ok(library>=110000 && library<150000,`library: ${library}`);
-  const logs=used.parts.find(p=>p.id==="logs").value;
-  assert.ok(logs>=170000 && logs<400000,`logs: ${logs}`);
-  assert.ok(used.parts.find(p=>p.id==="sessions").value>=200000);
-  // Each counted once: the parts make the whole.
-  const outsideBytes=page.groups.flatMap(g=>g.rows).filter(r=>r.id.startsWith("worktree-folder-")).reduce((sum,r)=>sum+r.value,0);
-  assert.equal(used.parts.reduce((sum,p)=>sum+p.value,0),row(page,"home-folder").value+outsideBytes);
-  assert.ok(used.parts.find(p=>p.id==="browser").value>=150000);
-  assert.ok(used.parts.find(p=>p.id==="worktrees").value>=120000);
-  const folder=row(page,"worktree-folder-0");
-  assert.equal(folder.title,"1 worktree in");
-  assert.ok(folder.value>=120000 && folder.value<1000000);
-  // Clean Up weighs the worktree there; no row only sends you to another page.
-  assert.ok(row(page,"worktrees-safe"));
+  assert.match(used.title,/^[\d.]+ (MB|GB|TB) free$/);
+  // Kuvo's own folder and the worktree outside it count; what else is out there doesn't.
+  const kuvo=used.parts[0].value;
+  assert.ok(kuvo>=150000+120000+200000+90000+80000+110000 && kuvo<3000000,`Kuvo: ${kuvo}`);
+  assert.ok(used.parts[0].value+used.parts[1].value<used.whole);
   assert.ok(page.groups.flatMap(g=>g.rows).every(r=>r.section===undefined));
-});
-
-test("Storage: the app on this Mac shows Kuvo's folder and an outside worktree's in Finder", { skip: process.platform !== "darwin" && "Finder is the Mac's." }, async t => {
-  const { computer } = await bench(t);
-  const box = await computer("Storage Finder");
-  const tree=path.join(path.dirname(box.home),"projects","tree");
-  write(path.join(tree,"work"),Buffer.alloc(1000,9));
-  write(path.join(box.home,"box","worktrees.json"),JSON.stringify({worktrees:[{root:tree,project:path.dirname(tree),branch:"topic"}]}));
-  const ask=box.connect(await box.start().ready());
-  const read=headers=>until(async()=>{
-    const reply=await ask("GET","kuvo/settings/storage",undefined,headers);
-    assert.equal(reply.status,200,reply.text);
-    return row(reply.json,"worktree-folder-0") && reply.json;
-  },"Storage did not list the outside worktree.");
-  const near=await read({ "x-kuvo-from": "app" });
-  for (const id of ["home-folder","worktree-folder-0"]) {
-    assert.equal(row(near,id).kind,"actions",id);
-    assert.deepEqual(row(near,id).actions.map(a=>[a.id,a.title]),[["show","Show in Finder"]],id);
-  }
-  assert.equal(decodeURIComponent(new URL(row(near,"worktree-folder-0").actions[0].opens).pathname).replace(/\/$/,""),path.dirname(tree));
-  assert.match(row(near,"home-folder").actions[0].opens,/^file:\/\//);
-  const far=await read({});
-  for (const id of ["home-folder","worktree-folder-0"]) {
-    assert.equal(row(far,id).kind,"status",id);
-    assert.equal(row(far,id).actions,undefined,id);
-  }
 });
 
 const allRows = page => page.groups.flatMap(g => g.rows.flatMap(r => [r,...(r.items ?? [])]));
@@ -2204,96 +2165,23 @@ const storageBox=async(t,name,older=false)=>{
   const plain=box.connect(record);
   const ask=(method,route,body)=>plain(method,route,body,{"x-kuvo-from":"app"});
   const page=async()=>{const r=await ask("GET","kuvo/settings/storage");assert.equal(r.status,200,r.text);return r.json;};
-  const change=(r,value,extra={})=>ask("PATCH","kuvo/settings/storage",{row:r.id,was:r.revision,value,...extra});
   // (The disk's free space moves by itself.)
   const kept=async()=>{const {free,...rest}=(await ask("GET","kuvo/artifacts/storage")).json;return rest;};
-  return {box,record,ask,page,change,kept};
+  return {ask,page,kept};
 };
 
-test("Storage describes Outputs in decimal units, floors a budget, and refuses stale, wrong or unavailable changes", async t => {
-  const {ask,page,change,kept}=await storageBox(t,"Storage Words");
-  const shown=await page();
-  const made=shown.groups.find(g=>g.id==="outputs");
-  assert.equal(made.title,"Outputs");
-  assert.equal(made.note,"0 bytes. Each version of the files agents write or change, so you can see what changed and put one back. Never what looks like a secret; for code, only the changes git keeps.");
-  assert.deepEqual(made.rows.map(r=>[r.id,r.title,r.line]),[
-    ["older-copies","Older versions","None kept."],
-    ["older-budget","Keep older versions up to","Past it, the oldest go first."]]);
-  const budget=row(shown,"older-budget");
-  assert.deepEqual([budget.kind,budget.unit,budget.min],["number",{name:"GB",factor:1000000000,decimals:2,rounding:"nearest"},0]);
-  assert.deepEqual(budget.suggestions.map(s=>s.value),[0.25,0.5,1,2,5,10].map(n=>n*1000000000));
-  assert.equal(budget.confirmBelow.confirm.title,"Keep less of older versions?");
-  assert.equal(budget.confirmBelow.confirm.body,"Older versions take 0 bytes now, so the oldest of their copies go until they fit. The newest version of each file, memory, skills and what’s kept stay.");
-  const clear=row(shown,"older-copies").actions[0];
-  assert.deepEqual([clear.title,clear.confirm],["Clear…",{title:"Clear older versions?",body:"Their copies go; each stays listed, without one. The newest version of each file, memory, skills and what’s kept stay.",button:"Clear"}]);
-  // The default is binary, shown as 1.07 GB, and saved untouched it keeps exactly its bytes.
-  assert.equal(budget.value,1073741824);
-  assert.equal((await change(budget,budget.value)).status,200);
-  assert.equal((await ask("GET","kuvo/artifacts/storage")).json.budget,1073741824);
-  const now=row(await page(),"older-budget");
-  assert.equal((await change(now,1000.9)).status,200);
-  assert.equal((await ask("GET","kuvo/artifacts/storage")).json.budget,1000);
-  assert.equal((await change(now,2000)).status,409);
-  assert.equal((await change(row(await page(),"older-budget"),"1000")).status,400);
-  assert.equal((await ask("POST","kuvo/artifacts/storage",{budget:4000000})).status,200);
-  const small=row(await page(),"older-budget");
-  assert.deepEqual(small.unit,{name:"MB",factor:1000000,decimals:2,rounding:"nearest"});
-  assert.equal((await change(small,small.value)).status,200);
-  assert.equal((await ask("GET","kuvo/artifacts/storage")).json.budget,4000000);
-  // Clear with nothing to clear says why, and changes nothing.
+test("Storage deletes the older versions it showed, and not where they changed since", async t => {
+  const {ask,page,kept}=await storageBox(t,"Storage Older",true);
+  const shown=row(await page(),"older-copies");
   const before=await kept();
-  const none=row(await page(),"older-copies");
-  assert.equal(none.actions[0].can.why,"None kept.");
-  const refused=await ask("POST","kuvo/settings/storage/older-copies/clear",{was:none.revision});
-  assert.deepEqual([refused.status,refused.json.message],[403,"None kept."]);
+  assert.ok(before.older>0&&before.older===shown.value,JSON.stringify(before));
+  assert.equal(shown.actions[0].confirm.button,"Delete Older Versions");
+  assert.equal((await ask("POST","kuvo/artifacts/storage/clear",{was:before.older+1})).status,409);
   assert.deepEqual(await kept(),before);
-});
-
-test("Storage asks before keeping less than older versions take, and follows the page, the old budget route and Clear", async t => {
-  const {record,ask,page,change,kept}=await storageBox(t,"Storage Confirm",true);
-  const at=row(await page(),"older-budget");
-  const before=await kept();
-  assert.ok(before.older>0,JSON.stringify(before));
-  // A warning read when older versions took less is stale: nothing is written or deleted.
-  assert.equal((await ask("POST","kuvo/artifacts/storage",{budget:0,was:before.budget,wasOlder:0,confirmed:true})).status,409);
-  assert.deepEqual(await kept(),before);
-  for (const confirmed of [undefined,null,false,"true",1]) {
-    const answer=await change(at,0,confirmed===undefined?{}:{confirmed});
-    assert.equal(answer.status,400,String(confirmed));
-    if (confirmed===undefined||confirmed===false) assert.equal(answer.json.message,at.confirmBelow.confirm.body);
-    assert.deepEqual(await kept(),before);
-  }
-  assert.equal((await change(at,at.confirmBelow.value+100)).status,200);
-  assert.equal((await change(row(await page(),"older-budget"),at.confirmBelow.value)).status,200);
-  assert.equal((await ask("GET","kuvo/artifacts/storage")).json.older,before.older);
-  const lines=await openLine(record,"","kuvo/settings/storage/events",{"x-kuvo-from":"app"});
-  try {
-    const frames=lines.frames();
-    const next=async test=>{let frame;do{frame=(await frames.next()).value;}while(!test(frame));return frame;};
-    const first=await next(()=>true);
-    assert.equal((await change(row(first,"older-budget"),2000000)).status,200);
-    await next(p=>row(p,"older-budget").value===2000000);
-    assert.equal((await ask("POST","kuvo/artifacts/storage",{budget:3000000})).status,200);
-    await next(p=>row(p,"older-budget").value===3000000);
-    const bytes=row(await page(),"older-copies").value;
-    assert.equal((await ask("POST","kuvo/artifacts/storage/clear",{was:bytes+1})).status,409);
-    assert.equal((await ask("GET","kuvo/artifacts/storage")).json.older,bytes);
-    assert.equal((await ask("POST","kuvo/artifacts/storage/clear",{})).status,200);
-    await next(p=>row(p,"older-copies").value===0);
-  } finally { lines.close(); }
-});
-
-test("Storage Refresh measures again, saying so at once", async t => {
-  const {box,ask,page}=await storageBox(t,"Storage Refresh");
-  const used=await until(async()=>{const r=row(await page(),"used");return r?.parts&&r;},"Storage did not measure its files.");
-  assert.match(used.title,/^[\d.]+ (bytes|KB|MB|GB) used by Kuvo$/);
-  assert.deepEqual(used.actions.map(a=>[a.id,a.title]),[["refresh","Refresh"]]);
-  assert.equal(row(await page(),"archived-sessions").title,"No archived sessions");
-  write(path.join(box.home,"browser","more"),Buffer.alloc(400000,1));
-  const refreshed=await ask("POST","kuvo/settings/storage/used/refresh",{was:used.revision});
-  assert.equal(refreshed.status,200,refreshed.text);
-  assert.equal(row(refreshed.json,"used").busy,"Measuring…");
-  await until(async()=>row(await page(),"used").parts?.find(p=>p.id==="browser").value>=400000,"Refresh did not measure again.");
+  const cleared=await ask("POST","kuvo/settings/storage/older-copies/clear",{was:shown.revision});
+  assert.equal(cleared.status,200,cleared.text);
+  assert.equal(row(cleared.json,"older-copies"),undefined);
+  assert.equal((await kept()).older,0);
 });
 
 // Settings › Vault, on a machine's own vault.
@@ -2992,12 +2880,12 @@ test("a Settings change body is checked before anything is read or written", asy
   const ask=box.connect(await box.start().ready());
   const at=row((await ask("GET","kuvo/settings/conversations")).json,"compaction-bots");
   const change={row:at.id,value:"600000",was:at.revision};
-  for (const body of [{...change,confirmed:"true"},{...change,extra:true},{row:at.id,was:at.revision},{...change,was:1}]) {
+  for (const body of [{...change,extra:true},{row:at.id,was:at.revision},{...change,was:1}]) {
     const answer=await ask("PATCH","kuvo/settings/conversations",body);
     assert.equal(answer.status,400,JSON.stringify(body)+" "+answer.text);
   }
   assert.equal(existsSync(path.join(box.home,"box/conversation-compaction-bots.json")),false);
-  for (const body of [{...change,confirmed:false},change]) assert.equal((await ask("PATCH","kuvo/settings/conversations",{...body,was:row((await ask("GET","kuvo/settings/conversations")).json,"compaction-bots").revision})).status,200);
+  assert.equal((await ask("PATCH","kuvo/settings/conversations",change)).status,200);
 });
 
 test("Browser: a site said Never to is offered again by its row's Offer Again, and only that one", async t => {
