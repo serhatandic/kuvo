@@ -39,6 +39,25 @@ pub enum Proposal {
     BotTeam,
     /// The same, once one of them couldn't be made.
     BotTeamPart,
+    /// A skill someone else makes, with a script.
+    SkillFrom,
+    /// Several from one repository.
+    SkillsFrom,
+    SkillUpdate,
+    /// A service with a sign-in, not added yet.
+    ServiceConnect,
+    /// One that's added, and isn't signed in on this computer.
+    ServiceSignIn,
+    /// One Kuvo doesn't know, with a key.
+    ServiceKey,
+    /// One Kuvo doesn't know, without a sign-in.
+    ServiceOpen,
+    /// An MCP server that runs as a command.
+    ServiceCommand,
+    /// The same, for a computer that's off.
+    ServiceAway,
+    ServiceTurnOn,
+    ServiceRemove,
 }
 
 pub const DIGEST: &str = "Read what was merged in storefront, api and mobile-app since the last summary, and sum it up in ten lines or fewer. What changed for customers comes first.\nThen fixes, then everything else in one line.\nName who to ask about each change.\nSay so in one line when nothing changed.\nNever comment on or change anything in the repositories.";
@@ -106,6 +125,82 @@ fn team_card(part: bool, base: Value) -> Value {
     card
 }
 
+/// The card for a skill or a service of Marketplace's.
+fn market_card(which: Proposal, base: &dyn Fn(&str, &str, &str, Vec<Value>) -> Value) -> Value {
+    let read = |key: &str, title: &str, style: &str, now: &str| json!({ "key": key, "title": title, "style": style, "now": now, "editable": false });
+    let folded = |mut field: Value, lines: u32, more: bool| { field["first"] = json!(lines); if more { field["more"] = json!(true); } field };
+    const WRITES: &str = "Someone asks for release notes, or a version is about to go out.";
+    const TEXT: &str = "Write the notes for the people who use the product.\n\n1. Run `scripts/collect.sh` for what was merged since the last tag.\n2. Leave out what nobody would notice.\n3. One line each, what changed for them first.";
+    let skill = |lead: &str| vec![
+        read("description", "Used when", "text", lead), folded(read("file:SKILL.md", "Instructions", "markdown", TEXT), 12, false),
+        folded(read("file:scripts/collect.sh", "scripts/collect.sh", "text", "#!/bin/sh\ngit log --merges --format='%s' \"$(git describe --tags --abbrev=0)\"..HEAD"), 12, true),
+    ];
+    let every = "Every agent on your computers can use it.";
+    let (sign, key) = ("You sign in from Marketplace. It’s kept in your Vault, never in this chat.", "You enter the key in Marketplace. It’s kept in your Vault, never in this chat.");
+    let service = |title: &str, line: &str, accept: &str, changes: Vec<Value>, note: Option<&str>| {
+        let mut card = base(title.split_once(' ').map_or(title, |(_, name)| name.trim_end_matches('?').trim_start_matches("in to ").trim_start_matches("on ")), line, accept, changes);
+        card["proposal"]["kind"] = json!("service");
+        card["shown"] = json!({ "title": title, "line": line });
+        if let Some(note) = note { card["shown"]["note"] = json!(note); }
+        card
+    };
+    let unknown = "A service Kuvo doesn’t know";
+    let command = |away: bool| {
+        let mut card = service("Add postgres?", if away { "Runs as a command on Studio" } else { "Runs as a command on this Mac" }, "Add", vec![read("command", "Command", "text", "npx -y @example/postgres-mcp --read-only")], None);
+        card["proposal"]["warning"] = json!("It runs with your rights on that computer, each time an agent uses it.");
+        if away { card["proposal"]["holds"] = json!("Studio can’t be reached now"); }
+        card
+    };
+    match which {
+        Proposal::SkillFrom => {
+            let mut card = base("Release notes", "by rivertown, from rivertown/skills", "Add Skill", skill(WRITES));
+            card["proposal"]["warning"] = json!("1 file in it is a script an agent can run.");
+            card["shown"] = json!({ "note": every });
+            card
+        }
+        Proposal::SkillsFrom => {
+            let mut card = base("3 skills", "by rivertown, from rivertown/skills", "Add Skills", vec![]);
+            let rows = [("release-notes", "Release notes", WRITES), ("bug-report", "Bug report", "Someone describes something broken, before anyone looks for the cause."), ("ui-review", "UI review", "A screen is done and should be looked at before it’s merged.")];
+            card["proposal"]["accepts"] = json!(["Add 1 Skill", "Add 2 Skills", "Add 3 Skills"]);
+            card["proposal"]["rows"] = json!(rows.iter().map(|(id, title, used)| json!({ "id": id, "title": title, "words": used, "picked": true, "changes": skill(used) })).collect::<Vec<_>>());
+            card["proposal"]["warning"] = json!("3 files in them are scripts an agent can run.");
+            card["shown"] = json!({ "note": "Every agent on your computers can use them." });
+            card
+        }
+        Proposal::SkillUpdate => {
+            let now = TEXT.replace("2. Leave out what nobody would notice.", "2. Leave out what nobody would notice, and what was undone again.");
+            let mut card = base("Release notes", "New version by rivertown", "Update", vec![{
+                let mut change = changed("file:SKILL.md", "SKILL.md", TEXT, &now, "@@ -3,3 +3,3 @@\n 1. Run `scripts/collect.sh` for what was merged since the last tag.\n-2. Leave out what nobody would notice.\n+2. Leave out what nobody would notice, and what was undone again.\n 3. One line each, what changed for them first.\n");
+                change["editable"] = json!(false);
+                change
+            }]);
+            card["shown"] = json!({ "note": "Every agent uses the new version from its next message." });
+            card
+        }
+        Proposal::ServiceConnect | Proposal::ServiceSignIn => {
+            let had = which == Proposal::ServiceSignIn;
+            let mut card = service(if had { "Sign in to Linear?" } else { "Connect Linear?" }, "mcp.linear.app", if had { "Sign In" } else { "Connect" }, vec![], Some(sign));
+            card["proposal"]["goes"] = json!(if had { "sign-in::linear" } else { "service:linear" });
+            card
+        }
+        Proposal::ServiceKey => {
+            let mut card = service("Add search.example.com?", unknown, "Enter Key", vec![read("address", "Address", "line", "https://search.example.com/mcp")], Some(key));
+            card["proposal"]["goes"] = json!("add-service:https://search.example.com/mcp");
+            card
+        }
+        Proposal::ServiceOpen => service("Add Tide Tables?", unknown, "Add", vec![read("address", "Address", "line", "https://tides.example.com/mcp")], Some(every)),
+        Proposal::ServiceTurnOn => service("Turn on Linear?", "It’s off now", "Turn On", vec![], Some("Agents on this Mac can use it again.")),
+        Proposal::ServiceRemove => {
+            let mut card = service("Remove Linear?", "Removes it from all your computers", "Remove", vec![], None);
+            card["proposal"]["destructive"] = json!(true);
+            card["proposal"]["reject"] = json!("Keep");
+            card["proposal"]["warning"] = json!("Its sign-in is deleted. To use it again, you sign in again.");
+            card
+        }
+        _ => command(which == Proposal::ServiceAway),
+    }
+}
+
 fn field(key: &str, title: &str, style: &str, now: &str) -> Value {
     json!({ "key": key, "title": title, "style": style, "now": now, "editable": true })
 }
@@ -134,6 +229,8 @@ pub fn ask(which: Proposal, session: &str) -> Value {
         Proposal::Bot | Proposal::BotChanged | Proposal::BotHeld | Proposal::BotCutShort => bot_card(which, base("Digest", "New bot", "Create", vec![])),
         Proposal::BotTeam => team_card(false, base("3 new bots", "All use your Claude account, on studio-mini", "Create 3 Bots", vec![])),
         Proposal::BotTeamPart => team_card(true, base("2 of 3 bots created", "All use your Claude account, on studio-mini", "Try Again", vec![])),
+        Proposal::SkillFrom | Proposal::SkillsFrom | Proposal::SkillUpdate | Proposal::ServiceConnect | Proposal::ServiceSignIn | Proposal::ServiceKey | Proposal::ServiceOpen
+            | Proposal::ServiceCommand | Proposal::ServiceAway | Proposal::ServiceTurnOn | Proposal::ServiceRemove => market_card(which, &base),
         Proposal::New => {
             let mut card = base("Release checklist", "New skill", "Add Skill", texts());
             card["proposal"]["edit"] = json!("Edit Text");
@@ -218,7 +315,22 @@ pub fn record(ask: &Value, added: bool, edited: &Value, picked: &Value) -> Value
     }).collect();
     let mut kept = json!({ "id": ask["id"], "kind": proposal["kind"], "title": title, "line": proposal["line"], "changes": changes });
     if proposal["look"].is_object() { kept["look"] = proposal["look"].clone(); }
-    if added && proposal["rows"].is_array() {
+    if added && proposal["kind"] == "service" {
+        let (words, open) = match proposal["accept"].as_str() {
+            Some("Remove") => ("Removed", None),
+            Some("Connect" | "Sign In" | "Enter Key") => ("Connected. Every agent can use it from its next message.", Some("service:linear")),
+            Some("Turn On") => ("Turned on. Agents can use it from their next message.", Some("service:linear")),
+            _ => ("Added. Every agent can use it from its next message.", Some("service:linear")),
+        };
+        kept["words"] = json!(words);
+        if let Some(open) = open { kept["open"] = json!(open); }
+    } else if added && proposal["kind"] == "skill" && proposal["rows"].is_array() {
+        let made: Vec<Value> = proposal["rows"].as_array().into_iter().flatten().filter(|row| picked.as_array().is_none_or(|picked| picked.contains(&row["id"]))).map(|row| json!({
+            "id": row["id"], "title": row["title"], "made": true, "open": format!("skill:{}", row["id"].as_str().unwrap_or_default()),
+        })).collect();
+        kept["words"] = json!(format!("{} added. Every agent uses them from its next message.", made.len()));
+        kept["rows"] = json!(made);
+    } else if added && proposal["rows"].is_array() {
         let made: Vec<Value> = proposal["rows"].as_array().into_iter().flatten().filter(|row| picked.as_array().is_none_or(|picked| row["made"] == true || picked.contains(&row["id"]))).map(|row| {
             let id = row["id"].as_str().unwrap_or_default();
             json!({ "id": id, "title": edited.get(format!("{id}/name")).unwrap_or(&row["title"]), "look": row["look"], "words": "Created. It’s starting on its job.", "small": row["small"].as_str().and_then(|when| when.split_once("then ")).map(|(_, when)| when[..1].to_uppercase() + &when[1..]), "made": true, "open": format!("bot:{id}") })
@@ -236,7 +348,7 @@ pub fn record(ask: &Value, added: bool, edited: &Value, picked: &Value) -> Value
         kept["words"] = json!(format!("{}. Every agent uses it from its next message.", if new { "Added" } else { "Saved" }));
         kept["open"] = json!("skill:release-checklist");
     } else {
-        kept["words"] = json!(if proposal["destructive"] == true { "Not deleted" } else if proposal["kind"] == "bot" { "Not created" } else if new { "Not added" } else { "Not saved" });
+        kept["words"] = json!(if proposal["accept"] == "Remove" { "Kept" } else if proposal["kind"] == "service" { "Not added" } else if proposal["destructive"] == true { "Not deleted" } else if proposal["kind"] == "bot" { "Not created" } else if new { "Not added" } else { "Not saved" });
         kept["again"] = json!("Show Again");
     }
     kept
@@ -438,6 +550,16 @@ impl StandIn {
             Proposal::BotChanged => ("Make it Fridays at 16:00, and shorter", "Fridays at 16:00, five lines at most."),
             Proposal::BotTeam | Proposal::BotTeamPart => ("Make me a team that looks after our repositories", "Three would cover it: one for what changed, one for reviews and one for packages."),
             Proposal::BotDelete => ("Delete Scout", "You can also pause it, and it stays."),
+            Proposal::SkillFrom => ("Add the release notes skill from rivertown/skills", "It’s one skill with a small script. Have a look at it first."),
+            Proposal::SkillsFrom => ("Add the skills from rivertown/skills", "There are three. Leave out what you don’t want."),
+            Proposal::SkillUpdate => ("Update my release notes skill", "The new version changes one line."),
+            Proposal::ServiceConnect => ("Connect Linear", "It’s in Kuvo’s list, so you only sign in."),
+            Proposal::ServiceSignIn => ("Which issues are assigned to me in Linear?", "Linear isn’t signed in on this Mac yet."),
+            Proposal::ServiceKey => ("Add the MCP server at search.example.com/mcp", "It wants a key."),
+            Proposal::ServiceOpen => ("Add the MCP server at tides.example.com/mcp", "It answers, and needs no sign-in."),
+            Proposal::ServiceCommand | Proposal::ServiceAway => ("Add the postgres MCP server from its README", "The README runs it with npx, read only."),
+            Proposal::ServiceTurnOn => ("Turn Linear on again", "You decide that one."),
+            Proposal::ServiceRemove => ("Remove Linear", "You can also only turn it off here."),
             Proposal::SettingDelete | Proposal::SettingGone => ("The disk is almost full. What can go?", "Your archived sessions take 4.2 GB."),
         };
         let mut state = self.state();
@@ -468,6 +590,34 @@ impl StandIn {
                 { "type": "text", "text": "Both are done. Scout’s Monday wake-up waits until you resume it." },
             ] }),
             json!({ "type": "idle", "id": "msg_change_i", "time": { "created": now - 30_000. }, "outcome": "succeeded" }),
+        ]);
+        state.asks.remove(session);
+        state.told(session, Followed::Asks);
+    }
+
+    /// `session` as a chat whose agent turned a skill and a service off and deleted another skill,
+    /// each done at once.
+    pub fn changed_market(&self, session: &str, now: f64) {
+        let line = |id: &str, kind: &str, title: &str, words: &str, open: Option<&str>| {
+            let mut line = json!({ "id": id, "kind": kind, "title": title, "words": words, "undo": "Undo", "changes": [] });
+            if let Some(open) = open { line["open"] = json!(open); }
+            line
+        };
+        let lines = [
+            line("prp_off", "skill", "Release notes", "Turned off on this Mac", Some("skill:release-notes")),
+            line("prp_gone", "skill", "Old checklist", "Deleted. You can restore it for 30 days.", None),
+            line("prp_service", "service", "Tide Tables", "Turned off on this Mac", Some("service:tides")),
+        ];
+        let step = |id: &str, tool: &str, lines: &[Value]| json!({ "type": "tool", "id": id, "name": format!("kuvo_{tool}"), "state": { "status": "completed", "input": {}, "content": [] }, "changed": lines });
+        let mut state = self.state();
+        state.undos.insert(session.to_owned(), lines.iter().map(|line| json!({ "id": line["id"] })).collect());
+        state.messages.insert(session.to_owned(), vec![
+            user("msg_market_u", now - 90_000., "Clean up a bit: no release notes skill and no tides here, and delete the old checklist."),
+            json!({ "type": "assistant", "id": "msg_market_a", "time": { "created": now - 88_000., "completed": now - 30_000. }, "agent": "build", "finish": "stop", "content": [
+                step("call_skill", "skill_change", &lines[..2]), step("call_service", "service_change", &lines[2..]),
+                { "type": "text", "text": "Done. The other two are off only on this Mac." },
+            ] }),
+            json!({ "type": "idle", "id": "msg_market_i", "time": { "created": now - 30_000. }, "outcome": "succeeded" }),
         ]);
         state.asks.remove(session);
         state.told(session, Followed::Asks);
