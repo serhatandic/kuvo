@@ -125,6 +125,8 @@ pub struct GroupChatView {
     follow: Option<Rc<Follow<Followed<Chat>>>>,
     follow_task: Option<Task<()>>,
     beside: crate::ask_card::Beside,
+    /// Which of its bots' asks shows.
+    several: crate::ask_card::Several,
     tasks: Vec<Task<()>>,
     _composer: Subscription,
 }
@@ -184,6 +186,7 @@ impl GroupChatView {
             follow: None,
             follow_task: None,
             beside: Default::default(),
+            several: Default::default(),
             tasks: Vec::new(),
             _composer: subscription,
         };
@@ -238,6 +241,8 @@ impl GroupChatView {
                 None => self.client.clone(),
             };
             let card = cx.new(|cx| AskCard::new(answers.clone(), member.session.clone(), owner, cx).beside(format!("group-ask-{}", member.id)));
+            let computer = member.computer.clone();
+            card.update(cx, |card, cx| card.on_computer(computer, None, cx));
             let (follow, task) = if self.live {
                 let follow = match owner {
                     Some(key) => self.client.follow_peer_asks(&member.session, key),
@@ -275,21 +280,26 @@ impl GroupChatView {
         self.asking.iter().filter(|asking| asking.card.read(cx).is_asking()).map(|asking| (asking.bot.clone(), asking.card.clone())).collect()
     }
 
-    /// Each bot asking you, over the composer: its card, with its face and name.
-    fn asks_over(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.asking_cards(cx)
-            .into_iter()
-            .filter_map(|(bot, card)| {
-                let (name, look) = match self.author(&bot) {
-                    Author::Member { name, look, .. } => (name, look),
-                    Author::Left { name, look } => (name, Some(look)),
-                    Author::Gone => ("A bot".into(), None),
-                };
-                let selector = format!("group-ask-{bot}");
-                card.update(cx, |card, _| card.asked_by(crate::ask_card::Asker { name: name.into(), face: std::rc::Rc::new(move |size| face(&bot, look.as_ref(), size).into_any_element()) }));
-                Some(div().debug_selector(move || selector).min_h_0().flex().flex_col().child(crate::ask_card::over(&card, cx)?).into_any_element())
-            })
-            .collect()
+    /// What its bots ask you, over the composer: one card, with the face and name of whoever asks
+    /// and the way to the others.
+    fn asks_over(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cards: Vec<_> = self.asking.iter().map(|asking| asking.card.clone()).collect();
+        let view = cx.entity().downgrade();
+        let shown = self.several.current(&cards, move |index, cx| {
+            view.update(cx, |this, cx| {
+                this.several.show(index);
+                cx.notify();
+            }).ok();
+        }, cx)?;
+        let bot = self.asking.iter().find(|asking| asking.card == shown)?.bot.clone();
+        let (name, look) = match self.author(&bot) {
+            Author::Member { name, look, .. } => (name, look),
+            Author::Left { name, look } => (name, Some(look)),
+            Author::Gone => ("A bot".into(), None),
+        };
+        let selector = format!("group-ask-{bot}");
+        shown.update(cx, |card, _| card.set_asker(Some(crate::ask_card::Asker { name: Some(name.into()), face: std::rc::Rc::new(move |size| face(&bot, look.as_ref(), size).into_any_element()) })));
+        Some(div().debug_selector(move || selector).min_h_0().flex().flex_col().child(crate::ask_card::over(&shown, cx)?).into_any_element())
     }
 
     /// Lets it go, off screen: it's followed again as it comes back.

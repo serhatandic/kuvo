@@ -99,21 +99,22 @@ impl KeyFields {
 
 impl AskCard {
     pub(super) fn save_buttons(&self, frame: AskFrame, fields: &KeyFields, offer: &AddApiKey, reject: &str, cx: &mut Context<Self>) -> AskFrame {
-        let busy = self.answering.is_some();
+        if self.is_taken_back() { return self.closes(frame, cx); }
+        let (busy, rests) = (self.answering.is_some(), self.rests());
         let rejecting = busy && self.pressed.as_deref() == Some("ask-choice-reject");
         frame
-            .action(self.button("ask-choice-reject", reject.to_owned()).ghost().loading(rejecting).in_place().disabled(busy && !rejecting)
+            .action(self.button("ask-choice-reject", reject.to_owned()).ghost().loading(rejecting).in_place().disabled(rests || busy && !rejecting)
                 .on_click(cx.listener(|card, _, _, cx| {
                     card.pressed = Some("ask-choice-reject".into());
                     card.answer(Answer::permission("reject", None), cx);
                 })))
-            .action(self.button("ask-key-save", offer.save.clone()).primary().loading(busy && !rejecting).in_place().disabled(rejecting || !busy && !fields.ready(cx))
+            .action(self.button("ask-key-save", offer.save.clone()).primary().loading(busy && !rejecting).in_place().disabled(rests || rejecting || !busy && !fields.ready(cx))
                 .on_click(cx.listener(|card, _, _, cx| card.save_key(cx))))
     }
 
     fn save_key(&mut self, cx: &mut Context<Self>) {
         let (Some(fields), Some(Ask::Vault(vault))) = (&self.key, self.shown()) else { return };
-        if self.answering.is_some() || !fields.ready(cx) {
+        if self.still() || !fields.ready(cx) {
             return;
         }
         let Some(offer) = vault.entry() else { return };
@@ -140,7 +141,7 @@ impl AskCard {
                 match result {
                     Ok(()) => card.drop_ask(&ask, cx),
                     Err(why) => {
-                        card.failed = Some(why);
+                        card.failed = Some(why.into());
                         card.failed_for = Some(ask);
                     }
                 }

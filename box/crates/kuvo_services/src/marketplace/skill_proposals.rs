@@ -317,6 +317,7 @@ impl ProposalKind for SkillProposals {
                 let content = proposed(&payload, None, &BTreeMap::new()).map_err(message)?;
                 return Ok(View {
                     line: Some("New skill".into()),
+                    note: Some("Every agent on your computers can use it.".into()),
                     verb: Some("Add Skill".into()),
                     changes: fields(&content, None, &payload),
                     ..View::default()

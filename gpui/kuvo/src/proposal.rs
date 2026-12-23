@@ -18,6 +18,8 @@ pub(crate) fn icon(kind: &str) -> IconName {
     match kind {
         "setting" => IconName::Settings,
         "bot" => IconName::Bot,
+        "skill" => IconName::Library,
+        "delete" => IconName::Trash,
         _ => IconName::Pencil,
     }
 }
@@ -49,17 +51,23 @@ pub(crate) fn part(card: AskFrame, change: &Proposed, lines: Lines, cx: &App) ->
             let was = change.was.clone().map(|was| div().text_color(c.text_muted).child(format!("{was} →")));
             card.labelled(change.title.clone(), div().flex().flex_wrap().gap(space::S1).children(was).child(div().min_w_0().child(now)))
         }
-        ProposedStyle::Markdown => card.text(folded(now, lines)),
-        _ => card.labelled(change.title.clone(), folded(now, lines)),
+        ProposedStyle::Markdown => {
+            let id = SharedString::from(format!("{}-text", lines.id));
+            card.text(folded(now, FIRST, lines, move |text| kuvo_ui::markdown::Markdown::new(id, &text).into_any_element()))
+        }
+        _ => card.labelled(change.title.clone(), folded(now, FOLDED, lines, |text| div().child(text).into_any_element())),
     }
 }
 
-/// `text`, its first lines where it's long, with a button for the rest.
-fn folded(text: String, lines: Lines) -> AnyElement {
+/// How many lines of a text that's drawn with its headings and lists show first.
+const FIRST: usize = 6;
+
+/// `text`, its `first` lines where it's long, with a button for the rest.
+fn folded(text: String, first: usize, lines: Lines, draw: impl FnOnce(String) -> AnyElement) -> AnyElement {
     let count = text.lines().count();
     // (A line or two more is no reason to fold.)
-    let folds = count > FOLDED + 4;
-    let shown = if folds && !lines.whole { text.lines().take(FOLDED).collect::<Vec<_>>().join("\n") } else { text };
+    let folds = count > first + 4;
+    let shown = if folds && !lines.whole { text.lines().take(first).collect::<Vec<_>>().join("\n") } else { text };
     let button = folds.then(|| {
         let toggle = lines.toggle;
         let label = if lines.whole { "Show Less".to_owned() } else { format!("Show All {count} Lines") };
@@ -67,7 +75,7 @@ fn folded(text: String, lines: Lines) -> AnyElement {
         let selector = id.to_string();
         div().pt(space::S1).flex().debug_selector(move || selector).child(Button::new(id, label).ghost().size(ButtonSize::Small).hanging().on_click(move |_, window, cx| toggle(window, cx)))
     });
-    div().child(shown).children(button).into_any_element()
+    div().child(draw(shown)).children(button).into_any_element()
 }
 
 /// What a conversation knows of its records.

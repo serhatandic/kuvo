@@ -52,7 +52,12 @@ pub fn ask(which: Proposal, session: &str) -> Value {
     let patch = "@@ -12,3 +12,4 @@\n 1. Open the preview and sign up with a new email.\n-2. Compare the bundle's size with the last release. Say so if it grew by more than 5%.\n+2. Compare the bundle's size with the last release. Say so if it grew by more than 2%.\n 3. Write the release notes in three lines, in plain words.\n+4. Ask before you tag. Never push a tag yourself.\n";
     let texts = || vec![field("name", "Name", "title", "Release checklist"), field("description", "Used when", "text", USED), field("instructions", "Instructions", "markdown", RELEASE)];
     match which {
-        Proposal::New => base("Release checklist", "New skill", "Add Skill", texts()),
+        Proposal::New => {
+            let mut card = base("Release checklist", "New skill", "Add Skill", texts());
+            card["proposal"]["edit"] = json!("Edit Text");
+            card["shown"] = json!({ "note": "Every agent on your computers can use it." });
+            card
+        }
         Proposal::Change | Proposal::Since => {
             let mut card = base("Release checklist", "What changes", "Save", vec![
                 same(field("name", "Name", "title", "Release checklist")), same(field("description", "Used when", "text", USED)),
@@ -99,6 +104,7 @@ pub fn ask(which: Proposal, session: &str) -> Value {
                 card["proposal"]["note"] = json!("This can’t be done now. None now.");
             } else {
                 card["proposal"]["destructive"] = json!(true);
+                card["shown"] = json!({ "title": "Delete 14 archived sessions?", "line": "On Studio" });
                 card["proposal"]["warning"] = json!("Their conversations are deleted from Studio. This can’t be undone.");
             }
             card
@@ -175,7 +181,7 @@ impl StandIn {
             json!({ "type": "assistant", "id": "msg_skill_a", "time": { "created": now - 88_000., "completed": now - 30_000. }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": said }] }),
             json!({ "type": "idle", "id": "msg_skill_i", "time": { "created": now - 30_000. }, "outcome": "succeeded" }),
         ]);
-        state.asks.insert(session.to_owned(), vec![ask(which, session)]);
+        state.asks.insert(session.to_owned(), vec![super::shown::complete(session, 0, ask(which, session))]);
         state.told(session, Followed::Asks);
     }
 

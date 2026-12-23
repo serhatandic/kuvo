@@ -148,7 +148,7 @@ impl AskCard {
     }
 
     fn accept(&mut self, id: &str, displayed_url: Option<&str>, cx: &mut Context<Self>) {
-        if self.answering.is_some() || self.place.shown() != Some(id) {
+        if self.still() || self.place.shown() != Some(id) {
             return;
         }
         let answers = match self.integration_request() {
@@ -175,6 +175,7 @@ impl AskCard {
             }
             _ => return,
         };
+        self.pressed = Some(if displayed_url.is_some() { "integration-open" } else { "integration-send" }.into());
         self.answer(
             Answer::Integration {
                 answer: Decision::Accept,
@@ -185,10 +186,11 @@ impl AskCard {
     }
 
     pub(super) fn integration(&self, ask: &Integration, window: &Window, cx: &mut Context<Self>) -> AskFrame {
-        let mut frame = self.frame(SharedString::from(ask.title.clone()), Some(ask.message.clone()), window, cx);
-        let busy = self.answering.is_some();
+        let shown = self.says();
+        let mut frame = self.frame(&shown, window, cx);
+        let (busy, rests) = (self.answering.is_some(), self.rests());
         let mut ready = true;
-        let (id, label, displayed_url) = match &ask.request {
+        let (id, displayed_url) = match &ask.request {
             IntegrationRequest::Form { fields } => {
                 // (Rows have their own room between them.)
                 let mut rows = div().my(-space::S2);
@@ -200,30 +202,36 @@ impl AskCard {
                 if !fields.is_empty() {
                     frame = frame.part(rows);
                 }
-                ("integration-send", "Send Answer", None)
+                ("integration-send", None)
             }
             IntegrationRequest::Url { url } => {
                 let Some(url) = sign_in_address(url) else {
-                    let frame = self.with_failure(frame).said(None, "This link isn’t one Kuvo opens.");
+                    let (frame, trouble) = self.with_trouble(frame);
+                    if self.is_taken_back() { return self.closes(frame, cx); }
+                    let frame = if trouble { frame } else { frame.said(None, "This link isn’t one Kuvo opens.") };
                     return if ask.dismiss { frame.action(self.dont_answer(cx)) } else { frame };
                 };
                 let words = TextRow::wrapping("integration-url", url.clone()).debug_selector("integration-url").text_size(TypeSize::Small);
                 frame = frame.part(AskFact::new(IconName::Globe, words));
-                ("integration-open", "Open Link", Some(url))
+                ("integration-open", Some(url))
             }
         };
+        frame = self.with_words(frame, &shown);
+        if self.is_taken_back() { return self.closes(frame, cx); }
+        let no = shown.no.unwrap_or_else(|| "Don’t Send".into());
+        let label = if id == "integration-send" && self.tries_again(id) { "Try Again".into() } else { shown.yes.unwrap_or_else(|| "Send".into()) };
         let declining = busy && self.pressed.as_deref() == Some("integration-decline");
         let presentation = self.presentation;
         let ask_id = ask.id.clone();
-        self.with_failure(frame)
-            .action(self.button("integration-decline", "Decline").ghost().loading(declining).in_place().disabled(busy && !declining).on_click(cx.listener(move |card, _, _, cx| {
+        frame
+            .action(self.button("integration-decline", no).ghost().loading(declining).in_place().disabled(rests || busy && !declining).on_click(cx.listener(move |card, _, _, cx| {
                 if card.presentation != presentation {
                     return;
                 }
                 card.pressed = Some("integration-decline".into());
                 card.answer(Answer::Integration { answer: Decision::Decline, answers: None }, cx)
             })))
-            .action(self.button(id, label).primary().loading(busy && !declining).in_place().disabled(declining || !ready).on_click(cx.listener(move |card, _, _, cx| {
+            .action(self.button(id, label).primary().loading(busy && !declining).in_place().disabled(rests || declining || !ready).on_click(cx.listener(move |card, _, _, cx| {
                 if card.presentation == presentation {
                     card.accept(&ask_id, displayed_url.as_deref(), cx);
                 }

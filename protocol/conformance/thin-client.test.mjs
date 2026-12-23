@@ -416,7 +416,7 @@ describe("a client with no rules of its own", () => {
       () => `The bells never differed by the ask: ${JSON.stringify([seen("bell")?.bell, seen("bellNoAsks")?.bell])}`);
     // Escape would tell it what to do instead; the user presses Return, and the client sends the
     // choice the box marks Return with, as the card has it.
-    assert.equal(draw.keyChoice(card, "escape")?.title, "Tell It What to Do Instead…", JSON.stringify(card.keys));
+    assert.equal(draw.keyChoice(card, "escape")?.title, "Something Else…", JSON.stringify(card.keys));
     const enter = draw.keyChoice(card, "return");
     assert.equal(enter?.answer, "once", JSON.stringify(card.keys));
     const answered = await client.answer(session, card.id, draw.answerOf(enter));

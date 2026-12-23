@@ -733,6 +733,21 @@ not turned into a conversation-only cut.
 
 ### A conversation's asks
 
+Every ask says the same things in `shown`, and a card of any kind is drawn from it: `title` (the
+ask), `line` under it, who asks (`from: {name, provider?, bot?}`: a bot, or the coding agent), `about`
+(only for an icon: `command`, `files`, `folder`, `permission`, `page`, `question`, `vault`,
+`integration`, `reset`, `delete`, a proposal's kind or `other`; an unknown one gets a plain icon),
+`waits` (something stands still until it's answered), `at` (since when), `note` (what an answer does),
+`until` (when it ends by itself) and, where it has no `choices`, its buttons' words, `yes` and `no`.
+`why` is the agent's own reason, which `line` quotes as the agent's words; without one the line says only
+who asks, never a reason of Kuvo's. What's special to a kind (a command, fields, choices) stays in that
+kind's own fields. `asks` come sorted: those that can be answered, what something waits for, then the
+oldest. A box before `shown` sends none: draw the same from the kind's own fields, whose `title` and
+`message` stay for clients from before it.
+A code or a step a page needs (`browser_ask_code`, `browser_ask_user`) is asked here too: the code as a
+`browser` card with one field, `code`, and `until`; the step as a permission, `once` for done and `reject`
+for not now.
+
 The box words every card. A client never makes the first answer of the box's own asks the default.
 A card says the answers its keys give (#5617): `keys: {return?, escape?}`, each a choice's `answer`
 (none where a key gives none, as Return on the box's own asks). Where more than one ask waits, each
@@ -749,7 +764,7 @@ A permission with `folder: {label, path}` takes a folder with its answer: show a
 `path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
 An `other` card with `proposal` (`sessions.asks.proposals`) is something an agent proposes (a skill, a
 setting) for the person to approve: nothing is done until they say yes. It leaves the agent working and
-never expires. Draw `changes` in order, each by its `style`, and `note` and `warning` where given.
+never expires. With `edit`, show its texts to read first, and as fields once that's pressed. Draw `changes` in order, each by its `style`, and `note` and `warning` where given.
 (`reason` is the agent's why, for a client that shows the card away from the conversation, where the
 agent has said it itself.) Answer `{answer:"once", version, edited?}` with the `version` the card said
 and the texts the person changed, by `key`; `{answer:"reject", version}` is not now. A 409 says in

@@ -30,7 +30,9 @@ impl AskCard {
         if !self.is_open() {
             return;
         }
-        self.folded = true;
+        // (What nobody waits for any more has no line to fold to.)
+        self.close_taken_back(cx);
+        self.folded = self.is_asking();
         let keys: Vec<_> = self.asks.iter().map(|ask| self.key(ask.id())).collect();
         cx.default_global::<Folded>().0.extend(keys);
         cx.notify();
@@ -54,7 +56,7 @@ impl AskCard {
         }).detach();
     }
 
-    fn unfold(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn unfold(&mut self, cx: &mut Context<Self>) {
         self.folded = false;
         let keys: Vec<_> = self.asks.iter().map(|ask| self.key(ask.id())).collect();
         let folded = cx.default_global::<Folded>();
@@ -87,24 +89,35 @@ impl AskCard {
 
     pub(super) fn fold_line(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(ask) = self.shown() else { return div().into_any_element() };
-        let title = match &self.asker {
-            Some(asker) => format!("{}: {}", asker.name, title(ask)),
-            None => title(ask),
+        let shown = ask.shown();
+        let title = match self.asker.as_ref().and_then(|asker| asker.name.as_ref()) {
+            Some(name) if !shown.title.contains(name.as_ref()) => format!("{name}: {}", shown.title),
+            _ => shown.title.clone(),
         };
-        let lead = self.lead(ask, px(16.));
+        let lead = self.lead(ask, &shown, px(16.));
+        let (waits, count) = self.among.as_ref().map_or_else(|| (self.waits_for_answer(), self.place.count()), |among| (among.waits, among.count));
         AskFold::new(self.named("ask-stack"), lead, title)
-            .waits(self.waits_for_answer())
-            .more(self.place.count().saturating_sub(1))
+            .detail(match ask {
+                Ask::Permission(permission) => permission.command.as_ref().and_then(|command| command.lines().next()).map(str::to_owned),
+                _ => None,
+            })
+            .waits(waits)
+            .more(count.saturating_sub(1))
             .on_click(cx.listener(|this, _, window, cx| this.open(window, cx)))
             .into_any_element()
     }
 
-    /// Who asks: the bot's face where several can ask, else what it's about. What Kuvo asks for the
-    /// Vault keeps its lock, which nothing an agent asks can have.
-    pub(super) fn lead(&self, ask: &Ask, size: gpui::Pixels) -> AskLead {
+    /// Who asks: the bot's face or the agent's mark. What Kuvo asks for the Vault keeps its lock,
+    /// which nothing an agent asks can have; a page, an integration and what's proposed have their
+    /// own icon too, but for a proposal where others can propose.
+    pub(super) fn lead(&self, ask: &Ask, shown: &Shown, size: gpui::Pixels) -> AskLead {
+        let proposed = matches!(ask, Ask::Other { proposal: Some(_), .. });
+        let own = matches!(ask, Ask::Vault(_) | Ask::Browser(_) | Ask::Elicitation(_)) || shown.about == "page";
         match &self.asker {
-            Some(asker) if !matches!(ask, Ask::Vault(_)) => AskLead::Face((asker.face)(size)),
-            _ => icon(ask).into(),
+            _ if own => icon(&shown.about).into(),
+            Some(asker) if !proposed || asker.name.is_some() => AskLead::Face((asker.face)(size)),
+            _ if proposed => icon(&shown.about).into(),
+            _ => shown.from.as_ref().and_then(|from| AskLead::agent(from.provider.as_deref()?)).unwrap_or_else(|| icon(&shown.about).into()),
         }
     }
 
@@ -119,38 +132,18 @@ impl AskCard {
 }
 
 /// What an ask is about, at its start. The lock is only the Vault's.
-pub(super) fn icon(ask: &Ask) -> IconName {
-    match ask {
-        Ask::Vault(_) => IconName::Lock,
-        Ask::Browser(_) => IconName::Globe,
-        Ask::Permission(permission) if permission.command.is_some() => IconName::Terminal,
-        Ask::Permission(permission) if !permission.files.is_empty() => IconName::Pencil,
-        Ask::Permission(permission) if permission.folder.is_some() || permission.posted => IconName::Folder,
-        Ask::Permission(_) => IconName::Hand,
-        Ask::Elicitation(_) => IconName::Grid,
-        Ask::Other { proposal: Some(proposal), .. } => crate::proposal::icon(&proposal.kind),
-        _ => IconName::Question,
-    }
-}
-
-/// What an ask says in one line.
-pub(super) fn title(ask: &Ask) -> String {
-    match ask {
-        Ask::Permission(permission) => permission.title.clone(),
-        Ask::Question(question) => question.questions.first().map_or_else(|| question.title.clone(), |asked| asked.question.clone()),
-        Ask::Browser(question) => question.title.clone(),
-        Ask::Vault(vault) => vault.suggested_title.clone().unwrap_or_else(|| vault.title.clone()),
-        Ask::Elicitation(ask) => ask.title.clone(),
-        Ask::Other { title, .. } => title.clone(),
-        Ask::Unknown => String::new(),
-    }
-}
-
-/// A question's title and the line under it: the one it asks, else how many there are.
-pub(super) fn asked_title(question: &Question) -> (String, Option<String>) {
-    match question.questions.as_slice() {
-        [asked] => (asked.question.clone(), asked.title.clone().or_else(|| Some(question.title.clone()))),
-        several => (format!("{} questions", several.len()), None),
+pub(super) fn icon(about: &str) -> IconName {
+    match about {
+        "vault" => IconName::Lock,
+        "page" => IconName::Globe,
+        "command" => IconName::Terminal,
+        "files" => IconName::Pencil,
+        "folder" => IconName::Folder,
+        "permission" => IconName::Hand,
+        "integration" => IconName::Grid,
+        "reset" => IconName::Refresh,
+        "question" | "other" => IconName::Question,
+        proposed => crate::proposal::icon(proposed),
     }
 }
 

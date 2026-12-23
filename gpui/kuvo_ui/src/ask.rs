@@ -18,13 +18,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    AnyElement, App, ClickEvent, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
     AvatarFrame, Divider, Icon, IconName, IconSize, KeyCap, ScrollFade, Tone,
     button::focus_ring,
+    icon::{Mark, provider_mark, provider_mark_color},
     row::card_piece,
     small::{Checkbox, spinner},
     theme::{ActiveTheme as _, StyledType as _, TypeSize, radius, space},
@@ -43,8 +44,9 @@ type Press = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub enum AskLead {
     /// An icon in a tile.
     Icon(IconName),
-    /// A bot's face or an agent's mark, at its own size ([`LEAD`], or larger where it's what the
-    /// card is about).
+    /// A coding agent's mark in a tile, in its maker's colour where it has one.
+    Mark(&'static str, Option<Hsla>),
+    /// A bot's face, at its own size ([`LEAD`], or larger where it's what the card is about).
     Face(AnyElement),
 }
 
@@ -53,9 +55,25 @@ impl AskLead {
         Self::Face(face.into_any_element())
     }
 
+    /// The mark of the coding agent `provider` is, where Kuvo has one.
+    pub fn agent(provider: &str) -> Option<Self> {
+        let (_, path) = provider_mark(provider)?;
+        Some(Self::Mark(path, provider_mark_color(provider)))
+    }
+
     fn draw(self, cx: &App) -> AnyElement {
         match self {
-            Self::Icon(icon) => AvatarFrame::new(LEAD).tile().child(Icon::new(icon).size(IconSize::Nav).color(cx.theme().colors.icon)).into_any_element(),
+            Self::Face(face) => face,
+            small => AvatarFrame::new(LEAD).tile().child(small.small(cx)).into_any_element(),
+        }
+    }
+
+    /// Without its tile.
+    fn small(self, cx: &App) -> AnyElement {
+        let c = &cx.theme().colors;
+        match self {
+            Self::Icon(icon) => Icon::new(icon).size(IconSize::Nav).color(c.icon).into_any_element(),
+            Self::Mark(path, color) => Mark::new(path).icon_size(IconSize::Nav).color(color.unwrap_or(c.icon)).into_any_element(),
             Self::Face(face) => face,
         }
     }
@@ -92,6 +110,8 @@ pub struct AskFrame {
     end: Vec<AnyElement>,
     parts: Vec<Part>,
     said: Vec<(Option<Tone>, SharedString)>,
+    /// What a failure said word for word, shown on hover.
+    technical: Option<SharedString>,
     working: Option<SharedString>,
     aside: Option<AnyElement>,
     actions: Vec<AnyElement>,
@@ -107,7 +127,7 @@ impl AskFrame {
     pub fn new(id: impl Into<SharedString>, lead: impl Into<AskLead>, title: impl IntoElement) -> Self {
         Self {
             id: id.into(), lead: lead.into(), title: title.into_any_element(), line: None, waits: false, end: Vec::new(),
-            parts: Vec::new(), said: Vec::new(), working: None, aside: None, actions: Vec::new(), most: None, scroll: None, lifted: false, focused: false,
+            parts: Vec::new(), said: Vec::new(), technical: None, working: None, aside: None, actions: Vec::new(), most: None, scroll: None, lifted: false, focused: false,
         }
     }
 
@@ -169,6 +189,12 @@ impl AskFrame {
     pub fn said(mut self, tone: Option<Tone>, words: impl Into<SharedString>) -> Self {
         self.said.push((tone, words.into()));
         self
+    }
+
+    /// What went wrong, in plain words, and its `technical` text on hover.
+    pub fn failed(mut self, words: impl Into<SharedString>, technical: Option<impl Into<SharedString>>) -> Self {
+        self.technical = technical.map(Into::into);
+        self.said(Some(Tone::Error), words)
     }
 
     /// What's being done since the yes, with a turning mark.
@@ -298,6 +324,9 @@ impl RenderOnce for AskFrame {
                 .when(self.most.is_some(), |d| d.child(ScrollFade::bottom(if self.lifted { c.surface } else { c.card }).while_more(scroll)))
         });
         let speaks = !self.said.is_empty() || self.working.is_some();
+        // (Beside the quiet way out there's no room for a sentence: it has a line of its own.)
+        let own_line = self.aside.is_some() && self.said.iter().any(|(tone, _)| matches!(tone, Some(Tone::Error | Tone::Warning)));
+        let technical = self.technical;
         let foot = (speaks || self.aside.is_some() || !self.actions.is_empty()).then(|| {
             let working = self.working.map(|words| {
                 let selector = named("working");
@@ -323,20 +352,31 @@ impl RenderOnce for AskFrame {
                     Some(Tone::Error | Tone::Warning) => tone.map_or(c.text_muted, |tone| tone.color(cx)),
                     _ => c.text_muted,
                 };
+                let mark = match tone {
+                    Some(Tone::Success) => Some((IconName::Check, c.success)),
+                    Some(Tone::Error | Tone::Warning) => Some((IconName::Warning, color)),
+                    _ => None,
+                };
+                let technical = technical.clone().filter(|_| tone == Some(Tone::Error));
                 div()
+                    .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector)
+                    .when(tone == Some(Tone::Error), |d| d.role(Role::Alert).aria_label(words.clone()))
+                    .when_some(technical.clone(), |d, technical| d.aria_description(technical))
                     .flex()
                     .items_start()
                     .gap(space::S2)
                     .text_color(color)
-                    .when(tone == Some(Tone::Success), |d| {
-                        d.child(div().flex_none().pt(px(1.)).child(Icon::new(IconName::Check).size(IconSize::XSmall).color(c.success)))
-                    })
+                    .children(mark.map(|(icon, color)| div().flex_none().pt(px(1.)).child(Icon::new(icon).size(IconSize::XSmall).color(color))))
                     .child(div().min_w_0().child(words))
+                    .when_some(technical, |d, technical| d.tooltip(move |_, cx| crate::menu::Tooltip::new(technical.clone()).build(cx)))
             });
+            let words = speaks.then(|| div().flex().flex_col().gap(space::S0_5).text_ui(TypeSize::Caption).children(working).children(said));
+            let (over, beside) = if own_line { (words, None) } else { (None, words) };
             div()
                 .flex_none()
                 .child(Divider::horizontal())
+                .children(over.map(|over| over.px(SIDE).pt(space::S2)))
                 .child(
                     div()
                         .min_h(px(44.))
@@ -356,14 +396,9 @@ impl RenderOnce for AskFrame {
                         .child(
                             div()
                                 .flex_1()
-                                .when(speaks, |d| d.min_w(px(200.)))
+                                .when(beside.is_some(), |d| d.min_w(px(200.)))
                                 .max_w_full()
-                                .flex()
-                                .flex_col()
-                                .gap(space::S0_5)
-                                .text_ui(TypeSize::Caption)
-                                .children(working)
-                                .children(said),
+                                .children(beside),
                         )
                         .child(div().min_w_0().max_w_full().flex().flex_wrap().items_center().justify_end().gap(space::S1_5).children(self.actions)),
                 )
@@ -405,6 +440,7 @@ pub struct AskFold {
     id: SharedString,
     lead: AskLead,
     title: SharedString,
+    detail: Option<SharedString>,
     waits: bool,
     more: usize,
     on_click: Option<Press>,
@@ -416,11 +452,17 @@ impl AskFold {
 
     /// `lead`: a face of 16 px, where it's one.
     pub fn new(id: impl Into<SharedString>, lead: impl Into<AskLead>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), lead: lead.into(), title: title.into(), waits: false, more: 0, on_click: None }
+        Self { id: id.into(), lead: lead.into(), title: title.into(), detail: None, waits: false, more: 0, on_click: None }
     }
 
     pub fn waits(mut self, waits: bool) -> Self {
         self.waits = waits;
+        self
+    }
+
+    /// What it's about, after the ask: a command.
+    pub fn detail(mut self, detail: Option<impl Into<SharedString>>) -> Self {
+        self.detail = detail.map(Into::into).filter(|detail| !detail.trim().is_empty());
         self
     }
 
@@ -444,7 +486,7 @@ impl AskFold {
     /// What a screen reader says of it: the ask, that something waits, and how many more there are.
     fn spoken(&self) -> String {
         let waits = self.waits.then(|| WAITS.into());
-        [Some(self.title.clone()), waits, self.others()].into_iter().flatten().collect::<Vec<_>>().join(", ")
+        [Some(self.title.clone()), self.detail.clone(), waits, self.others()].into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -487,11 +529,12 @@ impl RenderOnce for AskFold {
                     .active(move |s| s.bg(pressed))
                     .focus_visible(move |s| s.shadow(focus_ring(ring)))
                     .when_some(self.on_click, |d, press| d.on_click(move |event, window, cx| press(event, window, cx)))
-                    .child(match self.lead {
-                        AskLead::Icon(icon) => Icon::new(icon).size(IconSize::Nav).color(c.icon).into_any_element(),
-                        AskLead::Face(face) => face,
-                    })
-                    .child(div().flex_1().min_w_0().truncate().child(self.title))
+                    .child(self.lead.small(cx))
+                    .child(
+                        div().flex_1().min_w_0().flex().gap(space::S1_5)
+                            .child(div().map(|d| if self.detail.is_some() { d.flex_none().max_w_full() } else { d.flex_1().min_w_0() }).truncate().child(self.title))
+                            .children(self.detail.map(|detail| div().flex_1().min_w_0().truncate().text_color(c.text_muted).child(detail))),
+                    )
                     .when(self.waits, |d| d.child(waits_mark(waits, cx)))
                     .children(more.map(|more| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_muted).child(more)))
                     .child(Icon::new(IconName::ChevronUp).size(IconSize::Nav).color(c.icon)),

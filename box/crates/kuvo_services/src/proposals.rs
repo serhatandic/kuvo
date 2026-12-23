@@ -71,6 +71,11 @@ pub struct View {
     /// What the person should know before they say yes.
     pub warning: Option<String>,
     pub changes: Vec<Change>,
+    /// What it asks, where that says more than its title ("Delete 14 archived sessions?"), and the
+    /// line under that.
+    pub asks: Option<(String, String)>,
+    /// What a yes does, where the button doesn't say it all.
+    pub note: Option<String>,
     /// What has changed since it was proposed.
     pub stale: Option<String>,
     /// Differs whenever what it's about does: an answer to an older one is refused.
@@ -603,13 +608,18 @@ fn card(record: &Record, view: Result<View, String>) -> Value {
     filled(json!({
         "id": record.id, "session": record.session, "kind": "other", "posted": true,
         "title": record.title, "message": message, "dismiss": true, "group": record.group,
+        "shown": filled(json!({
+            "title": view.asks.as_ref().map_or(&record.title, |(asks, _)| asks),
+            "line": view.asks.as_ref().map(|(_, line)| line).or(view.line.as_ref()), "why": record.reason, "waits": false, "note": view.note,
+            "about": if view.destructive { "delete" } else { record.kind.as_str() },
+        })),
         "proposal": filled(json!({
             "kind": record.kind,
             "version": token(record, &view.base),
             "line": view.line, "reason": record.reason,
             "accept": view.verb, "reject": (!view.by_hand).then_some("Not Now"),
             "byHand": view.by_hand.then_some("Changed by you"),
-            "edit": (view.only_changes && view.verb.is_some() && view.changes.iter().any(|change| change.editable)).then_some("Edit Text"),
+            "edit": (!view.by_hand && view.verb.is_some() && view.changes.iter().any(|change| change.editable)).then_some("Edit Text"),
             "destructive": view.destructive, "warning": view.warning,
             "note": unread.or(view.stale),
             "changes": shown(&view.changes),

@@ -1,6 +1,7 @@
 //! Live questions and permissions from a conversation and its local descendants.
 
 mod elicitation;
+mod shape;
 use elicitation::Elicitation;
 
 use kuvo_os::timer_fires::{self, Timer};
@@ -654,17 +655,24 @@ impl Permission {
             subject.push_str(&format!(" and {} more", self.resources.len() - 1));
         }
         let title = match self.action.as_str() {
-            "edit" | "patch" => format!("Allow editing {subject}?"),
-            "write" => format!("Allow writing {subject}?"),
-            "read" => format!("Allow reading {subject}?"),
+            "edit" | "patch" => format!("Edit {subject}?"),
+            "write" => format!("Write {subject}?"),
+            "read" => format!("Read {subject}?"),
             "shell" | "bash" if self.resources.len() > 1 && command.is_none() => {
-                "Allow running these commands?".into()
+                "Run these commands?".into()
             }
-            "shell" | "bash" => "Allow running this command?".into(),
-            "external_directory" => "Allow working outside the project?".into(),
-            "subagent" => format!("Allow starting the {subject} agent?"),
-            "webfetch" => format!("Allow fetching {subject}?"),
+            "shell" | "bash" => "Run this command?".into(),
+            "external_directory" => "Work outside the project?".into(),
+            "subagent" => format!("Start the {subject} agent?"),
+            "webfetch" => format!("Fetch {subject}?"),
             action => format!("Allow {}?", action.replace('_', " ")),
+        };
+        let about = match self.action.as_str() {
+            "edit" | "patch" | "write" => "files",
+            "shell" | "bash" => "command",
+            "external_directory" => "folder",
+            "webfetch" | "websearch" => "page",
+            _ => "other",
         };
         let files = self.metadata["files"].as_array().into_iter().flatten().filter_map(|row| {
             let file = row["file"].as_str()?;
@@ -689,7 +697,7 @@ impl Permission {
             choice("reject", "Don’t Allow", None, None, None, None),
             choice(
                 "instead",
-                "Tell It What to Do Instead…",
+                "Something Else…",
                 None,
                 Some("Tell it what to do instead…"),
                 None,
@@ -701,7 +709,9 @@ impl Permission {
             session,
             self.time,
             json!({"kind":"permission","title":title,"message":self.message,
-            "command":command,"files":files,"resources":resources,"choices":choices}),
+            "command":command,"files":files,"resources":resources,"choices":choices,
+            // (Why, only as the agent said it. `message` can be words its program makes.)
+            "shown":{"title":title,"about":about,"why":self.metadata["why"]}}),
             Answer::Permission,
         )
     }
@@ -739,6 +749,7 @@ async fn found_on(
     let agents = engine.agent_sessions.get().ok_or_else(unavailable)?;
     let header = agents.session(session).await.map_err(|_| unavailable())?
         .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here."))?;
+    let who = shape::Asker::of(engine, &header).await;
     let top: Session = serde_json::from_value(Value::Object(header)).map_err(|_| unavailable())?;
     // (A coding agent's subagents aren't conversations of their own here.)
     let askers = vec![session.to_owned()];
@@ -803,11 +814,16 @@ async fn found_on(
             Err(_) => {}
         }
     }
+    for ask in &mut found {
+        shape::complete(&mut ask.card, ask.at, &who);
+    }
+    // (What can be answered, then what something stands still for, each oldest first.)
     found.sort_by_key(|ask| {
         (
             matches!(ask.answer, Answer::Dismiss)
                 || matches!(ask.answer, Answer::External(ExternalAskKind::Vault))
                     && ask.card["choices"].as_array().is_some_and(Vec::is_empty),
+            ask.card["shown"]["waits"] != true,
             ask.at,
         )
     });

@@ -123,6 +123,7 @@ impl AgentSettings {
         // (What its page asks says what it's about, and often how many and where.)
         if let Some(asks) = action["confirm"]["title"].as_str().filter(|asks| !asks.is_empty() && view.stale.is_none()) {
             // (Its own title may have a computer's name in it, which says nothing of where it is.)
+            view.asks = Some((asks.to_owned(), format!("On {where_}")));
             let around = asks.replace(row["title"].as_str().filter(|title| !title.is_empty()).unwrap_or("\0"), "");
             view.line = Some(if around.contains(where_) { asks.to_owned() } else { format!("{asks} · {where_}") });
         }

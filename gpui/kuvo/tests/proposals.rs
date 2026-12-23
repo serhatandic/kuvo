@@ -94,7 +94,13 @@ impl Desk<'_> {
 fn a_proposed_skill_is_added_as_the_person_left_it(cx: &mut TestAppContext) {
     let mut desk = proposed(cx, Proposal::New);
     assert!(desk.shows("composer-card") && !desk.shows("proposal-waits"));
-    assert!(desk.shows("proposal-accept") && desk.shows("proposal-reject") && !desk.shows("proposal-edit"));
+    // It's read first, as it will look; Edit Text makes its texts fields.
+    assert!(desk.shows("proposal-accept") && desk.shows("proposal-reject") && !desk.shows("proposal-description"));
+    let folded = desk.at("proposal-body").unwrap().size.height;
+    desk.click("proposal-instructions-fold");
+    assert!(desk.at("proposal-body").unwrap().size.height > folded, "all of its lines");
+    desk.click("proposal-edit");
+    assert!(desk.shows("proposal-description") && !desk.shows("proposal-edit"));
 
     // Return and digits in a text are its words.
     desk.write("description", "Someone asks for a release 1");
@@ -118,6 +124,7 @@ fn a_proposed_skill_is_added_as_the_person_left_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_taken_name_is_said_at_the_name_and_loses_nothing(cx: &mut TestAppContext) {
     let mut desk = proposed(cx, Proposal::New);
+    desk.click("proposal-edit");
     desk.write("instructions", "Just tag it.");
     desk.stand_in.refuse_proposal(409, "You already have a skill called Release checklist. Give this one another name.", Some("name"));
     desk.click("proposal-accept");
@@ -199,6 +206,7 @@ fn what_was_written_is_there_after_the_app_starts_again(cx: &mut TestAppContext)
     stand_in.proposing(CHAT, Proposal::New, NOW);
     cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
     let mut desk = self::desk(cx, &stand_in, 820.);
+    desk.click("proposal-edit");
     desk.write("description", "A release is ready");
     desk.cx.update(|window, cx| {
         kuvo::unsent::write_now(cx).unwrap();
