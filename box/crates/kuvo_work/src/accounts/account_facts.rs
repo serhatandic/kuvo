@@ -564,7 +564,11 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
                 true => format!("{name} is signed out on {computer}, in other apps that use the same sign-in, and its models leave the model picker. {stays}; sign in again to use it."),
                 false => format!("{name} is signed out in Kuvo Code on {computer}, and its models leave the model picker. {stays}; sign in again to use it. Outside Kuvo Code, {name} stays as it is."),
             };
-            actions.push(confirm("signOut", "Sign Out", format!("Sign out of {name}?"), message));
+            let mut out = confirm("signOut", "Sign Out", format!("Sign out of {name}?"), message);
+            if flag("signOutShared") {
+                out["shared"] = true.into();
+            }
+            actions.push(out);
         }
         // The agent taken out of Kuvo Code on this computer (#993): what works without Kuvo Code
         // stays (#5626), said only where it's so: its program, where it's on the computer, and

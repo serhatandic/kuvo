@@ -663,7 +663,7 @@ impl AccountRows {
         let kept = |check| lock(&self.0.looks.checks).insert(program.to_owned(), check);
         kept(Check::Checking { at: now_ms() });
         tell(self.feed(), &self.0.agents, program);
-        let read = self.read_program(entry, Newest::Asked, false).await;
+        let read = self.read_program(entry, Newest::Asked, true).await;
         let at = now_ms();
         kept(match read {
             Some((value, _)) if !value.unconfirmed => Check::Checked { at },

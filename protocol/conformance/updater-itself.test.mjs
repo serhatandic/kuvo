@@ -72,6 +72,26 @@ test("the updater, the box and the app are all the new release's, in this order,
   assert.equal(kept.length, 2, `it and the one before: ${kept}`);
 });
 
+test("a release that no longer counts once it's downloaded replaces nothing", { skip, timeout: 300000 }, async t => {
+  const pc = await computer(t, { starts: true });
+  const downloads = Promise.withResolvers();
+  t.after(downloads.resolve);
+  pc.feed.faults.set("/box-0.8.1.tar.gz", { until: downloads.promise });
+  pc.offer("0.8.1", { updater: "works", switchAt: new Date(Date.now() + 3_600_000).toISOString() });
+  pc.look();
+  await until(() => pc.feed.times("/box-0.8.1.tar.gz"), says(pc, "0.8.1 should be downloading"), 60000);
+  // Another takes its place meanwhile, as when betas are turned off.
+  const looks = pc.feed.times("/boxes.json");
+  pc.offer("0.8.2", { updater: "works", switchAt: new Date(Date.now() + 3_600_000).toISOString() });
+  pc.look();
+  await until(() => pc.feed.times("/boxes.json") > looks, says(pc, "it should have looked again"), 60000);
+  downloads.resolve();
+  await updates(pc, "0.8.2");
+  const dropped = digest(updaterFiles("0.8.1", "works")[`bin/kuvo-keeper${exe}`]);
+  const had = fs.readdirSync(path.join(pc.home, "updater")).filter(name => sum(pc.home, "updater", name, `kuvo-keeper${exe}`) === dropped);
+  assert.deepEqual(had, [], "0.8.1's updater never took over");
+});
+
 for (const [how, what] of [["crashes", "crashes"], ["blind", "can't read the release feed"]]) {
   test(`an updater that ${what} goes back alone, isn't tried again, and the box and the app are updated all the same`, { skip, timeout: 300000 }, async t => {
     const pc = await computer(t, { starts: true, env: { KUVO_TEST_UPDATER_PROVES: "3000", KUVO_TEST_UPDATER_LAST_CHANCE: "3000" } });

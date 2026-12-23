@@ -8,6 +8,7 @@ mod by_agents;
 pub use by_agents::{AgentSettings, Asked, Wanted};
 mod claude;
 mod computer;
+mod every_account;
 mod everywhere;
 mod kit;
 mod mcp;
@@ -24,6 +25,7 @@ mod sizes;
 mod skills;
 mod storage;
 mod tabs;
+mod updates;
 mod vault;
 mod worktrees;
 
@@ -64,6 +66,8 @@ enum Section {
     Permissions,
     Rules,
     Away,
+    EveryAccount,
+    Updates,
     Computer,
     Agents,
     Vault,
@@ -76,7 +80,7 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 24] = [
         Self::Clock,
         Self::Instructions,
         Self::Activity,
@@ -98,6 +102,8 @@ impl Section {
         Self::Accounts,
         Self::Models,
         Self::Usage,
+        Self::EveryAccount,
+        Self::Updates,
         Self::Away,
     ];
 
@@ -116,6 +122,8 @@ impl Section {
             Self::Permissions => "permissions",
             Self::Rules => "rules",
             Self::Away => "away",
+            Self::EveryAccount => "every-account",
+            Self::Updates => "updates",
             Self::Computer => "computer",
             Self::Agents => "agents",
             Self::Vault => "vault",
@@ -148,6 +156,8 @@ struct Settings {
     usage: crate::usage::settings::Service,
     vault: Arc<crate::vault::Resident>,
     peers: kuvo_peers::setup_lists::Reader,
+    /// Asks your other computers at once, for what's done to an account there.
+    memory: kuvo_peers::memory_read::Handle,
     engine: kuvo_engine::Engine,
     sessions: kuvo_engine::LocalSessions,
     agent_feed: Option<kuvo_agents::feed::Feed>,
@@ -183,7 +193,8 @@ impl Settings {
             Section::Activity => vec![],
             Section::Git | Section::Rules | Section::Away => vec![],
             Section::Permissions => vec!["box/approval.json"],
-            Section::Advanced | Section::Accounts => vec![],
+            Section::Advanced | Section::Accounts | Section::EveryAccount => vec![],
+            Section::Updates => updates::FILES.to_vec(),
             Section::Models => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
             Section::Usage => vec![],
             Section::NewSessions => vec![kuvo_store::new_sessions::FILE, kuvo_store::new_sessions::APPROVALS, "run/engine.json"],
@@ -191,7 +202,7 @@ impl Settings {
             Section::Browser => vec!["browser/settings.json"],
             Section::Worktrees => vec!["box/work.json"],
             Section::Storage => vec!["box/worktrees.json", "box/projects.json", "run/storage-sizes.json"],
-            Section::Computer => vec!["box/work.json", kuvo_store::new_sessions::APPROVALS, "box/agents-update-themselves.json", "run/permissions.json"],
+            Section::Computer => vec!["box/work.json", kuvo_store::new_sessions::APPROVALS, "run/permissions.json"],
             Section::Archived => vec!["run/stopped", "run/engine.json"],
             Section::Vault => vec![
                 "box/vault/items.json",
@@ -244,9 +255,6 @@ impl Settings {
         }
         if section == Section::Storage {
             folders.push((self.home.join("artifacts/log"), false));
-        }
-        if section == Section::Computer {
-            folders.push((self.home.join("updates"), false));
         }
         if section == Section::Vault {
             let bots = self.home.join("bots");
@@ -308,6 +316,8 @@ struct Context {
     receipts: Arc<std::sync::Mutex<Vec<String>>>,
     /// A flow this request started, so its client can prepare the browser return.
     started_flow: Arc<std::sync::Mutex<Option<String>>>,
+    /// What this request leads on to, as the page answers it (`nextAction`).
+    next: Arc<std::sync::Mutex<Option<Value>>>,
     vault_client: Arc<tokio::sync::OnceCell<Option<crate::vault::VerifiedVaultClient>>>,
     quiet: bool,
     /// Read for a search (`search.rs`): Storage starts no measuring and lists no sessions, and the
@@ -347,6 +357,7 @@ impl Context {
             cancel,
             receipts: Default::default(),
             started_flow: Default::default(),
+            next: Default::default(),
             vault_client: Default::default(),
             quiet: false,
             searching: false,
@@ -659,6 +670,9 @@ async fn changed(
             page["nextAction"] = json!({"row":id,"action":action});
         }
     }
+    if let Some(next) = ctx.next.lock().expect("what's next").take() {
+        page["nextAction"] = next;
+    }
     let receipts = ctx.receipts.lock().expect("receipts");
     if !receipts.is_empty() {
         page["configChanges"] = json!(*receipts);
@@ -760,6 +774,7 @@ pub fn register(
     is_mac: bool,
     vault: Arc<crate::vault::Resident>,
     peers: kuvo_peers::setup_lists::Reader,
+    memory: kuvo_peers::memory_read::Handle,
     engine: kuvo_engine::Engine,
     sessions: kuvo_engine::LocalSessions,
     agent_feed: Option<kuvo_agents::feed::Feed>,
@@ -778,6 +793,7 @@ pub fn register(
         usage,
         vault,
         peers,
+        memory,
         engine,
         sessions,
         agent_feed,
@@ -855,11 +871,11 @@ pub fn register(
             let section = Section::parse(&decoded(call.param("section")))?;
             let mut changed = ctx.settings.changed.subscribe();
             let mut files = FileSet::new(ctx.settings.watches.clone());
-            let mut peer = (everywhere::SHARED.contains(&section) || matches!(section, Section::Archived | Section::Computer | Section::Vault | Section::Away)).then(|| ctx.settings.peers.clone());
+            let mut peer = (everywhere::SHARED.contains(&section) || matches!(section, Section::Archived | Section::Computer | Section::Vault | Section::Away | Section::EveryAccount)).then(|| ctx.settings.peers.clone());
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Archived | Section::Computer | Section::Mcp | Section::Away).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees | Section::Storage).then(|| ctx.settings.sessions.clone());
             let mut engine = matches!(section, Section::Agents | Section::Worktrees | Section::Mcp).then(|| ctx.settings.engine.states());
-            let mut agent = matches!(section, Section::Accounts | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
+            let mut agent = matches!(section, Section::Accounts | Section::EveryAccount | Section::Updates | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut vault = matches!(section, Section::Vault | Section::Mcp).then(|| ctx.settings.vault.changes());
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());
             let mut checks = matches!(section, Section::Storage | Section::Computer).then(|| ctx.settings.worktrees.merges.changed.subscribe());

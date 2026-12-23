@@ -158,7 +158,7 @@ pub enum NoticeKind {
     NeedsYou,
     /// A bot's report, or news in a group chat.
     Bots,
-    /// Your accounts' limits (set on each computer's Accounts tab).
+    /// Your accounts' limits.
     Usage,
     /// Newer versions of your skills found by the daily check.
     SkillUpdates,

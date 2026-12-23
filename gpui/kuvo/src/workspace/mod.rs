@@ -715,10 +715,9 @@ impl Workspace {
         }
         let rings = cx.new(|cx| Rings::new(client.clone(), live, cx));
         area_subscriptions.push(cx.subscribe_in(&rings, window, |this: &mut Workspace, _, target: &rail::Accounts, window, cx| {
-            let place = crate::settings::box_key(&target.computer, "accounts");
-            this.show_setting(&place, window, cx);
+            this.show_setting(crate::settings::ACCOUNTS, window, cx);
             if let Some(settings) = this.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned() {
-                settings.update(cx, |settings, cx| settings.reveal_account(&target.account, cx));
+                settings.update(cx, |settings, cx| settings.reveal_account(&target.account, &target.computer, cx));
             }
         }));
         // The app brought forward or its window focused: the box is asked for a read of the limits.
@@ -752,7 +751,7 @@ impl Workspace {
             }
             PanelEvent::OpenSession(session) => this.open_session_now(session, window, cx),
             PanelEvent::Integration { id, computer } => this.open_integration(id, Some(computer), window, cx),
-            PanelEvent::Accounts { session, computer } => this.open_accounts(session, computer.as_deref(), window, cx),
+            PanelEvent::Accounts => this.show_setting(crate::settings::ACCOUNTS, window, cx),
         }));
         let mut workspace = Workspace {
             client: client.clone(),

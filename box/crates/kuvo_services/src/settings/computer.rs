@@ -1,14 +1,11 @@
-//! This computer's settings and the resident's existing restart/update routes.
+//! This computer's own page.
 use super::*;
-use kuvo_agents::program_updates::notices::agents_update_themselves;
 use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer};
-use kuvo_store::files;
 use crate::mac_permissions::{self, Screen};
 
 pub async fn read(ctx: &Context) -> Value {
-    let (info, update, setup, work, permissions, approval, accounts) = tokio::join!(
+    let (info, setup, work, permissions, approval, accounts) = tokio::join!(
         ctx.detail("kuvo/info"),
-        ctx.detail("kuvo/update"),
         ctx.detail("kuvo/setup"),
         ctx.detail("kuvo/work/settings"),
         ctx.detail("kuvo/box/permissions"),
@@ -34,9 +31,6 @@ pub async fn read(ctx: &Context) -> Value {
         title: &title,
         name: info["name"].as_str().unwrap_or("this computer"),
         here: from_here(ctx),
-        update: &value(&update).unwrap_or_default(),
-        main: setup_read.is_some_and(|setup| setup["you"]["role"] != "member"),
-        agents_update: agents_update_themselves(&ctx.settings.home),
         disk,
         done_with,
         work: value(&work).as_ref(),
@@ -47,13 +41,10 @@ pub async fn read(ctx: &Context) -> Value {
         idle: value(&accounts).as_ref().and_then(computer::no_agent),
     });
     // The same rows are used on a read, while it is pending and on a refusal.
-    // Do not offer an update until this computer's role is known.
     for row in kuvo_protocol::settings_pages::rows_mut(&mut page) {
         let part = match row["id"].as_str() {
             Some("keep-awake") => &work,
             Some("other-computers") => &approval,
-            Some("version") if matches!(update, Some(Ok(_))) => &setup,
-            Some("version") => &update,
             _ => continue,
         };
         if !matches!(part, Some(Ok(_))) {
@@ -149,26 +140,11 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
         ctx.ask(Method::PATCH, "kuvo/approval", Some(json!({ "otherComputers": value }))).await?;
         return Ok(());
     }
-    if at["id"] != "agents-update" {
-        return Err(bad("That isn't something to change."));
-    }
-    if value.as_bool().unwrap_or_default() != agents_update_themselves(&ctx.settings.home) {
-        files::write_secret(
-            &ctx.settings.home.join("box/agents-update-themselves.json"),
-            &serde_json::to_vec(value).expect("boolean"),
-        )
-        .map_err(|e| {
-            refused(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("It couldn't be saved: {e}"),
-            )
-        })?;
-    }
-    Ok(())
+    Err(bad("That isn't something to change."))
 }
 pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
     if at["id"] == "before" {
-        return everywhere::seen(ctx).await;
+        return if action["id"] == "use" { everywhere::use_before(ctx).await } else { everywhere::seen(ctx).await };
     }
     if let (Some(row), Some(asked)) = (at["id"].as_str(), action["id"].as_str())
         && let Some(id) = asked.strip_prefix("open-")
@@ -186,14 +162,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
             .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "System Settings couldn’t be opened. Try again."))??;
         return Ok(());
     }
-    match (at["id"].as_str(), action["id"].as_str()) {
-        (Some("version"), Some("update")) => {
-            ctx.ask(Method::POST, "kuvo/update", Some(json!({"now":true})))
-                .await?;
-        }
-        _ => return Err(no_action()),
-    }
-    Ok(())
+    Err(no_action())
 }
 
 #[cfg(test)]
@@ -257,17 +226,14 @@ mod tests {
 
     /// mini-local's page, with nothing out of the ordinary but what `change` makes of it.
     fn page<'a>(change: impl FnOnce(&mut Computer<'a>)) -> Value {
-        static USUAL: std::sync::LazyLock<(Value, Value)> = std::sync::LazyLock::new(|| (json!({"version":"1.0.0","setUp":true}), json!({"keepsAwake":true,"awakeNow":false})));
+        static USUAL: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| json!({"keepsAwake":true,"awakeNow":false}));
         let mut computer = Computer {
             title: "mini-local",
             name: "mini-local",
             here: false,
-            update: &USUAL.0,
-            main: true,
-            agents_update: false,
             disk: Some(Disk { free: 76_000_000_000, total: 494_000_000_000, almost_full: false }),
             done_with: None,
-            work: Some(&USUAL.1),
+            work: Some(&USUAL),
             others: Some(Ok(true)),
             permissions: None,
             screen: None,
@@ -297,7 +263,7 @@ mod tests {
         (refusal.status(), super::super::pages::said(refusal, "").await)
     }
 
-    /// All well, the page is three rows and what's updated: nothing about what macOS allows, what runs,
+    /// All well, the page is three rows: nothing about what macOS allows, what runs,
     /// or your other computers where there are none.
     #[test]
     fn all_well_the_page_says_only_what_can_be_changed() {
