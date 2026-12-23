@@ -112,6 +112,14 @@ impl Turn {
         Self { prompt: None, pace: Pace::default(), evidence: Evidence::new(whole, now), said: None }
     }
 
+    /// The agent read a message partway: what it does from here on is a turn of its own in the
+    /// conversation, and no word, step or nod from before belongs to it.
+    fn begins_anew(&mut self, now: Instant) {
+        let mut evidence = Evidence::new(true, now);
+        (evidence.agent, evidence.asks) = (self.evidence.agent, self.evidence.asks);
+        (self.evidence, self.pace) = (evidence, Pace::default());
+    }
+
     /// What's to be told now, if anything is.
     fn step(&mut self, now: Instant) -> Option<Value> {
         self.pace.step(&mut self.evidence, now);
@@ -132,6 +140,16 @@ impl Turn {
     fn next(&self, now: Instant) -> Option<Instant> {
         [self.pace.due(&self.evidence, now), self.evidence.due(now)].into_iter().flatten().min()
     }
+}
+
+/// Whether the steps before a message are a turn of their own in the conversation, as the app shows
+/// it: someone wrote it, or it's a card there. (A note only the agent sees changes nothing.)
+fn ends_the_steps_before(row: &Value) -> bool {
+    let kuvo = &row["metadata"]["kuvo"];
+    let note = &kuvo["note"];
+    row["type"] == "user" && kuvo["proposal"].is_null()
+        && (note.is_null() || note["from"] == "Its sessions" || !kuvo["parts"]["mail"].is_null() || !kuvo["wake"].is_null()
+            || kuvo_store::message_origin::persons_word(row))
 }
 
 /// The running turns, as their events, their asks and what they left running say.
@@ -157,6 +175,12 @@ impl Turns {
                 }
             }
             "session.inbox.delivered" => {
+                if let Some(turn) = self.0.get_mut(session)
+                    && data["inboxID"].as_str() != turn.prompt.as_deref()
+                    && ends_the_steps_before(&data["message"])
+                {
+                    turn.begins_anew(now);
+                }
                 if let Some(turn) = self.0.get_mut(session)
                     && let Some(prompt) = turn.prompt.as_deref()
                     && data["inboxID"] != prompt && data["message"]["metadata"]["kuvo"]["questionAnswer"]["turn"] != prompt
