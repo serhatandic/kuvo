@@ -63,6 +63,10 @@ mod own_skills;
 mod skill_chat;
 #[path = "skill_proposals.rs"]
 pub mod skill_proposals;
+#[path = "skill_tools.rs"]
+pub mod skill_tools;
+#[path = "service_tools.rs"]
+pub mod service_tools;
 #[path = "skill_import.rs"]
 mod skill_import;
 #[path = "look.rs"]
@@ -219,6 +223,7 @@ impl MarketplaceService {
     /// Skills are proposed through `proposals` from here on.
     pub fn give_proposals(self: &Arc<Self>, proposals: &crate::proposals::Proposals) {
         proposals.register(skill_proposals::KIND, Arc::new(skill_proposals::SkillProposals(self.clone())));
+        proposals.register(service_tools::KIND, Arc::new(service_tools::ServiceProposals(self.clone())));
         let _ = self.proposals.set(proposals.clone());
     }
 
@@ -1102,7 +1107,7 @@ impl MarketplaceService {
         if act.method == "GET" && act.item == "local-integrations" {
             return (200, json!({ "items": self.local_integration_cards().await }));
         }
-        if act.method == "POST" && matches!(act.item.as_str(), "check-local" | "add-local" | "remove-local") {
+        if act.method == "POST" && matches!(act.item.as_str(), "check-local" | "add-local" | "remove-local" | "turn-off-local" | "turn-on-local") {
             return self.local_action(&act.item, &act.body);
         }
         if act.method == "POST" && matches!(act.item.as_str(), "save-app" | "replace-app" | "rename-app" | "save-skill" | "edit-skill" | "adopt-skill" | "remove-app" | "remove-skill" | "remove-skill-everywhere" | "restore-skill" | "agent-skills") {
@@ -1131,6 +1136,32 @@ impl MarketplaceService {
             };
         }
         no(404, MISSING)
+    }
+
+    /// One of Kuvo's own, or one that came with an agent and was removed: added as it was last seen
+    /// (`version` and `revision`), in place of `was`.
+    async fn add_listed(&self, state: &Installations, id: &str, body: &Value) -> (u16, Value) {
+        if let Some(listed) = self.catalog.catalog().skills.into_iter().find(|skill| skill.id == id) {
+            let offered = Self::offer_skill(&listed);
+            if opt(body, "version") != Some(listed.version.as_str()) || opt(body, "revision") != Some(skill_revision(&offered).as_str()) {
+                return no(409, "Review the current version before installing it.");
+            }
+            if self.files_on_this_box(id) || state.skills.iter().any(|had| had.name == id && !Self::is_listed(had, &listed)) {
+                return no(409, "You have a skill of your own with this name. It stays as it is.");
+            }
+            return self.save("save-skill", json!({ "skill": offered, "was": body.get("was") }), &[]).await;
+        }
+        let Some((removed, builtin)) = removal_for(state, id).and_then(|removed| Some((removed, removed.builtin.as_ref()?))) else { return no(404, MISSING) };
+        let available = builtin_available(builtin);
+        if body.get("version") != available.get("version") || body.get("revision") != available.get("revision") {
+            return no(409, "Review the skill before adding it.");
+        }
+        self.save("restore-skill", json!({ "id": id, "key": removed.key }), &[]).await
+    }
+
+    /// A GitHub skill as its repository has it now, or at `at`, under the name it has here.
+    async fn newest_at(&self, source: &crate::skills::store::SkillSource, at: Option<&str>, name: &str) -> Result<InstalledSkill, SkillFailure> {
+        self.skill_library.github_skill(&github_source_body(source, at), false).await.and_then(|package| look::renamed(package, Some(name)))
     }
 
     fn stage_preview(&self, skill: InstalledSkill) -> (u16, Value) {
@@ -1673,18 +1704,24 @@ fn skill_changes(before: &[SkillFile], after: &[SkillFile]) -> Vec<Value> {
     changes
 }
 
-pub fn skill_document(name: &str, description: &str, body: &str, existing: &str) -> String {
+/// What a `SKILL.md` sets besides its name and when it's used, line by line.
+fn other_settings(document: &str) -> Vec<String> {
     let mut others = Vec::new();
-    let norm = existing.replace("\r\n", "\n");
+    let norm = document.replace("\r\n", "\n");
     if let Some(rest) = norm.strip_prefix("---\n") && let Some(end) = rest.find("\n---") {
         let mut skip = false;
         for line in rest[..end].lines() {
             if line.starts_with("name:") || line.starts_with("description:") { skip = true; continue; }
             if skip && line.starts_with(char::is_whitespace) { continue; }
             skip = false;
-            if !line.is_empty() { others.push(line); }
+            if !line.is_empty() { others.push(line.to_owned()); }
         }
     }
+    others
+}
+
+pub fn skill_document(name: &str, description: &str, body: &str, existing: &str) -> String {
+    let others = other_settings(existing);
     let extra = if others.is_empty() { String::new() } else { format!("{}\n", others.join("\n")) };
     format!("---\nname: {}\ndescription: {}\n{extra}---\n\n{}\n", serde_json::to_string(name).unwrap_or_default(), serde_json::to_string(description.trim()).unwrap_or_default(), body.trim())
 }
@@ -2169,7 +2206,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         Err(e) => e,
         Ok(st) => match st.skills.into_iter().find(|x| x.name == id).and_then(|x| Some((x.source.clone()?, x))) {
             None => no(404, MISSING),
-            Some((src, installed)) => match s.skill_library.github_skill(&github_source_body(&src, opt(&b, "ref")), false).await.and_then(|p| look::renamed(p, Some(&id))) {
+            Some((src, installed)) => match s.newest_at(&src, opt(&b, "ref"), &id).await {
                 Ok(newest) => {
                     // (A repository moves on without this skill changing.)
                     let current = same_files(&newest.files, &installed.files);
@@ -2183,21 +2220,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     });
     reg!(routes, svc, post_kuvo_marketplace_skills_id_add::Spec, id(true), |s, id, _q, b| match s.read_state() {
         Err(e) => e,
-        Ok(st) => {
-            if let Some(listed) = s.catalog.catalog().skills.into_iter().find(|x| x.id == id) {
-                let offered = MarketplaceService::offer_skill(&listed);
-                if opt(&b, "version") != Some(listed.version.as_str()) || opt(&b, "revision") != Some(skill_revision(&offered).as_str()) {
-                    no(409, "Review the current version before installing it.")
-                } else if s.files_on_this_box(&id) || st.skills.iter().any(|had| had.name == id && !MarketplaceService::is_listed(had, &listed)) {
-                    no(409, "You have a skill of your own with this name. It stays as it is.")
-                }
-                else { s.save("save-skill", json!({ "skill": offered, "was": b.get("was") }), &[]).await }
-            } else if let Some(rem) = removal_for(&st, &id) && let Some(bi) = &rem.builtin {
-                let avail = builtin_available(bi);
-                if b.get("version") != avail.get("version") || b.get("revision") != avail.get("revision") { no(409, "Review the skill before adding it.") }
-                else { s.save("restore-skill", json!({ "id": id, "key": rem.key }), &[]).await }
-            } else { no(404, MISSING) }
-        }
+        Ok(st) => s.add_listed(&st, &id, &b).await,
     });
     reg!(routes, svc, get_kuvo_marketplace_skills_id::Spec, id(true), |s, id, _q, _b| s.skill_get(&id).await);
     reg!(routes, svc, patch_kuvo_marketplace_skills_id::Spec, id(true), |s, id, _q, b| s.skill_patch(&id, &b).await);

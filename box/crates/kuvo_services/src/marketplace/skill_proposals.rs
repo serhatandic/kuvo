@@ -1,13 +1,14 @@
 //! Skills agents propose, new or changed, for the person to add or save on a card in the chat
 //! (`crate::proposals`). A yes saves it in the shared library (`own_skills`), its name
 //! checked on every computer. Someone else's skill, changed, becomes the person's own copy.
+use super::skill_tools::Act;
 use super::own_skills::{Content, file_text, package, split_document};
 use super::*;
 use crate::proposals::{Answer, changed, Change, Done, Draft, Later, ProposalKind, Style, View, refused_text};
 use crate::skills::{names::skill_name, store::pack_file};
 use kuvo_server::Refusal;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const KIND: &str = "skill";
 /// The most text a proposal takes: its card carries all of it.
@@ -54,7 +55,7 @@ pub(super) fn message((_, answer): (u16, Value)) -> String {
     answer["message"].as_str().unwrap_or("That couldn't be done. Try again.").to_owned()
 }
 
-fn refusal((status, answer): (u16, Value)) -> Refusal {
+pub(super) fn refusal((status, answer): (u16, Value)) -> Refusal {
     let status = http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
     // (What the card's route may say.)
     let status = if [400, 404, 409, 503].contains(&status.as_u16()) { status } else { http::StatusCode::CONFLICT };
@@ -117,11 +118,18 @@ impl MarketplaceService {
             for old in stored_skills(&self.home, &self.skills.skills_dir, None) {
                 rows.entry(old.id).or_insert(old.summary);
             }
-            if rows.is_empty() {
-                return Ok(format!("The user has no skills yet.{behind}"));
-            }
-            let rows: Vec<String> = rows.iter().map(|(name, used)| format!("- {name}: {}", used.split_whitespace().collect::<Vec<_>>().join(" "))).collect();
-            return Ok(format!("{}{behind}", rows.join("\n")));
+            let off = self.skills_here().map(|here| here.denied).unwrap_or_default();
+            let updates = self.skill_updates.lock().unwrap().clone();
+            let mut told: Vec<String> = rows.iter().map(|(name, used)| {
+                let mut line = format!("- {name}: {}", used.split_whitespace().collect::<Vec<_>>().join(" "));
+                if off.contains(name) { line.push_str(&format!(" (off on {})", self.computer_name)); }
+                if updates.contains_key(name) { line.push_str(" (has an update)"); }
+                line
+            }).collect();
+            if told.is_empty() { told.push("The user has no skills yet.".into()); }
+            let deleted: BTreeSet<String> = self.skills.skill_trash_entries().iter().map(|entry| str_at(entry, "folder").to_owned()).filter(|name| !rows.contains_key(name)).collect();
+            if !deleted.is_empty() { told.push(format!("\nDeleted, can be restored: {}", deleted.into_iter().collect::<Vec<_>>().join(", "))); }
+            return Ok(format!("{}{behind}", told.join("\n")));
         };
         let missing = || format!("The user has no skill called {name}. Call skill_read without a name to list them.{behind}");
         let current = self.skill_now(name).map_err(message)?.ok_or_else(missing)?;
@@ -303,8 +311,20 @@ fn fields(content: &Content, current: Option<&Current>, payload: &Payload) -> Ve
 pub struct SkillProposals(pub Arc<MarketplaceService>);
 
 impl ProposalKind for SkillProposals {
+    fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
+        Box::pin(async move {
+            let act = Act::of(payload).and_then(Result::ok).ok_or_else(|| Refusal::new(http::StatusCode::NOT_FOUND, "This can't be undone any more."))?;
+            self.0.undo_act(&act).await.map_err(refusal)
+        })
+    }
+
+    fn past(&self, payload: &Value) -> Option<String> {
+        self.0.act_past(&Act::of(payload)?.ok()?)
+    }
+
     fn view<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<View, String>> {
         Box::pin(async move {
+            if let Some(act) = Act::of(payload) { return self.0.act_view(&act?); }
             let payload: Payload = serde_json::from_value(payload.clone()).map_err(|_| "Kuvo couldn't read this proposal.".to_owned())?;
             let Some(skill) = &payload.skill else {
                 let content = proposed(&payload, None, &BTreeMap::new()).map_err(message)?;
@@ -355,6 +375,9 @@ impl ProposalKind for SkillProposals {
 
     fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async move {
+            if let Some(act) = Act::of(payload) {
+                return self.0.act_apply(act.map_err(|why| Refusal::new(http::StatusCode::CONFLICT, why))?, answer).await;
+            }
             let payload: Payload = serde_json::from_value(payload.clone())
                 .map_err(|_| Refusal::new(http::StatusCode::CONFLICT, "Kuvo couldn't read this proposal."))?;
             let service = &self.0;

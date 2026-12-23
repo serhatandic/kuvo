@@ -1,13 +1,17 @@
 //! The person's skills, for any agent: read them (`skill_read`), and propose a new one or a change
 //! (`skill_propose`). Proposing saves nothing: the person does, on the card it puts in the chat.
+//! And what else Marketplace does with a skill or a service, when they ask an agent for it: each
+//! asks them on a card, or is done at once with its Undo in the chat.
 
-use kuvo_services::proposals::Asker;
-use serde_json::{Map, Value};
+use kuvo_engine::bot_turns::ON_A_CARD;
+use kuvo_services::{marketplace::skill_tools::Came, proposals::Asker};
+use serde_json::{Map, Value, json};
 
 use super::{Caller, Said, refused, said};
 use crate::work::Work;
 
 const NOT_HERE: &str = "Skills can't be read on this computer.";
+const NO_SERVICES: &str = "Services can't be read on this computer.";
 
 impl Work {
     pub(super) async fn skill_read_tool(&self, args: &Map<String, Value>) -> Said {
@@ -20,18 +24,12 @@ impl Work {
 
     pub(super) async fn skill_propose_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
         let Some((proposals, skills)) = &self.proposing else { return refused(NOT_HERE) };
-        // (Never a subagent's own conversation: the person doesn't read there.)
-        let Some(caller) = caller.filter(|caller| !caller.data["parentID"].is_string() && !caller.data["metadata"]["kuvo"]["engineFor"].is_string()) else {
+        let Some(asker) = asker(caller) else {
             return refused("Only a conversation on this computer can propose a skill here.");
         };
         let draft = match skills.propose_skill(args).await {
             Ok(draft) => draft,
             Err(why) => return refused(why),
-        };
-        let asker = Asker {
-            session: caller.session.clone(),
-            bot: caller.bot.as_ref().map(|bot| bot.id.clone()),
-            name: caller.bot.is_some().then(|| caller.name.clone()),
         };
         match proposals.propose(asker, draft).await {
             Ok(made) => said(format!(
@@ -41,4 +39,67 @@ impl Work {
             Err(why) => refused(why),
         }
     }
+
+    pub(super) async fn service_read_tool(&self) -> Said {
+        let Some((_, marketplace)) = &self.proposing else { return refused(NO_SERVICES) };
+        match marketplace.read_services().await {
+            Ok(text) => said(text),
+            Err(why) => refused(why),
+        }
+    }
+
+    /// `skill_add`, `skill_change`, `service_add` and `service_change`.
+    pub(super) async fn marketplace_tool(&self, tool: &str, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
+        let services = tool.starts_with("service");
+        let Some((proposals, marketplace)) = &self.proposing else { return refused(if services { NO_SERVICES } else { NOT_HERE }) };
+        // (Before anything is done: the person sees it, or its card, in the conversation that asked.)
+        let Some(asker) = asker(caller) else {
+            return refused("Only a conversation the user reads can do this, on the computer it runs on. A subagent says in its result what should be done, so the conversation it works for does it.");
+        };
+        let came = match tool {
+            "skill_add" => marketplace.add_skills(args).await,
+            "skill_change" => marketplace.change_skill(args).await,
+            "service_add" => marketplace.add_service(args).await,
+            _ => marketplace.change_service(args).await,
+        };
+        match came {
+            Ok(Came::Said(words)) => said(words),
+            Ok(Came::Ask(draft)) => match proposals.propose(asker, draft).await {
+                Ok(made) => said(format!(
+                    "Asked the user, {ON_A_CARD}{}. Nothing is done yet. You get their answer as a message, so go on or end your turn; don't wait, and don't do it another way. If they leave it for three days it ends, and no message comes.",
+                    if made.replaced { ", in place of the one you asked before" } else { "" }
+                )),
+                Err(why) => refused(why),
+            },
+            Ok(Came::Done(step, told)) => {
+                let payload = step.payload.clone();
+                match proposals.done_at_once(asker, step) {
+                    Ok(step) => {
+                        let mut answer = said(told);
+                        answer.wake.changed = Some(json!([step]));
+                        answer
+                    }
+                    // (Without its Undo a change doesn't stay.)
+                    Err(why) => {
+                        let back = if services { marketplace.undo_service_change(&payload).await } else { marketplace.undo_skill_change(&payload).await };
+                        refused(match back {
+                            Ok(()) => format!("{why} So nothing was changed."),
+                            Err(failed) => format!("{why} This is done, and couldn't be taken back: {failed} Tell the user."),
+                        })
+                    }
+                }
+            }
+            Err(why) => refused(why),
+        }
+    }
+}
+
+/// Who asks. None: a subagent's own conversation, or none here, where the person doesn't read.
+fn asker(caller: Option<&Caller>) -> Option<Asker> {
+    let caller = caller.filter(|caller| !caller.data["parentID"].is_string() && !caller.data["metadata"]["kuvo"]["engineFor"].is_string())?;
+    Some(Asker {
+        session: caller.session.clone(),
+        bot: caller.bot.as_ref().map(|bot| bot.id.clone()),
+        name: caller.bot.is_some().then(|| caller.name.clone()),
+    })
 }

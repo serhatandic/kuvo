@@ -65,6 +65,11 @@ pub const AGENT_TOOLS: &[&str] = &[
     "show_widget",
     "skill_read",
     "skill_propose",
+    "skill_add",
+    "skill_change",
+    "service_read",
+    "service_add",
+    "service_change",
     "bot_read",
     "bot_propose",
     "bot_change",
@@ -248,6 +253,7 @@ impl Work {
                             | "show_widget"
                             | "mark_final"
                             | "skill_read"
+                            | "service_read"
                             | "bot_read"
                     );
                     // Group chats bind retries to the actual native step. The host
@@ -730,6 +736,8 @@ impl Work {
             "set_job" => self.set_job_tool(args, session, caller.as_ref()).await,
             "skill_read" => self.skill_read_tool(args).await,
             "skill_propose" => self.skill_propose_tool(caller.as_ref(), args).await,
+            "skill_add" | "skill_change" | "service_add" | "service_change" => self.marketplace_tool(name, caller.as_ref(), args).await,
+            "service_read" => self.service_read_tool().await,
             "bot_read" => self.bot_read_tool(caller.as_ref(), args).await,
             "bot_propose" => self.bot_propose_tool(caller.as_ref(), args).await,
             "bot_change" => self.bot_change_tool(caller.as_ref(), args).await,

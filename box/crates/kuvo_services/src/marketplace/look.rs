@@ -18,11 +18,11 @@ const ADD_AT_ONCE: usize = 4;
 const TEXT: usize = 8_000;
 
 /// The names skills have here, and the shared ones.
-struct Names { taken: HashSet<String>, skills: Vec<InstalledSkill> }
+pub(super) struct Names { taken: HashSet<String>, skills: Vec<InstalledSkill> }
 
 impl Names {
     /// The installed skill an offer is, if it is one.
-    fn installed(&self, offer: &Offer) -> Option<&InstalledSkill> {
+    pub(super) fn installed(&self, offer: &Offer) -> Option<&InstalledSkill> {
         self.skills.iter().find(|s| match &s.source {
             Some(source) => offer.add["repository"].as_str().is_some_and(|r| r.eq_ignore_ascii_case(&source.repository)) && offer.add["path"] == source.path,
             None => s.name == offer.name && offer.add.get("repository").is_none() && offer.text.as_deref() == Some(skill_text(s).as_str()),
@@ -55,11 +55,11 @@ pub(super) fn first_sentence(text: &str) -> String {
 fn count(n: usize, one: &str, many: &str) -> String { if n == 1 { format!("1 {one}") } else { format!("{n} {many}") } }
 
 /// A service's address, told from any page's by how it's written.
-fn like_a_service(url: &Url) -> bool {
+pub(super) fn like_a_service(url: &Url) -> bool {
     url.host_str().is_some_and(|h| h.starts_with("mcp.")) || url.path().trim_end_matches('/').rsplit('/').next().is_some_and(|last| matches!(last, "mcp" | "sse"))
 }
 
-fn what_a_command_does(line: &str) -> &'static str {
+pub(super) fn what_a_command_does(line: &str) -> &'static str {
     match line.split_whitespace().next().unwrap_or_default() {
         "npx" | "bunx" | "pnpx" | "pnpm" | "yarn" => "This downloads a package from npm and runs it with your permissions. Kuvo hasn’t checked it.",
         "uvx" | "uv" | "pipx" => "This downloads a package from PyPI and runs it with your permissions. Kuvo hasn’t checked it.",
@@ -160,7 +160,7 @@ impl MarketplaceService {
 
     /// What an offer is here: had already, or under a name that's taken. `given`: the names this
     /// list has handed out, so two of its skills never get the same one.
-    fn offer_card(&self, offer: &Offer, names: &Names, given: &mut HashSet<String>) -> Value {
+    pub(super) fn offer_card(&self, offer: &Offer, names: &Names, given: &mut HashSet<String>) -> Value {
         let mut card = json!({
             "name": offer.name, "title": offer.title, "line": first_sentence(&offer.description), "description": offer.description, "from": offer.from, "add": offer.add,
         });
@@ -181,7 +181,7 @@ impl MarketplaceService {
         card
     }
 
-    async fn names(&self) -> Names {
+    pub(super) async fn names(&self) -> Names {
         let skills = self.read_state().map(|s| s.skills).unwrap_or_default();
         let (builtins, folders) = self.discover_skills().await;
         let taken = skills.iter().map(|s| s.name.clone()).chain(builtins.into_iter().map(|b| b.skill.id)).chain(folders.into_iter().map(|f| f.id.to_lowercase()))
@@ -190,7 +190,7 @@ impl MarketplaceService {
     }
 
     /// A service in Kuvo's list or among the person's own, by its address or its site's.
-    async fn known_service(&self, url: &Url) -> Option<Value> {
+    pub(super) async fn known_service(&self, url: &Url) -> Option<Value> {
         let state = self.read_state().ok();
         let installed = state.iter().flat_map(|s| s.apps.iter());
         let host = url.host_str()?.trim_start_matches("www.");
@@ -231,7 +231,11 @@ impl MarketplaceService {
             }.await;
             (skill.as_ref().map_or(named, |s| s.name.clone()), skill)
         }).collect();
-        let fetched: Vec<(String, Result<InstalledSkill, SkillFailure>)> = futures_util::stream::iter(each).buffered(ADD_AT_ONCE).collect().await;
+        (200, self.save_fetched(futures_util::stream::iter(each).buffered(ADD_AT_ONCE).collect().await).await)
+    }
+
+    /// Adds skills as they were fetched, each by the name it gets, and says which couldn't be.
+    pub(super) async fn save_fetched(&self, fetched: Vec<(String, Result<InstalledSkill, SkillFailure>)>) -> Value {
         let (mut added, mut failed, mut problems) = (Vec::new(), Vec::new(), Vec::new());
         for (name, skill) in fetched {
             let title = plain_title(&name);
@@ -253,7 +257,7 @@ impl MarketplaceService {
                 failed.push(json!({ "name": name, "title": title, "message": answer["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("It couldn’t be added. Try again.") }));
             }
         }
-        (200, json!({ "added": added, "failed": failed, "problems": problems }))
+        json!({ "added": added, "failed": failed, "problems": problems })
     }
 }
 
