@@ -568,8 +568,9 @@ fn every_section_a_box_has_is_placed_on_purpose() {
     use kuvo::settings::layout::{ELSEWHERE, SHARED, tab_for};
     for section in kuvo_protocol::settings_pages::sections::SECTIONS {
         let off_tabs = ELSEWHERE.contains(&section.id) || SHARED.iter().any(|(_, shared)| *shared == section.id);
-        // Computers still serve Usage on Accounts to older apps. This app replaces it on Notifications.
-        let tab = if section.id == "usage" { None } else { section.tab };
+        // Computers still serve these on tabs for older apps. Here they
+        // live on Notifications and the shared Vault topic.
+        let tab = if matches!(section.id, "usage" | "vault") { None } else { section.tab };
         assert_eq!(tab_for(section.id, &[]).map(|tab| tab.id), tab, "{}", section.id);
         assert_eq!(off_tabs, tab.is_none(), "{} is on a tab, or placed off them", section.id);
     }
@@ -2471,7 +2472,7 @@ fn a_computers_vault_lists_what_waits_its_items_and_activity_in_the_boxs_words(c
     stand_in.show_vault();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "vault");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Vault"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Vault"));
     // What an agent waits for, its answers as buttons. Always Allow lets it use the item from now
     // on, which asks Touch ID or the computer's password first: where this app can't (as in this
     // test, with no way to ask), it's there, can't be pressed, and says why.
@@ -2553,13 +2554,18 @@ fn a_shown_token_goes_when_another_computer_is_picked(cx: &mut TestAppContext) {
     let place = view.read_with(cx, |view, _| view.place());
     pick(&workspace, cx, "devbox");
     assert!(shown(cx, "settings-form") && view.read_with(cx, |view, _| view.place()) == place);
-    view.update(cx, |view, cx| view.set_place("box/key_devbox/vault", cx));
+    view.update(cx, |view, cx| view.set_place("box/key_devbox/overview", cx));
     park(cx);
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "devbox");
     assert!(!shown(cx, "settings-form") && view.read_with(cx, |view, _| view.form().is_none()));
     assert!(sheet.upgrade().is_none(), "the sheet, and the token in it, are gone");
-    click(cx, "row-integration-github-here-key");
-    assert!(shown(cx, "settings-form") && !shown(cx, "settings-form-token-show"));
+    assert!(!shown(cx,"settings-tab-vault"));
+    // A legacy link also opens the one shared topic on the window’s computer.
+    view.update(cx, |view, cx| view.set_place("box/key_devbox/vault", cx));
+    park(cx);
+    assert_eq!(view.read_with(cx,|view,_|view.place()),"yours/vault");
+    assert!(!shown(cx,"settings-form"));
+    assert!(devbox.seen_at("GET","kuvo/settings/tabs/vault").is_empty());
     assert!(devbox.with_vault(|vault| vault.shown.is_empty()), "no value is asked of another computer");
     assert_eq!(stand_in.with_vault(|vault| vault.shown.len()), 1);
 }
@@ -3750,79 +3756,60 @@ fn the_vault_lists_its_items_in_one_list_with_only_what_isnt_the_default(cx: &mu
     // Each its kind's icon, its one quiet line, and only what isn't as usual.
     assert!(shown(cx, "row-item-v_github0001-icon") && shown(cx, "row-item-v_openai0001-icon"));
     assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-item-v_github0001")).as_deref(), Some("github.com · octo@example.com"));
-    assert!(!shown(cx, "row-item-v_github0001-tags") && shown(cx, "row-item-v_openai0001-tags"));
+    assert!(!shown(cx, "row-item-v_github0001-tags") && shown(cx, "row-item-v_openai0001-aside"));
     // Three items: neither a search nor filters, and no count.
     assert!(!shown(cx, "row-items-field") && !shown(cx, "row-items-chip-0") && !shown(cx, "row-items-heading-count"));
-    // Integration tokens: one folded line, opened to show where each is kept.
-    assert!(shown(cx, "row-integration-tokens") && !shown(cx, "row-integration-github-k1"));
-    click(cx, "row-integration-tokens");
-    assert!(shown(cx, "row-integration-github-k1"));
-    // Export: under its heading, one row and its button; no backup row.
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-export")).as_deref(), Some("Export Items"));
-    assert!(shown(cx, "row-export-export") && !shown(cx, "row-backup"));
-    // Add…: a menu of the kinds, then importing.
+    assert!(!shown(cx, "row-integration-tokens"));
+    assert!(!shown(cx,"row-pause-switch") && !shown(cx,"row-export"));
     click(cx, "row-items-heading-add");
-    for kind in ["Sign-in", "API Key", "SSH Key", "File", "Note", "Import from a Password Manager…"] {
+    for kind in ["Sign-in", "API Key", "SSH Key", "File", "Note"] {
         assert!(shown(cx, &format!("menu-item-{kind}")), "{kind} in Add…");
     }
+    assert!(!shown(cx,"menu-item-Import from a Password Manager…"));
 }
 
-/// The integration tokens' folded line has its chevron at its end, after "Managed in Integrations",
-/// folded or open (#6319).
 #[gpui::test]
-fn the_vault_tokens_folded_line_has_its_chevron_at_its_end(cx: &mut TestAppContext) {
-    let (_stand_in, _workspace, cx, _view) = vault_page(cx, "three");
-    for open in [false, true] {
-        let row = bounds(cx, "row-integration-tokens").expect("the folded line");
-        let fold = bounds(cx, "row-integration-tokens-fold").expect("its chevron");
-        let aside = bounds(cx, "row-integration-tokens-aside").expect("where they're managed");
-        assert!(fold.left() >= aside.right(), "open {open}: the chevron comes after its aside: fold={fold:?}, aside={aside:?}");
-        assert!(fold.left() > row.center().x, "open {open}: the chevron is at the row's end: fold={fold:?}, row={row:?}");
-        if !open {
-            click(cx, "row-integration-tokens");
-        }
-    }
-}
-
-/// Every card on the Vault page is under a heading (#5799): the integration tokens are the Items
-/// card's last row, Pause Agents' Use is under Agents' Access, Export under its own.
-#[gpui::test]
-fn every_card_on_the_vault_page_has_its_heading(cx: &mut TestAppContext) {
+fn the_vault_topic_opens_an_item_with_its_access_first(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx, view) = vault_page(cx, "three");
-    let cards = view.read_with(cx, |view, _| view.page_cards());
-    let headings: Vec<&str> = cards.iter().map(|(heading, _)| heading.as_str()).collect();
-    assert_eq!(headings, ["Items", "Agents’ Access", "Export", "Activity"]);
-    assert_eq!(cards[0].1.last().map(String::as_str), Some("row-integration-tokens"));
-    assert!(cards[0].1.iter().any(|key| key == "row-item-v_github0001"));
-    assert_eq!(cards[1].1, ["row-pause"]);
+    click(cx, "row-item-v_github0001");
+    let rows = view.read_with(cx, |view, _| view.page_rows());
+    assert!(rows.iter().any(|id| id == "vault-name"));
+    assert!(rows.iter().any(|id| id == "vault-recipient"));
+    assert!(!rows.iter().any(|id| id == "row-items-heading"));
 }
 
 #[gpui::test]
-fn many_items_are_counted_filtered_and_searched_and_what_waits_shows_its_bot(cx: &mut TestAppContext) {
+fn the_vault_topic_keeps_activity_under_items_and_browser_settings(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    let rows = view.read_with(cx, |view, _| view.page_rows());
+    let at = |id: &str| rows.iter().position(|row| row == id).unwrap();
+    assert!(at("row-item-v_openai0001") < at("row-activity"));
+    assert!(shown(cx, "row-activity-fold"));
+    click(cx, "row-activity");
+    assert!(view.read_with(cx, |view, _| view.page_rows()).len() > rows.len());
+}
+
+#[gpui::test]
+fn many_items_are_searched_together_and_what_waits_shows_its_bot(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx, view) = vault_page(cx, "many");
     let items = |view: &Entity<SettingsView>, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.page_rows().into_iter().filter(|key| key.starts_with("row-item-")).count());
     assert_eq!(items(&view, cx), 24);
-    assert!(shown(cx, "row-items-heading-count"));
-    // Files only.
-    click(cx, "row-items-chip-4");
-    assert_eq!(items(&view, cx), 3);
-    click(cx, "row-items-chip-0");
-    assert_eq!(items(&view, cx), 24);
+    assert!(!shown(cx,"row-items-chip-4"));
     // Searched.
     click(cx, "row-items-field");
     cx.simulate_input("stripe");
     assert_eq!(items(&view, cx), 2);
-    // What waits for you, each with its bot's face; a refused token said on the folded line.
+    // What waits for you, each with its bot’s face.
     assert!(shown(cx, "row-ask-q_herald0001-face") && shown(cx, "row-ask-q_herald0001-give"));
     assert!(shown(cx, "row-paused-bot_ranger-let-go-on"));
-    assert!(shown(cx, "row-integration-tokens-badge"));
+    assert!(!shown(cx, "row-integration-tokens"));
 }
 
 #[gpui::test]
 fn an_empty_vault_says_what_its_for_and_offers_add_and_import(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx, view) = vault_page(cx, "empty");
-    assert!(view.read_with(cx, |view, _| view.row_detail("row-items-empty")).is_some_and(|words| words.starts_with("Keep website sign-ins, API keys")));
-    assert!(shown(cx, "row-items-empty-add") && shown(cx, "row-items-empty-import-from-a-password-manager") && !shown(cx, "row-items-empty-restore-a-backup"));
+    assert!(view.read_with(cx, |view, _| view.row_detail("row-items-empty")).is_some_and(|words| words.starts_with("Add what they may use")));
+    assert!(shown(cx, "row-items-empty-add") && shown(cx, "row-items-empty-import") && !shown(cx, "row-items-empty-restore-a-backup"));
     assert!(!shown(cx, "row-export"), "nothing to export yet");
     assert!(!shown(cx, "row-items-heading-add"), "one Add…: the first step's");
 }
@@ -3848,6 +3835,29 @@ fn an_api_key_is_added_for_my_bots_by_default(cx: &mut TestAppContext) {
     assert_eq!((sent[0].2["who"].as_str(), sent[0].2["value"].as_str()), (Some("bots"), Some("re_made_up_0001")));
     assert!(!shown(cx, "settings-form"));
     assert!(view.read_with(cx, |view, _| view.page_rows()).iter().any(|key| view.read_with(cx, |view, _| view.row_detail(key)).is_some() && key.starts_with("row-item-v_added")));
+}
+
+#[gpui::test]
+fn vault_add_gains_the_bot_picker_without_losing_the_form(cx: &mut TestAppContext) {
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    stand_in.with_vault(|v| v.topic("waiting-bots"));
+    view.update(cx, |view, cx| view.try_again_tab(cx));
+    park(cx);
+    click(cx, "row-items-heading-add");
+    click(cx, "menu-item-API Key");
+    assert!(!shown(cx, "settings-form-who-some"));
+    click(cx, "settings-form-name-field");
+    cx.simulate_input("Example");
+    click(cx, "settings-form-value-field");
+    cx.simulate_input("example-only");
+    stand_in.with_vault(|v| v.topic("reopened"));
+    view.update(cx, |view, cx| view.try_again_tab(cx));
+    park(cx);
+    click(cx, "settings-form-who-some");
+    click(cx, "settings-form-bots-bot_mira");
+    click(cx, "settings-form-submit");
+    let sent = vault_sends(&stand_in);
+    assert!(sent.len() == 1 && sent[0].2["name"] == "Example" && sent[0].2["bots"] == json!(["bot_mira"]));
 }
 
 #[gpui::test]
@@ -3949,7 +3959,7 @@ fn a_click_outside_a_sheet_keeps_what_was_typed(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_import_picks_sign_ins_adds_them_for_who_was_chosen_and_says_what_couldnt_be(cx: &mut TestAppContext) {
     let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
-    click(cx, "row-items-heading-add");
+    click(cx, "row-items-heading-more");
     click(cx, "menu-item-Import from a Password Manager…");
     let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).expect("the import sheet");
     assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "choose");
@@ -4034,11 +4044,13 @@ fn closing_an_import_forgets_what_was_read_and_an_encrypted_export_says_how_to_e
 fn an_export_asks_its_you_first_warns_the_file_is_readable_and_says_what_it_left_out(cx: &mut TestAppContext) {
     let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
     let asked = seeing(cx, kuvo::confirm_you::Answer::No);
-    click(cx, "row-export-export");
+    click(cx, "row-items-heading-more");
+    click(cx, "menu-item-Export…");
     assert_eq!(asked.lock().unwrap().as_slice(), ["export the Vault"]);
     assert!(view.read_with(cx, |view, _| view.vault_sheet().is_none()), "not you: no sheet");
     seeing(cx, kuvo::confirm_you::Answer::Yes);
-    click(cx, "row-export-export");
+    click(cx, "row-items-heading-more");
+    click(cx, "menu-item-Export…");
     let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).expect("the export sheet");
     assert_eq!(sheet.read_with(cx, |sheet, _| sheet.step_name()), "export");
     assert!(shown(cx, "vault-export-readable") && shown(cx, "vault-export-files") && shown(cx, "vault-export-save"));

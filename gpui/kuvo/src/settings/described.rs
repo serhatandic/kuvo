@@ -253,7 +253,7 @@ fn segmented(described: &Described) -> bool {
     (2..=3).contains(&described.choices.len()) && described.choices.iter().all(|choice| choice.line.is_none() && choice.title.chars().count() <= 14)
 }
 
-fn row(described: &Described, drawing: &Drawing) -> Row {
+pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
     let key = key(&described.id);
     let why = described.why_not().filter(|why| !why.is_empty()).map(str::to_owned);
     // What can be changed from here says so (`can: true`); one that doesn't has nothing to change.

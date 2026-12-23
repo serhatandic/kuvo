@@ -848,7 +848,13 @@ test('what a bot asks appears in another computer’s conversation asks, and can
   assert.equal((await tool()).json.isError,false);
   const expiryCard=(await expiryStream.next()).value.asks[0];
   assert.ok(expiryCard.id);
-  assert.deepEqual((await expiryStream.next()).value.asks,[]);
+  // A posted card can start waiting when the conversation goes idle before it expires.
+  for (;;) {
+    const frame=await expiryStream.next();
+    assert.equal(frame.done,false);
+    if (!frame.value.asks.length) break;
+    assert.deepEqual(frame.value.asks.map(card=>card.id),[expiryCard.id]);
+  }
   const late=await local('POST',asks+'/'+expiryCard.id,{answer:'once'},desktop);
   assert.equal(late.status,404,late.text);
   expiryEvents.close();

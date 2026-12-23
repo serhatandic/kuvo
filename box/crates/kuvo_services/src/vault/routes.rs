@@ -31,8 +31,8 @@ pub(crate) fn on_this_computer(request: &DispatchRequest) -> bool {
 
 /// A vault client proved by the original authenticated request. It can only
 /// be constructed inside the vault, never from a transport field.
-#[derive(Clone)]
-pub(crate) struct VerifiedVaultClient(String);
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedVaultClient(pub(super) String);
 
 pub struct Resident {
     /// Itself, for work sent to its own thread.

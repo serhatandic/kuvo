@@ -1,6 +1,7 @@
 //! The vault page contains metadata and masked form fields only. Its operations
 //! run through the vault routes as the originally authenticated client.
 use super::pages::computer_title;
+use super::tabs::status;
 use super::*;
 use crate::vault::{Grant, How, Item, Kind, Who, site_of};
 use serde::Deserialize;
@@ -45,7 +46,10 @@ struct Facts {
     grant_details: Vec<Value>,
     #[serde(default)]
     computer_key: Option<String>,
-
+    #[serde(skip)]
+    status: Vec<Value>,
+    #[serde(skip)]
+    bots_ready: bool,
 }
 #[derive(Deserialize)]
 struct Bot {
@@ -63,40 +67,124 @@ fn face(bot: &Bot) -> Value {
     }
     face
 }
+/// A write rechecks its own dependencies, independent of the tab's background reads.
+#[derive(Clone)]
+pub(super) struct Needs {
+    edit: Option<String>,
+    bots: bool,
+    computers: bool,
+    asks: bool,
+}
+impl Needs {
+    pub(super) fn for_row(row: &str, action: Option<&str>, values: &Value) -> Self {
+        let asks = row.starts_with("ask-");
+        Self {
+            edit: row.strip_prefix("item-").filter(|_| action == Some("edit")).map(str::to_owned),
+            bots: values["who"] == "some" || matches!(action, Some("who" | "delete")) || asks,
+            computers: row.starts_with("item-"),
+            asks,
+        }
+    }
+}
+
 async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
-    let raw = ctx.ask(Method::GET, "kuvo/vault", None).await?;
-    let mut known: Facts = serde_json::from_value(raw.clone())
-        .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    known.item_details = raw["items"].as_array().into_iter().flatten().filter_map(|item| Some((item["id"].as_str()?.into(), item.clone()))).collect();
+    let raw = ctx.primary("kuvo/vault").await?;
+    let mut known: Facts = serde_json::from_value(raw.clone()).map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    known.item_details =
+        raw["items"].as_array().into_iter().flatten().filter_map(|item| Some((item["id"].as_str()?.into(), item.clone()))).collect();
     known.grant_details = raw["grants"].as_array().cloned().unwrap_or_default();
-    let (computers, asks, lines, bots) = tokio::join!(
-        ctx.ask(Method::GET, "kuvo/computers", None),
-        ctx.ask(Method::GET, "kuvo/vault/asks", None),
-        async { if activity && known.state.made && !known.state.locked { Some(ctx.ask(Method::GET, "kuvo/vault/activity?limit=50", None).await) } else { None } },
-        ctx.ask(Method::GET, "kuvo/bots", None)
-    );
-    // A whole tab must not make an unread list look empty.
-    let required = |result: Result<Value, Refusal>| {
-        if ctx.whole_tab { result.map(Some) } else { Ok(result.ok()) }
-    };
-    known.computer_key = required(computers)?
-        .and_then(|v| v["computers"].as_array()?.iter().find(|row| row["here"] == true)
-            .and_then(|row| row["key"].as_str()).map(str::to_owned));
     known.items.sort_by_key(|i| i.name.to_lowercase());
-    if let Some(asks) = required(asks)? {
-        known.asks = asks["asks"].as_array().cloned().unwrap_or_default();
+    if known.state.locked {
+        return Ok(known);
     }
-    if let Some(lines) = lines.map(required).transpose()?.flatten() {
-        known.activity = lines["entries"].as_array().cloned().unwrap_or_default();
+    let mut needs = ctx.vault_action.clone().unwrap_or(Needs { edit: None, computers: true, bots: true, asks: true });
+    // Editing a computer-local item must establish which computer owns it.
+    if let Some(id) = needs.edit.as_deref() {
+        needs.computers = known.items.iter().any(|i| i.id == id && i.only_on_computer.as_deref().is_some_and(|c| c != "here"));
     }
-    if let Some(bots) = required(bots)? {
-        known.bots = bots["bots"].as_array().into_iter().flatten()
-            .filter_map(|b| serde_json::from_value::<Bot>(b.clone()).ok())
-            .collect();
+    let detail = |needed, path| async move { if needed { ctx.detail(path).await } else { None } };
+    let (computers, asks, bots) =
+        tokio::join!(detail(needs.computers, "kuvo/computers"), detail(needs.asks, "kuvo/vault/asks"), detail(needs.bots, "kuvo/bots"));
+    let mut take = |needed: bool, part: Option<Result<Value, String>>, id: &str, title: &str| -> Result<Option<Value>, Refusal> {
+        if !needed {
+            return Ok(None);
+        }
+        let problem = match part {
+            Some(Ok(value)) => return Ok(Some(value)),
+            Some(Err(why)) if ctx.vault_action.is_some() => return Err(refused(StatusCode::SERVICE_UNAVAILABLE, why)),
+            Some(Err(why)) => Some(why),
+            None => None,
+        };
+        known.status.push(status(id, title, problem.as_deref()));
+        Ok(None)
+    };
+    let computers = take(needs.computers, computers, "vault-computers", "Computers")?;
+    let waiting = take(needs.asks, asks, "vault-asks", "Requests")?;
+    let bots = take(needs.bots, bots, "vault-bots", "Bots")?;
+    if let Some(value) = computers {
+        known.computer_key = value["computers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["here"] == true)
+            .and_then(|row| row["key"].as_str())
+            .map(str::to_owned);
+        if known.computer_key.is_none() {
+            let why = "Kuvo couldn’t identify this computer.";
+            if ctx.vault_action.is_some() {
+                return Err(refused(StatusCode::SERVICE_UNAVAILABLE, why));
+            }
+            known.status.push(status("vault-computers", "Computers", Some(why)));
+        }
+    }
+    if let Some(value) = bots {
+        known.bots_ready = value["bots"].is_array();
+        known.bots = value["bots"].as_array().into_iter().flatten().filter_map(|b| serde_json::from_value::<Bot>(b.clone()).ok()).collect();
         known.bots.sort_by_key(|b| b.name.to_lowercase());
+    }
+    if let Some(value) = waiting {
+        known.asks = value["asks"].as_array().cloned().unwrap_or_default();
+        if let Some(why) = value["unreadable"].as_str() {
+            known.status.push(status("vault-asks", "Requests", Some(why)));
+        }
+    }
+    if activity && known.state.made && ctx.vault_action.is_none() {
+        if let Some(parts) = &ctx.parts {
+            let client = ctx.vault_client.get().and_then(Option::as_ref).ok_or_else(no_action)?;
+            for source in ctx.settings.vault.activity_sources(client) {
+                let key = format!("activity-{}", source.key);
+                let title = format!("Activity on {}", source.name);
+                let Some(read) = source.read else {
+                    known.status.push(
+                        json!({"id":key,"kind":"status","title":title,"line":"This computer isn’t answering. Its activity isn’t listed."}),
+                    );
+                    continue;
+                };
+                match parts.part(&key, ctx.refresh, read) {
+                    Some(Ok(Value::Array(entries))) => {
+                        for mut entry in entries {
+                            entry["computer"] = json!(source.name);
+                            entry["computerKey"] = json!(source.key);
+                            known.activity.push(entry);
+                        }
+                    }
+                    Some(Err(why)) => known.status.push(status(&key, &title, Some(&why))),
+                    _ => known.status.push(status(&key, &title, None)),
+                }
+            }
+            known.activity.sort_by_key(|entry| std::cmp::Reverse(entry["at"].as_u64()));
+            known.activity.truncate(50);
+        } else {
+            let lines = ctx.ask(Method::GET, "kuvo/vault/activity?limit=50", None).await?;
+            known.activity = lines["entries"].as_array().cloned().unwrap_or_default();
+            for (i, why) in lines["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).enumerate() {
+                known.status.push(json!({"id":format!("activity-note-{i}"),"kind":"status","title":why}));
+            }
+        }
     }
     Ok(known)
 }
+
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
@@ -164,53 +252,6 @@ fn label(s: &str) -> String {
         .map(capitalized)
         .collect::<Vec<_>>()
         .join(" ")
-}
-/// How long a page read waits on your other computers for their integration tokens.
-const TOKENS_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
-
-#[derive(Default)]
-pub(super) struct IntegrationTokens {
-    last: Option<(std::time::Instant, Value)>,
-    pending: bool,
-    failed: bool,
-    tried: Option<std::time::Instant>,
-}
-
-/// Every computer's integration tokens. A whole tab gives them a slot immediately;
-/// discovery is shared and its completion wakes the tab's follower.
-async fn integration_tokens(ctx: &Context) -> Option<(Value, Option<String>)> {
-    if !ctx.whole_tab {
-        let asked = tokio::time::timeout(TOKENS_WAIT, ctx.ask(Method::GET, "kuvo/marketplace/tokens", None)).await;
-        let mut state = ctx.settings.integration_tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Ok(Ok(kept)) = asked {
-            state.last = Some((std::time::Instant::now(), kept));
-        }
-        return state.last.as_ref().map(|(_, value)| (value.clone(), None));
-    }
-    let mut state = ctx.settings.integration_tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !state.pending && state.tried.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) && state.last.as_ref().is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(30)) {
-        state.pending = true;
-        state.tried = Some(std::time::Instant::now());
-        let mut ctx = ctx.clone();
-        ctx.cancel = CancellationToken::new();
-        tokio::spawn(async move {
-            let _cancel = ctx.cancel.clone().drop_guard();
-            let result = tokio::time::timeout(TOKENS_WAIT, ctx.ask(Method::GET, "kuvo/marketplace/tokens", None)).await;
-            let mut state = ctx.settings.integration_tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.pending = false;
-            if let Ok(Ok(kept)) = result {
-                state.last = Some((std::time::Instant::now(), kept));
-                state.failed = false;
-            } else {
-                state.failed = true;
-            }
-            ctx.settings.changed.send_modify(|n| *n = n.wrapping_add(1));
-        });
-    }
-    state.last.as_ref().map(|(at, value)| {
-        let age = at.elapsed().as_secs();
-        (value.clone(), (age >= 30 || state.failed).then(|| if age < 60 { format!("Last read {age} sec ago") } else { format!("Last read {} min ago", age / 60) }))
-    })
 }
 /// The action an integration token's row opens in place: its form only shows, and sends nothing.
 const SHOW_TOKEN: &str = "show";
@@ -683,6 +724,9 @@ fn ask_row(ask: &Value, known: &Facts, confirms: bool, computer: &str) -> Value 
         }
         actions.push(json!({"id":"give","title":"Give…","form":form}));
     }
+    if !known.bots_ready && ask["bot"].is_string() {
+        actions.retain(|action| action["id"] != "give");
+    }
     row["actions"] = json!(actions);
     row
 }
@@ -927,6 +971,14 @@ fn who_tags(known: &Facts, item: &Item) -> Vec<String> {
         match (bots.as_slice(), projects) {
             ([], 0) => tags.push("Only you".into()),
             ([bot], 0) => tags.push(known.bots.iter().find(|b| &b.id == *bot).map_or_else(|| "1 bot".to_owned(), |b| b.name.clone())),
+            ([a, b], 0) if !grants.iter().any(|g| g.how == How::Ask) => {
+                // Grants establish the count even before names arrive.
+                let name = |id: &String| known.bots.iter().find(|bot| bot.id == *id).map(|bot| bot.name.as_str());
+                tags.push(match (name(a), name(b)) {
+                    (Some(first), Some(second)) => format!("{first}, {second}"),
+                    _ => "2 bots".to_owned(),
+                });
+            }
             (bots, 0) => tags.push(format!("{} bots", bots.len())),
             ([], 1) => tags.push("1 project".into()),
             ([], projects) => tags.push(format!("{projects} projects")),
@@ -998,13 +1050,13 @@ fn who_field(known: &Facts, adds: Adds, asker: Option<&str>) -> Value {
         _ => "Bots that can use it can also read it.",
     };
     let mut choices = vec![json!({"id":"bots","title":"My Bots"})];
-    if !known.bots.is_empty() {
+    if known.bots_ready && !known.bots.is_empty() {
         choices.push(json!({"id":"some","title":"Only Some"}));
     }
     choices.push(json!({"id":"nobody","title":"Nobody for Now"}));
     let asker = asker.filter(|bot| known.bots.iter().any(|b| b.id == *bot));
     let mut field = json!({"id":"who","title":"Who can use it","kind":"choice","value":if asker.is_some() {"some"} else {"bots"},"choices":choices,"line":line});
-    if !known.bots.is_empty() {
+    if known.bots_ready && !known.bots.is_empty() {
         // (The one who asked first, then the rest A–Z.)
         let mut bots = known.bots.iter().collect::<Vec<_>>();
         bots.sort_by_key(|bot| Some(bot.id.as_str()) != asker);
@@ -1022,7 +1074,7 @@ fn chosen_who(known: &Facts, values: &Value) -> Result<Option<Value>, &'static s
         Some("some") => {
             let bots = values["bots"].as_array().into_iter().flatten().filter_map(Value::as_str)
                 .filter(|bot| known.bots.iter().any(|b| b.id == *bot)).map(|bot| json!({"bot":bot})).collect::<Vec<_>>();
-            if bots.is_empty() { Err("Pick the bots that can use it, or choose Nobody for Now.") } else { Ok(Some(Value::Array(bots))) }
+            if bots.is_empty() || values["bots"].as_array().is_none_or(|ids| ids.len()!=bots.len()) { Err("Pick the bots that can use it, or choose Nobody for Now.") } else { Ok(Some(Value::Array(bots))) }
         }
         Some(_) => Err("Choose who can use it."),
     }
@@ -1091,7 +1143,12 @@ fn day_words(at: jiff::Zoned, now: &jiff::Zoned) -> String {
     }
 }
 pub async fn read(ctx: &Context) -> Value {
-    let (computer, known) = tokio::join!(computer(ctx), facts(ctx, !ctx.quiet && !ctx.searching));
+    let known = facts(ctx, !ctx.quiet && !ctx.searching).await;
+    let computer = if ctx.whole_tab || ctx.vault_action.is_some() {
+        if super::pages::from_here(ctx) {
+            super::pages::in_words(&super::pages::local_title())
+        } else { "this computer".into() }
+    } else { computer(ctx).await };
     let known = match known {
         Ok(k) => k,
         Err(e) => {
@@ -1187,6 +1244,11 @@ pub async fn read(ctx: &Context) -> Value {
             row["actions"].as_array_mut().unwrap().push(json!({"id":"copy-public-key","title":"Copy Public Key","copies":public}));
             row["actions"][0]["form"]["fields"].as_array_mut().unwrap().push(json!({"id":"publicKey","title":"Public Key","kind":"text","value":public,"can":{"why":"Safe to share. This is the public key."},"mono":true}));
         }
+        if item.only_on_computer.as_deref().is_some_and(|key| key != "here") && known.computer_key.is_none() {
+            row["actions"] = json!([]);
+            row["aside"] = json!("Checking where it’s kept…");
+            return row;
+        }
         let held_elsewhere = item.only_on_computer.is_some() && (details["availableHere"] == false || item.only_on_computer.as_deref().is_some_and(|key| key != "here" && Some(key) != known.computer_key.as_deref()));
         let holder = held_elsewhere.then(|| details["onlyOnComputerName"].as_str().unwrap_or("another computer"));
         where_shown(&mut row["actions"][0]["form"], item, local_caller, holder, &computer);
@@ -1228,9 +1290,25 @@ pub async fn read(ctx: &Context) -> Value {
                 }
             }
         }
+        if !known.bots_ready || known.computer_key.is_none() {
+            row["actions"].as_array_mut().unwrap().retain(|a| a["id"] != "who");
+        } else if ctx.whole_tab {
+            // Never call absence from a bounded history “never used”.
+            for field in row["actions"][1]["form"]["fields"].as_array_mut().into_iter().flatten() {
+                let Some(bot) = text(&field["id"]).strip_prefix("bot-") else {continue};
+                if let Some(used) = known.activity.iter().find(|e| e["item"]==item.id && e["bot"]==bot && e["what"]=="used")
+                    && let Some(at) = used["at"].as_i64().and_then(|ms|jiff::Timestamp::from_millisecond(ms).ok()) {
+                    let at=at.to_zoned(zone.clone());
+                    field["line"]=json!(format!("Used {} at {}",day_words(at.clone(),&now),at.strftime("%-I:%M %p")));
+                }
+            }
+        }
         if details["integrationOnly"] == true {
             tags.clear();
             show_key_uses(&mut row, item, details);
+        }
+        if ctx.whole_tab && details["integrationOnly"] != true {
+            row["aside"] = json!(if tags.is_empty() { "My bots".to_owned() } else { tags.join(" · ") });
         }
         if !tags.is_empty() { row["tags"] = json!(tags); }
         if state.paused_items.contains_key(&item.id) {
@@ -1253,49 +1331,45 @@ pub async fn read(ctx: &Context) -> Value {
         list["search"] = json!({"placeholder":"Search items…","empty":"Nothing in the Vault matches “{query}”."});
     }
     let kinds = FILTERS.iter().filter(|(id, _)| known.items.iter().any(|item| kind_of(item).1 == *id)).collect::<Vec<_>>();
-    if kinds.len() >= 2 && count >= FILTERED_FROM {
+    if !ctx.whole_tab && kinds.len() >= 2 && count >= FILTERED_FROM {
         let mut filters = vec![json!({"id":"all","title":"All"})];
         filters.extend(kinds.into_iter().map(|(id, title)| json!({"id":id,"title":title})));
         list["filters"] = json!(filters);
     }
     let mut items_card = vec![list];
-    // Integrations' tokens and sign-ins, each computer's own (#5638): one folded line, the last of
-    // the Items card (they're the Vault's items too, #5799), open to see where each is kept, and
-    // changed only in Integrations. It asks every computer, so it isn't read for a search or a
-    // form's check, and a page never waits long on it: past a moment, what was last heard is shown.
-    let integration_tokens = if !ctx.searching && !ctx.quiet { integration_tokens(ctx).await } else { None };
     let mut token_titles = BTreeMap::new();
-    if let Some((kept, age)) = integration_tokens {
-        let tokens = kept["tokens"].as_array().cloned().unwrap_or_default();
-        token_titles = tokens.iter().map(|kept| (text(&kept["app"]).to_owned(), text(&kept["title"]).to_owned())).collect();
-        let items = integration_rows(&ctx.settings.vault, &tokens, local_caller).await;
-        if !items.is_empty() {
-            let title = if items.len() == 1 { "1 integration token".to_owned() } else { format!("{} integration tokens", items.len()) };
-            let mut list = json!({"id":"integration-tokens","title":title,"kind":"list","items":items,"folded":true,"aside":"Managed in Integrations","empty":"No integration tokens."});
-            if let Some(age) = age { list["line"] = json!(age); }
-            let refused = tokens.iter().filter(|kept| kept["refused"] == true).collect::<Vec<_>>();
-            match refused.as_slice() {
-                [] => {}
-                [one] => list["badge"] = json!({"words":format!("{} refused its sign-in", text(&one["title"])),"tone":"warning"}),
-                more => list["badge"] = json!({"words":format!("{} integrations refused their sign-ins", more.len()),"tone":"warning"}),
+    let mut details = known.status.clone();
+    if !ctx.searching && !ctx.quiet && ctx.vault_action.is_none() {
+        match ctx.detail("kuvo/marketplace/tokens").await {
+            Some(Ok(kept)) => {
+                let tokens = kept["tokens"].as_array().cloned().unwrap_or_default();
+                token_titles = tokens.iter().map(|k| (text(&k["app"]).to_owned(),text(&k["title"]).to_owned())).collect();
+                if ctx.whole_tab {
+                    for token in tokens.iter().filter(|token| token["refused"] == true) {
+                        let mut row = integration_row(token,local_caller);
+                        row["title"] = json!(format!("{} refused Kuvo’s sign-in",text(&token["title"])));
+                        row["line"] = json!("Agents can’t use it until you sign in again.");
+                        row["actions"] = json!([]);
+                        row.as_object_mut().unwrap().shift_remove("badge");
+                        items_card.push(row);
+                    }
+                } else {
+                    // Older section readers can still open their token sheets.
+                    let items = integration_rows(&ctx.settings.vault, &tokens, local_caller).await;
+                    if !items.is_empty() {
+                        let title = if items.len() == 1 { "1 integration token".to_owned() } else { format!("{} integration tokens",items.len()) };
+                        items_card.push(json!({"id":"integration-tokens","title":title,"kind":"list","items":items,"folded":true,"aside":"Managed in Integrations","empty":"No integration tokens."}));
+                    }
+                }
             }
-            items_card.push(list);
-        } else if ctx.whole_tab {
-            items_card.push(json!({"id":"integration-tokens","title":"Integration tokens","kind":"status","line":age.map_or("None kept.".into(), |age| format!("None when last read. {age}."))}));
+            Some(Err(why)) => details.push(status("tokens","Integrations",Some(&why))),
+            None => details.push(status("tokens","Integrations",None)),
         }
-    }
-    else if ctx.whole_tab && !ctx.searching && !ctx.quiet {
-        let failed = ctx.settings.integration_tokens.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).failed;
-        items_card.push(if failed {
-            json!({"id":"integration-tokens","title":"Integration tokens","kind":"status","line":"Couldn’t read in time. Try again.","tone":"warning"})
-        } else {
-            json!({"id":"integration-tokens","title":"Integration tokens","kind":"status","line":"Reading integration tokens…","busy":"Reading…"})
-        });
     }
     let mut card = group("items", items_card);
     card["title"] = json!("Items");
     groups.push(card);
-    notes.push(json!({"words":kept_words(state,&computer),"tone":"quiet"}));
+    if !ctx.whole_tab { notes.push(json!({"words":kept_words(state,&computer),"tone":"quiet"})); }
     if state.made {
         let mut pause = group("pause", vec![
             json!({"id":"pause","title":"Pause Agents’ Use","line":"Stops bots from using the Vault. Computers that are away stop when they reconnect.","kind":"switch","value":state.paused,"can":true}),
@@ -1318,8 +1392,15 @@ pub async fn read(ctx: &Context) -> Value {
             let mut row=json!({"id":format!("activity-{}",text(&entry["id"])),"title":activity_sentence(&entry),"line":line,"kind":"status"});
             if entry["what"]=="refused"&&!matches!(text(&entry["how"]),"no grant"|"autopilot"){row["tone"]=json!("warning");}row
         }).collect::<Vec<_>>();
-        if !items.is_empty() {
+        let waiting = details.iter().any(|row| text(&row["id"]).starts_with("activity-"));
+        if !items.is_empty() || (ctx.whole_tab && !waiting && ctx.vault_action.is_none()) {
             let mut list = json!({"id":"activity","title":"Activity","kind":"list","empty":"Nothing used yet.","items":items});
+            if ctx.whole_tab {
+                list["folded"] = json!(true);
+                list["line"] = if list["items"][0].is_null() { json!("Nothing used yet.") } else {
+                    json!(format!("{} · {}",text(&list["items"][0]["title"]),text(&list["items"][0]["line"])))
+                };
+            }
             if list["items"].as_array().is_some_and(|items| items.len() > 6) {
                 list["search"] = json!({"placeholder":"Search the activity","empty":"No activity matches “{query}”."});
             }
@@ -1328,6 +1409,7 @@ pub async fn read(ctx: &Context) -> Value {
             groups.push(card);
         }
     }
+    if !details.is_empty() { groups.push(group("details",details)); }
     let mut page = page("vault", "Vault", groups);
     if !notes.is_empty() {
         page["notes"] = json!(notes);
@@ -2128,7 +2210,7 @@ mod tests {
     fn facts(bots: &[(&str, &str)], grants: Value) -> Facts {
         Facts { state: state(json!({})), items: Vec::new(), grants: serde_json::from_value(grants).unwrap(), asks: Vec::new(), activity: Vec::new(),
             bots: bots.iter().map(|(id, name)| Bot { id: (*id).into(), name: (*name).into(), look: Some(json!({"color":"sky","shape":"round","face":"calm"})) }).collect(),
-            item_details: BTreeMap::new(), grant_details: Vec::new(), computer_key: None }
+            item_details: BTreeMap::new(), grant_details: Vec::new(), computer_key: None, status: Vec::new(), bots_ready:true }
     }
 
     fn item(kind: &str, more: Value) -> Item {
@@ -2200,7 +2282,9 @@ mod tests {
         let known = facts(&[("bot_mira", "Mira")], json!([]));
         assert_eq!(chosen_who(&known, &json!({"who":"bots"})), Ok(None));
         assert_eq!(chosen_who(&known, &json!({"who":"nobody"})), Ok(Some(json!([]))));
-        assert_eq!(chosen_who(&known, &json!({"who":"some","bots":["bot_mira","bot_gone"]})), Ok(Some(json!([{"bot":"bot_mira"}]))));
+        assert_eq!(chosen_who(&known, &json!({"who":"some","bots":["bot_mira"]})), Ok(Some(json!([{"bot":"bot_mira"}]))));
+        // Never silently change the audience of an open form if a bot disappears.
+        assert!(chosen_who(&known, &json!({"who":"some","bots":["bot_mira","bot_gone"]})).is_err());
         assert!(chosen_who(&known, &json!({"who":"some","bots":[]})).is_err());
         // From an ask: only the bot that asked is chosen, first among the faces.
         let field = who_field(&facts(&[("bot_herald", "Herald"), ("bot_mira", "Mira")], json!([])), Adds::ApiKey, Some("bot_mira"));

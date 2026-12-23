@@ -47,7 +47,8 @@ impl FormSheet {
         cx.notify();
     }
 
-    fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::settings) fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.access_list() { return; }
         let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search by name…"));
         let events = cx.subscribe(&search, |this, _, event, cx| match event {
             TextFieldEvent::Changed => {
