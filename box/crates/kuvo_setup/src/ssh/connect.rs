@@ -536,13 +536,22 @@ KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{token}' exec "$K/bin/kuvo-box" ssh-copy-
     }
 
     pub(super) async fn rollback_seed(&self, account: &mut Reservation<'_>, fresh: &Fresh) -> RolledBack {
+        // A Linux install selects its signed release with a symlink. Only accept the
+        // target this reservation installed, and run it directly after checking the link.
+        let bin = match &account.installed {
+            Some(release) => format!(r#"B="$K/{release}"
+[ "$(readlink "$K/bin")" = '{release}' ] && [ ! -L "$K/versions" ] && [ ! -L "${{B%/bin}}" ] || exit {OCCUPIED_ACCOUNT}"#),
+            None => r#"B="$K/bin""#.to_owned(),
+        };
         let script = format!(
             r#"
 K="$HOME/{root}"
 M="$K/{fresh_file}"
-[ ! -L "$K" ] && [ ! -L "$K/run" ] && [ ! -L "$K/bin" ] || exit {OCCUPIED_ACCOUNT}
+[ ! -L "$K" ] && [ ! -L "$K/run" ] || exit {OCCUPIED_ACCOUNT}
+{bin}
+[ ! -L "$B" ] && [ ! -L "$B/kuvo-box" ] || exit {OCCUPIED_ACCOUNT}
 [ -f "$M" ] && [ ! -L "$M" ] && [ "$(head -c 143 "$M")" = '{fresh}' ] || exit {OCCUPIED_ACCOUNT}
-KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{token}' exec "$K/bin/kuvo-box" ssh-rollback-seed
+KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{token}' exec "$B/kuvo-box" ssh-rollback-seed
 "#,
             root = self.root,
             fresh_file = fresh::FILE,

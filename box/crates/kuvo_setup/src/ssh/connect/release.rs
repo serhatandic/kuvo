@@ -87,6 +87,7 @@ trap - EXIT
             .and_then(|line| serde_json::from_str(line).ok())
             .unwrap_or_default();
         if ran.status.success() && answer["result"] == "held" {
+            account.installed = Some(pack.release.target().map_err(|_| "Couldn’t read the Kuvo Code release.")?);
             return Ok(());
         }
         eprintln!(
