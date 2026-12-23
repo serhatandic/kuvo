@@ -539,6 +539,9 @@ impl SettingsView {
             );
         }
         if let Some(control) = control {
+            if indent == px(0.) {
+                drawn = drawn.end_under_when_narrow();
+            }
             drawn = drawn.end_slot(div().flex_none().max_w(px(360.)).child(control));
         }
         if ready {

@@ -15,6 +15,7 @@ use serde_json::json;
 const STATES: &[(&str, &str, f32)] = &[
     ("general", "yours/general", 1000.),
     ("agents", "yours/agents", 1500.),
+    ("agents-narrow", "yours/agents", 1500.),
     ("agents-changed", "yours/agents", 1500.),
     ("agents-waits", "yours/agents", 1500.),
     ("agents-main-older", "yours/agents", 1500.),
@@ -86,8 +87,8 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
             }
             // (Being read: asked on a thread of its own, as the app does, and not heard from yet.)
             let reading = *state == "reading";
-            let window = cx.open_window(size(px(1280.), px(*height)), |window, cx| cx.new(|cx| Workspace::new(client, reading, window, cx)))?;
-            let mut with = |cx: &mut HeadlessAppContext, does: &mut dyn FnMut(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>)| -> anyhow::Result<()> {
+            let window = cx.open_window(size(px(if state.ends_with("-narrow") { 760. } else { 1280. }), px(*height)), |window, cx| cx.new(|cx| Workspace::new(client, reading, window, cx)))?;
+            let with = |cx: &mut HeadlessAppContext, does: &mut dyn FnMut(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>)| -> anyhow::Result<()> {
                 cx.update_window(window.into(), |root, window, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| does(workspace, window, cx)))?;
                 Ok(())
             };
