@@ -656,18 +656,39 @@ impl RenderOnce for AskOption {
     }
 }
 
+/// What a fact is about, at its start.
+pub enum FactIcon {
+    Icon(IconName),
+    /// A coding agent's mark, in its maker's colour where it has one.
+    Mark(&'static str, Option<Hsla>),
+}
+
+impl FactIcon {
+    /// The mark of the coding agent `provider` is, where Kuvo has one.
+    pub fn agent(provider: &str) -> Option<Self> {
+        let (_, path) = provider_mark(provider)?;
+        Some(Self::Mark(path, provider_mark_color(provider)))
+    }
+}
+
+impl From<IconName> for FactIcon {
+    fn from(icon: IconName) -> Self {
+        Self::Icon(icon)
+    }
+}
+
 /// One fact on a line: when a bot works, which plan it uses, where a page is.
 #[derive(IntoElement)]
 pub struct AskFact {
-    icon: IconName,
+    icon: FactIcon,
     words: AnyElement,
     changed: bool,
     end: Option<AnyElement>,
 }
 
 impl AskFact {
-    pub fn new(icon: IconName, words: impl IntoElement) -> Self {
-        Self { icon, words: words.into_any_element(), changed: false, end: None }
+    pub fn new(icon: impl Into<FactIcon>, words: impl IntoElement) -> Self {
+        Self { icon: icon.into(), words: words.into_any_element(), changed: false, end: None }
     }
 
     /// It's different from what the card said before.
@@ -694,9 +715,95 @@ impl RenderOnce for AskFact {
             .gap(space::S2)
             .text_ui(TypeSize::Small)
             .text_color(c.text)
-            .child(Icon::new(self.icon).size(IconSize::Nav).color(c.icon))
+            .child(match self.icon {
+                FactIcon::Icon(icon) => Icon::new(icon).size(IconSize::Nav).color(c.icon).into_any_element(),
+                FactIcon::Mark(path, color) => Mark::new(path).icon_size(IconSize::Nav).color(color.unwrap_or(c.icon)).into_any_element(),
+            })
             .child(div().flex_1().min_w_0().child(words))
             .children(self.end.map(|end| div().flex_none().child(end)))
+    }
+}
+
+/// The start of a text, and how to read all of it: its first lines as they wrap here, with a
+/// button that says how many there are. What fits is only the text.
+#[derive(IntoElement)]
+pub struct AskText {
+    id: SharedString,
+    text: SharedString,
+    first: usize,
+    changed: bool,
+    on_all: Press,
+    on_press: Option<Press>,
+}
+
+impl AskText {
+    pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>, first: usize, on_all: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self { id: id.into(), text: text.into(), first, changed: false, on_all: Rc::new(on_all), on_press: None }
+    }
+
+    /// It's different from what the card said before.
+    pub fn changed(mut self, changed: bool) -> Self {
+        self.changed = changed;
+        self
+    }
+
+    /// A press on the text itself: it can be written in.
+    pub fn on_press(mut self, press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_press = Some(Rc::new(press));
+        self
+    }
+}
+
+impl RenderOnce for AskText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = cx.theme().colors.clone();
+        // (How many lines it takes depends on the room, known once it was laid out.)
+        let room = window.use_keyed_state((gpui::ElementId::from(self.id.clone()), "room"), cx, |_, _| px(0.));
+        let width = *room.read(cx);
+        let size = TypeSize::Small;
+        let count = if width > px(0.) {
+            let run = gpui::TextRun { len: self.text.len(), font: window.text_style().font(), color: c.text, background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_text(self.text.clone(), size.size(), &[run], Some(width), None).map_or(0, |lines| lines.iter().map(|line| line.wrap_boundaries.len() + 1).sum())
+        } else {
+            0
+        };
+        let folds = count > self.first;
+        // (Empty lines aren't its start.)
+        let start = if folds { SharedString::from(self.text.lines().filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n")) } else { self.text.clone() };
+        let (selector, all) = (self.id.to_string(), format!("{}-all", self.id));
+        let hover = c.hover;
+        let words = div().id(self.id.clone()).debug_selector(move || selector).w_full().min_w_0().line_clamp(self.first).text_ellipsis().child(start);
+        let words = match self.on_press {
+            Some(press) => words.rounded(radius::SMALL).cursor_text().hover(move |s| s.bg(hover)).on_click(move |event, window, cx| press(event, window, cx)).into_any_element(),
+            None => words.into_any_element(),
+        };
+        let on_all = self.on_all;
+        div()
+            .relative()
+            .w_full()
+            .text_ui(size)
+            .child(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        if *room.read(cx) != bounds.size.width {
+                            room.update(cx, |room, _| *room = bounds.size.width);
+                            window.defer(cx, |window, _| window.refresh());
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .child(if self.changed { changed(words, cx) } else { words })
+            .when(folds, |d| {
+                let selector = all.clone();
+                d.child(div().pt(space::S1).flex().debug_selector(move || selector).child(
+                    crate::Button::new(SharedString::from(all), format!("Show All {count} Lines")).ghost().size(crate::ButtonSize::Small).hanging().on_click(move |event, window, cx| on_all(event, window, cx)),
+                ))
+            })
     }
 }
 

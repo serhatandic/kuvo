@@ -137,6 +137,9 @@ pub struct Elsewhere {
     /// Plain subtitle when the bot's last reply takes priority over activity.
     #[serde(default, rename = "lastReply", deserialize_with = "lenient")]
     pub last_reply: Option<String>,
+    /// How its first work goes, as its box says it, where an agent made it from your yes.
+    #[serde(default, deserialize_with = "lenient")]
+    pub first: Option<First>,
     /// What its row says, where it lives with it, and the mark beside its name, in the box's
     /// words. None: no mark, or a box from before it worded them.
     #[serde(default, deserialize_with = "lenient")]
@@ -155,6 +158,18 @@ pub struct Elsewhere {
     /// Its making never finished there: there only to be deleted.
     #[serde(default)]
     pub unfinished: bool,
+}
+
+/// How the first work of a bot an agent made goes: what the card it was created on says from then on.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct First {
+    pub words: String,
+    /// "working", "done" or "stopped": only for its mark.
+    #[serde(default)]
+    pub state: String,
+    /// The start of what it said once it was through.
+    #[serde(default)]
+    pub result: Option<String>,
 }
 
 impl Elsewhere {

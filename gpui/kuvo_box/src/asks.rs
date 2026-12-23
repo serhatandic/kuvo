@@ -156,6 +156,12 @@ pub struct Proposal {
     /// What has changed since it was proposed.
     #[serde(default)]
     pub note: Option<String>,
+    /// The face of the bot it's about.
+    #[serde(default, deserialize_with = "look_read")]
+    pub look: Option<crate::areas::Look>,
+    /// Why there's no yes just now ("Chief is reading your message"): it may be another in a moment.
+    #[serde(default)]
+    pub holds: Option<String>,
     pub changes: Vec<Proposed>,
 }
 
@@ -190,6 +196,19 @@ pub struct Proposed {
     /// Under what it says ("After Mira").
     #[serde(default)]
     pub small: Option<String>,
+    /// It's one fact on a line, said whole by `now`, and this is what about ("time"): only for its
+    /// icon. A word this app doesn't know draws the plain one.
+    #[serde(default)]
+    pub fact: Option<String>,
+    /// Shown once Details is pressed.
+    #[serde(default)]
+    pub more: bool,
+    /// It's different from what the card said before.
+    #[serde(default)]
+    pub changed: bool,
+    /// How many of its lines show until the rest is asked for.
+    #[serde(default)]
+    pub first: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -225,6 +244,13 @@ pub struct ProposalRecord {
     /// Turned down: the button that opens it again.
     #[serde(default)]
     pub again: Option<String>,
+    /// The face of the bot it's about.
+    #[serde(default, deserialize_with = "look_read")]
+    pub look: Option<crate::areas::Look>,
+}
+
+fn look_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<crate::areas::Look>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
 fn proposal_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Box<Proposal>>, D::Error> {

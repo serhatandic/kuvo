@@ -102,6 +102,11 @@ pub struct View {
     pub note: Option<String>,
     /// What has changed since it was proposed.
     pub stale: Option<String>,
+    /// Why there's no yes just now ("Chief is reading your message"), where it may be another in a
+    /// moment. Not now is always there.
+    pub holds: Option<String>,
+    /// Its texts are changed where they're read, with no Edit Text first.
+    pub in_place: bool,
     /// Differs whenever what it's about does: an answer to an older one is refused.
     pub base: String,
 }
@@ -136,6 +141,14 @@ pub struct Change {
     pub editable: bool,
     /// It stays as it is: shown only with the whole text.
     pub same: bool,
+    /// It's one fact on a line, which `now` says whole, and this is what about ("time"): its icon.
+    pub fact: Option<String>,
+    /// Shown once Details is pressed.
+    pub more: bool,
+    /// It's different from what the card said before.
+    pub changed: bool,
+    /// How many of its lines show until the rest is asked for.
+    pub first: Option<usize>,
 }
 
 /// The person's yes.
@@ -180,6 +193,9 @@ pub struct Done {
     pub title: Option<String>,
     /// What the answered card opens ("skill:release-notes"), where a client knows how.
     pub open: Option<String>,
+    /// The line under its title from then on, where that and `words` say it all: what was set is
+    /// read where it's opened, not here.
+    pub brief: Option<String>,
     /// What the agent reads.
     pub told: String,
 }
@@ -566,6 +582,9 @@ impl Proposals {
             if view.verb.is_none() || seen != Some(token(&record, &view.base).as_str()) {
                 return Err(stale());
             }
+            if let Some(holds) = &view.holds {
+                return Err(Refusal::new(StatusCode::CONFLICT, format!("{holds}. Look at the card again in a moment.")));
+            }
             let edited = edited(&view, &given["edited"])?;
             if view.by_hand && edited.is_empty() {
                 return Err(Refusal::new(StatusCode::BAD_REQUEST, "There's no change to save yet."));
@@ -585,6 +604,9 @@ impl Proposals {
             let mut shown = json!({ "words": done.words });
             if let Some(open) = done.open { shown["open"] = json!(open); }
             if let Some(title) = done.title { record.title = title; }
+            if let Some(brief) = done.brief {
+                view = View { line: Some(brief), look: view.look, ..View::default() };
+            }
             let card = kept_card(&record, &view, shown);
             Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false, left: false }
         };
@@ -846,6 +868,8 @@ fn shown(changes: &[Change]) -> Vec<Value> {
         },
         "was": change.was, "now": change.now, "patch": change.patch,
         "additions": change.additions, "deletions": change.deletions, "same": change.same.then_some(true),
+        "fact": change.fact, "more": change.more.then_some(true), "changed": change.changed.then_some(true),
+        "first": change.first,
     }))).collect()
 }
 
@@ -895,9 +919,9 @@ fn card(record: &Record, view: Result<View, String>) -> Value {
             "line": view.line, "look": view.look, "reason": record.reason,
             "accept": view.verb, "reject": (!view.by_hand).then_some("Not Now"),
             "byHand": view.by_hand.then_some("Changed by you"),
-            "edit": (!view.by_hand && view.verb.is_some() && view.changes.iter().any(|change| change.editable)).then_some("Edit Text"),
+            "edit": (!view.by_hand && !view.in_place && view.verb.is_some() && view.changes.iter().any(|change| change.editable)).then_some("Edit Text"),
             "destructive": view.destructive, "warning": view.warning,
-            "note": unread.or(view.stale),
+            "note": unread.or(view.stale), "holds": view.holds,
             "changes": shown(&view.changes),
         })),
     }))

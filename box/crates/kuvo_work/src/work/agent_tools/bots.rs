@@ -16,7 +16,7 @@ use super::{
     calls::{AWAY_WORDS, Keep, Went, name_of},
     refused, said,
 };
-use crate::work::Work;
+use crate::work::{Work, unanswering};
 
 pub const KIND: &str = "bot";
 const NOT_HERE: &str = "Bots can't be changed from this computer.";
@@ -73,24 +73,131 @@ fn line(key: &str, title: &str, now: &str) -> Change {
     Change { key: key.into(), title: title.into(), now: Some(now.into()), ..Change::default() }
 }
 
+/// One fact, whole in `now`; `about` is its icon.
+fn fact(key: &str, about: impl Into<String>, title: &str, now: impl Into<String>) -> Change {
+    Change { fact: Some(about.into()), ..line(key, title, &now.into()) }
+}
+
+/// The lines a card shows of a longer text until the rest is asked for.
+const FIRST_LINES: usize = 2;
+
+/// A schedule's words within a sentence ("every Monday at 09:00").
+fn within(words: &str) -> String {
+    match words.strip_prefix("Every ").map(|rest| format!("every {rest}")).or_else(|| words.strip_prefix("Weekdays").map(|rest| format!("weekdays{rest}"))) {
+        Some(words) => words,
+        None => words.to_owned(),
+    }
+}
+
+/// When it works, in one phrase: the first few by name, and how many more.
+fn schedule_words(wakes: &[(&str, &str)]) -> Option<String> {
+    let (first, more) = wakes.split_at(wakes.len().min(3));
+    let mut words: Vec<String> = first.iter().map(|(when, _)| within(when)).collect();
+    if !more.is_empty() { words.push(format!("{} more", more.len())); }
+    let last = words.pop()?;
+    Some(if words.is_empty() { last } else { format!("{} and {last}", words.join(", ")) })
+}
+
+fn capital(words: &str) -> String {
+    let mut chars = words.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+fn wakes_of(plan: &Value) -> Vec<(&str, &str)> {
+    plan["wakes"].as_array().into_iter().flatten().filter_map(|wake| Some((wake["words"].as_str()?, wake["note"].as_str()?))).collect()
+}
+
+/// What of a new bot is different from how it was proposed before, by its lines' keys.
+fn changed_keys(before: &Value, now: &Value) -> Vec<String> {
+    let (was, is) = (&before["plan"], &now["plan"]);
+    let mut keys: Vec<String> = [("name", "name"), ("job", "job"), ("model", "model"), ("personality", "personality"), ("project", "project")]
+        .into_iter().filter(|(field, _)| was[field] != is[field]).map(|(_, key)| key.to_owned()).collect();
+    let (then, wakes) = (wakes_of(was), wakes_of(is));
+    if then.iter().map(|wake| wake.0).ne(wakes.iter().map(|wake| wake.0)) { keys.push("when".into()); }
+    keys.extend((0..wakes.len()).filter(|at| then.get(*at).map(|wake| wake.1) != Some(wakes[*at].1)).map(|at| format!("wake:{at}")));
+    if before["computer"]["key"] != now["computer"]["key"] { keys.push("computer".into()); }
+    keys
+}
+
+/// Those in words: "Changed what it does and when."
+fn changed_words(keys: &[String]) -> Option<String> {
+    let mut said: Vec<&str> = Vec::new();
+    for key in keys {
+        let words = match key.as_str() {
+            "name" => "its name", "job" => "what it does", "when" => "when", "model" => "its model",
+            "personality" => "its personality", "project" => "its project", "computer" => "where it runs",
+            _ => "what it’s told each time",
+        };
+        if !said.contains(&words) { said.push(words); }
+    }
+    let last = said.pop()?;
+    Some(if said.is_empty() { format!("Changed {last}.") } else { format!("Changed {} and {last}.", said.join(", ")) })
+}
+
 impl Work {
     /// Bots' proposals are the person's to answer from here on.
     pub fn propose_bots(&self) {
         let Some((proposals, _)) = self.proposing.clone() else { return };
         proposals.register(KIND, std::sync::Arc::new(BotProposals(self.clone())));
-        // (An open card says how its bot is now, so it's read again once one is renamed or gone.)
-        let (work, mut changed) = (self.clone(), self.list.changes());
+        // (An open card says how things are now, so it's read again once a bot is renamed or gone,
+        // its agent reads something new or is through with it, a computer goes or comes back, or a
+        // usage limit ends.)
+        let (work, mut changed, mut sessions) = (self.clone(), self.list.changes(), self.sessions.clone());
         tokio::spawn(async move {
-            let mut seen = Vec::new();
-            while changed.changed().await.is_ok() {
-                if proposals.waiting().borrow().is_empty() { continue; }
-                let now: Vec<(Value, Value)> = work.all_bots().iter().map(|row| (row["id"].clone(), row["name"].clone())).collect();
-                if now != seen {
-                    seen = now;
-                    proposals.changed();
+            let mut seen = None;
+            loop {
+                let open: Vec<Value> = {
+                    let asking: std::collections::BTreeSet<String> = proposals.waiting().borrow().iter().map(|ask| ask.session.clone()).collect();
+                    asking.iter().flat_map(|session| proposals.open_with(session, KIND)).map(|open| open.payload).collect()
+                };
+                let mut limit = None;
+                if !open.is_empty() {
+                    let mut now: Vec<Value> = work.all_bots().iter().map(|row| json!([row["id"], row["name"]])).collect();
+                    for payload in &open {
+                        let ends = work.limit_of(payload);
+                        limit = limit.into_iter().chain(ends).min();
+                        now.push(json!([work.holds(payload).await, work.offline(payload), ends]));
+                    }
+                    if seen.as_ref() != Some(&now) { proposals.changed(); }
+                    seen = Some(now);
+                } else {
+                    seen = None;
+                }
+                let wait = std::time::Duration::from_millis(limit.map_or(0, |ends| ends.saturating_sub(kuvo_store::now_ms_u64()) + 500));
+                tokio::select! {
+                    heard = changed.changed() => if heard.is_err() { return },
+                    heard = sessions.changed_beyond_moments() => if !heard { return },
+                    () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkOfferEnd, wait), if limit.is_some() => {},
                 }
             }
         });
+    }
+
+    /// Why a new bot can't be said yes to just now: its agent is on something the person wrote
+    /// since, which may change it.
+    async fn holds(&self, payload: &Value) -> Option<String> {
+        if payload["accepted"] == true { return None; }
+        let (session, at) = (payload["session"].as_str()?, payload["at"].as_u64()?);
+        self.list.engine().reads_since(session, at).await.then(|| match payload["asker"].as_str() {
+            Some(name) => format!("{name} is reading your message"),
+            None => "Reading your message".into(),
+        })
+    }
+
+    /// The computer a new bot would run on, while it can't be reached.
+    fn offline(&self, payload: &Value) -> Option<String> {
+        let member = self.member(payload["computer"]["key"].as_str()?)?;
+        let view = self.peers.view();
+        let away = !view.relay_connected || matches!(view.standing(member.key, self.peers.now()), kuvo_peers::reach::Standing::Away { .. });
+        away.then(|| name_of(&member))
+    }
+
+    /// When the usage limit a new bot would start at ends, where this computer knows of one.
+    fn limit_of(&self, payload: &Value) -> Option<u64> {
+        if !payload["computer"].is_null() { return None; }
+        let model = &payload["plan"]["model"];
+        let model = unanswering::ModelRef::new(model["providerID"].as_str()?, model["id"].as_str()?);
+        unanswering::hold_of(&model, &[], &self.unanswering.now())?.resets()
     }
 
     fn member(&self, key: &str) -> Option<Member> {
@@ -221,10 +328,12 @@ impl Work {
             }),
         };
         let name = plan["name"].as_str().unwrap_or_default().to_owned();
-        let mut payload = json!({ "do": "make", "session": caller.session, "plan": plan });
+        let mut payload = json!({ "do": "make", "session": caller.session, "plan": plan, "at": kuvo_store::now_ms(),
+            "asker": caller.bot.is_some().then_some(&caller.name) });
         if let Some(peer) = &there {
             payload["computer"] = json!({ "key": kuvo_wire::keys::encode(&peer.key), "name": name_of(peer) });
         }
+        if let Some(before) = &before { payload["changed"] = json!(changed_keys(before, &payload)); }
         let Named { title, declined, declined_words } = not_created(&name);
         let draft = Draft {
             kind: KIND,
@@ -354,28 +463,49 @@ impl Work {
         let accepted = payload["accepted"] == true;
         let mut changes = vec![
             Change { style: Style::Title, editable: !accepted, ..line("name", "Name", name) },
-            Change { style: Style::Markdown, editable: !accepted, ..line("job", "Job", plan["job"]["details"].as_str().unwrap_or_default()) },
+            Change { style: Style::Markdown, editable: !accepted, first: Some(FIRST_LINES), ..line("job", "Job", plan["job"]["details"].as_str().unwrap_or_default()) },
         ];
-        let wakes: Vec<(&str, &str)> = plan["wakes"].as_array().into_iter().flatten()
-            .filter_map(|wake| Some((wake["words"].as_str()?, wake["note"].as_str()?))).collect();
-        if !wakes.is_empty() {
-            changes.push(line("wakes", "Works", &wakes.iter().map(|(when, _)| *when).collect::<Vec<_>>().join("\n")));
-        }
-        // (What it's told each time, whole: the person says yes to that too.)
-        changes.extend(wakes.iter().enumerate().map(|(at, (when, note))| Change { style: Style::Text, ..line(&format!("wake:{at}"), when, note) }));
-        changes.push(line("first", "First", "Starts on its job right after you create it."));
-        changes.push(line("model", "Model", field("modelWords").unwrap_or_default()));
+        let wakes = wakes_of(plan);
+        let limit = self.limit_of(payload).and_then(|ends| {
+            let zone = kuvo_store::time_labels::display_zone(&self.home);
+            kuvo_store::time_labels::card_moment(ends, kuvo_store::now_ms_u64(), &zone).map(|at| at.words)
+        });
+        let starts = limit.as_ref().map_or_else(|| "Starts now".to_owned(), |at| format!("Starts {}{at}", if at.contains(' ') { "" } else { "at " }));
+        changes.push(fact("when", "time", "Works", match schedule_words(&wakes) {
+            Some(then) => format!("{starts}, then {then}"),
+            None => starts,
+        }));
         let provider = plan["model"]["providerID"].as_str().unwrap_or_default();
-        let plan_words = kuvo_services::account_names::work_title(provider, "", None);
-        if !plan_words.is_empty() { changes.push(line("plan", "Plan", &plan_words)); }
-        if let Some(words) = field("personalityWords") { changes.push(line("personality", "Personality", words)); }
-        if let Some(words) = field("projectWords") { changes.push(line("project", "Project", words)); }
+        let model = field("modelWords").unwrap_or_default();
+        let model = model.strip_suffix(" · Default").unwrap_or(model);
+        let account = kuvo_services::account_names::work_title(provider, "", None);
+        changes.push(fact("model", format!("model:{provider}"), "Model", match limit {
+            Some(at) => format!("{} at its usage limit until {at}", if account.is_empty() { format!("{model} is") } else { format!("Your {account} account is") }),
+            None if account.is_empty() => format!("Uses {model}"),
+            None => format!("Uses your {account} account with {model}"),
+        }));
+        // (What it's told each time, whole: the person says yes to that too.)
+        let one = wakes.len() == 1;
+        changes.extend(wakes.iter().enumerate().map(|(at, (when, note))| {
+            let title = if one { "Told each time".to_owned() } else { format!("Told {}", within(when)) };
+            Change { style: Style::Text, first: Some(FIRST_LINES), ..line(&format!("wake:{at}"), &title, note) }
+        }));
+        let more = |change: Change| Change { more: true, ..change };
+        if let Some(words) = field("personalityWords") { changes.push(more(fact("personality", "personality", "Personality", format!("Personality: {words}")))); }
+        if let Some(words) = field("projectWords") { changes.push(more(fact("project", "project", "Project", format!("Works in {words}")))); }
         let there = payload["computer"]["name"].as_str();
         if there.is_some() || !self.members_now().is_empty() {
-            changes.push(line("computer", "Runs on", there.unwrap_or(&self.own_name())));
+            changes.push(more(fact("computer", "computer", "Runs on", format!("Runs on {}", there.unwrap_or(&self.own_name())))));
+        }
+        let different: Vec<String> = payload["changed"].as_array().into_iter().flatten().filter_map(|key| key.as_str().map(str::to_owned)).collect();
+        for change in &mut changes {
+            change.changed = different.contains(&change.key);
+            // (What's different isn't behind Details.)
+            change.more &= !change.changed;
         }
         let left = payload["computer"]["key"].as_str().is_some_and(|key| self.member(key).is_none());
         let taken = self.all_bots().iter().any(|row| row["id"] != plan["id"] && row["name"].as_str().is_some_and(|each| folded(each) == folded(name)));
+        let offline = self.offline(payload);
         let there_now = accepted && self.all_bots().iter().any(|row| row["id"] == plan["id"]);
         Ok(View {
             named: Some(if there_now {
@@ -386,10 +516,15 @@ impl Work {
             base: if accepted { "accepted" } else { "" }.into(),
             line: Some("New bot".into()),
             look: Some(plan["look"].clone()),
-            verb: (!left).then(|| "Create".to_owned()),
+            verb: (!left && offline.is_none()).then(|| "Create".to_owned()),
+            holds: self.holds(payload).await,
+            in_place: true,
+            note: (!accepted).then(|| changed_words(&different).unwrap_or_else(|| "To change something, say so below or edit it here.".into())),
             warning: taken.then(|| format!("You already have a bot called {name}.")),
             stale: if left {
                 Some(format!("{} isn’t one of your computers any more. Ask for the bot on another.", there.unwrap_or("That computer")))
+            } else if let Some(there) = offline {
+                Some(format!("{there} is offline. Create comes back once it’s connected, or ask for the bot on another computer."))
             } else {
                 accepted.then(|| "Creating it was cut short. Create finishes it.".into())
             },
@@ -460,12 +595,20 @@ impl Work {
         let name = plan["name"].as_str().unwrap_or_default();
         let id = plan["id"].as_str().unwrap_or_default();
         let on = there.as_ref().map(|peer| format!(" on {}", name_of(peer))).unwrap_or_default();
+        let when = schedule_words(&wakes_of(&plan)).map(|when| capital(&when));
+        let runs = (there.is_some() || !self.members_now().is_empty()).then(|| there.as_ref().map_or_else(|| self.own_name(), name_of));
         let fixed = if accepted["edited"] != true { "" } else { " The user changed the text first: bot_read has it." };
         Ok(Done {
             line: format!("You created the bot {name}."),
             words: "Created. It’s starting on its job.".into(),
             title: Some(name.to_owned()),
             open: Some(format!("bot:{id}")),
+            brief: Some(match (when, runs) {
+                (Some(when), Some(on)) => format!("{when}, on {on}"),
+                (Some(when), None) => when,
+                (None, Some(on)) => format!("On {on}"),
+                (None, None) => "Your bot".into(),
+            }),
             told: format!("Created the bot {name} ({id}){on}. It started on its job by itself: don't send it the job.{fixed}"),
         })
     }
@@ -488,6 +631,7 @@ impl Work {
             words: words.into(),
             title: None,
             open: None,
+            brief: None,
             told: format!("The user deleted the bot {name}."),
         })
     }
@@ -503,6 +647,7 @@ impl Work {
             line: format!("You undid the change to {name}."),
             words: "Undone.".into(),
             open: Some(format!("bot:{id}")),
+            brief: None,
             told: format!("The user undid your change to the bot {name}: it's as it was. Don't change it again unless they ask."),
             title: Some(name),
         })
@@ -535,5 +680,40 @@ impl ProposalKind for BotProposals {
 
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(self.0.undo_change(payload))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn payload(job: &str, wakes: &[(&str, &str)], on: Option<&str>) -> Value {
+        let wakes: Vec<Value> = wakes.iter().map(|(when, note)| json!({ "words": when, "note": note })).collect();
+        json!({ "plan": { "name": "Digest", "job": { "details": job }, "wakes": wakes }, "computer": { "key": on } })
+    }
+
+    #[test]
+    fn a_new_bot_proposed_again_says_what_is_different() {
+        let before = payload("Ten lines", &[("Every Monday at 09:00", "Sum it up")], None);
+        assert_eq!(changed_words(&changed_keys(&before, &before)), None);
+        let now = payload("Five lines", &[("Every Friday at 16:00", "Sum it up")], None);
+        let keys = changed_keys(&before, &now);
+        assert_eq!(keys, ["job", "when"]);
+        assert_eq!(changed_words(&keys).as_deref(), Some("Changed what it does and when."));
+        // Told something else, on another computer, and once more a day.
+        let now = payload("Ten lines", &[("Every Monday at 09:00", "In five lines"), ("Every day at 08:00", "Look for fixes")], Some("k"));
+        let keys = changed_keys(&before, &now);
+        assert_eq!(keys, ["when", "wake:0", "wake:1", "computer"]);
+        assert_eq!(changed_words(&keys).as_deref(), Some("Changed when, what it’s told each time and where it runs."));
+    }
+
+    #[test]
+    fn when_it_works_is_one_phrase() {
+        let said = |wakes: &[&str]| schedule_words(&wakes.iter().map(|when| (*when, "")).collect::<Vec<_>>());
+        assert_eq!(said(&[]), None);
+        assert_eq!(said(&["Every Monday at 09:00"]).as_deref(), Some("every Monday at 09:00"));
+        assert_eq!(said(&["Weekdays at 08:00", "Every Friday at 16:00"]).as_deref(), Some("weekdays at 08:00 and every Friday at 16:00"));
+        assert_eq!(said(&["Every hour", "Every day", "Every Monday", "Every Friday", "Every Sunday"]).as_deref(),
+            Some("every hour, every day, every Monday and 2 more"));
     }
 }

@@ -412,11 +412,15 @@ const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","why?":"stri
 /// field), `line`, `text`, `markdown` or `diff` (the lines of `patch`); a client shows one it
 /// doesn't know as text. One that's `same` doesn't change: it's shown only with the whole text.
 /// One that's a `bot`'s is drawn with its face, `title` its name, and `small` under its words.
+/// `holds`: why there's no yes just now. A `fact` is one line `now` says whole, with what it's about
+/// for its icon; `more` shows once details are asked for; `changed` differs from what the card said
+/// before; and `first` is how many lines show until the rest is asked for.
 const PROPOSAL: &str = r#"{"object":{"kind":"string","version":"string","line?":"string","reason?":"string",
     "look?":{"object":{"color":"string","shape":"string","face":"string"}},
-    "accept?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string",
+    "accept?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string","holds?":"string",
     "changes":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",
-        "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string"}}}}}"#;
+        "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string",
+        "fact?":"string","more?":"bool","changed?":"bool","first?":"number"}}}}}"#;
 
 /// A queue's actions (#5616): each waiting message's, where it's drawn, and the queue's own.
 fn queue_actions(answer: &mut Shape) -> Result<(), Box<dyn Error>> {

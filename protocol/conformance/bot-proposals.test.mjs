@@ -34,6 +34,16 @@ const holdChanges = (box, id) => {
 };
 const propose = (over = {}) => ["bot_propose", { name: "Scout", job: JOB, ...over }];
 
+/** An agent's tool call of Kuvo's, as its script has it: announced, called, and through. */
+function calling(toolCallId, name, args) {
+  const through = { name, arguments: args };
+  return [
+    { update: { sessionUpdate: "tool_call", toolCallId, kind: "other", title: "mcp__kuvo__call_tool", status: "in_progress", rawInput: through } },
+    { mcp: { name: "call_tool", arguments: through } },
+    { update: { sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: "Done." } },
+  ];
+}
+
 /** A computer with a conversation that may use every tool without asking. */
 async function desk(t, { ready = () => {} } = {}) {
   const { computer, leases } = await bench(t, { agents: true });
@@ -66,15 +76,7 @@ async function desk(t, { ready = () => {} } = {}) {
     async agentIn(session, ...calls) {
       const text = `turn ${++turns}`;
       const before = box.agents.heard().filter(line => line.mcp).length;
-      box.agents.script(text, calls.flatMap(([name, args], at) => {
-        const through = { name, arguments: args };
-        const toolCallId = `call_${turns}_${at}`;
-        return [
-          { update: { sessionUpdate: "tool_call", toolCallId, kind: "other", title: "mcp__kuvo__call_tool", status: "in_progress", rawInput: through } },
-          { mcp: { name: "call_tool", arguments: through } },
-          { update: { sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: "Done." } },
-        ];
-      }));
+      box.agents.script(text, calls.flatMap(([name, args], at) => calling(`call_${turns}_${at}`, name, args)));
       const id = `msg_turn${String(turns).padStart(4, "0")}`;
       const sent = await request(record, "POST", `kuvo/agents/api/session/${session}/prompt`, { id, text }, app, 45000);
       assert.equal(sent.status, 200, sent.text);
@@ -127,11 +129,14 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.deepEqual([card.proposal.kind, card.proposal.accept, card.proposal.reject], ["bot", "Create", "Not Now"]);
   assert.deepEqual(Object.keys(card.proposal.look).sort(), ["color", "face", "shape"]);
   assert.equal(by(card.proposal.changes, "job").now, JOB, "the real job, not a summary of it");
-  assert.equal(by(card.proposal.changes, "wakes").now, "Weekdays at 09:00");
+  assert.equal(by(card.proposal.changes, "job").first, 2, "its first lines, with the rest a press away");
+  const when = by(card.proposal.changes, "when");
+  assert.deepEqual([when.now, when.fact], ["Starts now, then weekdays at 09:00", "time"], "it starts at once, and says so");
   const told = by(card.proposal.changes, "wake:0");
-  assert.deepEqual([told?.title, told?.now], ["Weekdays at 09:00", "Look at the board"], "what it's told each time, before the person says yes");
-  assert.equal(by(card.proposal.changes, "personality").now, "Pragmatist");
-  assert.ok(by(card.proposal.changes, "model").now && by(card.proposal.changes, "first").now);
+  assert.deepEqual([told?.title, told?.now], ["Told each time", "Look at the board"], "what it's told each time, before the person says yes");
+  assert.deepEqual([by(card.proposal.changes, "personality").now, by(card.proposal.changes, "personality").more], ["Personality: Pragmatist", true]);
+  assert.match(by(card.proposal.changes, "model").now, /^Uses your Grok account with /);
+  assert.equal(card.proposal.edit, undefined, "its texts are changed where they're read");
 
   // Nothing an agent has makes it: its tools, the routes, or the card's own answer. (`answer_ask`
   // is for what a session it started asks: that one's proposal isn't its to answer either.)
@@ -172,7 +177,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   const record = await d.record("Created.");
   assert.equal(d.bots().length, 1);
   const [id] = d.bots();
-  assert.equal(record.open, `bot:${id}`);
+  assert.deepEqual([record.open, record.line, record.changes], [`bot:${id}`, "Weekdays at 09:00", []], "a line of what it is, not the whole card again");
   const bot = await d.bot(id);
   assert.deepEqual([bot.name, bot.jobDetails, bot.look], ["Ranger", JOB, card.proposal.look]);
   assert.equal(fs.readdirSync(path.join(d.box.home, "bots", id, "wakes")).filter(name => name.endsWith("-weekdays@0900")).length, 1);
@@ -278,6 +283,72 @@ test("a Create cut short after the person changed the card finishes that bot, an
   const now = await d.bot(id);
   assert.deepEqual([now.name, now.jobDetails], [edited.name, edited.job]);
   assert.equal((await d.begun(bot)).length, 1, "its job began once");
+});
+
+test("Create waits while the agent reads what the person wrote; the card then says what's different", { timeout: 180000 }, async t => {
+  const d = await desk(t);
+  await d.agent(propose({ wakes: [{ when: "2026-01-05T09:00", every: "1w", note: "Look at the board" }] }));
+  const card = await d.card();
+  assert.equal(card.proposal.holds, undefined);
+  assert.match(card.shown.note, /say so below/);
+  assert.ok(card.proposal.changes.every(change => !change.changed));
+
+  // They ask for something else. Until the agent is through with that there's no yes to the old one.
+  d.box.agents.script("Make it Fridays", [
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "One moment." } } },
+    { until: "reads-on" },
+    ...calling("call_fridays", "bot_propose", { name: "Scout", job: "Only read the board.", wakes: [{ when: "2026-01-09T16:00", every: "1w", note: "Look at the board" }] }),
+    { until: "turn-over" },
+  ]);
+  const wrote = await d.call("POST", `kuvo/agents/api/session/${SESSION}/prompt`, { id: "msg_fridays", text: "Make it Fridays, and shorter" }, app, 45000);
+  assert.equal(wrote.status, 200, wrote.text);
+  const held = await until(async () => { const now = await d.card(); return now.proposal.holds && now; }, "The card never waited.", 30000);
+  assert.match(held.proposal.holds, /[Rr]eading your message$/);
+  const early = await d.yes(held);
+  assert.equal(early.status, 409, early.text);
+  assert.deepEqual(d.bots(), []);
+
+  d.box.agents.go("reads-on");
+  let last;
+  const newer = await until(async () => { last = await d.card(); return last.proposal.version !== card.proposal.version && !last.proposal.holds && last; },
+    () => `It was never proposed again: ${JSON.stringify([last.proposal, d.box.agents.heard().findLast(line => line.mcp)])}`, 30000);
+  assert.equal(newer.id, card.id);
+  assert.deepEqual(newer.proposal.changes.filter(change => change.changed).map(change => change.key), ["job", "when"]);
+  assert.equal(by(newer.proposal.changes, "when").now, "Starts now, then every Friday at 16:00");
+  assert.equal(newer.shown.note, "Changed what it does and when.");
+  // The agent's turn may go on: the new one can be said yes to.
+  assert.equal((await d.yes(newer)).status, 200);
+  assert.equal(d.bots().length, 1);
+  d.box.agents.go("turn-over");
+});
+
+test("a created bot says how its first work goes, and keeps the start of its first result", { timeout: 180000 }, async t => {
+  const d = await desk(t);
+  const says = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
+  d.box.agents.script(JOB.split("\n")[0], [says("Looking."), { until: "first-done" }, says("**Two releases slipped.** Ask Mira about both.")]);
+  d.box.agents.script("And now", [says("Nothing new.")]);
+  await d.agent(propose());
+  assert.equal((await d.yes(await d.card())).status, 200);
+  const [id] = d.bots();
+  const first = async () => (await d.bot(id)).first;
+  await until(async () => (await first())?.state === "working", "It never said it's at work.", 30000);
+  d.box.agents.go("first-done");
+  const done = await until(async () => { const now = await first(); return now?.state === "done" && now; }, "Its first work never ended.", 30000);
+  assert.equal(done.words, "Its first work is done.");
+  assert.match(done.result, /Two releases slipped\. Ask Mira about both\.$/, "in plain words");
+
+  // It says other things later, also after a restart: the card keeps its first.
+  const bot = await d.bot(id);
+  assert.equal((await d.call("POST", `kuvo/agents/api/session/${bot.session}/prompt`, { id: "msg_later", text: "And now?" }, app, 45000)).status, 200);
+  await until(async () => (await d.bot(id)).lastReply === "Nothing new.", "It never answered.", 30000);
+  assert.equal((await first()).result, done.result);
+  await d.restart();
+  assert.equal((await first()).result, done.result);
+  // One made in New Bot has no card to say it on.
+  const model = { providerID: "grok-cli", id: (await d.call("GET", "kuvo/models/offered", undefined, app)).json.models[0].id };
+  const own = await d.call("POST", "kuvo/bots", { name: "Mine", model, job: "Wait." }, app, 30000);
+  assert.ok(own.status < 300, own.text);
+  assert.equal((await d.bot(own.json.bot.id)).first, undefined);
 });
 
 test("turned down, no bot is made and the agent is told; edited on the card, that's the bot", { timeout: 180000 }, async t => {
@@ -400,11 +471,11 @@ async function add(d, name, implementation) {
 
 test("a bot is made and changed on another computer, and undone there", { timeout: 300000 }, async t => {
   const d = await desk(t);
-  const { lab, ask } = await add(d, "Lab");
+  const { lab, ask, resident } = await add(d, "Lab");
   let asked;
   await until(async () => ([asked] = await d.agent(propose({ computer: "Lab" })), !asked.isError), () => `Never proposed for Lab: ${asked?.text}`, 90000, 500);
   const card = await d.card();
-  assert.equal(by(card.proposal.changes, "computer").now, "Lab");
+  assert.equal(by(card.proposal.changes, "computer").now, "Runs on Lab");
   const made = await d.yes(card);
   assert.equal(made.status, 200, made.text);
   assert.deepEqual(d.bots(), []);
@@ -421,8 +492,19 @@ test("a bot is made and changed on another computer, and undone there", { timeou
   assert.equal(undone.status, 200, undone.text);
   assert.equal((await there()).name, "Scout");
 
+  // How its first work went is said here too, for the card it was created on.
+  const elsewhere = async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.find(bot => bot.id === id)?.first;
+  await until(async () => (await elsewhere())?.state === "done", async () => `Lab's bot never said how it went: ${JSON.stringify(await elsewhere())}`, 30000);
+
   // Lab's own agent can't make one there either.
   assert.equal((await ask("POST", "kuvo/bots", { name: "Around", job: "Slip in." }, {})).status, 403);
+
+  // With Lab gone there's no Create for one there, and the card says why.
+  await d.agent(propose({ name: "Second", computer: "Lab" }));
+  assert.equal((await d.card()).proposal.accept, "Create");
+  await resident.stop();
+  const alone = await until(async () => { const now = await d.card(); return !now.proposal.accept && now; }, "Lab was never said to be away.", 120000, 500);
+  assert.match(alone.proposal.note, /^Lab is offline\./);
 });
 
 const older = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;

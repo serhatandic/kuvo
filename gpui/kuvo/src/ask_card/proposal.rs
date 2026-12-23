@@ -5,8 +5,16 @@ use super::*;
 use crate::proposal;
 use kuvo_box::asks::{Proposal, Proposed, ProposedStyle};
 
+/// The face of the bot a card is about.
+pub(super) const FACE: gpui::Pixels = px(40.);
+
 pub(super) struct Proposing {
+    ask: String,
     fields: Vec<Text>,
+    /// Whether all of it shows, where the start of its texts and its first facts did.
+    open: bool,
+    /// The person has looked at what's different: it isn't washed any more.
+    seen: bool,
     /// Whether all of the texts show, where only what differs did first.
     whole: bool,
     /// The changes whose lines show beyond their first.
@@ -72,6 +80,9 @@ impl AskCard {
     /// The card shown's fields, with what was written in them before.
     pub(super) fn proposing(&self, cx: &mut Context<Self>) -> Option<Proposing> {
         let proposal = self.proposal()?.clone();
+        let ask = self.shown()?.id().to_owned();
+        // (Proposed again, it's the same card, as open as it was.)
+        let open = self.proposing.as_ref().is_some_and(|before| before.ask == ask && before.open);
         let kept = self.scope.as_ref().and_then(|_| self.shown_prefix()).map(str::to_owned);
         let mut whole = false;
         let fields = editable(&proposal).map(|change| {
@@ -99,13 +110,14 @@ impl AskCard {
             });
             Text { key: change.key.clone(), told, field, _changes: changes }
         }).collect();
-        Some(Proposing { fields, whole, unfolded: Default::default(), yes: false, refused: None, focus: None })
+        Some(Proposing { ask, fields, open, seen: false, whole, unfolded: Default::default(), yes: false, refused: None, focus: None })
     }
 
     fn text_changed(&mut self, key: &str, cx: &mut Context<Self>) {
         let kept = self.scope.as_ref().and_then(|_| self.shown_prefix()).map(str::to_owned);
         let Some(proposing) = &mut self.proposing else { return };
         let Some(text) = proposing.fields.iter().find(|text| text.key == key) else { return };
+        proposing.seen = true;
         let written = text.field.read(cx).text().to_owned();
         if let Some(prefix) = kept {
             let words = if written == text.told { "" } else { written.as_str() };
@@ -158,10 +170,26 @@ impl AskCard {
         cx.notify();
     }
 
+    /// All of it, or its start again. `to`: the text the person pressed, to write in.
+    pub fn open_proposal(&mut self, open: bool, to: Option<&str>, cx: &mut Context<Self>) {
+        let Some(proposing) = &mut self.proposing else { return };
+        proposing.open = open;
+        if let Some(key) = to { proposing.focus = Some(Some(key.to_owned())); }
+        cx.notify();
+    }
+
+    /// The person is at the card: what was different, they've seen.
+    pub(super) fn proposal_seen(&mut self, cx: &mut Context<Self>) {
+        if let Some(proposing) = self.proposing.as_mut().filter(|proposing| !proposing.seen) {
+            proposing.seen = true;
+            cx.notify();
+        }
+    }
+
     pub fn accept_proposal(&mut self, cx: &mut Context<Self>) {
         if self.still() { return; }
         let (Some(proposal), Some(proposing)) = (self.proposal().cloned(), &mut self.proposing) else { return };
-        if proposal.accept.is_none() {
+        if proposal.accept.is_none() || proposal.holds.is_some() {
             return;
         }
         let edited = proposing.edited(cx);
@@ -203,6 +231,7 @@ impl AskCard {
             field.select_range(0..field.text().len(), cx);
         });
         proposing.whole = true;
+        proposing.open = true;
         proposing.refused = Some(key.clone());
         proposing.focus = Some(Some(key));
     }
@@ -228,17 +257,35 @@ impl AskCard {
         }
 
         let named = |part: &str| self.named(part);
-        let field_of = |change: &Proposed| {
-            let field = proposing.field(&change.key).filter(|_| whole)?.clone();
+        let washed = |change: &Proposed| change.changed && !proposing.seen;
+        let field_of = |change: &Proposed, cx: &App| {
+            let field = proposing.field(&change.key).filter(|_| whole && (proposing.open || change.first.is_none()))?.clone();
             let selector = named(&format!("proposal-{}", change.key));
-            Some(div().w_full().debug_selector(move || selector).child(field).into_any_element())
+            let field = div().w_full().debug_selector(move || selector).child(field);
+            Some(if washed(change) { kuvo_ui::ask::changed(field.min_w(px(120.)), cx) } else { field.into_any_element() })
         };
-        let head = proposal.changes.iter().find(|change| change.style == ProposedStyle::Title).and_then(field_of).unwrap_or_else(|| div().child(title).into_any_element());
+        let head = proposal.changes.iter().find(|change| change.style == ProposedStyle::Title).and_then(|change| field_of(change, cx)).unwrap_or_else(|| div().child(title).into_any_element());
         let mut card = self.framed("proposal", head, &says, window, cx);
         let shown: Vec<&Proposed> = proposal.changes.iter().filter(|change| whole || !change.same).collect();
         let bands = shown.iter().filter(|change| change.style == ProposedStyle::Diff).count();
+        // Facts stand together, under a line; what each sets that's longer comes after them.
+        let (facts, shown): (Vec<_>, Vec<_>) = shown.into_iter().partition(|change| change.fact.is_some());
+        let mut facts = Some(facts).filter(|facts| !facts.is_empty());
+        let folds = proposal.changes.iter().any(|change| change.more);
         for change in shown {
-            if let Some(field) = field_of(change) {
+            if change.more && !proposing.open { continue; }
+            // (The job is what the facts are about: they follow it.)
+            if change.style == ProposedStyle::Text && let Some(facts) = facts.take() {
+                card = card.text(self.facts(&facts, folds, proposing, cx));
+            }
+            if let Some(first) = change.first {
+                let text = proposing.field(&change.key).map_or_else(|| change.now.clone().unwrap_or_default(), |field| field.read(cx).text().to_owned());
+                let field = field_of(change, cx);
+                let part = self.start_of(change, text, first, field, washed(change), cx);
+                card = if change.style == ProposedStyle::Text { card.labelled(change.title.clone(), part) } else { card.part(part) };
+                continue;
+            }
+            if let Some(field) = field_of(change, cx) {
                 card = match change.style {
                     ProposedStyle::Title => card,
                     ProposedStyle::Markdown => card.text(field),
@@ -275,11 +322,17 @@ impl AskCard {
             card = proposal::part(card, change, lines, cx);
         }
 
+        if let Some(facts) = facts.take() {
+            card = card.text(self.facts(&facts, folds, proposing, cx));
+        }
+
         // What went wrong comes first, then what has changed, then what a yes means.
         let trouble;
         (card, trouble) = self.with_trouble(card);
         if self.is_taken_back() { return Some(self.closes(card, cx).into_any_element()); }
-        if !trouble {
+        if !trouble && let Some(holds) = proposal.holds.clone() {
+            card = card.working(holds);
+        } else if !trouble {
             if let Some(note) = proposal.note.clone() {
                 card = card.said(Some(kuvo_ui::Tone::Warning), note);
             }
@@ -308,10 +361,40 @@ impl AskCard {
             let label = if failed && proposing.yes && proposing.refused.is_none() { "Try Again".to_owned() } else { accept };
             let yes = button("proposal-accept", label);
             let yes = if proposal.destructive { yes.destructive() } else { yes.primary() };
-            card = card.action(placed("proposal-accept", yes.loading(busy && proposing.yes).in_place().disabled(rests || busy && !proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
+            card = card.action(placed("proposal-accept", yes.loading(busy && proposing.yes).in_place().disabled(rests || proposal.holds.is_some() || busy && !proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
                 if this.presentation == presentation { this.accept_proposal(cx); }
             }))));
         }
         Some(card.into_any_element())
+    }
+
+    /// What's set in a word or two each, together. Those behind Details show once it's pressed.
+    fn facts(&self, facts: &[&Proposed], folds: bool, proposing: &Proposing, cx: &mut Context<Self>) -> AnyElement {
+        let shown: Vec<_> = facts.iter().filter(|fact| proposing.open || !fact.more).collect();
+        let last = shown.len().saturating_sub(1);
+        div().flex().flex_col().children(shown.into_iter().enumerate().map(|(at, fact)| {
+            let selector = self.named(&format!("proposal-{}", fact.key));
+            let words = SharedString::from(fact.now.clone().unwrap_or_default());
+            let mut line = kuvo_ui::AskFact::new(proposal::fact_icon(fact.fact.as_deref().unwrap_or_default()), words).changed(fact.changed && !proposing.seen);
+            if folds && !proposing.open && at == last {
+                line = line.end(self.button("proposal-details", "Details").ghost().on_click(cx.listener(|this, _, _, cx| this.open_proposal(true, None, cx))));
+            }
+            div().debug_selector(move || selector).child(line)
+        })).into_any_element()
+    }
+
+    /// The first lines of a longer text, and all of it once it's opened: to write in, where it can
+    /// be changed.
+    fn start_of(&self, change: &Proposed, text: String, first: usize, field: Option<AnyElement>, washed: bool, cx: &mut Context<Self>) -> AnyElement {
+        let id = self.named(&format!("proposal-{}", change.key));
+        let open = self.proposing.as_ref().is_some_and(|proposing| proposing.open);
+        if !open {
+            let start = kuvo_ui::AskText::new(id, text, first, cx.listener(|this, _, _, cx| this.open_proposal(true, None, cx))).changed(washed);
+            let key = change.key.clone();
+            return if change.editable { start.on_press(cx.listener(move |this, _, _, cx| this.open_proposal(true, Some(&key), cx))) } else { start }.into_any_element();
+        }
+        let less = self.button(&format!("proposal-{}-less", change.key), "Show Less").ghost().hanging().on_click(cx.listener(|this, _, _, cx| this.open_proposal(false, None, cx)));
+        let whole = field.unwrap_or_else(|| div().w_full().debug_selector(move || id).child(text).into_any_element());
+        div().child(whole).when(change.editable, |d| d.child(div().pt(space::S1).flex().child(less))).into_any_element()
     }
 }

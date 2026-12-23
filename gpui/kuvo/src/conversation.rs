@@ -212,6 +212,7 @@ pub struct ConversationView {
     /// The proposal turned down that's being opened again, and why one couldn't be.
     reopening: Option<String>,
     reopen_failed: Rc<HashMap<String, String>>,
+    made_bots: Rc<HashMap<String, Option<kuvo_box::bots::First>>>,
     /// Why what it asks couldn't be read (what was shown stays meanwhile).
     asks_failed: Option<String>,
     /// Whether the card had the composer's place (and the keyboard with it) last it was drawn.
@@ -403,6 +404,7 @@ impl ConversationView {
             queue_drag_motion: 0,
             reopening: None,
             reopen_failed: Rc::default(),
+            made_bots: Rc::default(),
             asks_failed: None,
             beside: Default::default(),
             focus: cx.focus_handle(),
@@ -694,6 +696,17 @@ impl ConversationView {
             (self.bot, self.computer_name) = (bot, computer);
             self.working_changed(cx);
         }
+    }
+
+    /// The bots that are listed now, with how the first work of those agents made goes: what the
+    /// cards they were created on say.
+    pub(crate) fn set_made_bots(&mut self, bots: HashMap<String, Option<kuvo_box::bots::First>>, cx: &mut Context<Self>) {
+        if *self.made_bots == bots { return; }
+        self.made_bots = Rc::new(bots);
+        for (ix, entry) in self.entries.iter().enumerate() {
+            if matches!(entry, Entry::Proposed { .. }) { self.list.changed(ix); }
+        }
+        cx.notify();
     }
 
     /// The computer it runs on, by its key, where that isn't the window's own.
@@ -3053,6 +3066,7 @@ impl Render for ConversationView {
                             let view = list_view.downgrade();
                             move |id: &str, window: &mut Window, cx: &mut App| { view.update(cx, |this, cx| this.change_answer(id, window, cx)).ok(); }
                         }),
+                        bots: this.made_bots.clone(),
                         reveal: Rc::new({
                             let view = list_view.downgrade();
                             move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.reveal_message(id, cx)).ok(); }

@@ -23,12 +23,20 @@ What the person said yes to, with what they changed on the card, is kept before 
 (`Answer::keep`, `accepted` in the payload). Cut short, the card is that plan, no text on it can be
 changed, and only it is finished. Where it's certain that no bot was made, the card is open again.
 
-**The card shows all the bot will be told:** its whole job, and for each wake-up when it comes and its
-instruction (`wake:<n>`). A bot renamed while its deletion is asked about is named anew on the card,
+**The card shows all the bot will be told:** the start of its job, and for each wake-up its instruction
+(`wake:<n>`), each with the rest a press away. When it starts and works and whose model it uses are a
+line each, and the rest is behind Details. While its agent reads something the person wrote since, the
+card `holds`: there's no Create for what may be about to change (`Engine::reads_since`). Proposed again,
+it marks what's different. There's no Create either while the computer it would run on is away. A bot renamed while its deletion is asked about is named anew on the card,
 and a yes given to the older name isn't taken.
 
-**Its work starts by itself.** The first message is its job. Its wake-ups are written as it's made,
+**Its work starts by itself,** or once a usage limit this computer knows of ends, and the card says
+which. The first message is its job. Its wake-ups are written as it's made,
 and the message says so. Its line under Bots is the start of the real job, not the agent's summary.
+
+**The card then follows its first work.** `bot.json` marks a bot made from a card (`firstWork`). Its row
+says how that goes (`first`, `bots::first_work`), on the person's other computers too, and the start of
+its first answer is kept in `firstWork.result`, so the card doesn't change with what it says later.
 
 **Changes happen at once, with Undo.** What it was is kept in `run/proposals/und_*.json`, and the
 agent's step offers Undo. What it was, the change, and what it is now are read and written in the bot's

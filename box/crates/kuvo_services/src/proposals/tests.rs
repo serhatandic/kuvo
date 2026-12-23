@@ -42,7 +42,7 @@ impl ProposalKind for Shelf {
                 return Err(Refusal::new(StatusCode::CONFLICT, why));
             }
             *self.note.lock().unwrap() = text.to_owned();
-            Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), title: None, open: None, told: "Saved.".into() })
+            Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), title: None, open: None, brief: None, told: "Saved.".into() })
         })
     }
 
@@ -52,7 +52,7 @@ impl ProposalKind for Shelf {
                 return Err(Refusal::new(StatusCode::CONFLICT, why));
             }
             *self.note.lock().unwrap() = payload["was"].as_str().unwrap().to_owned();
-            Ok(Done { line: "You undid the note.".into(), words: "Undone.".into(), title: None, open: None, told: "Undone.".into() })
+            Ok(Done { line: "You undid the note.".into(), words: "Undone.".into(), title: None, open: None, brief: None, told: "Undone.".into() })
         })
     }
 }

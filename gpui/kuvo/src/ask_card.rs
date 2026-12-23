@@ -1003,7 +1003,10 @@ impl Render for AskCard {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.key_down(event, window, cx)))
             .on_hover(cx.listener(|this, on: &bool, _, _| this.pointed = *on))
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| if this.settles(cx) { cx.stop_propagation(); }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.proposal_seen(cx);
+                if this.settles(cx) { cx.stop_propagation(); }
+            }))
             .min_h_0()
             .flex()
             .flex_col()

@@ -245,3 +245,77 @@ fn its_buttons_stay_in_a_short_window(cx: &mut TestAppContext) {
     assert!(accept.bottom() < px(480.) && accept.bottom() <= card.bottom(), "{accept:?} {card:?}");
     assert!(card.top() > px(0.));
 }
+
+/// A new bot is its face, its name, the start of its real job, when it works and on which plan,
+/// and what it's told each time. Details shows the rest; a press on the job writes in it.
+#[gpui::test]
+fn a_new_bot_shows_the_start_of_its_job_and_all_of_it_on_one_press(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::Bot);
+    for part in ["proposal-name", "proposal-job", "proposal-when", "proposal-model", "proposal-wake:0", "proposal-accept", "proposal-reject"] {
+        assert!(desk.shows(part), "{part}");
+    }
+    assert!(!desk.shows("proposal-edit") && !desk.shows("proposal-computer") && !desk.shows("proposal-personality"));
+    let short = desk.at("proposal-job").unwrap().size.height;
+    desk.click("proposal-job-all");
+    assert!(desk.at("proposal-job").unwrap().size.height > short, "all of its lines");
+    assert!(desk.shows("proposal-computer") && desk.shows("proposal-personality") && !desk.shows("proposal-details"));
+    desk.click("proposal-job-less");
+    assert!(!desk.shows("proposal-computer"));
+    desk.click("proposal-details");
+    assert!(desk.shows("proposal-computer"));
+    desk.click("proposal-job-less");
+
+    // The job itself is a way in: it opens to be written in, and only that goes with the yes.
+    desk.click("proposal-job");
+    desk.cx.simulate_keystrokes("cmd-a");
+    desk.cx.simulate_input("Read the storefront only.");
+    desk.cx.run_until_parked();
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.a", "edited": { "job": "Read the storefront only." } })]);
+}
+
+/// While its agent reads what the person wrote there's no yes to the old one; proposed again, it's
+/// the same card, as open as it was, and can be created.
+#[gpui::test]
+fn a_new_bot_being_changed_waits_and_comes_back_on_the_same_card(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::Bot);
+    desk.click("proposal-details");
+    desk.stand_in.set_asks(CHAT, vec![ask(Proposal::BotHeld, CHAT)]);
+    desk.read();
+    assert!(desk.shows("proposal-working"));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), Vec::<Value>::new());
+
+    desk.stand_in.set_asks(CHAT, vec![ask(Proposal::BotChanged, CHAT)]);
+    desk.read();
+    assert!(!desk.shows("proposal-working") && desk.shows("proposal-computer"), "as open as it was");
+    assert!(desk.text("job").contains("five lines"));
+    // (The first press on what was just put there only settles the card.)
+    desk.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "2.a" })]);
+}
+
+/// Created, the card stays in the chat and follows the bot's first work to the start of what it
+/// says. Its chat opens from there once the bot is listed, not before.
+#[gpui::test]
+fn a_created_bots_card_follows_its_first_work(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::Bot);
+    desk.click("proposal-accept");
+    desk.read();
+    assert!(desk.shows("proposed-prp_release-said") && !desk.shows("proposed-prp_release-open"));
+
+    let now = |desk: &mut Desk, first: Value| {
+        desk.stand_in.digest_works(first, NOW);
+        desk.workspace.update_in(desk.cx, |workspace, _, cx| workspace.read_bots_at_once(cx));
+        desk.cx.run_until_parked();
+    };
+    now(&mut desk, json!({ "state": "working", "words": "Created. It’s on its first work." }));
+    assert!(desk.shows("proposed-prp_release-working") && desk.shows("proposed-prp_release-open"));
+    let before = desk.at("proposed-prp_release").unwrap().size.height;
+    now(&mut desk, json!({ "state": "done", "words": "Its first work is done.", "result": "Customers can now pay with a saved card. Two checkout errors are fixed." }));
+    assert!(!desk.shows("proposed-prp_release-working") && desk.shows("proposed-prp_release-said"));
+    assert!(desk.at("proposed-prp_release").unwrap().size.height > before, "the start of what it said");
+    desk.click("proposed-prp_release-open");
+    assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), kuvo::area::Area::Bots);
+}

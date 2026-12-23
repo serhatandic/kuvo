@@ -405,6 +405,7 @@ impl ProposalKind for SkillProposals {
                 words: format!("{did}. {USED}"),
                 title: Some(plain(name)),
                 open: Some(format!("skill:{name}")),
+                brief: None,
                 told: format!("{did} the skill {name}. Every agent on the user's computers can use it from its next message.{fixed}"),
             })
         })

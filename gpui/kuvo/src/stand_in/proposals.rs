@@ -25,6 +25,49 @@ pub enum Proposal {
     SettingDelete,
     /// One that can't be done any more.
     SettingGone,
+    /// A new bot.
+    Bot,
+    /// The same one proposed again, after the person asked for something else.
+    BotChanged,
+    /// While its agent reads what they wrote.
+    BotHeld,
+    /// Said yes to, and cut short.
+    BotCutShort,
+}
+
+pub const DIGEST: &str = "Read what was merged in storefront, api and mobile-app since the last summary, and sum it up in ten lines or fewer. What changed for customers comes first.\nThen fixes, then everything else in one line.\nName who to ask about each change.\nSay so in one line when nothing changed.\nNever comment on or change anything in the repositories.";
+const DIGEST_WAKE: &str = "Sum up what was merged in the three repositories since the last summary, as your job says. Post it here.";
+
+fn fact(key: &str, about: &str, now: &str) -> Value {
+    json!({ "key": key, "title": "", "style": "line", "now": now, "fact": about, "editable": false })
+}
+
+/// The card for a new bot, as `which` stands.
+fn bot_card(which: Proposal, base: Value) -> Value {
+    let (changed, cut) = (which == Proposal::BotChanged, which == Proposal::BotCutShort);
+    let day = if changed { "every Friday at 16:00" } else { "every Monday at 09:00" };
+    let job = if changed { DIGEST.replace("ten lines", "five lines") } else { DIGEST.to_owned() };
+    let mut card = base;
+    let mut changes = vec![
+        json!({ "key": "name", "title": "Name", "style": "title", "now": "Digest", "editable": !cut }),
+        json!({ "key": "job", "title": "Job", "style": "markdown", "now": job, "editable": !cut, "first": 2 }),
+        fact("when", "time", &format!("Starts now, then {day}")),
+        fact("model", "model:claude-code", "Uses your Claude account with Opus 5.6"),
+        fact("personality", "personality", "Personality: Straight Shooter"),
+        fact("computer", "computer", "Runs on studio-mini"),
+        json!({ "key": "wake:0", "title": "Told each time", "style": "text", "now": DIGEST_WAKE, "editable": false, "first": 2 }),
+    ];
+    for more in &mut changes[4..6] { more["more"] = json!(true); }
+    if changed { for at in [1, 2] { changes[at]["changed"] = json!(true); } }
+    card["proposal"]["kind"] = json!("bot");
+    card["proposal"]["look"] = json!({ "color": "sky", "shape": "pebble", "face": "calm" });
+    card["proposal"]["changes"] = json!(changes);
+    card["proposal"]["version"] = json!(if changed { "2.a" } else { "1.a" });
+    if cut { card["proposal"]["note"] = json!("Creating it was cut short. Create finishes it."); }
+    if which == Proposal::BotHeld { card["proposal"]["holds"] = json!("Chief is reading your message"); }
+    // (Said yes to, it can't be changed any more: only finished.)
+    card["shown"] = if cut { json!({}) } else { json!({ "note": if changed { "Changed what it does and when." } else { "To change something, say so below or edit it here." } }) };
+    card
 }
 
 fn field(key: &str, title: &str, style: &str, now: &str) -> Value {
@@ -52,6 +95,7 @@ pub fn ask(which: Proposal, session: &str) -> Value {
     let patch = "@@ -12,3 +12,4 @@\n 1. Open the preview and sign up with a new email.\n-2. Compare the bundle's size with the last release. Say so if it grew by more than 5%.\n+2. Compare the bundle's size with the last release. Say so if it grew by more than 2%.\n 3. Write the release notes in three lines, in plain words.\n+4. Ask before you tag. Never push a tag yourself.\n";
     let texts = || vec![field("name", "Name", "title", "Release checklist"), field("description", "Used when", "text", USED), field("instructions", "Instructions", "markdown", RELEASE)];
     match which {
+        Proposal::Bot | Proposal::BotChanged | Proposal::BotHeld | Proposal::BotCutShort => bot_card(which, base("Digest", "New bot", "Create", vec![])),
         Proposal::New => {
             let mut card = base("Release checklist", "New skill", "Add Skill", texts());
             card["proposal"]["edit"] = json!("Edit Text");
@@ -127,11 +171,17 @@ pub fn record(ask: &Value, added: bool, edited: &Value) -> Value {
         change
     }).collect();
     let mut kept = json!({ "id": ask["id"], "kind": proposal["kind"], "title": title, "line": proposal["line"], "changes": changes });
-    if added {
+    if proposal["look"].is_object() { kept["look"] = proposal["look"].clone(); }
+    if added && proposal["kind"] == "bot" {
+        kept["changes"] = json!([]);
+        kept["line"] = json!("Every Monday at 09:00, on studio-mini");
+        kept["words"] = json!("Created.");
+        kept["open"] = json!("bot:bot_digest");
+    } else if added {
         kept["words"] = json!(format!("{}. Every agent uses it from its next message.", if new { "Added" } else { "Saved" }));
         kept["open"] = json!("skill:release-checklist");
     } else {
-        kept["words"] = json!(if new { "Not added" } else { "Not saved" });
+        kept["words"] = json!(if proposal["kind"] == "bot" { "Not created" } else if new { "Not added" } else { "Not saved" });
         kept["again"] = json!("Show Again");
     }
     kept
@@ -179,6 +229,17 @@ impl StandIn {
         state.told(session, Followed::Asks);
     }
 
+    /// The bot its card made is there, with how its first work goes (`words`, `state`, `result`).
+    pub fn digest_works(&self, first: Value, now: f64) {
+        let mut state = self.state();
+        let look = json!({ "color": "sky", "shape": "pebble", "face": "calm" });
+        state.bots.bots.retain(|bot| bot["id"] != "bot_digest");
+        let mut bot = super::bot_import::made_bot("bot_digest", "Digest", look, DIGEST, now);
+        bot["first"] = first;
+        state.bots.bots.push(bot);
+        state.sync_bots();
+    }
+
     /// `session` as a chat in which its agent proposed `which`, and it waits.
     pub fn proposing(&self, session: &str, which: Proposal, now: f64) {
         let (asked, said) = match which {
@@ -187,6 +248,9 @@ impl StandIn {
             Proposal::Theirs => ("The design skill keeps inventing colors. Ours are in theme.css.", "It tells agents to pick an accent color. I'd have it use yours instead."),
             Proposal::ByHand => ("I want to fix a line in the release skill myself.", "Here it is."),
             Proposal::Setting => ("Stop asking me about every edit in new sessions.", "That's one setting."),
+            Proposal::Bot | Proposal::BotCutShort => ("Every Monday morning, tell me what changed in our repositories", "None of your bots does this yet, so I'd make a new one."),
+            Proposal::BotHeld => ("Make it Fridays at 16:00, and shorter", "None of your bots does this yet, so I'd make a new one."),
+            Proposal::BotChanged => ("Make it Fridays at 16:00, and shorter", "Fridays at 16:00, five lines at most."),
             Proposal::SettingDelete | Proposal::SettingGone => ("The disk is almost full. What can go?", "Your archived sessions take 4.2 GB."),
         };
         let mut state = self.state();

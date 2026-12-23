@@ -3,6 +3,7 @@
 mod added;
 mod by_agents;
 mod edit;
+mod first_work;
 pub(crate) use edit::{deleting, deleting_sessions};
 pub mod elsewhere;
 mod held;
@@ -371,13 +372,18 @@ impl Bots {
                     turns = Some(turns.map_or(turn, |soonest| soonest.min(turn)));
                 }
                 let mut value = bot.value;
-                if let Some(reply) = replies.remove(&bot.here.id) {
-                    value.insert("lastReply".into(), Value::String(reply));
+                let reply = replies.remove(&bot.here.id);
+                let now = told.now_of(&bot.here.id, count, rest, at);
+                if let Some(first) = first_work::said(&bot.here.described, &now, reply.as_ref().map(|reply| reply.start.as_str()), at) {
+                    if let Some(result) = first_work::to_keep(&bot.here.described, &first) {
+                        self.keep_first_result(&bot.here, result);
+                    }
+                    value.insert("first".into(), first);
                 }
-                value.insert(
-                    "now".into(),
-                    json!(told.now_of(&bot.here.id, count, rest, at)),
-                );
+                if let Some(reply) = reply {
+                    value.insert("lastReply".into(), Value::String(reply.line));
+                }
+                value.insert("now".into(), json!(now));
                 value
             })
             .collect();
@@ -471,7 +477,7 @@ impl Bots {
             .filter_map(|bot| {
                 let id = bot.get("id")?.as_str()?.to_owned();
                 let mut activity = Map::new();
-                for field in ["session", "name", "now", "paused", "wakes", "look", "job", "unfinished", "lastReply"] {
+                for field in ["session", "name", "now", "paused", "wakes", "look", "job", "unfinished", "lastReply", "first"] {
                     if let Some(value) = bot.get(field) {
                         activity.insert(field.into(), value.clone());
                     }

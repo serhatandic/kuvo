@@ -3,10 +3,10 @@
 
 use std::{collections::HashMap, collections::HashSet, rc::Rc};
 
-use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div};
-use kuvo_box::asks::{ProposalRecord, Proposed, ProposedStyle};
+use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use kuvo_box::{asks::{ProposalRecord, Proposed, ProposedStyle}, bots::First};
 use kuvo_ui::{
-    ActiveTheme as _, AskFrame, Button, ButtonSize, IconName, Tone,
+    ActiveTheme as _, AskFrame, AskLead, Button, ButtonSize, FactIcon, IconName, Tone,
     output::{DiffView, FOLDED, parse_patch},
     theme::space,
 };
@@ -26,6 +26,20 @@ pub(crate) fn icon(kind: &str) -> IconName {
         "question" => IconName::Question,
         "split" => IconName::Bots,
         _ => IconName::Pencil,
+    }
+}
+
+/// The mark of one fact on a card: what it's about ("time"), or whose model it uses
+/// ("model:claude-code").
+pub(crate) fn fact_icon(fact: &str) -> FactIcon {
+    let (about, which) = fact.split_once(':').unwrap_or((fact, ""));
+    match about {
+        "time" => IconName::Clock.into(),
+        "model" => FactIcon::agent(which).unwrap_or_else(|| IconName::Bot.into()),
+        "computer" => IconName::Computer.into(),
+        "project" => IconName::Folder.into(),
+        "personality" => IconName::Bot.into(),
+        _ => IconName::Info.into(),
     }
 }
 
@@ -97,6 +111,8 @@ pub struct Records {
     pub show: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     /// Asks again what you answered in a message, to answer it differently.
     pub change: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// How the first work of the bots made here goes, by the bot.
+    pub bots: Rc<HashMap<String, Option<First>>>,
     /// Shows a message.
     pub reveal: Rc<dyn Fn(&str, &mut App)>,
 }
@@ -107,6 +123,8 @@ pub enum Opens {
     Skill(String),
     /// A project, by its folder on the conversation's computer.
     Project(String),
+    /// A bot's conversation.
+    Bot(String),
 }
 
 /// What a record names, where this app can open it.
@@ -115,6 +133,7 @@ pub fn opens(what: &str) -> Option<Opens> {
     match kind {
         "skill" => Some(Opens::Skill(which.to_owned())),
         "project" => Some(Opens::Project(which.to_owned())),
+        "bot" => Some(Opens::Bot(which.to_owned())),
         _ => None,
     }
 }
@@ -122,7 +141,8 @@ pub fn opens(what: &str) -> Option<Opens> {
 /// A proposal as it was answered: turned down, one line; else the card, with what came of it.
 pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: bool, toggle: Press, cx: &App) -> AnyElement {
     let id = SharedString::from(format!("proposed-{}", record.id));
-    let card = AskFrame::new(id.clone(), icon(&record.kind), record.title.clone());
+    let lead = record.look.as_ref().map_or_else(|| AskLead::from(icon(&record.kind)), |look| AskLead::face(crate::areas::bot_face(&record.id, look, px(40.))));
+    let card = AskFrame::new(id.clone(), lead, record.title.clone());
     let placed = |part: &str, button: Button| {
         let selector = format!("{id}-{part}");
         div().debug_selector(move || selector).child(button)
@@ -150,11 +170,31 @@ pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: 
     for change in &record.changes {
         card = part(card, change, Lines { id: format!("{id}-{}", change.key).into(), titled: bands > 1, whole, toggle: toggle.clone() }, cx);
     }
-    card = card.said(Some(Tone::Success), record.words.clone());
-    if let (Some(records), Some(open)) = (records, record.open.clone().filter(|open| opens(open).is_some())) {
+    // A bot's goes on: what its first work comes to shows here, and its chat opens once it's listed.
+    let opened = record.open.as_deref().and_then(opens);
+    let bot = match (&opened, records) {
+        (Some(Opens::Bot(bot)), Some(records)) => records.bots.get(bot),
+        _ => None,
+    };
+    match bot.and_then(Option::as_ref) {
+        Some(first) => {
+            if let Some(result) = &first.result {
+                card = card.text(div().child(SharedString::from(result.clone())));
+            }
+            card = match first.state.as_str() {
+                "working" => card.working(first.words.clone()),
+                "stopped" => card.said(Some(Tone::Warning), first.words.clone()),
+                _ => card.said(Some(Tone::Success), first.words.clone()),
+            };
+        }
+        None => card = card.said(Some(Tone::Success), record.words.clone()),
+    }
+    let of_bot = matches!(opened, Some(Opens::Bot(_)));
+    if let (Some(records), Some(open)) = (records, record.open.clone().filter(|_| opened.is_some() && (!of_bot || bot.is_some()))) {
         let show = records.show.clone();
-        card = card.action(placed("open", Button::new(SharedString::from(format!("{id}-open")), "Open").outlined().size(ButtonSize::Small)
-            .on_click(move |_, window, cx| show(&open, window, cx))));
+        let button = placed("open", Button::new(SharedString::from(format!("{id}-open")), if of_bot { "Open Chat" } else { "Open" }).outlined().size(ButtonSize::Small)
+            .on_click(move |_, window, cx| show(&open, window, cx)));
+        card = if of_bot { card.end(button) } else { card.action(button) };
     }
     card.into_any_element()
 }

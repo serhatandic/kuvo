@@ -784,9 +784,16 @@ words what stopped it and the card stays: what it's about changed (the card says
 `field` names the text to put right. Without `accept` only not now is offered. The answer's message in
 the conversation carries the answered card as `metadata.kuvo.proposal` (`{id, kind, title, line?,
 changes, words, open?, again?}`): draw it where that message is. `again` offers to open it again with
-`{answer:"again"}`. A `bot` proposal has the bot's `look` (`{color, shape, face}`). For a new one,
-`wakes` says when it works and each `wake:<n>` has in `now` what it's told then (its `title` says when): show them
-all before Create. Create may be pressed again after a lost answer: it's the same bot, as it was accepted the
+`{answer:"again"}`. While it `holds` there's no yes: say why (`holds`), and only not now is offered; the
+agent is reading what the person wrote, and may propose it again as the same card. A change may have
+`fact`, one line `now` says whole, with what it's about for an icon (`time`, `model:<provider>`,
+`computer`, `project`, `personality`; a plain one for any other); `more`, shown once the person asks
+for details; `changed`, different from what the card said before: mark it until they've seen it; and
+`first`, how many of its lines to show, with all of them a press away. A `bot` proposal has the bot's
+`look` (`{color, shape, face}`). For a new one, `when` says when it works and each `wake:<n>` has in
+`now` what it's told then: show them all before Create. The bot it made (`open`: `bot:<id>`) says in
+`kuvo/bots` how its first work goes (`first: {state, words, result?}`, `state` being `working`, `done` or
+`stopped`): show that on the answered card in place of `words`. Create may be pressed again after a lost answer: it's the same bot, as it was accepted the
 first time, so nothing on that card is `editable`. A client that doesn't know `proposal` shows the card's title and message, and
 dismissing it means not now.
 A project, a limit reset, a Vault request answered after its agent went on and a question that was

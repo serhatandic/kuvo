@@ -456,8 +456,14 @@ impl Workspace {
         });
         let computer = self.info.as_ref().map(|info| info.name.clone()).unwrap_or_else(|| self.box_name().into());
         let place = self.computer_named(session, view.read(cx).computer(), cx).unwrap_or(computer);
+        let made = self.area_view(Area::Bots).and_then(|area| match area.read(cx).bots() {
+            Reading::Ready(bots) => Some(bots.bots.iter().filter(|bot| !bot.unfinished).map(|bot| (bot.id.clone(), bot.first.clone()))
+                .chain(bots.elsewhere.iter().filter(|bot| !bot.unlisted && !bot.unfinished && !bot.session.is_empty()).map(|bot| (bot.id.clone(), bot.first.clone()))).collect()),
+            _ => None,
+        });
         view.update(cx, |view, cx| {
             view.set_worker(look, Some(place), cx);
+            if let Some(made) = made { view.set_made_bots(made, cx); }
         });
     }
 

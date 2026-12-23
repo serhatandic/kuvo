@@ -165,7 +165,7 @@
     },
     "GET kuvo/bots": {
       "area": "bots",
-      "description": "Bots here and elsewhere carry wakesWords and wakesShort when their next wake (wakes, seconds) is known; wakeChip and wakeScheduled are the conversation chip and its scheduled fallback when waking status is no longer fresh. Away rows also carry lastSeenWords and lastSeenShort. `lastReply` is a short plain-text subtitle when available and no urgent or offline status takes priority. Otherwise use `line` (or the job when absent), `mark` the mark beside it, and `modelWords` the model and effort of a bot here, left out until its computer knows the model's name (PROTOCOL.md, \"Words are the box's\")."
+      "description": "Bots here and elsewhere made from an agent's card carry first, how their first work goes. They carry wakesWords and wakesShort when their next wake (wakes, seconds) is known; wakeChip and wakeScheduled are the conversation chip and its scheduled fallback when waking status is no longer fresh. Away rows also carry lastSeenWords and lastSeenShort. `lastReply` is a short plain-text subtitle when available and no urgent or offline status takes priority. Otherwise use `line` (or the job when absent), `mark` the mark beside it, and `modelWords` the model and effort of a bot here, left out until its computer knows the model's name (PROTOCOL.md, \"Words are the box's\")."
     },
     "GET kuvo/bots/events": {
       "area": "bots"

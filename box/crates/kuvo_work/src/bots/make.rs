@@ -424,6 +424,7 @@ impl Bots {
                     setup,
                     primary: primary.map(|primary| primary.setup),
                     ready: primary.is_some_and(|primary| primary.ready),
+                    planned: matches!(made_as, MadeAs::Planned(_)),
                 },
                 &mut session,
             )
@@ -483,6 +484,7 @@ impl Bots {
             setup,
             primary,
             ready,
+            planned,
         } = making;
         let fail = |error: std::io::Error| error.to_string();
         // (Marked before anything else is in it: never seen half-made without its marker.)
@@ -591,6 +593,9 @@ impl Bots {
         let mut described = Map::new();
         described.insert("created".into(), json!(now));
         described.insert("id".into(), json!(id));
+        if planned {
+            described.insert("firstWork".into(), json!({}));
+        }
         described.insert(
             "job".into(),
             json!(job.as_ref().map_or("", |job| job.line.as_str())),
@@ -741,6 +746,8 @@ struct Making<'a> {
     setup: Option<Setup>,
     primary: Option<&'a str>,
     ready: bool,
+    /// A card asked for it, and says how its first work goes.
+    planned: bool,
 }
 
 /// The entered job, kept as a short line plus the full details. Keep the previous composer
