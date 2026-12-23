@@ -610,7 +610,7 @@ fn update_row(id: &str, title: &str, (service, provider): (&str, &str), state: &
     let mut row = json!({ "id": id, "at": 1.0, "atWords": "2m ago", "atShort": "2m", "computer": "here", "computerName": "mini-local", "title": title, "detail": "mini-local",
                           "seen": false, "service": service, "provider": provider });
     let why = match state {
-        "failed" => Some("The update could not be installed. See Accounts for details."),
+        "failed" => Some("The update could not be installed. Look in Settings › Updates."),
         "interrupted" => Some("The update was interrupted. Try again."),
         "away" => Some("It may be asleep or offline."),
         _ => None,
@@ -1362,7 +1362,7 @@ fn an_update_row_says_where_its_computer_has_got_to_and_is_never_blank(cx: &mut 
     take("updating", &notifier, cx);
     assert!(shown(cx, "notice-updating-ntc_claude"));
     take("failed", &notifier, cx);
-    assert_eq!(row(&notifier, cx).1, "mini-local · The update could not be installed. See Accounts for details.");
+    assert_eq!(row(&notifier, cx).1, "mini-local · The update could not be installed. Look in Settings › Updates.");
     assert!(shown(cx, "notice-update-ntc_claude"), "Try Again");
 }
 
@@ -1385,7 +1385,7 @@ fn an_update_row_holds_only_what_this_app_said_and_ends_as_its_computer_says(cx:
         (each.act.clone(), each.detail(), each.words.button.clone().unwrap_or_default())
     });
     let offered = |detail: &str, button: &str| (Act::Update(Updating::Offered), detail.to_owned(), button.to_owned());
-    let failed = || offered("mini-local · The update could not be installed. See Accounts for details.", "Try Again");
+    let failed = || offered("mini-local · The update could not be installed. Look in Settings › Updates.", "Try Again");
     take("failed", &notifier, cx);
     click(cx, "notifications");
     assert_eq!(row(&notifier, cx), failed());

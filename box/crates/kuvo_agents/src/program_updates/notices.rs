@@ -434,6 +434,7 @@ impl UpdateNotices {
     pub(crate) fn progress(&self, program: &str, result: Option<&UpdateResult>) -> bool {
         let _change = lock(&self.change);
         let Ok(mut kept) = self.read() else { return false; };
+        let automatic = self.automatic();
         if let Some(result) = result {
             let Some(notice) = kept.notices.iter_mut().find(|notice| {
                 notice.program == program && matches!(notice.progress, Some(Progress::Updating))
@@ -443,9 +444,14 @@ impl UpdateNotices {
             {
                 kept.versions.insert(program.to_owned(), Value::String(version.clone()));
                 notice.kind = Kind::Updated;
-                if notice.version != *version {
+                if notice.version != *version || automatic {
                     notice.id = format!("{program}-updated-{version}");
                     notice.version = version.clone();
+                }
+                // (Nobody pressed for it: news of its own, also where the offer was seen.)
+                if automatic {
+                    notice.seen = false;
+                    notice.at = now_ms();
                 }
                 notice.progress = Some(Progress::Updated);
             } else if result.updated && result.message.is_none() && let Some(version) = &result.version {
@@ -463,7 +469,7 @@ impl UpdateNotices {
                         Some(message @ ("The downloaded agent did not report the expected version."
                             | "The agent release doesn't match its registry metadata."
                             | "The agent release has no executable.")) => message.into(),
-                        _ => "The update could not be installed. See Accounts for details.".into(),
+                        _ => "The update could not be installed. Look in Settings › Updates.".into(),
                     },
                 });
             }

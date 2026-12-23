@@ -329,8 +329,8 @@ fn versions_on(agents: &[&Agent], alone: bool) -> String {
     listed(&said.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-/// The coding agents with something to say: where they're updated by hand, each with a newer
-/// version, once for all computers; else only one that's updating or couldn't.
+/// The coding agents with something to say, once for all computers: where they're updated by hand,
+/// each with a newer version; else only one that's updating, couldn't or isn't Kuvo's to update.
 fn agents(computers: &[Computer], by_hand: bool) -> Vec<Value> {
     let alone = computers.len() == 1;
     let mut services: Vec<(&str, Vec<Agent>)> = Vec::new();
@@ -351,8 +351,10 @@ fn agents(computers: &[Computer], by_hand: bool) -> Vec<Value> {
     services.into_iter().filter_map(|(service, on)| {
         let updating: Vec<&Agent> = on.iter().filter(|agent| agent.update()["state"] == "updating").collect();
         let failed: Vec<&Agent> = on.iter().filter(|agent| agent.update()["state"] == "failed").collect();
-        let behind: Vec<&Agent> = on.iter().filter(|agent| agent.outdated() || agent.update()["state"] == "updating").collect();
-        if updating.is_empty() && failed.is_empty() && !(by_hand && !behind.is_empty()) {
+        let behind: Vec<&Agent> = on.iter()
+            .filter(|agent| agent.update()["state"] == "updating" || agent.outdated() && (by_hand || !updating.is_empty() || !failed.is_empty() || !agent.updates()))
+            .collect();
+        if failed.is_empty() && behind.is_empty() {
             return None;
         }
         let name = on[0].entry["name"].as_str().unwrap_or_default();
@@ -634,6 +636,15 @@ mod tests {
         own["actions"] = json!([]);
         let there = [own];
         (computers[0].agents, computers[1].agents) = (None, Some(&there[..]));
+        // (Also where they update by themselves: this one doesn't.)
+        let kuvos = [codex("0.179.0", json!({}))];
+        computers[0].agents = Some(&kuvos[..]);
+        for by_itself in [AgentUpdates::Itself, AgentUpdates::Early] {
+            let own = row(&computers, by_itself);
+            assert_eq!(own["line"], "You have 0.179.0 on devbox. Update it the way you installed it.");
+            assert!(buttons(&own).is_empty());
+        }
+        computers[0].agents = None;
         let own = row(&computers, AgentUpdates::Asks);
         assert_eq!(own["line"], "You have 0.179.0 on devbox. Update it the way you installed it.");
         assert!(buttons(&own).is_empty());

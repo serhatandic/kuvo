@@ -35,13 +35,13 @@ const rowOf = async (ask, section, id) => (await rowsOf(ask, section)).find(row 
 const button = (row, id) => row.actions?.find(action => action.id === id);
 
 /** The page's row `id`, once `is` holds for it (none: once it's there). */
-async function shows(ask, section, id, words, is = Boolean) {
+async function shows(ask, section, id, words, is = Boolean, within = slow) {
   let rows;
   return until(async () => {
     rows = await rowsOf(ask, section);
     const row = rows.find(row => row.id === id);
     return row && is(row) && row;
-  }, () => words + "\n" + JSON.stringify(rows, null, 1), slow, 200);
+  }, () => words + "\n" + JSON.stringify(rows, null, 1), within, 200);
 }
 const gone = (ask, section, id, words) => until(async () => !(await rowOf(ask, section, id)), words, slow, 200);
 
@@ -97,9 +97,13 @@ test("each account is on the page once, for three computers, also while one is a
   await shows(lab.ask, "every-account", you, "Lab has another page.", row => row.value.where === "Not on Attic");
   assert.equal(keeps(a.home, "sk-fixture"), false, "Attic's key never comes along");
 
-  // Attic away: its account stays, as it was, and the page says since when.
+  // Attic away: what's done to its account says that it wasn't. From then on the page says it
+  // doesn't answer (a minute after it couldn't be reached), and shows its account as it was.
   await attic.process.stop();
-  const away = await shows(studio, "every-account", "away-" + attic.key, "Nothing says that Attic doesn't answer.");
+  const lost = await studio("POST", `kuvo/settings/every-account/${encodeURIComponent(key.id)}/signOut`, { was: (await rowOf(studio, "every-account", key.id)).revision }, app, 90000);
+  assert.notEqual(lost.status, 200, lost.text);
+  assert.match(lost.text, /Attic/);
+  const away = await shows(studio, "every-account", "away-" + attic.key, "Nothing says that Attic doesn't answer.", Boolean, 120000);
   assert.match(away.title, /^Attic isn’t answering\. This is how it was .+\.$/);
   assert.equal((await rowOf(studio, "every-account", key.id)).value.where, "Only on Attic");
   assert.equal(button(await rowOf(studio, "every-account", you), "signIn@" + attic.key).can.why, "Not answering");
@@ -144,7 +148,7 @@ test("how new versions are installed is chosen once for three computers, and an 
   await attic.process.stop();
   await chooses(lab.ask, "agent-versions", "itself");
   await chooses(lab.ask, "kuvo-versions", "betas");
-  const changed = await shows(studio, "updates", "agent-versions", "Lab's choice never came to Studio.", row => row.value === "itself");
+  const changed = await shows(studio, "updates", "agent-versions", "Lab's choice never came to Studio, or not whose it is.", row => row.value === "itself" && row.said);
   assert.match(changed.said.words, /^Lab changed this /);
   await shows(studio, "updates", "kuvo-versions", "Lab's choice of betas never came to Studio.", row => row.value === "betas");
   const back = c.connect(await c.start().ready());

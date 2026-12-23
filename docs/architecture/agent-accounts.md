@@ -97,8 +97,10 @@ maker's installer. Antigravity is Google's `agy` CLI, run as `agy acp --gemini-d
 - **When I say so:** Kuvo starts each agent with its own updater turned off where it can. Settings shows the
   installed and newest version, with **Update**. When a newer version is out, the box raises
   "Codex 0.x is available" with an Update action.
-- **By itself:** agents update themselves as they run; afterwards the box says "Codex updated to 0.x".
-  OpenCode is updated by the box.
+- **By itself:** the box updates each agent its installer can update once a newer version is out (a
+  running turn finishes on the old one), and those with an updater of their own may be first.
+  Afterwards the box says "Codex updated to 0.x". One that's the person's to update (a version
+  manager's, a project's) says so on the page.
 - **By itself, early versions too:** the agents that have early versions (Claude Code, Codex, Grok) get
   those as well, which the box downloads into its own store (`program_updates::Early`). One taken
   back to its normal version is `except`: it stays there until an early one is asked for again.

@@ -841,7 +841,7 @@ test("coding agents wait for a person by default, and each choice of how they up
   let choice=row(shown.json,"agent-versions");
   assert.equal(choice.value,"asks");
   const kept=name=>JSON.parse(readFileSync(path.join(box.home,name),"utf8"));
-  for (const [value,themselves,early] of [["early",true,true],["itself",true,undefined],["asks",false,undefined]]) {
+  for (const [value,themselves,early] of [["early",true,true],["itself",true,false],["asks",false,false]]) {
     const changed=await ask("PATCH","kuvo/settings/updates",{row:choice.id,was:choice.revision,value});
     assert.equal(changed.status,200,changed.text);
     choice=row(changed.json,choice.id);

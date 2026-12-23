@@ -3994,7 +3994,7 @@ fn bell_update(id: &str, title: &str, (service, provider): (&str, &str), (key, n
         _ => row["action"] = serde_json::json!({ "id": "update", "title": if state == "failed" { "Try Again" } else { "Update" }, "primary": false, "busy": "Updating…", "again": "Try Again" }),
     }
     if state == "failed" {
-        row["detail"] = format!("{name} · The update could not be installed. See Accounts for details.").into();
+        row["detail"] = format!("{name} · The update could not be installed. Look in Settings › Updates.").into();
     }
     row
 }

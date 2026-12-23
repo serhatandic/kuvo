@@ -470,11 +470,11 @@ impl AccountRows {
             .iter()
             .find(|each| each.account.kind == kind && each.account.id == "default")
             .unwrap_or(entry);
-        // Most agents update themselves as they run. What only the box can get follows the same
-        // choice: OpenCode, and an agent's early versions.
+        // Some agents update themselves as they run, some only when they're started in a terminal
+        // (Codex): each that its installer can update is updated from here too.
         let automatic = agents_update_themselves(&self.0.home);
         let can_update = self.0.updates.can_update(program, &value);
-        if allow_automatic_update && automatic && value.is_outdated() && (kind == AgentKind::OpenCode || value.takes_early) && can_update
+        if allow_automatic_update && automatic && value.is_outdated() && can_update
             && let Some(latest) = &value.latest
         {
             let mut attempts = lock(&self.0.automatic_attempts);
