@@ -3248,7 +3248,15 @@ impl Render for ConversationView {
         // (Words in the list's place sit centred above the composer.)
         let dock = self.dock(banner, gone, window, cx);
         let chat = if self.read && !self.entries.is_empty() {
-            self.list.docked(body, dock).into_any_element()
+            // (A long suggestion makes the box taller by itself, while the answer is being read:
+            // the answer stays where it is, the box taking the gap under it. Not with the pointer
+            // on the answer, whose Copy is in that gap.)
+            let field = self.composer.read(cx).field().clone();
+            let holds = self.hovered_row.is_none();
+            self.list.docked_holding(body, dock, move |window, cx| {
+                let room = field.update(cx, |field, _| field.offer_room(window));
+                if holds { room.min(entries::ACTIONS) } else { px(0.) }
+            }).into_any_element()
         } else {
             div().size_full().child(div().size_full().pb(self.list.bottom_inset()).child(body)).child(dock).into_any_element()
         };
@@ -3385,6 +3393,8 @@ impl ConversationView {
             // (No composer: the notices alone, on the row's line.)
             crate::composer::row_saying(Vec::new(), notices, Vec::new(), None).into_any_element()
         } else {
+            let asking = self.asks.read(cx).is_asking();
+            self.composer.update(cx, |composer, cx| composer.set_asking(asking, cx));
             over.extend(self.queue_view(cx));
             over.extend(self.import_reminder_view(cx));
             // Chief, before any coding agent is signed in: what to sign in to, in the composer's

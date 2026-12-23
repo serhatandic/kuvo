@@ -77,7 +77,7 @@ pub use row::{ColumnAlign, ColumnRowHeight, ListRow, NavRow, column, column_row,
 pub use marks::{Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, FadeEdge, Meter, OpensMark, ScrollFade, StatusDot, StatusKind, StatusMark, status_dot};
 pub use loading_rows::{LoadingRows, LoadingWords, RowShape};
 pub use page_line::PageLine;
-pub use keys::{KeyCap, Keystrokes};
+pub use keys::{KeyButton, KeyCap, Keystrokes};
 pub use file_card::FileCard;
 pub use viewer::ViewerPill;
 pub use working_line::{LineWords, StepCount, Timed, Worker, WorkingLine, working_line_height};

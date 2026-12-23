@@ -19,9 +19,10 @@ const BEFORE_FORMAT: ObjectFormat = ObjectFormat::additive("Choices before every
 pub const BEFORE: &str = "box/choices-before.json";
 
 /// Each choice kept in the computer's settings, and its key there.
-const IN_SETTINGS: [(&str, &str); 6] = [
+const IN_SETTINGS: [(&str, &str); 7] = [
     (choices::MODEL, "model"),
     (choices::SUBAGENT_MODEL, "subagent_model"),
+    (choices::SUGGESTION_MODEL, kuvo_agents::suggestions::SETTING),
     (choices::PERMISSIONS, "permissions"),
     (choices::BRANCH_PREFIX, "branch_prefix"),
     (choices::COMMIT_INSTRUCTIONS, "commit_instructions"),

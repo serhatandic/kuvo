@@ -326,7 +326,7 @@ impl Agent for OpenCode {
         &'a self,
         prompt: &'a str,
         model: Option<&'a crate::session::ModelRef>,
-    ) -> AdapterCall<'a, String> {
+    ) -> AdapterCall<'a, crate::generate::OneOff> {
         let Some(server) = self.installed().cloned() else {
             return Box::pin(async { Err(not_set_up()) });
         };
@@ -334,9 +334,9 @@ impl Agent for OpenCode {
         let provider = self.provider.clone();
         let prompt = prompt.to_owned();
         let model = model.cloned();
-        Box::pin(async move {
-            generate::answer(&server, &home, &provider, prompt, model).await
-        })
+        Box::pin(crate::generate::stoppable(move |stop| async move {
+            generate::answer(&server, &home, &provider, prompt, model, stop).await
+        }))
     }
 
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {

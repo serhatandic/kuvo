@@ -846,6 +846,26 @@ impl Service {
         }).max_by_key(|cap| cap.resets_at.unwrap_or(u64::MAX))
     }
 
+    /// The limit of `provider`'s plan that's used up for `model`, by the readings `plan_cap` decides
+    /// on: its name and when it resets. Where more than one is, the one that lasts longest.
+    pub fn used_up(&self, provider: &str, model: &str) -> Option<(String, Option<u64>)> {
+        self.used_up_at(provider, model, now())
+    }
+
+    fn used_up_at(&self, provider: &str, model: &str, now: u64) -> Option<(String, Option<u64>)> {
+        let mut caps = self.settings.pause_caps().unwrap_or_default();
+        let state = self.state.lock().ok()?;
+        let entry = state.entries.get(provider)?;
+        if !entry.holds_at_caps() {
+            return None;
+        }
+        let (_, trails) = self.held_account(&state, entry, &mut caps, now)?;
+        trails.values().map(|trail| &trail.current)
+            .filter(|w| w.usable_at(now) && entry.counts(w, model) && w.used + 1e-9 >= 1.0)
+            .max_by_key(|w| w.resets_at.unwrap_or(u64::MAX))
+            .map(|w| (w.title(), w.resets_at))
+    }
+
     /// The plan's 5-hour and weekly limits as these conversations' caps meet them, by the readings
     /// `plan_cap` decides on; none where the account isn't read here.
     pub fn plan_meters(&self, provider: &str, model: &str, conversations: &[String]) -> Option<Vec<kuvo_engine::PlanMeter>> {

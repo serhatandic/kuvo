@@ -131,6 +131,7 @@ pub(super) fn advertised(
             "agents.undo.status",
             "agents.edit-resend",
             "sessions.summary-limits",
+            kuvo_agents::suggestions::FEATURE,
             "branch",
         ]);
     }
