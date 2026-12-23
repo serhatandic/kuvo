@@ -300,6 +300,43 @@ fn no_model() -> io::Error {
     )
 }
 
+impl Inventory {
+    /// This computer's conversations. `every`: an error where one can't be read, rather than leaving
+    /// it out.
+    async fn rows(&self, every: bool) -> io::Result<Vec<AgentSessionRow>> {
+        let active = self.running.as_ref().map(SessionRuns::running);
+        let saved = if every { self.store.every_header().await? } else { self.store.headers().await? };
+        let kept = saved.iter().map(|saved| saved.id().to_owned()).collect();
+        let mut rows: Vec<_> = saved
+            .into_iter()
+            .map(|saved| {
+                let running = active
+                    .as_ref()
+                    .is_some_and(|active| active.contains(saved.id()));
+                AgentSessionRow {
+                    header: saved.into_fields(),
+                    running,
+                }
+            })
+            .collect();
+        // (And OpenCode's older ones, as its database has them: none of them is running.)
+        if let Some(history) = &self.opencode {
+            let older = if every { history.every(kept).await } else { history.listed(kept).await };
+            match older {
+                Ok(older) => rows.extend(older.into_iter().map(|header| AgentSessionRow {
+                    header,
+                    running: false,
+                })),
+                Err(error) if every => return Err(error),
+                Err(error) => {
+                    eprintln!("Kuvo could not read OpenCode's conversations: {error}")
+                }
+            }
+        }
+        Ok(rows)
+    }
+}
+
 impl AgentSessionSource for Inventory {
     fn native_opencode_ids(&self) -> kuvo_engine::AgentCall<'_, BTreeSet<String>> {
         Box::pin(async {
@@ -320,36 +357,7 @@ impl AgentSessionSource for Inventory {
     }
 
     fn inventory(&self) -> AgentSessionRead<'_> {
-        Box::pin(async move {
-            let active = self.running.as_ref().map(SessionRuns::running);
-            let saved = self.store.headers().await?;
-            let kept = saved.iter().map(|saved| saved.id().to_owned()).collect();
-            let mut rows: Vec<_> = saved
-                .into_iter()
-                .map(|saved| {
-                    let running = active
-                        .as_ref()
-                        .is_some_and(|active| active.contains(saved.id()));
-                    AgentSessionRow {
-                        header: saved.into_fields(),
-                        running,
-                    }
-                })
-                .collect();
-            // (And OpenCode's older ones, as its database has them: none of them is running.)
-            if let Some(history) = &self.opencode {
-                match history.listed(kept).await {
-                    Ok(older) => rows.extend(older.into_iter().map(|header| AgentSessionRow {
-                        header,
-                        running: false,
-                    })),
-                    Err(error) => {
-                        eprintln!("Kuvo could not read OpenCode's conversations: {error}")
-                    }
-                }
-            }
-            Ok(rows)
-        })
+        Box::pin(self.rows(false))
     }
 
     fn listing(&self) -> AgentListingRead<'_> {
@@ -408,7 +416,7 @@ impl AgentSessionSource for Inventory {
 
     fn worktree_inventory(&self) -> AgentSessionRead<'_> {
         Box::pin(async move {
-            let mut rows = self.inventory().await?;
+            let mut rows = self.rows(true).await?;
             // A holder may outlive a resident whose native runtime could not
             // recover the turn. Do not treat the missing runtime as idle.
             let home = kuvo_store::home::Home::new(self.home.clone())?;
