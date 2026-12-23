@@ -345,6 +345,25 @@ describe("OpenCode conversations", { skip }, () => {
     console.log("OpenCode, a call to a tool it wasn't given:", refused.slice(0, 300));
   });
 
+  test("OpenCode asks on a card to add an MCP server, as every agent does", {
+    timeout: 90000, skip: (process.platform === "win32") && "The Rust box, as a Unix release starts it.",
+  }, async () => {
+    script.push(
+      { tools: [{ name: "kuvo_call_tool", args: { name: "service_add", arguments: { from: "notes-mcp --stdio", name: "notes" } } }] },
+      { text: "It waits for you." },
+    );
+    const id = await begin();
+    await send(id, "Add the notes server.");
+    const asks = async () => (await call("GET", `kuvo/sessions/${id}/asks`)).json?.asks ?? [];
+    // (A conversation that asks first asks for the tool too.)
+    const allowing = setInterval(async () => {
+      for (const ask of (await asks()).filter(each => each.kind === "permission")) await call("POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask.id)}`, { answer: "once" });
+    }, 250);
+    try { await answered(id, "It waits for you."); } finally { clearInterval(allowing); }
+    const card = (await asks()).find(ask => ask.proposal?.kind === "service");
+    assert.deepEqual([card?.shown.title, card?.proposal.accept, card?.proposal.changes.map(change => change.now)], ["Add notes?", "Add", ["notes-mcp --stdio"]]);
+  });
+
   test("OpenCode asks for something to be saved in the Vault, and hears the answer after its turn", {
     timeout: 90000, skip: (process.platform === "win32") && "The Rust box, as a Unix release starts it.",
   }, async () => {

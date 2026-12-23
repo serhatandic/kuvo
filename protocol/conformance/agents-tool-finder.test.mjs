@@ -108,6 +108,16 @@ async function listsAndFinds(tools) {
   assert.ok(JSON.parse(complete.split("\n")[0]).some(tool => tool.name === "queue_update"));
 }
 
+/** Adding a service through this agent's own tools asks the person on the same card, whoever's agent it is. */
+async function asksToAdd(tools, listener, session) {
+  const asked = await tools.call("call_tool", { name: "service_add", arguments: { from: "notes-mcp --stdio", name: "notes" } });
+  assert.equal(asked.isError, false, asked.text);
+  assert.match(asked.text, /^Asked the user, on a card in this conversation/);
+  const { asks } = (await request(listener, "GET", `kuvo/sessions/${session}/asks`, undefined, headers)).json;
+  const card = asks.find(ask => ask.proposal?.kind === "service");
+  assert.deepEqual([card?.shown.title, card?.proposal.changes.map(change => change.now)], ["Add notes?", ["notes-mcp --stdio"]], JSON.stringify(asks));
+}
+
 /** The conversation's call_tool step, shown as the tool it ran with that tool's arguments. */
 function shownAsRun(rows) {
   const calls = toolCalls(rows);
@@ -155,6 +165,7 @@ async function runsWhileItsStepRuns(t, { env, listener, route, box }, given, go)
   const ran = await tools.call("call_tool", through);
   assert.equal(ran.isError, false, ran.text);
   assert.match(ran.text, /Finder/);
+  await asksToAdd(tools, listener, "ses_finder");
   go();
   let rows;
   await until(async () => (rows = await transcript(listener, route)).some(row => row.type === "idle"), "The turn never ended.", 30000);
@@ -251,6 +262,7 @@ test("Antigravity: a tool that isn't listed is found and run through call_tool, 
   const tools = new Tools(server, acp.env);
   t.after(() => tools.close());
   await listsAndFinds(tools);
+  await asksToAdd(tools, acp.listener, id);
 });
 
 // A tool run through call_tool is weighed on the box as a direct call to it is, whatever the agent
