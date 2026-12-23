@@ -1037,6 +1037,8 @@ impl Transport for Feeding {
 
 #[gpui::test]
 fn a_chat_of_more_than_a_hundred_messages_goes_on_showing_new_ones(cx: &mut TestAppContext) {
+    // Its feed comes on threads of its own.
+    cx.executor().allow_parking();
     let host = Host::new();
     let detail = host.state.lock().unwrap().detail.clone();
     let feed = Feeding(Arc::new(Mutex::new(Fed { detail, messages: 101, followers: BTreeMap::new(), opened: 0 })), host);
@@ -1048,7 +1050,6 @@ fn a_chat_of_more_than_a_hundred_messages_goes_on_showing_new_ones(cx: &mut Test
         if count > 101 {
             feed.writes_one();
         }
-        // (Its feed comes on threads of its own.)
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             cx.run_until_parked();
