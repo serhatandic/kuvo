@@ -274,6 +274,7 @@ sessions.read.project
 sessions.side
 sessions.start
 sessions.start.empty
+sessions.sub-sessions
 sessions.summary-limits
 sessions.unread
 settings

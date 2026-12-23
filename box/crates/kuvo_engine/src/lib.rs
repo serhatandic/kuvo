@@ -137,13 +137,13 @@ pub use worktree_notes::{WorktreeConversation, WorktreeGit};
 
 impl Engine {
     pub fn register(&self, routes: &mut Registry) -> LocalSessions {
-        self.register_with_merged_pages(routes, |_, _, _| None)
+        self.register_with_merged_pages(routes, |_, _, _, _| None)
     }
 
     pub fn register_with_merged_pages(
         &self,
         routes: &mut Registry,
-        merged_page: impl Fn(&str, usize, u32) -> Option<page::Status200> + Send + Sync + 'static,
+        merged_page: impl Fn(&str, usize, u32, bool) -> Option<page::Status200> + Send + Sync + 'static,
     ) -> LocalSessions {
         let list = LocalSessions::start(self.clone());
         session_list::register(list.clone(), routes, merged_page);
