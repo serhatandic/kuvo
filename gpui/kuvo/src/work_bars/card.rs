@@ -49,6 +49,24 @@ impl ActivityCard {
         self.open_list(section, window, cx);
     }
 
+    /// Everything read of the list open shown, scrolled to its end, `query` typed in its search.
+    pub fn show_end(&mut self, query: &str, cx: &mut Context<Self>) {
+        if !query.is_empty() {
+            self.search.update(cx, |field, cx| field.set_text(query.to_owned(), cx));
+        }
+        self.shown_most = self.activity.upgrade().map_or(0, |bars| bars.read(cx).recent_rows.len());
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Its older sessions being read, held so.
+    pub fn hold_older(&mut self, cx: &mut Context<Self>) {
+        self.activity.update(cx, |bars, _| {
+            bars.older.begin(&bars.background.finished);
+        }).ok();
+        cx.notify();
+    }
+
     /// Its wake-ups' list asking whether to cancel one.
     pub fn ask_to_cancel(&mut self, cancel: Cancel, cx: &mut Context<Self>) {
         self.asking = Some(cancel);
@@ -80,6 +98,9 @@ pub struct ActivityCard {
     pub(super) listing: Option<Section>,
     /// How many of what the list may cut short it shows: ended sessions, files, pictures.
     pub(super) shown_most: usize,
+    /// What it scrolls, and the ended sessions its list draws of thousands.
+    pub(super) scroll: gpui::ScrollHandle,
+    pub(super) ended_rows: kuvo_ui::long_list::LongList,
     pub(super) search: Entity<TextField>,
     _search: Subscription,
     /// What it made, and its pictures by themselves where its box lists those apart.
@@ -166,10 +187,13 @@ impl ActivityCard {
         let (client, nearest, session, live) = (bars.client.clone(), bars.nearest.clone(), bars.session.clone(), bars.live);
         let sections = cx.new(|cx| Sections::new(nearest, live, cx));
         let search = cx.new(|cx| TextField::new(cx).in_frame());
-        let search_sub = cx.subscribe(&search, |this: &mut ActivityCard, _, event: &TextFieldEvent, cx| {
+        let search_sub = cx.subscribe(&search, |this: &mut ActivityCard, field, event: &TextFieldEvent, cx| {
             // (Emptied as another list opens too, which shows as many as it does.)
             if matches!(event, TextFieldEvent::Changed) && this.listing == Some(Section::Sessions) {
-                this.shown_most = LIST_FIRST;
+                let words = field.read(cx).text().trim().to_lowercase();
+                if this.activity.update(cx, |bars, cx| bars.seek(words, cx)).unwrap_or(false) {
+                    this.shown_most = LIST_FIRST;
+                }
                 cx.notify();
             }
         });
@@ -181,6 +205,8 @@ impl ActivityCard {
             focus: cx.focus_handle(),
             listing: None,
             shown_most: LIST_FIRST,
+            scroll: gpui::ScrollHandle::new(),
+            ended_rows: Default::default(),
             search,
             _search: search_sub,
             outputs: Heard::Not,
@@ -569,9 +595,37 @@ impl ActivityCard {
     /// More of what the list cuts short.
     pub(super) fn show_older(&mut self, cx: &mut Context<Self>) {
         self.shown_most += LIST_MORE;
+        if self.listing == Some(Section::Sessions) {
+            self.read_older(cx);
+        }
         self.read_thumbnails(cx);
         self.read_enough(cx);
         cx.notify();
+    }
+
+    /// Reads on where the sessions' list shows all of those read, and there are more.
+    fn read_older(&mut self, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).text().trim().to_lowercase();
+        let most = self.shown_most;
+        self.activity.update(cx, |bars, cx| {
+            let read = bars.recent_rows.iter().filter(|row| query.is_empty() || row.title.to_lowercase().contains(&query)).count();
+            if read < most && bars.is_more_older() && !bars.older_shown().reading {
+                bars.read_older(cx);
+            }
+        }).ok();
+    }
+
+    /// Scrolled to the end of the sessions' list, more of it shows, unless that just failed.
+    fn show_older_at_end(&mut self, cx: &mut Context<Self>) {
+        if self.listing != Some(Section::Sessions) || !kuvo_ui::long_list::is_near_end(&self.scroll) {
+            return;
+        }
+        let Some(bars) = self.activity.upgrade() else { return };
+        let bars = bars.read(cx);
+        let older = bars.older_shown();
+        if !older.reading && !older.failed && (bars.recent_rows.len() > self.shown_most || bars.is_more_older()) {
+            self.show_older(cx);
+        }
     }
 
     /// Opens picture `artifact_id` in the image viewer over the window, among all of them.
@@ -679,6 +733,10 @@ impl ActivityCard {
         self.listing = Some(section);
         self.shown_most = if section == Section::Pictures { GRID_FIRST } else { LIST_FIRST };
         self.search.update(cx, |field, cx| field.set_text(String::new(), cx));
+        self.scroll.set_offset(gpui::Point::default());
+        if section == Section::Sessions {
+            self.activity.update(cx, |bars, cx| bars.start_older(cx)).ok();
+        }
         (self.asking, self.cancel_failed) = (None, None);
         self.read_thumbnails(cx);
         self.read_enough(cx);
@@ -829,11 +887,13 @@ impl ActivityCard {
 impl Render for ActivityCard {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(activity) = self.activity.upgrade() else { return div().into_any_element() };
+        self.show_older_at_end(cx);
         let bars = activity.read(cx);
         if self.is_ready(bars, cx) {
             self.settle(bars, cx);
         }
-        let searched = format!("Search {} sessions", bars.active_rows.len() + bars.recent_rows.len());
+        let (ended, cut) = bars.ended();
+        let searched = if cut { "Search sessions".to_owned() } else { format!("Search {} sessions", bars.active_rows.len() + ended) };
         if self.search.read(cx).placeholder_text() != searched {
             self.search.update(cx, |field, _| field.set_placeholder(searched));
         }
@@ -877,7 +937,7 @@ impl Render for ActivityCard {
                 |_, _, _, _| {},
             ).absolute().top_0().left_0().w_full().h_0())
             .children(header)
-            .child(div().id("activity-scroll").debug_selector(|| "activity-scroll".into()).w_full().min_h_0().flex_shrink(1.).overflow_y_scroll().child(content))
+            .child(div().id("activity-scroll").debug_selector(|| "activity-scroll".into()).w_full().min_h_0().flex_shrink(1.).overflow_y_scroll().track_scroll(&self.scroll).child(content))
             .into_any_element()
     }
 }

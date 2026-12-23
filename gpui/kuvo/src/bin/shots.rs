@@ -5,7 +5,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use gpui::{AppContext as _, Context, Focusable as _, HeadlessAppContext, Window, px, size};
+use gpui::{AppContext as _, Context, Focusable as _, HeadlessAppContext, Window, point, px, size};
 use kuvo::activity_sections::Section;
 use kuvo::area::Area;
 use kuvo::panel::Kind;
@@ -15,6 +15,7 @@ use kuvo::this_kuvo::Stands;
 use kuvo::stand_in::areas::UsageSample;
 use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::moves::Scenario as MoveScenario;
+use kuvo::stand_in::settings::Storage;
 use kuvo_box::moves::{Kind as MoveKind, Target as MoveTarget};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::BoxState;
@@ -39,6 +40,10 @@ mod usage_card;
 /// conversation waiting at one (`caps-*`).
 #[path = "shots/plan_caps.rs"]
 mod plan_caps;
+
+/// A turn's steps opened above its line, in every state (`steps-*`).
+#[path = "shots/turn_steps.rs"]
+mod turn_steps;
 
 /// The Vault over two real boxes, asked for by name (`joined-vault-token`).
 #[path = "shots/joined.rs"]
@@ -474,6 +479,22 @@ fn model_picker_accounts(workspace: &mut Workspace, window: &mut Window, cx: &mu
         picker.update(cx, |picker, cx| picker.show_rail("claude", cx));
     }
 }
+/// Every model, as ★ lists them where there's a star.
+fn model_look_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.show_rail("starred", cx));
+    }
+}
+fn model_look_antigravity(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.show_rail("antigravity", cx));
+    }
+}
+fn model_look_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = landing_model_picker(workspace, window, cx) {
+        picker.update(cx, |picker, cx| picker.type_search("opus", cx));
+    }
+}
 fn model_picker_accounts_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(picker) = landing_model_picker(workspace, window, cx) {
         picker.update(cx, |picker, cx| {
@@ -675,6 +696,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "model-look-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-look-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-look-early", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-updated", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-silent", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-several", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_all) },
+    Screen { slug: "model-look-narrow", width: 720., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
+    Screen { slug: "model-look-antigravity", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_antigravity) },
+    Screen { slug: "model-look-names-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_search) },
+    Screen { slug: "model-look-names-starred", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_look_all) },
     Screen { slug: "model-picker-claude-code", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_claude_code) },
     Screen { slug: "model-picker-favourites", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_favourites) },
     Screen { slug: "model-picker-search-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search_all) },
@@ -784,6 +812,30 @@ const SCREENS: &[Screen] = &[
     // A command's output as it prints (#5566), opened by hand: early, busy, just finished; and
     // busy in a folded group of steps, where nothing opens for it (#5812): the line says it runs.
     // The line at a conversation's end while its agent works, and the count a finished turn leaves.
+    Screen { slug: "steps-closed", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-closed-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-open", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-open-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-step", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-step-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-working", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-working-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-many", width: 1080., height: 940., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-many-narrow", width: 520., height: 940., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-one", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-one-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-thought", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-thought-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-loading", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-loading-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-failed", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-failed-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-away", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-away-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-keyboard", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-keyboard-row", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-keyboard-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-keyboard-row-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "line-session", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "line-session-long", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "line-bot", width: 1080., height: 720., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
@@ -810,6 +862,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(text_overflow_open) },
     Screen { slug: "work-item-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "reply-items", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_reply) },
+    // Items named in bold, italic and struck words, in a paragraph and a table.
+    Screen { slug: "reply-items-formatted", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_formatted) },
     // (#5528) A window so narrow an item's chip is wider than the line: a box on each line it's on.
     Screen { slug: "reply-items-narrow", width: 400., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // The same, the pointer on the chip in its words: the item's hover card.
@@ -839,6 +893,78 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "runs-on-open", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(runs_on_open) },
     Screen { slug: "computer-settings", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_settings) },
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-why", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-code", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-step", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-away", width: 1280., height: 820., session: Some("ses_releases"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-taken-back", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-typed", width: 1280., height: 820., session: Some("ses_limits"), typed: Some("And write a test for the hea"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-folded", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-instead", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-failed", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-change", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-narrow", width: 860.0, height: 700.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-form", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-link", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-page", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-other", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // What an agent proposes, a skill, in each state of its card.
+    Screen { slug: "proposal-bot", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-all", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-held", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-changed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-changed-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-cut-short", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-failed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-failed-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-created", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-first-done", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-first-done-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-first-stopped", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-delete", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team-out", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team-one", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team-part", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-team-created", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bot-suggested", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bot-suggested-narrow", width: 620., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bot-suggested-no", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed-narrow", width: 620., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed-past", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "bots-changed-undone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-bot-not-created", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-new", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-new-edited", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-new-narrow", width: 860., height: 700., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-change", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-change-whole", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-since", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-theirs", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-by-hand", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-by-hand-changed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-adding", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-name-taken", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-not-saved", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-added", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-saved", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-not-added", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-left", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-left-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-setting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-setting-delete", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // Where what you answered lands.
+    Screen { slug: "landed-answer", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-answer-narrow", width: 760., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-changing", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-lines", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-lines-narrow", width: 760., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-steps", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("m2", 1)], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-elsewhere", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-setting-gone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What the box asks itself: an item from the vault.
     Screen { slug: "asking-project", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-project-folder", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -847,14 +973,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking-vault-key", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-no-key", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-vault-run-on", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-vault-run-on-narrow", width: 760., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-long", width: 1280., height: 900., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-mode", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "questions-folded", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "questions-unpicked", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "questions-first", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "questions-middle", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "questions-narrow", width: 860.0, height: 700.0, session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "questions", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "questions-back", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "question", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "steps", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[("msg_s2", 2), ("msg_s5", 2), ("msg_s5", 4)], search: None, walks: 0, attach: &[], panel: None },
@@ -945,7 +1070,7 @@ const SCREENS: &[Screen] = &[
     // Move to Project (#5204).
     Screen { slug: "tooltip-rail-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "tooltip-bot-mark", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
-    Screen { slug: "tooltip-computer-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "tooltip-computer-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "queue-sub-items-nested", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
     // #5493: the pill row, narrow, with the last status chosen from elsewhere: its pill scrolls into view.
     Screen { slug: "queue-active-pill", width: 640., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
@@ -992,6 +1117,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-move-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-move-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-quiet", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_quiet) },
+    // A bot's page on another computer: being read, nobody answering, not opened there, asked
+    // again, offline before it was ever read, and read.
+    Screen { slug: "bot-page-there-reading", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "bot-page-there-unanswered", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "bot-page-there-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
+    Screen { slug: "bot-page-there-retrying", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
+    Screen { slug: "bot-page-there-offline", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
+    Screen { slug: "bot-page-there-opened", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_page_there) },
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
     // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
     Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
@@ -1020,6 +1153,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
     Screen { slug: "bot-new-suggestion", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
     Screen { slug: "bot-new-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
+    Screen { slug: "bot-describe-chief", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-looking", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-offline", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-used", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-none", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-older", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
+    Screen { slug: "bot-describe-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_describe) },
     Screen { slug: "bot-new-refused", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_refused) },
     Screen { slug: "bot-rename", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_rename) },
     Screen { slug: "bot-job", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
@@ -1084,6 +1224,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-ask-two", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "group-ask-two-clicked", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_card_clicked) },
     Screen { slug: "group-ask-answered", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "group-split", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "group-split-narrow", width: 820., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "group-split-started", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    Screen { slug: "group-ask-folded", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat_folded) },
     Screen { slug: "group-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     // The Work Queue (`kuvo/src/queue`): the queue under each scope, filtered and searched, an
     // item's page and its chips' menus, New Item with each of its menus, and the labels' sheets.
@@ -1142,30 +1286,29 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "wq1128-rows-progress", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_progress) },
     // Computers (`kuvo/src/computers.rs`): all of them, only this Mac, a long list, a computer's
     // page (this one, one at work, one away, one older, one shared), Add a Machine, a narrow window.
-    Screen { slug: "computers", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "computers", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     // #5368 (2A) and #5112 (1B): Computers as one quiet list with sandboxes among them, a computer's
     // pages (this Mac, away, behind, a sandbox), Plans, the wait, signing in, Account, the card.
     Screen { slug: "c2a-computers", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_all) },
     Screen { slug: "c2a-mac", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "c2a-away", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "c2a-behind", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
-    Screen { slug: "c2a-behind-all", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_all) },
     Screen { slug: "c2a-sandbox", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_sandbox) },
     Screen { slug: "c2a-add", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     // #5065: a rented sandbox as its box says it: on standby (available), waking where it was
     // opened, its plan ended (the days to export, the banner, the export), and a granted plan.
-    Screen { slug: "r5065-standby", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-standby", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-renewal-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-standby-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-waking-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "r5065-ended", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-waking-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "r5065-ended", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-ended-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-exporting", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-exporting-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-exporting-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-verifying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-saved", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-export-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-deletes", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-deletes", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-deletes-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-granted", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-waking", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_waking) },
@@ -1204,15 +1347,13 @@ const SCREENS: &[Screen] = &[
     // A grant's size on sale beside two not on sale yet, the licence not on sale either.
     Screen { slug: "p1-paused-plans-granted", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-card-none", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_card) },
-    Screen { slug: "computers-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "small1128-joining-started", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "small1128-joining-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "small1128-joining-trying", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "computers-versions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "computers-many", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "computers-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "small1128-joining-started", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "small1128-joining-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "small1128-joining-trying", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "computers-many", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "computer-this", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     // A computer from before backups to another computer were retired, still saying its backup row: not drawn.
-    Screen { slug: "computer-backups-retired", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "computer-page", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
     Screen { slug: "computer-away", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "computer-older", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_older) },
@@ -1243,10 +1384,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_narrow) },
     // Managing them (Computers A): who leads your setup, renaming in place, changing the main
     // computer, removing one (unlinked or wiped, one that's away), the last one, and after.
-    Screen { slug: "computers-roles", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "computer-roles", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
     Screen { slug: "computer-rename", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_rename) },
-    Screen { slug: "computers-handover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_handover) },
     Screen { slug: "computer-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_remove) },
     Screen { slug: "computer-remove-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_remove_away) },
     Screen { slug: "computer-remove-last", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_remove_last) },
@@ -1260,10 +1398,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "remove-kuvo-removing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_removing) },
     Screen { slug: "remove-kuvo-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_done) },
     Screen { slug: "remove-kuvo-done-devbox", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_done_devbox) },
-    Screen { slug: "remove-kuvo-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_advanced) },
     // A rented sandbox is cancelled, never removed: its page and its box's Advanced tab.
     Screen { slug: "remove-kuvo-sandbox-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "remove-kuvo-sandbox-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_advanced) },
     Screen { slug: "computers-removed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_removed) },
     // Settings (`kuvo/src/settings`): each section, the search, a section not in this app yet, and
     // each step of signing in.
@@ -1297,9 +1433,25 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "tabs5807-models", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "tabs5807-models-reading", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "tabs5807-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
-    Screen { slug: "tabs5807-storage-measuring", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
-    Screen { slug: "tabs5807-storage-confirm-archived", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_asks_archived) },
-    Screen { slug: "tabs5807-storage-confirm-worktrees", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_asks_worktrees) },
+    // Storage in each state it can be in, wide and narrow, and what it opens.
+    Screen { slug: "storage-usual", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-measuring", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-almost-full", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-putting-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-put-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-some-stayed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-nothing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-more-kinds", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-unread", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-usual-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-some-stayed-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-in-use", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-in-use-picked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-in-use-picked-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-old-sessions", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-old-sessions-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-older-kuvo", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_on_devbox) },
+    Screen { slug: "storage-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_on_devbox) },
     Screen { slug: "tabs5807-storage-reading", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "settings1129-this-mac-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_advanced) },
     Screen { slug: "settings-devbox-logs", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings_devbox_logs) },
@@ -1315,7 +1467,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "stale994-refreshing", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_devbox) },
     Screen { slug: "stale994-tried", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_devbox) },
     Screen { slug: "stale994-never", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_never) },
-    Screen { slug: "stale994-computers", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "stale994-computers", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "stale994-computer", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "settings1130-agent-menu", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "settings1130-bell", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_bell) },
@@ -1330,6 +1482,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
     // A bot's Vault request in the bell, as its computer words it, and the bell once it's answered.
     Screen { slug: "bell-vault-ask", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_vault_ask) },
+    Screen { slug: "bell-offer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_offer) },
     Screen { slug: "bell-night-request", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_night_request) },
     // The bell a box words, with each row's time and Update All; and after Clear All, the ask and
     // the update at work left.
@@ -1369,12 +1522,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "projects-header-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "remove-project-elsewhere-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
-    Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
-    Screen { slug: "settings-row-storage-confirm", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_confirm) },
-    Screen { slug: "settings-row-worktrees", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_worktrees) },
-    Screen { slug: "settings-row-worktrees-picker", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_worktrees_picker) },
-    Screen { slug: "settings-row-storage-breakdown", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_breakdown) },
-    Screen { slug: "settings-row-storage-measuring", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_measuring) },
     Screen { slug: "settings-row-git-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_git) },
     Screen { slug: "settings-row-git", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_git) },
     // The rail's rings, each filled with what's left, and a ring's card open beside it.
@@ -1683,8 +1830,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-this-mac", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     Screen { slug: "settings-this-mac-allowed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     Screen { slug: "settings-this-mac-attention", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
-    Screen { slug: "settings-this-mac-restart", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_restart) },
-    Screen { slug: "settings-this-mac-devices-off", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_devices) },
     Screen { slug: "settings-this-mac-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     // #5772: a Mac with no Kuvo window, seen from another computer: Open System Settings opens on its screen.
     Screen { slug: "settings5772-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
@@ -1792,6 +1937,17 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity-case-wakes-late", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_case_wakes_late) },
     Screen { slug: "activity-case-narrow", width: 720., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
     Screen { slug: "activity-list-sessions", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-older-card", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_activity) },
+    Screen { slug: "activity-older-list", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-older-loading", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_end) },
+    Screen { slug: "activity-older-search", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_search) },
+    Screen { slug: "activity-older-none", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_older_search) },
+    Screen { slug: "subagents-older-rest", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older) },
+    Screen { slug: "subagents-older-loading", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
+    Screen { slug: "subagents-older-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
+    Screen { slug: "subagents-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
     Screen { slug: "activity-list-commands", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_commands) },
     Screen { slug: "activity-list-wake-ups", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_wake_ups) },
     Screen { slug: "activity-list-files", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_files) },
@@ -1911,6 +2067,54 @@ fn site_chief_phone(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
     workspace.open_bot_chat("bot_chief", "ses_chief", None, window, cx);
     workspace.toggle_sidebar(window, cx);
 }
+/// A conversation with what was answered in it: a question (`answer`, `changing`), the lines other
+/// asks leave (`lines`), or what was said on the steps that asked (`steps`).
+fn landed(stand_in: &StandIn, slug: &str) {
+    use serde_json::json;
+    const ASKED: &str = "Where should the rate limits live?";
+    let step = |id: &str, at: f64, content: serde_json::Value, asked: serde_json::Value| json!({ "type": "assistant", "id": id, "time": { "created": NOW - at, "completed": NOW - at + 500. }, "agent": "build", "finish": "stop",
+        "content": content, "metadata": { "kuvo": { "asked": asked } } });
+    let says = |words: &str| json!([{ "type": "text", "text": words }]);
+    let answer = |id: &str, at: f64, title: String, words: &str, change: bool| {
+        let mut yours = json!({ "title": title, "words": words });
+        if change {
+            yours["change"] = json!({ "id": id, "session": "ses_dark", "title": ASKED, "posted": true,
+                "questions": [{ "key": "q0", "title": null, "question": ASKED, "multiple": false, "custom": true, "required": true, "picked": words,
+                    "options": [{ "value": "In Redis", "label": "In Redis", "description": "Shared by every server" }, { "value": "In memory", "label": "In memory", "description": "One count for each server" }] }],
+                "shown": { "title": ASKED, "line": format!("You answered: {words}"), "about": "question", "waits": false, "no": "Cancel", "yes": "Change" } });
+        }
+        json!({ "type": "user", "id": id, "time": { "created": NOW - at }, "text": words, "metadata": { "kuvo": { "note": "askAnswer", "yourAnswer": yours } } })
+    };
+    let record = |id: &str, kind: &str, title: &str, words: &str, open: Option<&str>| {
+        let mut card = json!({ "id": id, "kind": kind, "title": title, "changes": [], "words": words });
+        if let Some(open) = open { card["open"] = json!(open); }
+        stand_in.add_message("ses_dark", json!({ "type": "user", "id": format!("msg_{id}"), "time": { "created": NOW - 5_000. }, "text": words, "metadata": { "kuvo": { "proposal": card } } }));
+    };
+    let asked = json!([{ "line": format!("Asked: {ASKED}"), "answer": "msg_ask_a" }]);
+    stand_in.add_message("ses_dark", step("m1", 60_000., says("One thing first: where the limits are counted decides the rest."), asked));
+    if slug.starts_with("landed-lines") {
+        record("project", "project", "Project harbor-notes", "Made at ~/Projects/harbor-notes on This Mac.", Some("project:/Users/sam/Projects/harbor-notes"));
+        record("reset", "reset", "Limit reset for Codex", "Used one. 2 are left.", None);
+        record("key", "vault", "Search API key", "You added it to your Vault.", None);
+        record("skipped", "question", "Which name should the button have?", "Skipped", None);
+        return;
+    }
+    if slug == "landed-steps" {
+        let ran = |id: &str, command: &str, said: &str| json!({ "type": "tool", "id": id, "name": "bash", "youAnswered": said, "state": { "status": "completed", "input": { "command": command }, "content": [{ "type": "text", "text": "ok" }] } });
+        let mut refused = ran("t2", "rm -rf build", "You didn’t allow it");
+        refused["notDone"] = json!("Didn’t run");
+        refused["state"]["content"] = json!([]);
+        stand_in.add_message("ses_dark", step("m2", 50_000., json!([ran("t1", "redis-cli flushdb", "You allowed it once"), refused]), json!([])));
+        return;
+    }
+    stand_in.add_message("ses_dark", step("m2", 50_000., says("Meanwhile I moved the counter out of the request handler."), json!([])));
+    stand_in.add_message("ses_dark", answer("msg_ask_a", 40_000., ASKED.into(), "In Redis", slug == "landed-changing"));
+    if slug != "landed-changing" {
+        stand_in.add_message("ses_dark", step("m3", 30_000., says("Redis it is. The counters now live there."), json!([])));
+        stand_in.add_message("ses_dark", answer("msg_ask_b", 20_000., format!("Changed: {ASKED}"), "In memory", true));
+    }
+}
+
 /// The "Release 2.4" group chat, the sidebar folded.
 fn site_group(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "group:grp_release", window, cx);
@@ -2063,13 +2267,21 @@ fn group_chat_live(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 fn group_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "group:grp_launch", window, cx);
 }
+/// The same, folded to its one line.
+fn group_chat_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    group_chat(workspace, window, cx);
+    let chat = groups_view(workspace, cx).read(cx).chat("grp_launch").cloned().expect("the chat");
+    for (_, card) in chat.read(cx).asking_cards(cx) {
+        card.update(cx, |card, cx| card.fold(cx));
+    }
+}
 /// The same, Release Captain's card clicked: it has the keyboard, so its numbers show.
 fn group_chat_card_clicked(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     group_chat(workspace, window, cx);
     let chat = groups_view(workspace, cx).read(cx).chat("grp_launch").cloned().expect("the chat");
     let card = chat.read(cx).asking_cards(cx).into_iter().find(|(bot, _)| bot == "bot_release").map(|(_, card)| card);
     if let Some(card) = card {
-        window.focus(&card.read(cx).focus_handle_any(cx), cx);
+        window.focus(&card.read(cx).focus_handle(cx), cx);
     }
 }
 /// "@" in a chat's composer: its bots.
@@ -2096,6 +2308,24 @@ fn group_delete(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 /// A bot with nothing under way and no sessions.
 fn bot_quiet(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "bot:bot_release", window, cx);
+}
+fn bot_page_there(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "elsewhere:bot_docs", window, cx);
+}
+/// Its page asked for once all else is read (opened, or Try Again pressed), the answer never coming.
+fn bot_page_there_held(again: bool, workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let page = bots_page(workspace, cx);
+    std::mem::forget(page.update(cx, |page, _| page.hold_page_read()));
+    if again {
+        page.update(cx, |page, cx| {
+            page.try_again(cx);
+            // (Its area reads the page once more with the list.)
+            std::mem::forget(page.hold_page_read());
+        });
+    } else {
+        let bots = workspace.area_view(Area::Bots).cloned().expect("Bots");
+        bots.update(cx, |bots, cx| bots.select(Some("elsewhere:bot_docs".into()), cx));
+    }
 }
 fn show_more_once(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     let website = format!("{}/Projects/website", kuvo::stand_in::HOME);
@@ -2184,6 +2414,40 @@ fn activity_case_wakes_late(workspace: &mut Workspace, window: &mut Window, cx: 
 
 fn activity_list_sessions(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::Sessions, window, cx));
+}
+
+thread_local! {
+    /// The screen being drawn, for what differs between those posed by one function.
+    static SHOT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+/// The end of a bot's sessions read so far, of thousands: more being read, or not to be had.
+fn activity_older_end(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| {
+        card.show_list(Section::Sessions, window, cx);
+        if SHOT.with(|shot| shot.get()).ends_with("loading") { card.hold_older(cx); }
+        card.show_end("", cx);
+    });
+}
+
+fn activity_older_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| {
+        card.show_list(Section::Sessions, window, cx);
+        card.show_end(if SHOT.with(|shot| shot.get()).ends_with("none") { "nothing like it" } else { "prices" }, cx);
+    });
+}
+
+fn subagents_older(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_chat(workspace, window, cx);
+    workspace.arrive(kuvo::panel::Arrival::Subagents(None), cx);
+}
+
+fn subagents_older_end(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    subagents_older(workspace, window, cx);
+    let view = workspace.panel().read(cx).subagents();
+    if let Some(view) = view {
+        view.update(cx, |view, cx| view.show_end(SHOT.with(|shot| shot.get()).ends_with("loading"), cx));
+    }
 }
 
 fn activity_list_commands(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2405,6 +2669,11 @@ fn import_bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
+}
+/// New Bot's sentence, written, for whoever takes it.
+fn bot_describe(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "new", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.describe_field().clone().update(cx, |field, cx| field.set_text("Every Monday, tell me what changed in our repositories", cx)));
 }
 /// New Bot, filled in by hand: a name, a job, its face and a personality.
 fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2820,9 +3089,6 @@ fn computers(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
     pick(workspace, Area::Settings, "computer:key_devbox", window, cx);
 }
 
-fn computers_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.show_in_computers("this", window, cx);
-}
 fn computer_this(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Settings, "this", window, cx);
 }
@@ -2841,7 +3107,7 @@ fn account_read(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
 }
 fn c2a_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
-    computers_all(workspace, window, cx);
+    computer_this(workspace, window, cx);
 }
 /// #5065: the account of the shots of rented sandboxes: "Sandbox" as its box says it in each, and
 /// "Sandbox 2" beside it, ready.
@@ -2929,13 +3195,10 @@ fn r5065_terminal_wake_failed(workspace: &mut Workspace, _: &mut Window, cx: &mu
 fn r5065_ended_conversation(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     r5065_conversation(workspace, None, cx);
 }
-/// A rented sandbox's page, its Details open.
+/// A rented sandbox's page.
 fn c2a_sandbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
     pick(workspace, Area::Settings, "computer:key_sb_ci-runner", window, cx);
-    if let Some(page) = computers_page(workspace, cx) {
-        page.update(cx, |page, cx| page.open_details(cx));
-    }
 }
 fn plans_view(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::plans::page::PlansView>> {
     computers_page(workspace, cx).and_then(|page| page.read(cx).plans().cloned())
@@ -3063,12 +3326,6 @@ fn computer_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
         page.update(cx, |page, cx| page.show_rename("key_devbox", cx));
     }
 }
-fn computers_handover(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    computers_all(workspace, window, cx);
-    if let Some(page) = computers_page(workspace, cx) {
-        page.update(cx, |page, cx| page.show_lead(None, cx));
-    }
-}
 fn computer_remove(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computers(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
@@ -3148,10 +3405,6 @@ fn remove_kuvo_done_devbox(workspace: &mut Workspace, window: &mut Window, cx: &
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| page.removal_finished(cx));
     }
-}
-/// This Mac's Advanced tab, with Remove Kuvo from this Mac….
-fn remove_kuvo_advanced(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    settings(w, "box//advanced", window, cx);
 }
 /// devbox removed and wiped: what the box said, over all your computers.
 fn computers_removed(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3237,11 +3490,11 @@ settings_shot!(settings1129_this_mac_projects, "box//projects", "");
 /// The folder chooser of This Mac's Worktree folder, in ~/Projects, with New Folder… open and a
 /// name being typed.
 fn settings_folder_new(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "box//projects", window, cx);
-    let Some(row) = w.client().settings_page("worktrees").ok().and_then(|page| page.row("worktrees-folder").cloned()) else { return };
+    let view = settings(w, "box//storage", window, cx);
+    let Some(row) = w.client().settings_page("storage").ok().and_then(|page| page.row("worktrees-folder").cloned()) else { return };
     let Some(words) = row.folder.clone() else { return };
     view.update(cx, |view, cx| {
-        view.act(kuvo::settings::Act::Folder { at: kuvo::settings::At::of("worktrees", &row), words }, cx);
+        view.act(kuvo::settings::Act::Folder { at: kuvo::settings::At::of("storage", &row), words }, cx);
         view.browse_folder(format!("{}/Projects", kuvo::stand_in::HOME), cx);
         view.open_new_folder(cx);
     });
@@ -3378,6 +3631,13 @@ fn bell5534_states(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Wor
 /// each row as its box words it (the notice and the row a box gives); `answered`: Scout's
 /// answered on another computer, gone.
 fn bell_vault(w: &mut Workspace, cx: &mut Context<Workspace>, answered: bool) {
+    bell_asks(w, cx, if answered { &["permission"] } else { &["vault", "permission"] });
+}
+/// An offer nobody's work depends on, above a permission that waits.
+fn bell_offer(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    bell_asks(w, cx, &["offer", "permission"]);
+}
+fn bell_asks(w: &mut Workspace, cx: &mut Context<Workspace>, asks: &[&str]) {
     use kuvo::notifications::{Effects, Notifier, Shared};
     let client = w.client().clone();
     let notifier = cx.new(|cx| {
@@ -3396,7 +3656,11 @@ fn bell_vault(w: &mut Workspace, cx: &mut Context<Workspace>, answered: bool) {
         serde_json::json!({ "id": "ntc_perm", "at": 1, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Rate limits per API key", "subtitle": "API", "body": "May it run npm install?", "category": "permission", "thread": "ses_limits", "data": { "session": "ses_limits", "request": "per_1", "analyticsKind": "ask" } } }),
         serde_json::json!({ "id": "ntc_perm", "at": 1, "computer": "here", "session": "ses_limits", "title": "Rate limits per API key · API", "detail": "May it run npm install?", "seen": false, "action": open }),
     );
-    let rows: Vec<_> = if answered { vec![permission] } else { vec![vault, permission] };
+    let offer = (
+        serde_json::json!({ "id": "ntc_offer", "at": 2, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Dark mode for settings", "body": "Add the skill Release checklist?", "category": "permission", "thread": "ses_dark", "data": { "session": "ses_dark", "request": "prp_release", "quiet": "1", "analyticsKind": "ask" } } }),
+        serde_json::json!({ "id": "ntc_offer", "at": 2, "computer": "here", "session": "ses_dark", "title": "Dark mode for settings", "detail": "Add the skill Release checklist?", "seen": false, "action": open }),
+    );
+    let rows: Vec<_> = asks.iter().map(|ask| match *ask { "vault" => vault.clone(), "offer" => offer.clone(), _ => permission.clone() }).collect();
     let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
         "origins": [
             { "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false },
@@ -3574,22 +3838,6 @@ fn bell_with_agents_updates(w: &mut Workspace, cx: &mut Context<Workspace>) -> g
     ])
 }
 
-fn row_storage(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "storage", window, cx); }
-fn row_worktrees(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "worktrees", window, cx); }
-/// The worktree folder's picker, opened from the folder in its field.
-fn row_worktrees_picker(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "worktrees", window, cx);
-    if let Some(row) = w.client().settings_page("worktrees").ok().and_then(|page| page.row("worktrees-folder").cloned()) && let Some(words) = row.folder.clone() {
-        view.update(cx, |view,cx| view.act(kuvo::settings::Act::Folder { at: kuvo::settings::At::of("worktrees", &row), words },cx));
-    }
-}
-/// Storage with its breakdown open.
-fn row_storage_breakdown(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "storage", window, cx);
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Expand("row-used".into()), cx));
-}
-/// Storage as it's first measured: no parts yet.
-fn row_storage_measuring(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "storage", window, cx); }
 fn row_git(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "git", window, cx); }
 fn row_archived(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "archived", window, cx); }
 fn agents_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "agents", window, cx); }
@@ -3866,22 +4114,25 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
         _ => false,
     }
 }
-fn row_storage_confirm(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "storage", window, cx);
-    if let Some(row) = w.client().settings_page("storage").ok().and_then(|page| page.row("older-budget").cloned()) {
-        view.update(cx, |view, cx| view.act(kuvo::settings::Act::Change { at: kuvo::settings::At::of("storage", &row), value: serde_json::json!(536_870_912), asked: false }, cx));
+settings_shot!(storage_open, "box//storage", "");
+settings_shot!(storage_on_devbox, "box/key_devbox/storage", "");
+/// On Storage, once it's read: what the pictures of its list and its question open.
+fn storage_opens(slug: &str, page: &kuvo_box::settings_pages::Page, view: &mut SettingsView, cx: &mut Context<SettingsView>) {
+    if slug.starts_with("storage-in-use") {
+        view.act(kuvo::settings::Act::Picks("worktrees-in-use".into()), cx);
+    }
+    if slug.starts_with("storage-in-use-picked") {
+        let items = page.row("worktrees-in-use").and_then(|row| row.pick.clone()).expect("its list").items;
+        for item in items.iter().filter(|item| item.can_be_picked()).take(3) {
+            view.toggle_pick(&item.id, cx);
+        }
+    }
+    if slug.starts_with("storage-old-sessions") {
+        let (row, delete) = page.action("old-sessions", "delete").expect("Delete…");
+        let form = delete.form.clone().expect("its question");
+        view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("storage", row), action: delete.id.clone(), form: form.into() }, cx);
     }
 }
-/// Storage with a Clean Up row's button pressed: what it asks first, in the box's words.
-fn storage_asks(w: &mut Workspace, row: &str, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "box//storage", window, cx);
-    let row = w.client().settings_page("storage").ok().and_then(|page| page.row(row).cloned()).expect("its row");
-    let action = row.actions.first().expect("its button");
-    let act = kuvo::settings::Act::Do { at: kuvo::settings::At::of("storage", &row), action: action.id.clone(), confirm: action.confirm.clone(), asked: false };
-    view.update(cx, |view, cx| view.act(act, cx));
-}
-fn storage_asks_archived(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { storage_asks(w, "archived-sessions", window, cx); }
-fn storage_asks_worktrees(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { storage_asks(w, "worktrees-safe", window, cx); }
 /// Runs on's menu open, in a new session's composer.
 fn runs_on_open(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let landing = w.landing().clone();
@@ -3908,12 +4159,6 @@ fn this_mac_asks(w: &mut Workspace, row: &str, window: &mut Window, cx: &mut Con
 /// Files' Open System Settings, pressed on another computer's page.
 fn this_mac_open_files(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     this_mac_asks(w, "allows-fullDiskAccess", window, cx);
-}
-fn this_mac_restart(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    this_mac_asks(w, "state", window, cx);
-}
-fn this_mac_devices(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    this_mac_asks(w, "devices", window, cx);
 }
 fn clock(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     settings(w, "Clock", window, cx);
@@ -5186,6 +5431,32 @@ fn stage_work_item_hover(stand_in: &StandIn) {
     }));
 }
 
+/// A reply naming items inside formatted words: ending and starting bold, italic and struck
+/// stretches, in a paragraph and a table's cells, the words round each chip still formatted.
+fn stage_reply_formatted(stand_in: &StandIn) {
+    use serde_json::json;
+    let reply = "**Next: the bot page (#607)**\n\nThen **the sidebar arrow #811**, *#481 comes after* and ~~the old switch #613~~.\n\n\
+        | Item | What's wrong |\n|---|---|\n\
+        | **Work Queue CPU (#615)** | It keeps a core busy while nothing changes. |\n\
+        | **Bot page #607** | Its settings open empty the first time. |\n\
+        | **Sidebar arrow (#811)** | It points the wrong way once opened. |\n\
+        | **Failed steps** | They don't say why they failed. |";
+    // (Items the stand-in has, renumbered.)
+    for (id, number, title, status) in [("wqi_234", 607, "Rebuild the bot page", "in-progress"), ("wqi_235", 811, "Fix the sidebar arrow", "todo"), ("wqi_236", 481, "Suggest the next message", "todo"), ("wqi_237", 613, "Switch browsers", "canceled"), ("wqi_238", 615, "Work Queue CPU", "in-progress")] {
+        stand_in.work_item_fixture(id, json!({ "owner": "ses_dark", "number": number, "title": title, "status": status }), None);
+    }
+    let mentions: Vec<_> = reply.match_indices('#').map(|(start, _)| {
+        let number: u64 = reply[start + 1..start + 4].parse().expect("a three-figure item");
+        json!({ "start": start, "end": start + 4, "number": number })
+    }).collect();
+    stand_in.work_queue_mention_fixture(reply, json!(mentions));
+    stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_rf_u1", "time": { "created": NOW - 60_000.0 }, "text": "What's left?" }));
+    stand_in.add_message("ses_dark", json!({
+        "type": "assistant", "id": "msg_rf_a1", "time": { "created": NOW - 50_000.0, "completed": NOW - 30_000.0 },
+        "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": reply }]
+    }));
+}
+
 /// A reply naming Work Queue items: in its words (a chip where it's written) and in a Work Queue
 /// step's row, its words in two parts around what it did, the pointer on its first part (its one
 /// time, Copy and Quote at its end).
@@ -5225,6 +5496,13 @@ fn stage_reply_items(stand_in: &StandIn) {
 fn hover_reply(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
         view.update(cx, |view, cx| view.hover_row("msg_ri_a1", cx));
+    }
+}
+
+/// The pointer on that reply: its time, Copy and Quote at its end.
+fn hover_formatted(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.hover_row("msg_rf_a1", cx));
     }
 }
 
@@ -5897,7 +6175,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1019);
+    assert_eq!(screens(&[]).count(), 1025);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -5905,6 +6183,22 @@ fn every_shot_name_resolves() {
         assert!(found.next().is_none());
     }
     assert!(screens(&["unknown-shot".into()]).next().is_none());
+}
+
+/// The state of Storage a `storage-…` screen shows.
+fn storage_state(slug: &str) -> Storage {
+    let name = slug.trim_start_matches("storage-");
+    let state = [
+        ("measuring", Storage::Measuring),
+        ("almost-full", Storage::AlmostFull),
+        ("putting-away", Storage::PuttingAway),
+        ("put-away", Storage::PutAway),
+        ("some-stayed", Storage::SomeStayed),
+        ("nothing", Storage::NothingToClear),
+        ("more-kinds", Storage::MoreKinds),
+        ("unread", Storage::Unread),
+    ];
+    state.into_iter().find(|(begins, _)| name.starts_with(begins)).map_or(Storage::Usual, |(_, state)| state)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -6178,19 +6472,31 @@ fn main() -> anyhow::Result<()> {
                 let update = |label: &str| serde_json::json!({ "id": "update", "label": label, "providers": ["claude-code"] });
                 let news = match screen.slug.trim_start_matches("model-look-") {
                     "asking" => serde_json::json!({ "tone": "busy", "title": "Asking Claude Code…" }),
-                    "nothing" => serde_json::json!({ "tone": "quiet", "title": "Nothing new. Checked {ago}.", "since": NOW }),
+                    "nothing" => serde_json::json!({ "tone": "quiet", "title": "Nothing new. Checked {ago}.", "short": "Nothing new", "since": NOW }),
                     "new" => serde_json::json!({ "tone": "plain", "title": "Opus is new" }),
                     "out" => serde_json::json!({ "tone": "plain", "title": "Claude Code 2.4.2 is out", "detail": "You have 2.4.1", "action": update("Update") }),
                     "updating" => serde_json::json!({ "tone": "busy", "title": "Updating Claude Code…", "detail": "You can keep working" }),
+                    "updated" => serde_json::json!({ "tone": "plain", "title": "Claude Code is now 2.4.2", "detail": "No new models in it" }),
+                    "silent" => serde_json::json!({ "tone": "warning", "title": "Couldn’t ask Claude Code", "detail": "List from 2 hours ago",
+                        "action": { "id": "look", "label": "Try Again", "providers": ["claude-code"] } }),
+                    "several" => serde_json::json!({ "tone": "warning", "title": "Couldn’t ask Codex", "detail": "No new models from the others",
+                        "action": { "id": "look", "label": "Try Again", "providers": ["codex-cli"] } }),
                     "early" => serde_json::json!({ "tone": "plain", "title": "Codex 0.180.0-alpha.19", "detail": "Early version. Can have bugs.",
                         "action": { "id": "getEarly", "label": "Get It", "providers": ["codex-cli"] } }),
                     "failed" => serde_json::json!({ "tone": "warning", "title": "Update didn’t finish", "detail": "Claude Code is still 2.4.1 after “claude update”.", "action": update("Try Again") }),
                     _ => serde_json::Value::Null,
                 };
                 let mut lines = serde_json::json!({ "rest": { "tone": "quiet", "title": "Checked {ago}", "since": NOW - 7_200_000. } });
-                if !news.is_null() { lines["news"] = news; }
+                if !news.is_null() {
+                    lines["news"] = news;
+                    lines["newsAt"] = serde_json::json!(NOW + 1.);
+                }
+                if screen.slug.ends_with("antigravity") || screen.slug.contains("-names-") {
+                    stand_in.offers_antigravity();
+                    stand_in.set_starred(vec![("antigravity", "claude-opus-5-5"), ("antigravity", "gemini-3-pro"), ("claude-code", "opus")]);
+                }
                 let new = if screen.slug == "model-look-new" { serde_json::json!([{ "providerID": "claude-code", "id": "opus", "at": NOW + 1. }]) } else { serde_json::json!([]) };
-                stand_in.set_look(serde_json::json!({ "at": NOW, "agents": { "claude-code": lines, "claude-code@w0rk1a2b": lines }, "others": lines, "all": lines, "new": new }));
+                stand_in.set_look(serde_json::json!({ "at": NOW, "agents": { "claude-code": lines, "claude-code@w0rk1a2b": lines, "antigravity": lines }, "others": lines, "all": lines, "new": new }));
             },
             _ if screen.slug.starts_with("remove993") => {
                 // Each agent's own row offers Remove (#993), and says where its program is.
@@ -6336,6 +6642,18 @@ fn main() -> anyhow::Result<()> {
                 ]),
                 _ => {}
             },
+            _ if screen.slug.starts_with("bot-describe-") => {
+                stand_in.with_chief(true);
+                let session = |words: &str| serde_json::json!({ "to": "session", "words": words, "button": "Start a Session", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" });
+                stand_in.describe_bots(match screen.slug.trim_start_matches("bot-describe-") {
+                    "looking" => Some(serde_json::json!({ "looking": true, "words": "Looking for Chief" })),
+                    "offline" | "narrow" => Some(session("Chief is on studio-mini, offline since 12:03. A session on this Mac can do it now.")),
+                    "used" => Some(session("Chief’s Claude account is at its usage limit until 17:40. A session with Codex can do it now.")),
+                    "older" => Some(session("Chief can do this once studio-mini has updated. A session on this Mac can do it now.")),
+                    "none" => { let mut said = session("Describe it in a session. You see the bot before it’s made."); let fields = said.as_object_mut().unwrap(); fields.remove("bot"); fields.remove("session"); Some(said) }
+                    _ => Some(serde_json::json!({ "to": "chief", "words": "Describe it to Chief. You see the bot before it’s made.", "button": "Ask Chief", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" })),
+                });
+            },
             "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker" => stand_in.catalog_bots(vec![StandIn::catalog_bot()]),
             _ if screen.slug.starts_with("settings-agents") => stand_in.show_agents(),
             _ if screen.slug.starts_with("settings-vault") => {
@@ -6474,7 +6792,7 @@ fn main() -> anyhow::Result<()> {
                     _ => {}
                 }
             },
-            "questions-folded" | "questions-unpicked" | "questions-first" | "questions-middle" | "questions" | "questions-back" => {
+            "questions-folded" | "questions-narrow" | "questions" => {
                 use serde_json::json;
                 let mut form = kuvo::stand_in::cms_question();
                 form["questions"].as_array_mut().unwrap().extend([
@@ -6509,6 +6827,123 @@ fn main() -> anyhow::Result<()> {
             },
             "feedback-unread" => stand_in.feedback_unread(true),
             "asking-project" | "asking-project-folder" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::project_ask(screen.slug == "asking-project-folder")]),
+            _ if screen.slug.starts_with("bot-suggested") => {
+                stand_in.suggested_bot("ses_dark", NOW);
+                if screen.slug.ends_with("-no") {
+                    BoxClient::new(stand_in.clone()).answer_ask("ses_dark", "prp_suggest", &kuvo_box::asks::Answer::undo()).expect("said no to");
+                }
+            },
+            _ if screen.slug.starts_with("bots-changed") => {
+                stand_in.changed_bots("ses_dark", screen.slug.ends_with("-past"), NOW);
+                if screen.slug.ends_with("-undone") {
+                    let client = BoxClient::new(stand_in.clone());
+                    for id in ["prp_model", "prp_pause"] { client.answer_ask("ses_dark", id, &kuvo_box::asks::Answer::undo()).expect("undone"); }
+                }
+            },
+            _ if screen.slug.starts_with("proposal-") => {
+                use kuvo::stand_in::proposals::Proposal;
+                stand_in.proposing("ses_dark", match screen.slug.trim_start_matches("proposal-") {
+                    "change" | "change-whole" | "saved" => Proposal::Change,
+                    "bot-held" => Proposal::BotHeld,
+                    "bot-changed" | "bot-changed-narrow" => Proposal::BotChanged,
+                    "bot-cut-short" => Proposal::BotCutShort,
+                    "bot-delete" | "bot-kept" => Proposal::BotDelete,
+                    "bot-team-part" => Proposal::BotTeamPart,
+                    team if team.starts_with("bot-team") => Proposal::BotTeam,
+                    bot if bot.starts_with("bot") => Proposal::Bot,
+                    "since" => Proposal::Since,
+                    "theirs" => Proposal::Theirs,
+                    "by-hand" | "by-hand-changed" => Proposal::ByHand,
+                    "setting" => Proposal::Setting,
+                    "setting-delete" => Proposal::SettingDelete,
+                    "setting-gone" => Proposal::SettingGone,
+                    _ => Proposal::New,
+                }, NOW);
+                match screen.slug.trim_start_matches("proposal-") {
+                    "bot-created" => stand_in.digest_works(serde_json::json!({ "state": "working", "words": "Created. It’s on its first work." }), NOW),
+                    "bot-first-done" | "bot-first-done-narrow" => stand_in.digest_works(serde_json::json!({ "state": "done", "words": "Its first work is done.", "result": "Customers can now pay with a saved card. Search on the phone finds past orders, and two checkout errors are fixed. 14 more changes are internal." }), NOW),
+                    "bot-team-created" => stand_in.team_works(NOW),
+                    "bot-first-stopped" => stand_in.digest_works(serde_json::json!({ "state": "stopped", "words": "Created, but its first work stopped. Its chat says why." }), NOW),
+                    _ => {}
+                }
+                if screen.slug.starts_with("proposal-left") { stand_in.offer_left("ses_dark", NOW); }
+            },
+            "asking-folded" => {
+                let mut behind = [kuvo::stand_in::redis_permission(), kuvo::stand_in::redis_permission()];
+                behind[0]["id"] = serde_json::json!("per_push");
+                behind[1]["id"] = serde_json::json!("per_test");
+                stand_in.set_asks("ses_limits", std::iter::once(kuvo::stand_in::redis_permission()).chain(behind).collect());
+            },
+            "asking-instead" | "asking-failed" | "asking-narrow" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission()]),
+            "asking-change" => {
+                let mut ask = kuvo::stand_in::redis_permission();
+                ask["title"] = serde_json::json!("Change this file?");
+                ask["command"] = serde_json::json!(null);
+                ask["files"] = serde_json::json!([{ "file": "src/limits.ts", "patch": "@@ -1,3 +1,3 @@\n export const limits = {\n-  perMinute: 60,\n+  perMinute: 100,\n }\n", "additions": 1, "deletions": 1, "status": "modified" }]);
+                stand_in.set_asks("ses_limits", vec![ask]);
+            },
+            "asking-form" => stand_in.set_asks("ses_limits", vec![serde_json::json!({
+                "session": "ses_limits", "id": "ticket", "kind": "elicitation", "mode": "form", "server": "tickets", "title": "Tickets",
+                "message": "Which project should the ticket go in?", "dismiss": true,
+                "fields": [
+                    { "key": "project", "title": "Project", "type": "enum", "required": true, "default": "web", "options": [{ "value": "web", "label": "Website" }, { "value": "api", "label": "API" }] },
+                    { "key": "title", "title": "Title", "type": "string", "default": "Add rate limits per API key", "required": true },
+                    { "key": "urgent", "title": "It’s urgent", "type": "boolean", "default": false, "required": false }
+                ]
+            })]),
+            "asking-link" => stand_in.set_asks("ses_limits", vec![serde_json::json!({
+                "session": "ses_limits", "id": "ticket", "kind": "elicitation", "mode": "url", "server": "tickets", "title": "Tickets",
+                "message": "Sign in to go on.", "url": "https://tickets.example/login", "dismiss": true
+            })]),
+            "asking-page" => stand_in.set_asks("ses_limits", vec![serde_json::json!({
+                "kind": "browser", "id": "browser_x", "session": "ses_limits", "title": "Sign in to tickets.example",
+                "shown": { "yes": "Sign In", "note": "This goes into the page, not the chat." },
+                "questions": [
+                    { "key": "username", "question": "Email or username", "masked": false, "multiple": false, "required": true, "custom": true },
+                    { "key": "password", "question": "Password", "masked": true, "multiple": false, "required": true, "custom": true }
+                ]
+            })]),
+            "asking-why" | "asking-typed" => {
+                let mut ask = kuvo::stand_in::redis_permission();
+                ask["shown"] = serde_json::json!({ "why": "The rate limits need one counter all three servers share" });
+                stand_in.set_asks("ses_limits", vec![ask]);
+            },
+            "asking-taken-back" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission()]),
+            "asking-away" => {
+                stand_in.share_setup_lists();
+                stand_in.peer_box("key_devbox").expect("devbox").set_asks("ses_releases", vec![kuvo::stand_in::vault_run_ask(false, true)]);
+            },
+            "asking-code" => stand_in.set_asks("ses_limits", vec![serde_json::json!({
+                "kind": "browser", "id": "browser_x", "session": "ses_limits", "title": "Enter the code tickets.example sent you",
+                "shown": { "until": NOW + 14. * 60_000., "note": "The code goes into the page, not the chat." },
+                "questions": [{ "key": "code", "question": "Code", "masked": false, "multiple": false, "required": true, "custom": true }]
+            })]),
+            _ if screen.slug.starts_with("landed-") => landed(&stand_in, screen.slug),
+            _ if screen.slug.starts_with("group-split") => {
+                stand_in.group_splits(true);
+                if screen.slug.ends_with("-started") {
+                    let client = BoxClient::new(stand_in.clone());
+                    let split = client.group_chat("grp_launch").ok().and_then(|chat| chat.messages?.pop()).expect("the split");
+                    client.start_work("grp_launch", &split.id).expect("started");
+                }
+            },
+            "asking-elsewhere" => {
+                let mut ask = kuvo::stand_in::redis_permission();
+                ask["shown"] = serde_json::json!({ "title": ask["title"], "line": "In Fix the upload tests: Codex says: “The tests need a fresh database”", "about": "command", "waits": true,
+                    "from": { "name": "Codex", "provider": "codex-cli" }, "in": { "session": "ses_api", "title": "Fix the upload tests" } });
+                stand_in.set_asks("ses_limits", vec![ask]);
+            },
+            "asking-step" => {
+                let mut ask = kuvo::stand_in::redis_permission();
+                ask["title"] = serde_json::json!("Do one step on bank.example");
+                ask["command"] = serde_json::json!(null);
+                ask["resources"] = serde_json::json!([]);
+                ask["shown"] = serde_json::json!({ "about": "page", "why": "Approve the sign-in on your phone" });
+                let choice = |answer: &str, title: &str| serde_json::json!({ "answer": answer, "title": title, "named": null, "placeholder": null, "help": null, "spoken": null });
+                ask["choices"] = serde_json::json!([choice("once", "Done"), choice("reject", "I Can’t Now")]);
+                stand_in.set_asks("ses_limits", vec![ask]);
+            },
+            "asking-other" => stand_in.set_asks("ses_limits", vec![serde_json::json!({ "id": "frm_gh", "kind": "other", "session": "ses_limits", "title": "GitHub", "message": "Which repository?", "dismiss": true })]),
             "asking-vault" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]),
             _ => if let Some(has_key) = match screen.slug { "asking-vault-key" => Some(true), "asking-vault-no-key" => Some(false), _ => None } {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(has_key)]);
@@ -6527,11 +6962,24 @@ fn main() -> anyhow::Result<()> {
                     stand_in.set_asks("ses_mira", vec![ours(vault, "ses_mira")]);
                     stand_in.group_asking("grp_launch", true);
                 }
-                if screen.slug.starts_with("group-ask-two") {
+                if screen.slug.starts_with("group-ask-two") || screen.slug == "group-ask-folded" {
                     stand_in.set_asks("ses_release", vec![ours(kuvo::stand_in::redis_permission(), "ses_release")]);
                 }
             },
-            _ if screen.slug.starts_with("asking-vault-run") => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(screen.slug.ends_with("-long"), !screen.slug.ends_with("-mode"))]),
+            // Its agent waited a minute and goes on: the step says that it asked, and nothing waits.
+            _ if screen.slug.starts_with("asking-vault-run-on") => {
+                let mut ask = kuvo::stand_in::vault_run_ask(false, true);
+                (ask["posted"], ask["shown"]["waits"]) = (true.into(), false.into());
+                stand_in.add_message("ses_limits", serde_json::json!({
+                    "type": "assistant", "id": "msg_asked", "time": { "created": NOW - 60_000., "completed": NOW - 50_000. },
+                    "content": [
+                        { "type": "tool", "id": "asked", "name": "kuvo_vault_run", "title": "Asked to run a command with vault values", "state": { "status": "completed", "input": { "command": ask["command"] }, "content": [{ "type": "text", "text": "Asked the user, who hasn't answered yet: nothing was done." }] } },
+                        { "type": "text", "text": "The staging index still needs its key, so I asked you for it. Meanwhile I'll write the load test's report." }
+                    ]
+                }));
+                stand_in.set_asks("ses_limits", vec![ask]);
+            },
+            _ if screen.slug.starts_with("asking-vault-run") && !screen.slug.contains("run-on") => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(screen.slug.ends_with("-long"), !screen.slug.ends_with("-mode"))]),
             // One computer turned down a change held for it, in its words.
             // A queue with many more labels than a menu shows at once.
             _ if screen.slug.starts_with("wq1128-") => {
@@ -6656,8 +7104,7 @@ fn main() -> anyhow::Result<()> {
             },
             // Computers: only this Mac, and a long list.
             "computers-alone" => stand_in.computers_alone(),
-            "computer-backups-retired" => stand_in.set_backup_sample(Some(kuvo::stand_in::areas::BackupSample::Failed)),
-            "computers-roles" | "computer-roles" | "computer-rename" | "computers-handover" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed" => stand_in.setup_roles(),
+            "computer-rename" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed" => stand_in.setup_roles(),
             "computer-remove-last" => stand_in.computers_alone(),
             // Remove Kuvo (#5111): this Mac, the main computer, and devbox, as each one's box says.
             _ if screen.slug.starts_with("remove-kuvo") => {
@@ -6670,9 +7117,6 @@ fn main() -> anyhow::Result<()> {
                 }
                 if screen.slug == "remove-kuvo-sandbox-page" {
                     stand_in.cloud(r5065_cloud("r5065-standby-page"));
-                }
-                if screen.slug == "remove-kuvo-sandbox-advanced" {
-                    stand_in.rented_sandbox();
                 }
             },
             "computer-remove-away" => stand_in.more_computers(3),
@@ -6725,10 +7169,22 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             _ if screen.slug.starts_with("r5065-") => stand_in.cloud(r5065_cloud(screen.slug)),
+            _ if screen.slug.starts_with("storage-") => {
+                let state = storage_state(screen.slug);
+                for (section, page) in kuvo::stand_in::settings::described_pages(state) {
+                    stand_in.add_settings_section(section, page);
+                }
+                let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+                let (listed, _) = kuvo::stand_in::settings::described_pages(state).into_iter().find(|(section, _)| section["id"] == "storage").expect("Storage");
+                devbox.add_settings_section(listed, kuvo::stand_in::settings::storage::page(Storage::MoreKinds, "devbox", false));
+                if screen.slug == "storage-older-kuvo" {
+                    devbox.before_room();
+                }
+            },
             _ if screen.slug.starts_with("settings-row-") => {
                 // Git, Worktrees, Storage and Archived Sessions from the box's own definitions
                 // (`kuvo_protocol::settings_pages`), with made-up values.
-                for (section, page) in kuvo::stand_in::settings::described_pages(screen.slug == "settings-row-storage-measuring") {
+                for (section, page) in kuvo::stand_in::settings::described_pages(Storage::Usual) {
                     stand_in.add_settings_section(section, page);
                 }
             },
@@ -6738,7 +7194,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 // Every tab filled: Git, Worktrees and Storage as the box describes them,
                 // agents and the vault.
-                for (section, page) in kuvo::stand_in::settings::described_pages(screen.slug == "tabs5807-storage-measuring") {
+                for (section, page) in kuvo::stand_in::settings::described_pages(Storage::Usual) {
                     stand_in.add_settings_section(section, page);
                 }
                 stand_in.show_agents();
@@ -6765,9 +7221,7 @@ fn main() -> anyhow::Result<()> {
                         stand_in.set_permissions(|permissions| *permissions = Permissions { accessibility: true, later, ..Permissions::nothing_allowed() });
                         stand_in.set_computer(|computer| computer.updating = true);
                     }
-                    "settings-this-mac-restart" => stand_in.set_computer(|computer| computer.working = true),
                     "settings-this-mac" => stand_in.set_permissions(|permissions| *permissions = Permissions { later, ..Permissions::nothing_allowed() }),
-                    "settings-this-mac-devices-off" => {}
                     _ => stand_in.set_permissions(|permissions| *permissions = Permissions { screen_recording: true, accessibility: true, full_disk_access: true, ..Permissions::nothing_allowed() }),
                 }
             },
@@ -6794,6 +7248,16 @@ fn main() -> anyhow::Result<()> {
                     "bot-move-sides-confirm-5645" | "bot-move-sides-menu-5645" => MoveScenario::SideChats,
                     _ => MoveScenario::Ready,
                 });
+            },
+            _ if screen.slug.starts_with("bot-page-there-") => {
+                use serde_json::json;
+                let owner = stand_in.peer_box("key_devbox").expect("devbox");
+                stand_in.move_bot("bot_docs", "devbox");
+                owner.add_bot("bot_docs", "Docs", json!({ "color": "mint", "shape": "round", "face": "calm" }));
+                owner.bots_readable(!matches!(screen.slug, "bot-page-there-failed" | "bot-page-there-retrying" | "bot-page-there-offline"));
+                if screen.slug == "bot-page-there-offline" {
+                    stand_in.bot_computer_away("bot_docs", Some(NOW - 3_600_000.));
+                }
             },
             "bot-edit-long-personality" | "bot-edit-personality-picker" => {
                 BoxClient::new(stand_in.clone()).change_bot("bot_mira", &kuvo_box::bots::BotChange {
@@ -7099,6 +7563,12 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
             },
             _ if screen.slug.starts_with("activity-case-") => kuvo::stand_in::activity_cases::set(&stand_in, &screen.slug["activity-case-".len()..], NOW),
+            _ if screen.slug.starts_with("activity-older-") || screen.slug.starts_with("subagents-older-") => {
+                SHOT.with(|shot| shot.set(screen.slug));
+                kuvo::stand_in::activity_cases::set(&stand_in, "thousands", NOW);
+                stand_in.older_rows_fail(screen.slug.ends_with("failed"));
+                if screen.slug.ends_with("behind") { stand_in.set_lacks(&[kuvo_box::background::PAGES]); }
+            },
             _ if screen.slug.starts_with("activity-list-") || screen.slug.starts_with("activity-point-") => kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW),
             _ if screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW),
             _ if screen.slug.starts_with("activity-many") && !screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW),
@@ -7410,6 +7880,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_q_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
             },
             "reply-items" | "reply-items-hover" | "reply-items-narrow" => stage_reply_items(&stand_in),
+            "reply-items-formatted" => stage_reply_formatted(&stand_in),
             // A message sent whose delivery its box couldn't confirm (#5347).
             "send-unconfirmed-full" => {
                 use serde_json::json;
@@ -7478,25 +7949,37 @@ fn main() -> anyhow::Result<()> {
                         workspace.open_read_at_once(session, window, cx);
                     }
                     if let Some(view) = workspace.conversation() {
-                        if screen.slug == "questions-folded" {
-                            view.read(cx).asks().clone().update(cx, |card, cx| card.fold_questions(cx));
+                        let card = view.read(cx).asks().clone();
+                        if screen.slug == "asking-failed" {
+                            agents.set_down(true);
                         }
-                        if matches!(screen.slug, "questions-middle" | "questions-unpicked" | "questions" | "questions-back") {
-                            let card = view.read(cx).asks().clone();
-                            card.update(cx, |card, cx| {
-                                card.pick(0, cx);
-                                card.pick(1, cx);
-                                if screen.slug != "questions-middle" {
-                                    card.next_question(cx);
-                                    if screen.slug != "questions-unpicked" {
-                                        card.pick(1, cx);
-                                    }
-                                }
-                                if screen.slug == "questions-back" {
-                                    card.show_question(1, cx);
-                                    card.show_question(0, cx);
-                                }
-                            });
+                        // (The same asks may have been folded in a screen before.)
+                        if (screen.slug.starts_with("asking") || screen.slug.starts_with("question")) && !screen.slug.ends_with("-folded") && screen.slug != "asking-typed" {
+                            card.update(cx, |card, cx| card.open(window, cx));
+                        }
+                        card.update(cx, |card, cx| match screen.slug {
+                            "questions-folded" | "asking-folded" | "asking-typed" => card.fold(cx),
+                            "asking-taken-back" => {
+                                card.look_at(true);
+                                card.take(kuvo_box::asks::Asks::default(), cx);
+                            }
+                            "questions" | "questions-narrow" => {
+                                card.pick(0, 0, cx);
+                                card.pick(1, 1, cx);
+                            }
+                            "asking-instead" => card.choose(3, window, cx),
+                            "asking-failed" => card.choose(0, window, cx),
+                            _ => {}
+                        });
+                        if screen.slug == "landed-changing" {
+                            view.update(cx, |view, cx| view.change_answer("msg_ask_a", window, cx));
+                        }
+                        // (It asked, then its computer went away.)
+                        if screen.slug == "asking-away" {
+                            agents.peer_box("key_devbox").expect("devbox").set_down(true);
+                            agents.setup_away("key_devbox", NOW - 23. * 60_000., false);
+                            let nearest = workspace.client().clone();
+                            view.update(cx, |view, cx| view.read_again_now(&nearest, cx));
                         }
                         for (step, n) in screen.opens {
                             view.update(cx, |view, cx| view.open_step(step, *n, cx));
@@ -7532,6 +8015,46 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            if let Some(state) = screen.slug.strip_prefix("proposal-") {
+                match state {
+                    "bot-failed" | "bot-failed-narrow" => agents.refuse_proposal(409, "studio-mini has no space left, so the bot couldn’t be made.", None),
+                    "name-taken" => agents.refuse_proposal(409, "You already have a skill called Release checklist. Give this one another name.", Some("name")),
+                    "not-saved" => agents.refuse_proposal(503, "The main computer couldn’t be reached, so nothing was saved. What you changed is still here.", None),
+                    _ => {}
+                }
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let view = workspace.read(cx).conversation().expect("the chat").clone();
+                    let card = view.read(cx).asks().clone();
+                    card.update(cx, |card, cx| {
+                        let write = |card: &kuvo::ask_card::AskCard, key: &str, from: &str, to: &str, cx: &mut Context<kuvo::ask_card::AskCard>| {
+                            let field = card.proposed_field(key).expect("its field");
+                            field.update(cx, |field, cx| field.set_text(field.text().replace(from, to), cx));
+                        };
+                        match state {
+                            "new-edited" => write(card, "description", ", or says one is ready to go out.", ".", cx),
+                            "change-whole" => card.edit_proposal(cx),
+                            "bot-all" => card.open_proposal(true, None, cx),
+                            "bot-failed" | "bot-failed-narrow" | "bot-created" | "bot-first-done" | "bot-first-done-narrow" | "bot-first-stopped" | "bot-team-created" => card.accept_proposal(cx),
+                            "bot-not-created" => card.turn_down_proposal(cx),
+                            "bot-team-out" => card.pick_row("bot_deps", false, cx),
+                            "bot-team-one" => card.open_row(Some("bot_review"), cx),
+                            "by-hand-changed" => write(card, "instructions", "more than 5%", "more than 2%", cx),
+                            "name-taken" | "not-saved" | "added" | "saved" => card.accept_proposal(cx),
+                            "not-added" => card.turn_down_proposal(cx),
+                            _ => {}
+                        }
+                    });
+                })?;
+                cx.run_until_parked();
+                if matches!(state, "added" | "saved" | "not-added" | "bot-created" | "bot-first-done" | "bot-first-done-narrow" | "bot-first-stopped" | "bot-not-created" | "bot-team-created") {
+                    cx.update_window(any, |root, window, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| {
+                        workspace.open_read_at_once("ses_dark", window, cx);
+                        workspace.read_bots_at_once(cx);
+                    }))?;
+                    cx.run_until_parked();
+                }
+            }
             // Started again after it was read: what it said before is kept, as last checked.
             if screen.slug == "queue-starting" {
                 agents.starting(true);
@@ -7548,7 +8071,7 @@ fn main() -> anyhow::Result<()> {
             }
             // A tab read whole comes on a thread of its own: waited for here; one held back is
             // shown past its quiet moment, at its "Reading…".
-            if screen.slug.starts_with("tabs5807-") {
+            if screen.slug.starts_with("tabs5807-") || screen.slug.starts_with("storage-") {
                 if screen.slug.ends_with("-reading") {
                     // ("Reading…" is quiet its first moment, on the wall's clock: drawn past it.)
                     cx.update_window(any, |_, window, _| window.refresh())?;
@@ -7570,6 +8093,15 @@ fn main() -> anyhow::Result<()> {
                         std::thread::sleep(std::time::Duration::from_millis(10));
                         cx.run_until_parked();
                     }
+                }
+                if screen.slug.starts_with("storage-in-use") || screen.slug.starts_with("storage-old-sessions") {
+                    cx.update_window(any, |root, _, cx| {
+                        let workspace = root.downcast::<Workspace>().expect("the workspace");
+                        let page = workspace.read(cx).client().settings_page("storage").expect("Storage");
+                        let view = workspace.read(cx).area_view(workspace.read(cx).area()).and_then(|view| view.read(cx).settings().cloned()).expect("Settings");
+                        view.update(cx, |view, cx| storage_opens(screen.slug, &page, view, cx));
+                    })?;
+                    cx.run_until_parked();
                 }
             }
             // Create Project's sheet browsing devbox's folders (#5855), once its computers are read.
@@ -7599,7 +8131,8 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
             }
-            if let Some(step) = screen.slug.strip_prefix("stale994-").filter(|step| !matches!(*step, "never" | "computers" | "computer")) {
+            let stale = if screen.slug == "storage-away" { Some("offline") } else { screen.slug.strip_prefix("stale994-") };
+            if let Some(step) = stale.filter(|step| !matches!(*step, "never" | "computers" | "computer")) {
                 // devbox's page was read: now it doesn't answer (or the box says it's away), and
                 // the page is read again; or it's slow, or Try Again is pressed.
                 let devbox = shell.peer_box("key_devbox").expect("devbox");
@@ -7640,6 +8173,45 @@ fn main() -> anyhow::Result<()> {
                     queue_page(workspace.read(cx), cx).update(cx, |page, cx| page.act(QueueAct::PickStatus("canceled".into()), cx));
                 })?;
                 cx.run_until_parked();
+            }
+            if screen.slug.starts_with("steps-") {
+                // (Over what the chat's own read brought; each press once what's before it is drawn.)
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| turn_steps::stage(screen.slug, NOW, workspace, cx));
+                })?;
+                let mut pressed = 0;
+                loop {
+                    cx.run_until_parked();
+                    cx.update_window(any, |_, window, _| window.refresh())?;
+                    cx.run_until_parked();
+                    let more = cx.update_window(any, |root, _, cx| {
+                        let workspace = root.downcast::<Workspace>().expect("the workspace");
+                        workspace.update(cx, |workspace, cx| turn_steps::press(screen.slug, pressed, workspace, cx))
+                    })?;
+                    if !more {
+                        break;
+                    }
+                    pressed += 1;
+                }
+                if screen.slug.starts_with("steps-keyboard") {
+                    // (By its key, from the message box: only the keyboard draws its ring.)
+                    cx.update_window(any, |root, window, cx| {
+                        let workspace = root.downcast::<Workspace>().expect("the workspace");
+                        workspace.update(cx, |workspace, cx| turn_steps::write(workspace, window, cx));
+                    })?;
+                    cx.run_until_parked();
+                    // (Back past the changed files to the steps; then open, and back to the last of them.)
+                    let keys: &[&str] = if screen.slug.starts_with("steps-keyboard-row") { &["shift-tab", "shift-tab", "enter", "shift-tab"] } else { &["shift-tab", "shift-tab"] };
+                    for key in keys {
+                        let keystroke = gpui::Keystroke::parse(key).unwrap();
+                        cx.update_window(any, |_, window, cx| {
+                            window.dispatch_keystroke(keystroke.clone(), cx);
+                            mouse(window, cx, gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
+                        })?;
+                        cx.run_until_parked();
+                    }
+                }
             }
             if screen.slug.starts_with("line-") {
                 // (Over what the chat's own read brought.)
@@ -8134,6 +8706,23 @@ fn main() -> anyhow::Result<()> {
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
             }
+            if matches!(screen.slug, "bot-page-there-reading" | "bot-page-there-unanswered" | "bot-page-there-retrying") {
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| bot_page_there_held(screen.slug == "bot-page-there-retrying", workspace, cx));
+                })?;
+                cx.run_until_parked();
+                if screen.slug == "bot-page-there-unanswered" {
+                    cx.advance_clock(std::time::Duration::from_secs(15));
+                    cx.run_until_parked();
+                }
+                if screen.slug == "bot-page-there-reading" {
+                    // (Its line shows only once a read is slow, by the real clock.)
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    cx.update_window(any, |_, window, _| window.refresh())?;
+                    cx.run_until_parked();
+                }
+            }
             // Catch the working label at the bright part of its pulse.
             if screen.slug == "group-chat-live" {
                 cx.advance_clock(std::time::Duration::from_millis(350));
@@ -8212,6 +8801,15 @@ fn main() -> anyhow::Result<()> {
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
             }
+            // (While its answer is on its way: nothing runs between this and the picture.)
+            if screen.slug == "proposal-adding" {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let card = workspace.read(cx).conversation().expect("the chat").read(cx).asks().clone();
+                    card.update(cx, |card, cx| card.accept_proposal(cx));
+                    window.refresh();
+                })?;
+            }
             let image = cx.capture_screenshot(any)?;
             if chrome_frame(screen.slug).is_some() {
                 cx.update(|cx| { cx.remove_global::<kuvo::chrome::Frame>(); });
@@ -8242,6 +8840,7 @@ fn main() -> anyhow::Result<()> {
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
+    computer_page_shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
@@ -8582,7 +9181,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // older or out of reach, as the window shows it.)
     for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
         "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep", "state-long-name", "state-settings-behind", "state-settings-updating", "state-settings-prepared", "state-settings-older", "state-settings-page",
-        "state-stopped", "state-starting", "state-couldnt-start", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
+        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -8814,6 +9413,8 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                             let stands = match state.trim_start_matches("settings-") {
                                 "stopped" => Some(Stands::Stopped),
                                 "starting" => Some(Stands::Starting),
+                                "silent" => Some(Stands::Silent),
+                                "moving" => Some(Stands::Moving),
                                 "couldnt-start" => Some(Stands::Failed { why: "This Mac’s disk is full.".into(), download: None }),
                                 _ => None,
                             };
@@ -8869,6 +9470,182 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             if restarts || slug == "quit-note" || slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || state.is_some() || slug.starts_with("usage-note") {
                 // (The notifier's card, its entry motion run to its end.)
                 cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+                cx.run_until_parked();
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
+            let image = cx.capture_screenshot(any)?;
+            let name = format!("screens-{slug}-{}.png", appearance.slug());
+            image.save(out.join(&name))?;
+            println!("{name}: {}x{}", image.width(), image.height());
+            cx.update_window(any, |_, window, _| window.remove_window())?;
+            cx.run_until_parked();
+        }
+    }
+    Ok(())
+}
+
+/// Every state of a computer's page in Settings: this Mac's own and another's, how it can be blocked,
+/// away, behind or stopped, and what its menu opens.
+fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    use kuvo::stand_in::{areas::removal_sheet, permissions::Permissions};
+    use kuvo_protocol::settings_pages::{computer::NoAgent, storage::Disk};
+    const THIS: &str = "";
+    let slugs: [(&str, &str); 28] = [
+        ("well", THIS), ("alone", THIS), ("full", THIS), ("battery", THIS), ("blocked", THIS), ("pressed", THIS), ("signed-out", THIS), ("not-installed", THIS),
+        ("stopped", THIS), ("silent", THIS), ("moving", THIS), ("starting", THIS), ("couldnt-start", THIS), ("remove-this", THIS), ("remove-last", THIS),
+        ("other", "key_devbox"), ("asking", "key_devbox"), ("nobody", "key_devbox"), ("menu", "key_devbox"), ("rename", "key_devbox"), ("remove", "key_devbox"), ("remove-dirty", "key_devbox"),
+        ("away", "key_devbox"), ("away-never-read", "key_studio"), ("asleep", "key_devbox"), ("remove-away", "key_studio"),
+        ("older", "key_devbox"), ("couldnt-update", "key_devbox"),
+    ];
+    for (state, key) in slugs {
+        let slug = format!("mach-{state}");
+        if !only.is_empty() && !only.contains(&slug) {
+            continue;
+        }
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            cx.update(|cx| Theme::set_appearance(appearance, cx));
+            let mac = StandIn::at(Replies::Never, NOW);
+            let devbox = mac.peer_box("key_devbox").expect("devbox");
+            let later = vec!["screenRecording".to_owned(), "accessibility".to_owned(), "fullDiskAccess".to_owned()];
+            let blocked = |permissions: &mut Permissions| *permissions = Permissions { later: later.clone(), ..Permissions::nothing_allowed() };
+            for each in [&mac, &devbox] {
+                each.set_permissions(|permissions| *permissions = Permissions { screen_recording: true, accessibility: true, full_disk_access: true, ..Permissions::nothing_allowed() });
+            }
+            let (current, before) = ("0.8.0", "0.7.4");
+            let at = |version: &str| serde_json::json!({ "current": version, "target": version, "state": "up-to-date", "canRetry": false, "line": { "words": "Up to date", "brief": "Up to date", "tone": "done", "phase": "done" } });
+            mac.fleet_update(
+                serde_json::json!({ "target": current, "stage": "finished", "phase": "done", "done": 4, "updating": 0, "behind": 0, "failed": 0, "dismissed": false, "failures": [], "shown": false }),
+                vec![("key_stand_in", at(current)), ("key_devbox", at(current)), ("key_studio", at(current)), ("key_old", at(current))],
+            );
+            mac.set_computer(|computer| computer.version = current.into());
+            devbox.set_computer(|computer| computer.version = current.into());
+            mac.share_setup_lists();
+            mac.setup_roles();
+            for each in [&mac, &devbox] {
+                for (section, page) in kuvo::stand_in::settings::described_pages(kuvo::stand_in::settings::Storage::Usual).into_iter().filter(|(section, _)| section["id"] == "storage") {
+                    each.add_settings_section(section, page);
+                }
+            }
+            mac.removes_kuvo(removal_sheet("Stand-in Mac", (state != "remove-last").then_some("devbox"), false, true), removal_sheet("devbox", None, state == "remove-dirty", false));
+            match state {
+                "alone" | "remove-last" => {
+                    mac.computers_alone();
+                    mac.set_computer(|computer| computer.alone = true);
+                }
+                "full" => mac.set_computer(|computer| {
+                    computer.disk = Some(Disk { free: 9_000_000_000, total: 494_000_000_000, almost_full: true });
+                    computer.done_with = Some(31_000_000_000);
+                }),
+                "battery" => mac.set_computer(|computer| computer.battery = true),
+                "blocked" => mac.set_permissions(blocked),
+                "pressed" => {
+                    mac.set_permissions(blocked);
+                    mac.set_computer(|computer| computer.opened_panes = vec!["screenRecording".into()]);
+                }
+                "signed-out" => mac.set_computer(|computer| computer.idle = Some(NoAgent::SignedOut)),
+                "not-installed" => mac.set_computer(|computer| computer.idle = Some(NoAgent::NotInstalled)),
+                "nobody" => {
+                    mac.set_computer_system("key_devbox", Some("macOS 15.1"));
+                    devbox.set_permissions(blocked);
+                    devbox.set_computer(|computer| computer.nobody_at_screen = true);
+                }
+                "asking" => devbox.hold_settings_tabs(true),
+                "away-never-read" | "remove-away" => {
+                    mac.messages_wait(if state == "away-never-read" { 3 } else { 0 });
+                    // (As a box offers it for one that's away.)
+                    let away = serde_json::json!({
+                        "title": "Remove studio-mini?", "line": "Your other computers stop trusting it at once. Its files stay as they are.",
+                        "note": "Not while it can’t be reached. Once it’s back, remove Kuvo on it to delete them.", "button": "Remove",
+                    });
+                    mac.row_says("key_studio", serde_json::json!({ "actions": [{ "id": "rename", "label": "Rename" }, { "id": "connect", "label": "Connect" }, { "id": "remove", "label": "Remove", "removal": { "choices": ["unlink"], "away": away } }] }));
+                }
+                "older" => {
+                    mac.row_says("key_devbox", serde_json::json!({ "compatibility": { "state": "behind", "missing": ["usage.insights"] } }));
+                    mac.setup_update(serde_json::json!({ "state": "ready", "version": current, "away": [], "behind": [{ "key": "key_devbox", "name": "devbox" }], "behindReasons": {} }));
+                }
+                "couldnt-update" => {
+                    let why = "There isn’t enough room there for the new version. It needs 1.2 GB.";
+                    mac.fleet_update(
+                        serde_json::json!({ "target": current, "stage": "failed", "phase": "done", "done": 3, "updating": 0, "behind": 1, "failed": 1, "dismissed": false, "failures": [], "shown": false }),
+                        vec![("key_stand_in", at(current)), ("key_devbox", serde_json::json!({ "current": before, "target": current, "state": "failed", "canRetry": true, "reason": why, "rolledBackTo": null, "nextRetryAt": null, "failedAt": (NOW - 600_000.) as u64, "line": { "words": why, "brief": "Couldn’t update", "tone": "warning" } }))],
+                    );
+                    devbox.set_computer(|computer| computer.version = before.into());
+                    mac.row_says("key_devbox", serde_json::json!({ "compatibility": { "state": "behind", "missing": ["usage.insights"] } }));
+                    mac.setup_update(serde_json::json!({ "state": "ready", "version": current, "away": [], "behind": [{ "key": "key_devbox", "name": "devbox" }], "behindReasons": { "key_devbox": why } }));
+                }
+                _ => {}
+            }
+            // (Only a window with its own Kuvo's standing says that it stopped; only one over the
+            // stand-in alone reaches the other computers.)
+            let stands = match state {
+                "stopped" => Some(kuvo::this_kuvo::Stands::Stopped),
+                "silent" => Some(kuvo::this_kuvo::Stands::Silent),
+                "moving" => Some(kuvo::this_kuvo::Stands::Moving),
+                "starting" => Some(kuvo::this_kuvo::Stands::Starting),
+                "couldnt-start" => Some(kuvo::this_kuvo::Stands::Failed { why: "This Mac’s disk is full.".into(), download: None }),
+                _ => None,
+            };
+            let homed = stands.is_some();
+            let any: gpui::AnyWindowHandle = if homed {
+                let boxes = kuvo::home::stand_in_boxes(mac.clone());
+                let first = boxes.nearest().expect("the stand-in is the nearest box");
+                cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| kuvo::Home::new(boxes, first, false, window, cx)))?.into()
+            } else {
+                let client = BoxClient::new(mac.clone());
+                cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?.into()
+            };
+            let mut with = |cx: &mut HeadlessAppContext, does: &mut dyn FnMut(&mut Workspace, &mut Window, &mut Context<Workspace>)| -> anyhow::Result<()> {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = if homed { root.downcast::<kuvo::Home>().expect("the home").read(cx).workspace().clone() } else { root.downcast::<Workspace>().expect("the workspace") };
+                    workspace.update(cx, |workspace, cx| does(workspace, window, cx));
+                })?;
+                cx.run_until_parked();
+                Ok(())
+            };
+            with(cx, &mut |workspace, window, cx| {
+                workspace.set_now(NOW, cx);
+                workspace.read_at_once(cx);
+                workspace.show_computer(key, None, window, cx);
+            })?;
+            // What happens while its page is open.
+            if matches!(state, "away" | "asleep") {
+                mac.set_away("key_devbox", true);
+                devbox.set_down(true);
+                mac.away_asleep(state == "asleep");
+                mac.messages_wait(if state == "away" { 1 } else { 0 });
+                with(cx, &mut |workspace, _, cx| workspace.read_at_once(cx))?;
+            }
+            if let Some(stands) = stands {
+                mac.set_stopped(true);
+                cx.update_window(any, |root, _, cx| root.downcast::<kuvo::Home>().expect("the home").update(cx, |home, cx| {
+                    let this_kuvo = kuvo::this_kuvo::ThisKuvo::standing(stands.clone(), cx);
+                    home.set_this_kuvo(this_kuvo, cx);
+                }))?;
+                cx.run_until_parked();
+            }
+            with(cx, &mut |workspace, _, cx| {
+                let Some(page) = computers_page(workspace, cx) else { return };
+                page.update(cx, |page, cx| match state {
+                    "rename" => page.show_rename(key, cx),
+                    "remove-this" => page.show_removal("key_stand_in", false, cx),
+                    "remove-last" => page.show_removal("key_stand_in", true, cx),
+                    "remove" | "remove-dirty" => page.show_removal(key, false, cx),
+                    "remove-away" => page.show_removal(key, true, cx),
+                    _ => {}
+                });
+            })?;
+            if state == "menu" {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                cx.update_window(any, |_, window, cx| {
+                    let position = point(px(1142.), px(94.));
+                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
+                })?;
+                cx.run_until_parked();
+            }
+            for _ in 0..2 {
+                cx.advance_clock(std::time::Duration::from_secs(1));
                 cx.run_until_parked();
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();

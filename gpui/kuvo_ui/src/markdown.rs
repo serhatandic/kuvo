@@ -5,7 +5,7 @@
 //! that's still streaming can simply be drawn again with more text: an unfinished `**` or
 //! fence shows as written until it closes.
 
-use std::{ops::Range, sync::Arc};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use gpui::{
     AnyElement, App, ElementId, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
@@ -91,19 +91,70 @@ pub fn parse(source: &str) -> Vec<Block> {
     parse_with(source, |_| false)
 }
 
-/// The same, with the links `ours` knows kept too: given to [`Markdown::on_link`], never to the
+/// The same, with the links `internal` knows kept too: given to [`Markdown::on_link`], never to the
 /// browser.
 pub fn parse_with(source: &str, internal: impl Fn(&str) -> bool) -> Vec<Block> {
-    parse_with_limit(source, internal, usize::MAX).0
+    parse_with_limit(source, internal, usize::MAX, &mut Naming::default()).0
+}
+
+/// [`parse`], with each item of `named` (in order) as its label where it's written. The source is
+/// read as written and the labels go into the parsed text, so they never change how the words
+/// round them read; an item written in code or in a link keeps the words it has.
+pub fn parse_naming(source: &str, named: &[NamedItem]) -> Vec<Block> {
+    let mut naming = Naming { items: named, shown_in: vec![None; named.len()], labels: Vec::new() };
+    let blocks = parse_with_limit(source, |_| false, usize::MAX, &mut naming).0;
+    if naming.shown_in.iter().all(Option::is_none) {
+        return blocks;
+    }
+    // (Read again, now that it's known which share a paragraph.)
+    naming.labels = labels_for(named, &naming.shown_in);
+    parse_with_limit(source, |_| false, usize::MAX, &mut naming).0
+}
+
+/// What a parse does with the items named in its source.
+#[derive(Default)]
+struct Naming<'a> {
+    items: &'a [NamedItem],
+    /// The paragraph, heading, list item or table each is shown in (none: it isn't shown as a label).
+    shown_in: Vec<Option<usize>>,
+    /// What each reads where it's shown (empty while only finding where that is).
+    labels: Vec<String>,
+}
+
+/// Puts the labels into `inline`, each where its item is written (`sites`: where its `#number`
+/// is in the text, and which item it is, in order), keeping the styles and links round it.
+fn put_labels(inline: &mut Inline, sites: &mut Vec<(usize, usize)>, source: &str, naming: &Naming) {
+    for (at, ix) in sites.drain(..).rev() {
+        let Some(label) = naming.labels.get(ix) else { continue };
+        let item = &naming.items[ix];
+        let written = item.written(source);
+        // (With its parentheses, where the text has them round it.)
+        let paren = written.start - item.range.start;
+        let whole = at.saturating_sub(paren)..at + written.len() + paren;
+        let taken = if inline.text.get(whole.clone()) == source.get(item.range.clone()) { whole } else { at..at + written.len() };
+        let moved = |p: usize| match p {
+            p if p <= taken.start => p,
+            p if p >= taken.end => p - taken.len() + label.len(),
+            _ => taken.start + label.len(),
+        };
+        for (range, _) in &mut inline.spans {
+            *range = moved(range.start)..moved(range.end);
+        }
+        for (range, _) in &mut inline.links {
+            *range = moved(range.start)..moved(range.end);
+        }
+        inline.spans.retain(|(range, _)| !range.is_empty());
+        inline.text.replace_range(taken.clone(), label);
+    }
 }
 
 /// Parse a preview without creating an arbitrarily deep block tree. If the nesting
 /// limit is reached, keep the completed root blocks and tell the caller it was capped.
 pub fn parse_bounded(source: &str, nesting_limit: usize) -> (Vec<Block>, bool) {
-    parse_with_limit(source, |_| false, nesting_limit)
+    parse_with_limit(source, |_| false, nesting_limit, &mut Naming::default())
 }
 
-fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit: usize) -> (Vec<Block>, bool) {
+fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit: usize, naming: &mut Naming) -> (Vec<Block>, bool) {
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
     let mut stack = vec![Container::Root(Vec::new())];
     let mut inline: Option<(InlineKind, Inline)> = None;
@@ -112,9 +163,13 @@ fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit
     let mut link: Option<(usize, String)> = None;
     let mut code: Option<(String, String)> = None;
     let mut image: Option<(String, String)> = None;
+    // Where the current run of text names items (see `put_labels`), and the block it's in.
+    let mut sites = Vec::new();
+    let mut paragraph = 0;
 
-    fn flush(stack: &mut [Container], inline: &mut Option<(InlineKind, Inline)>) {
-        if let Some((kind, text)) = inline.take() {
+    fn flush(stack: &mut [Container], inline: &mut Option<(InlineKind, Inline)>, sites: &mut Vec<(usize, usize)>, source: &str, naming: &Naming) {
+        if let Some((kind, mut text)) = inline.take() {
+            put_labels(&mut text, sites, source, naming);
             let block = match kind {
                 InlineKind::Heading(level) => Block::Heading(level, text),
                 InlineKind::Cell => return,
@@ -127,7 +182,7 @@ fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit
     }
 
     let mut capped = false;
-    for event in Parser::new_ext(source, options) {
+    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
         if stack.len() > nesting_limit {
             capped = true;
             break;
@@ -149,18 +204,21 @@ fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit
                 _ => continue,
             }
         }
+        if matches!(event, Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item | Tag::Table(_))) {
+            paragraph += 1;
+        }
         if let Event::Start(Tag::Image { dest_url, .. }) = &event {
-            flush(&mut stack, &mut inline);
+            flush(&mut stack, &mut inline, &mut sites, source, naming);
             image = Some((dest_url.to_string(), String::new()));
             continue;
         }
         match event {
             Event::Start(Tag::Paragraph) => {
-                flush(&mut stack, &mut inline);
+                flush(&mut stack, &mut inline, &mut sites, source, naming);
                 inline = Some((InlineKind::Paragraph, Inline::default()));
             }
             Event::Start(Tag::Heading { level, .. }) => {
-                flush(&mut stack, &mut inline);
+                flush(&mut stack, &mut inline, &mut sites, source, naming);
                 let level = match level {
                     HeadingLevel::H1 => 1,
                     HeadingLevel::H2 => 2,
@@ -171,20 +229,20 @@ fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit
                 };
                 inline = Some((InlineKind::Heading(level), Inline::default()));
             }
-            Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => flush(&mut stack, &mut inline),
+            Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => flush(&mut stack, &mut inline, &mut sites, source, naming),
             Event::Start(Tag::BlockQuote(_)) => {
-                flush(&mut stack, &mut inline);
+                flush(&mut stack, &mut inline, &mut sites, source, naming);
                 stack.push(Container::Quote(Vec::new()));
             }
             Event::End(TagEnd::BlockQuote(_)) => {
-                flush(&mut stack, &mut inline);
+                flush(&mut stack, &mut inline, &mut sites, source, naming);
                 if let Some(Container::Quote(blocks)) = stack.pop()
                     && let Some(top) = stack.last_mut() {
                         top.push(Block::Quote(blocks));
                     }
             }
             Event::Start(Tag::List(start)) => {
-                flush(&mut stack, &mut inline);
+                flush(&mut stack, &mut inline, &mut sites, source, naming);
                 stack.push(Container::List { start, items: Vec::new() });
             }
             Event::End(TagEnd::List(_)) => {
@@ -195,7 +253,7 @@ fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit
             }
             Event::Start(Tag::Item) => stack.push(Container::Item(Item::default())),
             Event::End(TagEnd::Item) => {
-                flush(&mut stack, &mut inline);
+                flush(&mut stack, &mut inline, &mut sites, source, naming);
                 if let Some(Container::Item(item)) = stack.pop()
                     && let Some(Container::List { items, .. }) = stack.last_mut() {
                         items.push(item);
@@ -207,7 +265,7 @@ fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit
                 }
             }
             Event::Start(Tag::CodeBlock(kind)) => {
-                flush(&mut stack, &mut inline);
+                flush(&mut stack, &mut inline, &mut sites, source, naming);
                 let language = match kind {
                     CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_string(),
                     CodeBlockKind::Indented => String::new(),
@@ -221,7 +279,7 @@ fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit
                     }
             }
             Event::Start(Tag::Table(_)) => {
-                flush(&mut stack, &mut inline);
+                flush(&mut stack, &mut inline, &mut sites, source, naming);
                 stack.push(Container::Table { header: Vec::new(), rows: Vec::new(), in_head: false, row: Vec::new() });
             }
             Event::Start(Tag::TableHead) => {
@@ -237,7 +295,8 @@ fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit
             }
             Event::Start(Tag::TableCell) => inline = Some((InlineKind::Cell, Inline::default())),
             Event::End(TagEnd::TableCell) => {
-                if let (Some((_, cell)), Some(Container::Table { row, .. })) = (inline.take(), stack.last_mut()) {
+                if let (Some((_, mut cell)), Some(Container::Table { row, .. })) = (inline.take(), stack.last_mut()) {
+                    put_labels(&mut cell, &mut sites, source, naming);
                     row.push(cell);
                 }
             }
@@ -277,7 +336,7 @@ fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit
                 }
             }
             Event::Rule => {
-                flush(&mut stack, &mut inline);
+                flush(&mut stack, &mut inline, &mut sites, source, naming);
                 if let Some(top) = stack.last_mut() {
                     top.push(Block::Rule);
                 }
@@ -307,11 +366,21 @@ fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit
                 if style != Style::default() {
                     current.1.spans.push((start..current.1.text.len(), style));
                 }
+                // An item named in words shown as they're written (not code, nor a link's).
+                if !is_code && link.is_none() && source.get(range.clone()) == Some(text.as_str()) {
+                    for (ix, item) in naming.items.iter().enumerate() {
+                        let written = item.written(source);
+                        if range.start <= written.start && written.end <= range.end {
+                            naming.shown_in[ix] = Some(paragraph);
+                            sites.push((start + written.start - range.start, ix));
+                        }
+                    }
+                }
             }
             _ => {}
         }
     }
-    flush(&mut stack, &mut inline);
+    flush(&mut stack, &mut inline, &mut sites, source, naming);
     let blocks = match stack.into_iter().next() {
         Some(Container::Root(blocks)) => blocks,
         _ => Vec::new(),
@@ -345,7 +414,7 @@ pub struct Markdown {
     links_from: crate::links::Place,
 }
 
-/// What draws an item named in the text (its [`item_label`]) as a chip where it's written, by its
+/// What draws an item named in the text (its label, see [`ITEM_LEAD`]) as a chip where it's written, by its
 /// number: none for one it doesn't know, which shows as the words it is.
 pub type InlineItems = std::rc::Rc<dyn Fn(&ItemLabel, &App) -> Option<ItemOverlay>>;
 
@@ -357,8 +426,55 @@ const ITEM_END: char = '\u{202f}';
 /// The most of an item's title a chip shows, in characters.
 const ITEM_TITLE: usize = 40;
 
+/// An item named in a text: the bytes its chip takes the place of (its `#number`, with the
+/// parentheses right round it where it stands in for them too), and what it says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedItem {
+    pub range: Range<usize>,
+    pub number: u64,
+    pub title: String,
+}
+
+impl NamedItem {
+    /// Where its `#number` itself is written in `source`.
+    fn written(&self, source: &str) -> Range<usize> {
+        let paren = usize::from(source[self.range.clone()].starts_with('('));
+        self.range.start + paren..self.range.end - paren
+    }
+}
+
+/// What each item reads, by the paragraph each is shown in: its number and title, or its number
+/// alone where that paragraph names three or more.
+fn labels_for(named: &[NamedItem], shown_in: &[Option<usize>]) -> Vec<String> {
+    const CROWDED: usize = 3;
+    named.iter().zip(shown_in).map(|(item, paragraph)| {
+        let crowded = shown_in.iter().filter(|other| *other == paragraph).count() >= CROWDED;
+        item_label(item.number, if crowded { "" } else { &item.title })
+    }).collect()
+}
+
+/// Plain text `text` (not Markdown) with each item of `named` (in order) as its label.
+pub fn plain_naming<'a>(text: &'a str, named: &[NamedItem]) -> Cow<'a, str> {
+    if named.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let starts: Vec<usize> = Parser::new(text).into_offset_iter()
+        .filter_map(|(event, range)| matches!(event, Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item)).then_some(range.start))
+        .collect();
+    let shown_in: Vec<_> = named.iter().map(|item| Some(starts.partition_point(|&start| start <= item.range.start))).collect();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (item, label) in named.iter().zip(labels_for(named, &shown_in)) {
+        out.push_str(&text[at..item.range.start]);
+        out.push_str(&label);
+        at = item.range.end;
+    }
+    out.push_str(&text[at..]);
+    Cow::Owned(out)
+}
+
 /// Item `number`'s label in the text, with `title`: see [`ITEM_LEAD`].
-pub fn item_label(number: u64, title: &str) -> String {
+fn item_label(number: u64, title: &str) -> String {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     let title = if title.chars().count() > ITEM_TITLE {
         format!("{}…", title.chars().take(ITEM_TITLE - 1).collect::<String>().trim_end())
@@ -384,7 +500,7 @@ impl ItemLabel {
     }
 }
 
-/// The items' labels in `text` ([`item_label`]'s), in order.
+/// The items' labels in `text` ([`parse_naming`]'s and [`plain_naming`]'s), in order.
 pub fn item_labels(text: &str) -> Vec<ItemLabel> {
     let mut out = Vec::new();
     let mut from = 0;
@@ -516,27 +632,9 @@ pub fn plain_text(source: &str) -> String {
 
 /// Markdown ranges where literal markers are part of another element.
 pub fn protected_ranges(source: &str) -> Vec<Range<usize>> {
-    item_regions(source).protected
-}
-
-/// Offsets in the original message, before inserting any labels. Tight lists have
-/// item events without paragraph events. Soft breaks stay in the same paragraph.
-#[derive(Default)]
-pub struct ItemRegions {
-    pub protected: Vec<Range<usize>>,
-    pub starts: Vec<usize>,
-}
-
-pub fn item_regions(source: &str) -> ItemRegions {
-    let mut regions = ItemRegions::default();
-    for (event, range) in Parser::new(source).into_offset_iter() {
-        match event {
-            Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. }) | Event::Code(_) => regions.protected.push(range),
-            Event::Start(Tag::Paragraph | Tag::Item | Tag::Heading { .. }) => regions.starts.push(range.start),
-            _ => {}
-        }
-    }
-    regions
+    Parser::new(source).into_offset_iter()
+        .filter_map(|(event, range)| matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. }) | Event::Code(_)).then_some(range))
+        .collect()
 }
 
 /// Where a markdown's text sits in its transcript's selection: the state, the row, and the path
@@ -600,7 +698,7 @@ impl Markdown {
         self
     }
 
-    /// Draws the items named in its text ([`item_label`]s) as chips where they're written.
+    /// Draws the items named in its text ([`parse_naming`]) as chips where they're written.
     pub fn inline_items(mut self, items: InlineItems) -> Self {
         self.inline_items = Some(items);
         self
@@ -1178,6 +1276,65 @@ mod tests {
         let blocks = parse("Here is **the fix and\n\n```ts\nconst a");
         assert_eq!(para(&blocks, 0).text, "Here is **the fix and");
         assert!(matches!(&blocks[1], Block::Code { code, .. } if code == "const a"));
+    }
+
+    /// Each `#12` of `source` (with the parentheses right round it) as a chip names it.
+    fn named(source: &str) -> Vec<NamedItem> {
+        source.match_indices("#12").map(|(at, token)| {
+            let end = at + token.len();
+            let wrapped = source[..at].ends_with('(') && source[end..].starts_with(')');
+            let range = if wrapped { at - 1..end + 1 } else { at..end };
+            NamedItem { range, number: 12, title: "Dark mode".into() }
+        }).collect()
+    }
+
+    /// The text of every run in `blocks`, with what's written over each part of it.
+    fn runs(blocks: &[Block]) -> Vec<(String, String)> {
+        block_units(blocks, &[]).iter().map(|unit| {
+            let mut markdown = String::new();
+            unit.markup.write(&unit.text, 0..unit.text.len(), &mut markdown);
+            (unit.text.to_string(), markdown)
+        }).collect()
+    }
+
+    /// A chip never changes how the words round it are read: whatever the source, naming its items
+    /// gives what reading it as written gives, the labels in the numbers' places.
+    #[test]
+    fn naming_items_leaves_the_words_round_them_as_written() {
+        let label = item_label(12, "Dark mode");
+        let mut sources = Vec::new();
+        for (open, close) in [("", ""), ("**", "**"), ("*", "*"), ("_", "_"), ("~~", "~~"), ("***", "***")] {
+            for at in ["{} first", "in the {} middle", "at the end {}"] {
+                for item in ["#12", "(#12)"] {
+                    let words = format!("{open}{}{close}", at.replace("{}", item));
+                    for frame in ["{}", "Then {}.", "# {}", "- {}", "1. [ ] {}", "> {}", "| {} | b |\n|---|---|\n| c | {} |"] {
+                        sources.push(frame.replace("{}", &words));
+                    }
+                }
+            }
+        }
+        for source in sources {
+            let mut expected = runs(&parse(&source));
+            for (text, markdown) in &mut expected {
+                for part in [text, markdown] {
+                    *part = part.replace("(#12)", "#12").replace("#12", &label);
+                }
+            }
+            assert_eq!(runs(&parse_naming(&source, &named(&source))), expected, "{source:?}");
+        }
+    }
+
+    /// In code and in a link an item stays the words it is, and so does one that isn't read as
+    /// written; the ones beside them are still named, their links kept where they were.
+    #[test]
+    fn items_in_code_and_links_keep_their_words() {
+        let source = "`#12` [see #12](https://kuvo.run) <https://kuvo.run/#12> ![#12](a.png)\n\n```\n#12\n```\n\nThen #12, [the docs](https://kuvo.run).";
+        let blocks = parse_naming(source, &named(source));
+        let label = item_label(12, "Dark mode");
+        let texts: Vec<String> = runs(&blocks).into_iter().map(|(text, _)| text).collect();
+        assert_eq!(texts, ["#12 see #12 https://kuvo.run/#12 ".to_owned(), "#12".to_owned(), format!("Then {label}, the docs.")]);
+        let Some(Block::Paragraph(last)) = blocks.last() else { panic!("{blocks:?}") };
+        assert_eq!(&last.text[last.links[0].0.clone()], "the docs");
     }
 
     struct Message {

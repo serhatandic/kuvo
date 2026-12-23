@@ -53,6 +53,10 @@ pub struct Asked<'a> {
     pub known: Known,
     /// When the data shown is from (Unix ms); none where the client didn't say.
     pub since: Option<i64>,
+    /// When this box last heard from it (Unix ms).
+    pub heard: Option<i64>,
+    /// Messages kept here until it answers.
+    pub waiting: usize,
     /// Try Again was just pressed and failed again.
     pub tried: bool,
     pub now: i64,
@@ -98,6 +102,9 @@ pub fn line(asked: &Asked<'_>) -> Value {
             line["words"] = json!(words.join(" · "));
         }
     }
+    if away.is_some() {
+        line["away"] = own_page(asked);
+    }
     // (Updating needs no button: it's under way.)
     if line["state"] != "updating" {
         line["retry"] = json!("Try Again");
@@ -107,6 +114,44 @@ pub fn line(asked: &Asked<'_>) -> Value {
         }
     }
     line
+}
+
+/// How far apart the last word from a computer and what's shown of it may be and still be one moment.
+const THEN_MS: i64 = 10 * 60_000;
+
+/// How the computer's own page says that it's away: since when, how old what's shown is, and what to
+/// check. A sandbox that sleeps wakes by itself: nothing to check there.
+fn own_page(asked: &Asked<'_>) -> Value {
+    let state = if asked.known == Known::Asleep { "Asleep" } else { "Not answering" };
+    let since = asked.heard.or(asked.since).map(|at| format!(" since {}", when(at, asked.now, asked.zone))).unwrap_or_default();
+    let was = match (asked.since, asked.heard) {
+        _ if asked.seen == Seen::Never => "",
+        (Some(shown), Some(heard)) if heard - shown > THEN_MS => &format!(" This is how it was {}.", at(shown, asked.now, asked.zone)),
+        (None, None) => " This is how it was last.",
+        _ => " This is how it was then.",
+    };
+    let mut page = json!({ "line": format!("{state}{since}.{was}") });
+    if asked.known != Known::Asleep {
+        let words = match asked.waiting {
+            0 => "Kuvo keeps trying.".to_owned(),
+            1 => "Kuvo keeps trying, and 1 message waits for it.".to_owned(),
+            waiting => format!("Kuvo keeps trying, and {waiting} messages wait for it."),
+        };
+        page["check"] = json!({ "title": format!("Check that {} is on and online", asked.name), "words": words, "retry": "Try Now" });
+    }
+    page
+}
+
+/// [`when`], as the moment something was so: "at 21:40", "yesterday at 21:40", "on Dec 3".
+fn at(at: i64, now: i64, zone: &TimeZone) -> String {
+    let said = when(at, now, zone);
+    if said.starts_with("yesterday") {
+        said
+    } else if said.starts_with(|first: char| first.is_ascii_digit()) {
+        format!("at {said}")
+    } else {
+        format!("on {said}")
+    }
 }
 
 fn capital(word: &str) -> String {
@@ -152,7 +197,34 @@ mod tests {
     }
 
     fn asked(seen: Seen, known: Known, since: Option<i64>, tried: bool) -> Value {
-        line(&Asked { key: "k", name: "studio-mini", seen, known, since, tried, now: NOW, zone: &zone() })
+        line(&Asked { key: "k", name: "studio-mini", seen, known, since, heard: None, waiting: 0, tried, now: NOW, zone: &zone() })
+    }
+
+    #[test]
+    fn its_own_page_says_since_when_how_old_what_it_shows_is_and_what_to_check() {
+        let page = |seen, known, since: Option<i64>, heard: Option<i64>, waiting| {
+            line(&Asked { key: "k", name: "studio-mini", seen, known, since, heard, waiting, tried: false, now: NOW, zone: &zone() })["away"].clone()
+        };
+        let (at_ten, evening) = (NOW - 2 * HOUR, NOW - 14 * HOUR - 20 * 60_000);
+        let away = page(Seen::Failed, Known::Offline, Some(at_ten - 60_000), Some(at_ten), 0);
+        assert_eq!(away["line"], "Not answering since 10:00. This is how it was then.");
+        assert_eq!(away["check"], json!({"title": "Check that studio-mini is on and online", "words": "Kuvo keeps trying.", "retry": "Try Now"}));
+
+        // What's shown was read long before it went away.
+        assert_eq!(page(Seen::Failed, Known::Offline, Some(evening), Some(at_ten), 0)["line"], "Not answering since 10:00. This is how it was yesterday at 21:40.");
+        assert_eq!(page(Seen::Failed, Known::Offline, Some(NOW - 72 * HOUR), Some(at_ten), 0)["line"], "Not answering since 10:00. This is how it was on Dec 3.");
+        assert_eq!(page(Seen::Failed, Known::Offline, Some(NOW - 5 * HOUR), Some(at_ten), 0)["line"], "Not answering since 10:00. This is how it was at 07:00.");
+        // Nothing of it was ever read, or no time is known.
+        assert_eq!(page(Seen::Never, Known::Offline, None, Some(at_ten), 0)["line"], "Not answering since 10:00.");
+        assert_eq!(page(Seen::Failed, Known::Offline, None, None, 0)["line"], "Not answering. This is how it was last.");
+
+        assert_eq!(page(Seen::Failed, Known::Offline, None, None, 1)["check"]["words"], "Kuvo keeps trying, and 1 message waits for it.");
+        assert_eq!(page(Seen::Failed, Known::Offline, None, None, 3)["check"]["words"], "Kuvo keeps trying, and 3 messages wait for it.");
+        let asleep = page(Seen::Failed, Known::Asleep, None, Some(at_ten), 3);
+        assert_eq!(asleep, json!({"line": "Asleep since 10:00. This is how it was then."}), "nothing is wrong with it");
+        // One that answers, or is only being reached, isn't said to be away.
+        assert_eq!(page(Seen::Failed, Known::Answering, None, None, 0), Value::Null);
+        assert_eq!(page(Seen::Slow, Known::Connecting, None, None, 0), Value::Null);
     }
 
     #[test]

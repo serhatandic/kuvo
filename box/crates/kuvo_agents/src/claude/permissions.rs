@@ -230,7 +230,13 @@ fn permission(
     };
     let mut metadata = Map::new();
     let (action, resource) = match tool {
-        "Bash" => ("shell".into(), text(&input["command"])),
+        "Bash" => {
+            // (The model's own words for what it's for.)
+            if let Some(why) = input["description"].as_str() {
+                metadata.insert("why".into(), json!(why));
+            }
+            ("shell".into(), text(&input["command"]))
+        }
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
             let path = input["file_path"]
                 .as_str()

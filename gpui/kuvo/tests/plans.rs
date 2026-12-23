@@ -343,7 +343,7 @@ fn a_sandbox_is_one_of_your_computers_with_its_plan(cx: &mut TestAppContext) {
     assert!(!shown(cx, "settings-computer-key_sb_ci-runner-standing"));
     click(cx, "settings-computer-key_sb_ci-runner");
     assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Medium sandbox · $490/yr".into(), "Renews 28 December 2026 · includes your work licence".into())));
-    assert!(!shown(cx, "action-remove"), "a sandbox is cancelled, not removed");
+    assert!(!page.read_with(cx, |page, _| page.head_menu()).iter().any(|action| action.label == "Remove…"), "a sandbox is cancelled, not removed");
     // Change Plan: Plans for this sandbox, its plan marked, then the box changes it.
     click(cx, "sandbox-change-plan");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(Some("sub_ci-runner".into())));
@@ -353,7 +353,8 @@ fn a_sandbox_is_one_of_your_computers_with_its_plan(cx: &mut TestAppContext) {
     assert_eq!(stand_in.cloud_now().unwrap().changed, vec![("sub_ci-runner".to_owned(), "max".to_owned())]);
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_sb_ci-runner".into()));
     // Cancel Sandbox…: asked first, then cancelled at the box.
-    click(cx, "action-cancel-sandbox-button");
+    click(cx, "computer-menu");
+    click(cx, "menu-item-Cancel Sandbox…");
     assert!(page.read_with(cx, |page, _| page.confirm_words()).is_some_and(|(title, message, _)| title == "Cancel ci-runner?" && message.contains("28 December 2026")));
     click(cx, "computers-confirm-go");
     assert_eq!(stand_in.cloud_now().unwrap().cancelled, vec!["sub_ci-runner".to_owned()]);
@@ -638,9 +639,8 @@ fn overview_groups_a_failed_renewal_with_the_plan(cx: &mut TestAppContext) {
     click(cx, "settings-computer-key_sb_Sandbox");
     let warning = bounds(cx, "notice-sandbox-renewal_failed").unwrap();
     let plan = bounds(cx, "sandbox-plan").unwrap();
-    assert!(bounds(cx, "running-summary").unwrap().bottom() < warning.top());
+    assert!(bounds(cx, "computer-head-name").unwrap().bottom() < warning.top());
     assert_eq!(warning.bottom(), plan.top());
-    assert!(plan.bottom() < bounds(cx, "computer-details").unwrap().top());
     assert!(shown(cx, "notice-sandbox-renewal_failed-action") && shown(cx, "sandbox-change-plan"));
 }
 
@@ -656,7 +656,7 @@ fn a_granted_plan_says_so_and_offers_cancel_but_no_change(cx: &mut TestAppContex
     click(cx, "settings-computer-key_sb_Sandbox");
     assert_eq!(page.read_with(cx, |page, _| page.said("sandbox-plan")), Some(("Medium sandbox · Complimentary grant".into(), "Managed outside billing, no renewal or charge.".into())));
     assert!(!shown(cx, "sandbox-change-plan"), "no Change Plan on a granted plan");
-    assert!(shown(cx, "action-cancel-sandbox-button"), "a grant is cancelled from its page");
+    assert!(shown(cx, "computer-menu"), "a grant is cancelled from its page");
 }
 
 /// While sales are paused for everyone else, a grant puts its plan on sale to its account: one at a
@@ -737,7 +737,7 @@ fn an_ended_plan_lists_its_days_and_offers_its_export(cx: &mut TestAppContext) {
     click(cx, "settings-computer-key_sb_Sandbox");
     assert!(shown(cx, "sandbox-ended") && shown(cx, "sandbox-export") && shown(cx, "sandbox-resubscribe"));
     assert!(!shown(cx, "computer-head-line"), "its banner says it ended: the header doesn't again");
-    assert!(!shown(cx, "sandbox-change-plan") && !shown(cx, "action-cancel-sandbox-button"), "an ended plan has nothing to change or cancel");
+    assert!(!shown(cx, "sandbox-change-plan") && !shown(cx, "computer-menu"), "an ended plan has nothing to change or cancel");
     // Resubscribe brings that same sandbox back: checkout for it on its own plan, at once.
     click(cx, "sandbox-resubscribe");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));

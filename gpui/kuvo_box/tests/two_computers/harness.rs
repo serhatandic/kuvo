@@ -325,6 +325,12 @@ impl TwoComputers {
             }
         }
         command.env("KUVO_BOX_BIN", &binary);
+        // (One of the two on another build, an earlier release's say, where the run names it.)
+        for name in ["KUVO_TEST_BOX_A", "KUVO_TEST_BOX_B"] {
+            if let Some(other) = std::env::var_os(name) {
+                command.env(name, other);
+            }
+        }
         if agent_update {
             command.env("KUVO_TEST_AGENT_UPDATE", "1");
         }
@@ -442,6 +448,11 @@ impl TwoComputers {
 
     pub fn pause_b_to_a(&self, pause: bool) {
         self.command("B", if pause { "relay.pause" } else { "relay.resume" }, json!([]), ANSWERING);
+    }
+
+    /// The bytes computer `on`'s box has sent over the relay so far, to the other one and to the app.
+    pub fn carried(&self, on: &str) -> u64 {
+        self.command(on, "relay.carried", json!([]), ANSWERING)["bytes"].as_u64().expect("bytes")
     }
 
     /// Stops computer `on`'s box, as one switched off: your other computers stop reaching it.

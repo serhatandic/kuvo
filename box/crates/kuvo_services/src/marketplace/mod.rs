@@ -129,6 +129,7 @@ impl ResidentMarketplace {
                     } => if !result { setup_changes = None; false } else { false },
                 };
                 previous = recheck(&bg, previous, force).await;
+                if let Some(proposals) = bg.proposals.get() { proposals.changed(); }
             }
         });
         let sharing = tokio::spawn(share_older_skills(service.clone()));

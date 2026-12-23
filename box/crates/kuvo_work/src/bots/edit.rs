@@ -719,6 +719,10 @@ impl Bots {
     /// DELETE: the deletion obligation is committed before moving anything
     /// or touching the conversation. An interrupted deletion resumes from it.
     pub(super) async fn delete(&self, id: &str) -> Answer {
+        self.delete_named(id, None).await
+    }
+
+    pub(super) async fn delete_named(&self, id: &str, approved: Option<&str>) -> Answer {
         let saved = self.delete_intent(id).map_err(|error| (503, error.to_string()))?;
         // A 404 completes a held delete on the sending computer. An unreadable
         // bot is still here, so keep the request pending until it can be read.
@@ -748,6 +752,9 @@ impl Bots {
                 let here = read()?;
                 if let Some(moving) = self.deleting_while_moving(id) { return no(409, moving); }
                 if here.session != session { return no(409, "The bot changed meanwhile."); }
+                if approved.is_some_and(|name| name != here.listed_name()) {
+                    return no(409, "This bot was renamed. Check its new name on the card before deleting it.");
+                }
                 // The backup folder name uses the local calendar and time zone.
                 let when = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();
                 let base = format!("{when}-{}", std::process::id());
@@ -851,6 +858,9 @@ impl Bots {
         self.retire_schedule(&intent)?;
         if let Some(vault) = files.vault.get() {
             vault.withdraw_bot(&intent.id).map_err(io::Error::other)?;
+        }
+        if let Some(proposals) = files.proposals.get() {
+            proposals.forget_bot(&intent.id);
         }
         let mut left = json!({"id": intent.id, "session": intent.session,
             "groups": intent.groups, "conversation": intent.conversation});

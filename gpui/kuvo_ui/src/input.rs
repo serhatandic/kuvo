@@ -102,6 +102,7 @@ pub struct TextInput {
     leaves_on_press_outside: bool,
     invalid: bool,
     line: Option<AnswerLine>,
+    grows: bool,
 }
 
 impl TextInput {
@@ -122,6 +123,7 @@ impl TextInput {
             leaves_on_press_outside: false,
             invalid: false,
             line: None,
+            grows: false,
         }
     }
 
@@ -166,6 +168,13 @@ impl TextInput {
     /// Many lines: at least `min` tall, its icon and end at the top.
     pub fn multi_line(mut self, min: usize) -> Self {
         self.multi_line = Some(min.max(1));
+        self
+    }
+
+    /// It starts at one line and takes more as they're written: its words keep off its edges, and
+    /// what's beside them stays at their middle.
+    pub fn grows(mut self) -> Self {
+        self.grows = true;
         self
     }
 
@@ -242,7 +251,8 @@ impl RenderOnce for TextInput {
             })
             .when(multi.is_some(), |d| d.py(space::S2).items_start())
             .when(multi.is_none(), |d| d.items_center())
-            .when(self.tight_end, |d| d.pr(space::S1))
+            .when(self.grows, |d| d.py(space::S1_5))
+            .when(self.tight_end, |d| d.pr(if self.grows { space::S1_5 } else { space::S1 }))
             .when(self.mono, |d| d.font_family(MONO_FONT))
             // (A press anywhere in the frame, past the words, puts the caret in them.)
             .when(!state.disabled, |d| d.cursor_text())

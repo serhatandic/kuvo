@@ -1,7 +1,7 @@
 //! Optional, additive display fields: a box words the raw value at reply time.
 //! Older clients ignore the words, and newer clients may encounter older peers.
 
-use super::{Answers, Shape, reply_fields::add};
+use super::{Answers, Compound, Shape, reply_fields::{add, at}};
 use std::error::Error;
 
 /// What a bot's row says and how it's marked (`src/bot_words.rs`). A mark's kind is open: a
@@ -40,6 +40,37 @@ fn library(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>> {
     stamp(answer, path)?;
     add(answer, path, "size", r#""number""#)?;
     add(answer, path, "sizeWords", r#""string""#)
+}
+
+/// A bot has one row, `GET kuvo/bots`': every other answer that carries a whole bot takes that
+/// row's shape, so a field added to the row can't make a box refuse its own answer.
+fn one_bot_row(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    let row = answers
+        .routes
+        .iter_mut()
+        .find(|route| route.route == "GET kuvo/bots")
+        .and_then(|route| at(route.answers.get_mut(&200)?, &["bots", "*"]))
+        .ok_or("The exported kuvo/bots shape has changed")?
+        .clone();
+    for answer in answers.routes.iter_mut().flat_map(|route| route.answers.values_mut()) {
+        if at(answer, &["bot", "deletes"]).is_none() {
+            continue;
+        }
+        match at(answer, &["bot"]) {
+            Some(Shape::Compound(Compound::OneOf(kinds))) => {
+                for kind in kinds.to_mut() {
+                    if let Some(kind) = kind.owned_mut()
+                        && at(kind, &["deletes"]).is_some()
+                    {
+                        *kind = row.clone();
+                    }
+                }
+            }
+            Some(bot) => *bot = row.clone(),
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
@@ -145,6 +176,14 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &[], "rowWords", COUNTS)?;
                 add(answer, &[], "line", LINE)?;
             }
+            "GET kuvo/work/subagents/:session/done" => {
+                time(answer, &["done", "*"], "startedWords", "startedShort")?;
+                time(answer, &["done", "*"], "endedWords", "endedShort")?;
+            }
+            "GET kuvo/work/background/:session/finished" => {
+                add(answer, &["finished", "*"], "ended", r#""number""#)?;
+                time(answer, &["finished", "*"], "endedWords", "endedShort")?;
+            }
             "GET kuvo/work/background/:session" | "GET kuvo/work/background/:session/events" => {
                 // The heading over its sessions (its subagents are counted in their own).
                 add(answer, &["activity"], "words", COUNTS)?;
@@ -161,25 +200,13 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["finished", "*"], "ended", r#""number""#)?;
                 time(answer, &["finished", "*"], "endedWords", "endedShort")?;
             }
-            "POST kuvo/bots" | "PATCH kuvo/bots/:id" | "POST kuvo/bots/:id/arrived"
-            | "POST kuvo/marketplace/agents/:id/add" => {
-                add(answer, &["bot", "now"], "longWork", r#""bool""#)?;
-            }
-            "GET kuvo/bots/:id/page" => {
-                add(answer, &["bot", "now"], "longWork", r#""bool""#)?;
-                time(answer, &["bot"], "wakesWords", "wakesShort")?;
-                add(answer, &["bot"], "wakeScheduled", r#""string""#)?;
-                add(answer, &["bot"], "wakeChip", r#""string""#)?;
-                add(answer, &["bot"], "line", BOT_LINE)?;
-                add(answer, &["bot"], "mark", BOT_MARK)?;
-                add(answer, &["bot"], "modelWords", r#""string""#)?;
-            }
             "GET kuvo/bots" | "GET kuvo/bots/events" => {
                 for rows in ["bots", "elsewhere"] {
                     time(answer, &[rows, "*"], "wakesWords", "wakesShort")?;
                     add(answer, &[rows, "*"], "wakeScheduled", r#""string""#)?;
                     add(answer, &[rows, "*"], "wakeChip", r#""string""#)?;
                     add(answer, &[rows, "*"], "lastReply", r#""string""#)?;
+                    add(answer, &[rows, "*"], "first", r#"{"object":{"state":"string","words":"string","result?":"string"}}"#)?;
                     // Done, after work that took a while.
                     add(answer, &[rows, "*", "now"], "longWork", r#""bool""#)?;
                     add(answer, &[rows, "*"], "line", BOT_LINE)?;
@@ -226,6 +253,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             _ => {}
         }
     }
+    one_bot_row(answers)?;
     // A Settings meter's window: when its `resetWords` next read otherwise (ms).
     let pages: [(&str, u16, &[&str]); 9] = [
         ("GET kuvo/settings/tabs/:tab", 200, &["sections", "*"]),

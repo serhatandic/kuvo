@@ -23,7 +23,7 @@ use std::{rc::Rc, sync::Arc};
 use super::{Act, BotsView, Control, Item, ProfileField, Row, Sheet, Shown, Tone};
 use crate::dots::Dot;
 use crate::model_picker::{Catalog, ModelPicker};
-use crate::areas::bot_face;
+use crate::areas::{Reading, bot_face};
 
 /// The widest the page's cards grow (Settings' width).
 const PAGE_WIDTH: f32 = 720.;
@@ -158,6 +158,10 @@ impl BotsView {
                     })))
                 .into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
+            Item::Failed { key, words } if key == "page-failed" => {
+                self.ask_again_later(cx);
+                kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx))).retrying(self.overview.retrying).into_any_element()
+            }
             Item::Failed { key, words } => kuvo_ui::CouldntLoad::new(gpui::SharedString::from(key), words).line().on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx))).into_any_element(),
             Item::Empty { none } => self.empty(none, cx),
             Item::End => div().h(space::S10).into_any_element(),
@@ -767,6 +771,12 @@ impl Render for BotsView {
         }
         if std::mem::take(&mut self.overview.memory.due) {
             cx.defer_in(window, |this, _, cx| this.read_notes(cx));
+        }
+        // An older computer can answer after the description field has already taken focus.
+        if self.shown == Shown::New && matches!(self.describe, Reading::Ready(None))
+            && self.new_describe.focus_handle(cx).is_focused(window)
+        {
+            window.focus(&self.new_name.focus_handle(cx), cx);
         }
         let loading = self.items.iter().all(|item| matches!(item, Item::Title(_) | Item::End | Item::Note { busy: true, .. }))
             .then(|| self.items.iter().find_map(|item| match item { Item::Note { words, busy: true, .. } => Some(words.clone()), _ => None })).flatten();

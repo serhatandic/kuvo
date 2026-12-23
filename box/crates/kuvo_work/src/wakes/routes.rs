@@ -405,6 +405,14 @@ impl Wakes {
         Ok(folder::read(&folder, Detail::Line))
     }
 
+    /// A conversation's wake-ups held, or let go, as its page does it.
+    pub(crate) async fn pause(&self, session: &str, paused: bool) -> Result<(), (u16, String)> {
+        let given = Map::from_iter([("paused".to_owned(), json!(paused))]);
+        self.post_pause(session, given).await.map(drop).map_err(|refusal| {
+            (refusal.status().as_u16(), "Its schedule can’t be changed right now. Try again, or change it on its page.".to_owned())
+        })
+    }
+
     async fn post_pause(&self, session: &str, given: Map<String, Value>) -> Result<Value, Refusal> {
         let folder = self.roots().folder_of(session);
         // Held while it's archived and let go when it's back, as its archiving says: a hold of
@@ -748,7 +756,8 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
         }
     });
     let here = wakes.clone();
-    routes.register::<pause::Spec, _, _>(Access::Any, move |call| {
+    // (An agent pauses a bot with `bot_change`, which keeps how to undo it.)
+    routes.register::<pause::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let wakes = here.clone();
         async move {
             let session = session_of(&call)?;

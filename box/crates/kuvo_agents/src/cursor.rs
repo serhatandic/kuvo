@@ -4,6 +4,7 @@
 pub mod bun;
 mod generate;
 pub(crate) mod projection;
+mod settings;
 mod thread;
 mod worker;
 
@@ -40,9 +41,11 @@ use crate::{
 pub use worker::CURSOR_SDK as SDK_VERSION;
 use worker::{CURSOR_SDK, PREVIOUS_CURSOR_SDK};
 
-const EFFORT_PARAMS: [&str; 3] = ["effort", "reasoning", "reasoning_effort"];
+/// 2: each model with the full sets of settings the account may run it with. An earlier list has
+/// none, so it's read again.
+const CATALOG_VERSION: u8 = 2;
 const SIDECAR_TIMEOUT: Duration = Duration::from_secs(15);
-const CURSOR_ADAPTER: u64 = 2;
+const CURSOR_ADAPTER: u64 = 3;
 
 #[derive(Clone)]
 pub struct CursorFactory {
@@ -103,12 +106,8 @@ struct CachedModel {
     name: String,
     #[serde(default)]
     aliases: Vec<String>,
-    #[serde(default)]
-    efforts: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    effort_param: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    default_effort: Option<String>,
+    #[serde(flatten)]
+    allowed: settings::Allowed,
 }
 
 #[derive(Deserialize)]
@@ -243,7 +242,7 @@ impl Shared {
             } else if email.is_some() {
                 self.write_catalog(&CachedCatalog {
                     credential: fp,
-                    version: 1,
+                    version: CATALOG_VERSION,
                     email,
                     models: Vec::new(),
                 });
@@ -322,19 +321,24 @@ impl Shared {
     }
 
     async fn catalog(&self, refresh: bool) -> io::Result<Models> {
-        let _guard = self.catalog_refresh.lock().await;
         let Some((key, credential)) = self.api_key() else {
             return Ok(Models::default());
         };
+        Ok(self.listed(&self.current_catalog(&key, &credential, refresh).await?))
+    }
+
+    /// The kept list, or Cursor's own when there's none this version can use.
+    async fn current_catalog(&self, key: &str, credential: &str, refresh: bool) -> io::Result<CachedCatalog> {
+        let _guard = self.catalog_refresh.lock().await;
         if !refresh
-            && let Some(cat) = self.read_catalog(&credential)
-            && cat.version == 1
+            && let Some(cat) = self.read_catalog(credential)
+            && cat.version == CATALOG_VERSION
             && !cat.models.is_empty()
         {
-            return Ok(self.listed(&cat));
+            return Ok(cat);
         }
-        let raw = self.inspect(&key, &credential).await;
-        Ok(self.listed(&self.catalog_result(&credential, raw)?))
+        let raw = self.inspect(key, credential).await;
+        self.catalog_result(credential, raw)
     }
 
     /// Cursor's list as its service answers now. No answer leaves the list kept as it was.
@@ -366,21 +370,29 @@ impl Shared {
         .map_err(|e| io::Error::other(e.message))
     }
 
-    fn validated_selection(&self, cat: &CachedCatalog, model: &ModelRef) -> io::Result<Value> {
-        let found = cat
-            .models
+    fn offered<'a>(&self, cat: &'a CachedCatalog, model: &ModelRef) -> io::Result<&'a CachedModel> {
+        cat.models
             .iter()
             .find(|m| m.id == model.id)
-            .or_else(|| cat.models.iter().find(|m| m.aliases.contains(&model.id)));
-        let selected = found.ok_or_else(|| io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("Cursor no longer offers {} for this account. Choose one of its available models.", model.id),
-        ))?;
-        let mut selection = json!({ "id": selected.id });
-        if let Some(variant) = model.variant.as_deref().filter(|v| !v.is_empty()) {
-            selection["params"] = json!([{ "id": selected.effort_param.as_deref().unwrap_or("effort"), "value": variant }]);
-        }
-        Ok(selection)
+            .or_else(|| cat.models.iter().find(|m| m.aliases.contains(&model.id)))
+            .ok_or_else(|| io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Cursor no longer offers {} for this account. Choose one of its available models.", model.id),
+            ))
+    }
+
+    fn validated_selection(&self, cat: &CachedCatalog, model: &ModelRef) -> io::Result<Value> {
+        let offered = self.offered(cat, model)?;
+        Ok(offered.allowed.selection(&offered.id, model.variant.as_deref()))
+    }
+
+    /// What to say when the picked effort isn't one the account can run the model at any more.
+    /// The turn runs at the model's default, so work no one is watching goes on.
+    fn withdrawn_effort(&self, cat: &CachedCatalog, model: &ModelRef) -> Option<String> {
+        let offered = self.offered(cat, model).ok()?;
+        let effort = model.variant.as_deref().filter(|effort| offered.allowed.withdrawn(effort))?;
+        let instead = offered.allowed.default_effort().map_or_else(|| "its default".into(), |effort| format!("{effort} effort"));
+        Some(format!("Your Cursor plan doesn't run {} at {effort} effort, so it runs at {instead}.", offered.name))
     }
 }
 
@@ -749,23 +761,6 @@ fn build_cached_catalog(credential: &str, email: Option<String>, list: &[Value])
         if !seen.insert(id.to_owned()) {
             continue;
         }
-        let effort = info["parameters"].as_array().and_then(|ps| {
-            ps.iter()
-                .find(|p| p["id"].as_str().is_some_and(|i| EFFORT_PARAMS.contains(&i)))
-        });
-        let efforts = effort
-            .and_then(|e| e["values"].as_array())
-            .map(|vs| {
-                vs.iter()
-                    .filter_map(|v| {
-                        v["value"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .or_else(|| v["value"].as_i64().map(|n| n.to_string()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         models.push(CachedModel {
             id: id.to_owned(),
             name: info["displayName"].as_str().unwrap_or(id).to_owned(),
@@ -776,24 +771,7 @@ fn build_cached_catalog(credential: &str, email: Option<String>, list: &[Value])
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect(),
-            efforts,
-            effort_param: effort.and_then(|e| e["id"].as_str().map(str::to_owned)),
-            default_effort: effort.and_then(|e| {
-                let value = e
-                    .get("defaultValue")
-                    .filter(|value| !value.is_null())
-                    .or_else(|| {
-                        e["values"]
-                            .as_array()?
-                            .iter()
-                            .find(|value| value["default"] == true)?
-                            .get("value")
-                    })?;
-                value
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| value.as_i64().map(|n| n.to_string()))
-            }),
+            allowed: settings::Allowed::read(info),
         });
     }
     // Auto is a real SDK model (or alias), not an omitted local model.
@@ -818,7 +796,7 @@ fn build_cached_catalog(credential: &str, email: Option<String>, list: &[Value])
     }
     CachedCatalog {
         credential: credential.to_owned(),
-        version: 1,
+        version: CATALOG_VERSION,
         email,
         models,
     }
@@ -835,8 +813,8 @@ fn to_models(cat: &CachedCatalog) -> Models {
                 id: m.id.clone(),
                 name: m.name.clone(),
                 aliases: m.aliases.clone(),
-                efforts: m.efforts.clone(),
-                default_effort: m.default_effort.clone(),
+                efforts: m.allowed.efforts.clone(),
+                default_effort: m.allowed.default_effort(),
                 context: Some(0),
                 ..Model::default()
             })
@@ -868,11 +846,8 @@ mod tests {
             (2, "default", "Auto")
         );
         assert_eq!(
-            (
-                cat.models[1].efforts.as_slice(),
-                cat.models[1].effort_param.as_deref()
-            ),
-            (&["low".into(), "high".into()][..], Some("reasoning_effort"))
+            cat.models[1].allowed.selection("composer-2", Some("low")),
+            json!({ "id": "composer-2", "params": [{ "id": "reasoning_effort", "value": "low" }] })
         );
         let models = to_models(&cat);
         assert!(models.complete && models.models[1].efforts == vec!["low", "high"]);

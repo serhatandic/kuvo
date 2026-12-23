@@ -44,6 +44,10 @@ pub struct Engine {
     /// (the peers', as the box starts) has them too.
     pub(crate) agent_sessions: crate::agent_sessions::Attached,
     pub(crate) worktree_git: Option<std::sync::Arc<dyn crate::WorktreeGit>>,
+    /// Who works in which folder here, shared by turns, terminals and commands.
+    pub(crate) folders: kuvo_store::folders::Folders,
+    /// The sessions the app has open here, as it last said.
+    pub(crate) open_sessions: crate::open_sessions::OpenSessions,
     pub(crate) model_stars: Option<std::sync::Arc<dyn crate::ModelStarSource>>,
     pub(crate) opencode_server: Option<std::sync::Arc<dyn crate::OpenCodeServer>>,
     pub(crate) external_asks: Option<std::sync::Arc<dyn crate::ExternalAsks>>,
@@ -149,6 +153,8 @@ impl Engine {
             agent_models: None,
             agent_sessions: Default::default(),
             worktree_git: None,
+            folders: Default::default(),
+            open_sessions: Default::default(),
             model_stars: None,
             opencode_server: None,
             external_asks: None,

@@ -47,3 +47,8 @@ pub fn group(chosen: impl Fn(&str) -> Option<bool>) -> Value {
     card["note"] = json!("What the card over a conversation shows.");
     card
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::does("activity-*", None),
+];

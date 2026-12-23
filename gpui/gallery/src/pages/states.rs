@@ -48,6 +48,7 @@ fn loading(cx: &App) -> impl IntoElement {
         [
             ("A region being read (appears after 200 ms, pulsing)", LoadingLabel::new("g-loading", "Loading sessions…").into_any_element()),
             ("A text being read: its lines’ shapes, still", LoadingText::new("g-loading-text", "Loading the note").into_any_element()),
+            ("One line of a list of its own (a turn's earlier steps)", LoadingLabel::new("g-loading-flush", "Loading earlier steps…").flush().into_any_element()),
             ("One row of a list", div().flex().flex_col().child(row("g-loading-row-1", "Fix sign-up form", true)).child(ListRow::new("g-loading-row-2", "").body(LoadingLabel::new("g-loading-compact", "Loading more…").compact()).in_card(false, true)).into_any_element()),
         ],
     )
@@ -63,6 +64,7 @@ fn list_places(cx: &App) -> impl IntoElement {
         cx,
         [
             ("Being read (its rows’ shapes, after 200 ms, still; as many as last time)", LoadingRows::new("g-rows-loading", "Loading skills", shape).count(3).into_any_element()),
+            ("Read, but a size in it still being measured", ListRow::new("g-rows-measuring", "14 worktrees still in use").end_slot(kuvo_ui::LoadingWords::new("g-measuring", "Measuring")).into_any_element()),
             (
                 "Read",
                 div()

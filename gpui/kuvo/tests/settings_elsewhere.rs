@@ -8,9 +8,8 @@
 #[path = "../../kuvo_box/tests/two_computers/harness.rs"]
 mod harness;
 
-use std::cell::RefCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div, px, size};
@@ -303,48 +302,37 @@ struct Held(Arc<Holding>);
 
 struct Holding {
     a: LocalServer,
-    held: Mutex<bool>,
-    let_go: Condvar,
-    /// The tab's reads begun, and those whose threads have ended: each has handed its answer on.
-    begun: AtomicUsize,
-    ended: AtomicUsize,
+    held: AtomicBool,
+    /// The tab's reads held back, each with where its answer goes.
+    waiting: Mutex<Vec<(Request, async_channel::Sender<kuvo_box::Result<Response>>)>>,
     once_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-}
-
-/// Dropped as its thread ends.
-struct Ends(Arc<Holding>);
-
-impl Drop for Ends {
-    fn drop(&mut self) {
-        self.0.ended.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-thread_local! {
-    static ENDS: RefCell<Option<Ends>> = const { RefCell::new(None) };
 }
 
 impl Held {
     fn hold(&self) {
-        *self.0.held.lock().unwrap() = true;
+        self.0.held.store(true, Ordering::SeqCst);
     }
 
-    /// Lets the tab's reads go on, and waits until the app has their answers.
+    /// Has the tab's reads answered now: the app has their answers when this returns.
     fn release(&self) {
-        *self.0.held.lock().unwrap() = false;
-        self.0.let_go.notify_all();
-        harness::until("the tab's answer", Duration::from_secs(30), || (self.0.ended.load(Ordering::SeqCst) == self.0.begun.load(Ordering::SeqCst)).then_some(()));
+        self.0.held.store(false, Ordering::SeqCst);
+        for (request, answer) in std::mem::take(&mut *self.0.waiting.lock().unwrap()) {
+            let _ = answer.try_send(self.0.a.send(&request));
+        }
     }
 }
 
 impl Transport for Held {
-    fn send(&self, request: &Request) -> kuvo_box::Result<Response> {
-        if request.route() == VAULT_TAB {
-            ENDS.with(|ends| *ends.borrow_mut() = Some(Ends(self.0.clone())));
-            self.0.begun.fetch_add(1, Ordering::SeqCst);
-            let held = self.0.held.lock().unwrap();
-            drop(self.0.let_go.wait_while(held, |held| *held).unwrap());
+    fn later(&self, request: &Request) -> Option<async_channel::Receiver<kuvo_box::Result<Response>>> {
+        if request.route() != VAULT_TAB || !self.0.held.load(Ordering::SeqCst) {
+            return None;
         }
+        let (send, answer) = async_channel::bounded(1);
+        self.0.waiting.lock().unwrap().push((request.clone(), send));
+        Some(answer)
+    }
+
+    fn send(&self, request: &Request) -> kuvo_box::Result<Response> {
         let answer = self.0.a.send(request)?;
         if kuvo_box::settings_pages::is_values_route(request.route()) {
             let then = self.0.once_read.lock().unwrap().take();
@@ -381,7 +369,7 @@ fn a_token_on_its_way_never_lands_once_its_signed_out_from_another_computer(cx: 
     let (on_a, on_b) = ("dummy-a-5961-only-for-this-test", "dummy-b-5961-only-for-this-test");
     let app = two.integration_tokens(on_a, on_b);
     let (row_a, row_b, computers) = both_listed(&two, app);
-    let held = Held(Arc::new(Holding { a: LocalServer::recorded(two.a.home.clone(), Speaker::App, "A"), held: Mutex::default(), let_go: Condvar::new(), begun: AtomicUsize::new(0), ended: AtomicUsize::new(0), once_read: Mutex::default() }));
+    let held = Held(Arc::new(Holding { a: LocalServer::recorded(two.a.home.clone(), Speaker::App, "A"), held: AtomicBool::default(), waiting: Mutex::default(), once_read: Mutex::default() }));
     let (view, cx) = vault_on_a(cx, BoxClient::new(held.clone()), computers);
     open_tokens(&view, cx, &row_a);
 
@@ -389,11 +377,11 @@ fn a_token_on_its_way_never_lands_once_its_signed_out_from_another_computer(cx: 
     // page's answer reaches the app, and the token's after it.
     let show = |cx: &mut VisualTestContext, meanwhile: Box<dyn FnOnce() + Send>| {
         click(cx, &row_a);
-        until(cx, "no tab on its way", Duration::from_secs(30), |cx| !view.read_with(cx, |view, _| view.tabs_on_their_way()));
-        let begun = held.0.begun.load(Ordering::SeqCst);
+        cx.run_until_parked();
         held.hold();
         view.update(cx, |view, cx| view.try_again_tab(cx));
-        harness::until("the page asked for again", Duration::from_secs(10), || (held.0.begun.load(Ordering::SeqCst) > begun).then_some(()));
+        cx.run_until_parked();
+        assert_eq!(held.0.waiting.lock().unwrap().len(), 1, "the page asked for again");
         let page = held.clone();
         *held.0.once_read.lock().unwrap() = Some(Box::new(move || {
             meanwhile();

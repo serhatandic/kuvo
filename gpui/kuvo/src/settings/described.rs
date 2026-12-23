@@ -3,7 +3,7 @@
 //! any setting is; what can be changed, what's asked first and what's refused are the box's.
 
 use kuvo_box::areas::Level;
-use kuvo_box::settings_pages::{Action, Can, Kind, Page, Row as Described, Tone as Said};
+use kuvo_box::settings_pages::{Action, Can, Kind, Page, Row as Described, State, Tone as Said};
 use serde_json::{Value, json};
 
 use super::rows::{Act, At, Block, Chip, Control, FlowDrawn, Layout, Leading, Meter, MenuPick, Part, Push, Row, Step, Style, Tone};
@@ -127,21 +127,19 @@ pub fn blocks(page: &Page, drawing: &Drawing) -> Vec<Block> {
         let mut rows = Vec::new();
         // A group's one row drawn on the page itself: several lines of text, written full width
         // under the group's title and words (the row's own, where the group has none), never
-        // titled twice; or a whole by its parts.
+        // titled twice.
         if let [described] = group.rows.as_slice()
-            && let Some(layout) = bare(described)
+            && bare(described)
         {
             let mut drawn = row(described, drawing);
-            if layout == Bare::Area {
-                if label.is_empty() {
-                    label = described.title.clone();
-                }
-                if words.is_empty() {
-                    words = described.line.clone().unwrap_or_default();
-                }
-                drawn.title = String::new();
-                drawn.detail = String::new();
+            if label.is_empty() {
+                label = described.title.clone();
             }
+            if words.is_empty() {
+                words = described.line.clone().unwrap_or_default();
+            }
+            drawn.title = String::new();
+            drawn.detail = String::new();
             drawn.layout = Layout::Bare;
             blocks.push(Block::Group(label, words, vec![drawn]));
             continue;
@@ -234,6 +232,9 @@ pub fn blocks(page: &Page, drawing: &Drawing) -> Vec<Block> {
                 rows.push(Row::new(format!("{}-add", key(&described.id)), String::new(), String::new(), Control::Buttons(vec![add])).why(add_why));
             }
         }
+        if group.apart && let Some(first) = rows.first_mut() {
+            first.apart = true;
+        }
         blocks.push(Block::Group(label, words, rows));
     }
     for (ix, note) in page.notes.iter().enumerate() {
@@ -242,19 +243,9 @@ pub fn blocks(page: &Page, drawing: &Drawing) -> Vec<Block> {
     blocks
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Bare {
-    Area,
-    Parts,
-}
-
-/// Whether a row alone in its group is drawn on the page itself, and how.
-fn bare(described: &Described) -> Option<Bare> {
-    match described.kind {
-        Kind::Text if described.lines.is_some() && described.can == Some(Can::Yes) => Some(Bare::Area),
-        Kind::Meter if described.windows.is_empty() => Some(Bare::Parts),
-        _ => None,
-    }
+/// Whether a row alone in its group is drawn on the page itself: text to write, several lines of it.
+fn bare(described: &Described) -> bool {
+    described.kind == Kind::Text && described.lines.is_some() && described.can == Some(Can::Yes)
 }
 
 /// A choice short enough to show side by side: two or three, each a word or two.
@@ -325,6 +316,11 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
                 (Some(unit), Some(value)) => unit.display(value),
                 _ => shown_value(described),
             }),
+            // A folder said in its line, with the one button that chooses another.
+            Kind::Folder if let Some((folder, button)) = described.folder.as_ref().and_then(|folder| Some((folder, folder.button.clone()?))) => match busy.clone() {
+                Some(words) => Control::Busy(words),
+                None => Control::Buttons(vec![Push { label: button, act: can.then(|| Act::Folder { at: at.clone(), words: folder.clone() }), removes: false, detail: None, checked: false }]),
+            },
             Kind::Text | Kind::Number | Kind::Folder => {
                 let value = shown_value(described);
                 if can {
@@ -396,25 +392,22 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
             ),
             // A whole by its parts (none yet while it's first measured).
             Kind::Meter => {
-                let whole: f64 = described.parts.iter().map(|part| part.value.max(0.)).sum();
-                Control::Parts {
-                    parts: described
-                        .parts
-                        .iter()
-                        .map(|part| Part { title: part.title.clone(), words: part.words.clone(), share: if whole > 0. { (part.value.max(0.) / whole) as f32 } else { 0. }, parts: part.parts.iter().map(|each| (each.title.clone(), each.words.clone())).collect() })
-                        .collect(),
-                    actions: described.actions.iter().map(|action| push(described, action, drawing)).collect(),
-                    busy: busy.clone(),
-                    open: drawing.expanded.contains(&key),
-                    expand: Act::Expand(key.clone()),
-                }
+                let parts: f64 = described.parts.iter().map(|part| part.value.max(0.)).sum();
+                let whole = described.whole.unwrap_or_default().max(parts);
+                Control::Parts(described.parts.iter().map(|part| Part { title: part.title.clone(), words: part.words.clone(), share: if whole > 0. { (part.value.max(0.) / whole) as f32 } else { 0. } }).collect())
             }
+            // The list it opens, to pick several from.
+            Kind::Open if described.pick.is_some() => Control::Opens(Act::Picks(described.id.clone())),
             Kind::Open => match (&described.section, &described.address) {
                 // What it opens here, over its page (an integration's token in the Vault).
                 // COMPAT(2027-03-11): a box from before that gives no form: its row opens Integrations, below.
                 // Goes when all supported peers, clients and rollback releases use the replacement.
                 _ if let Some(action) = described.actions.iter().find(|action| action.form.is_some()) => push(described, action, drawing).act.map_or(Control::None, Control::Opens),
                 // (One its computer doesn't show leads nowhere: nothing to press, whatever else the row offers.)
+                // (Where what's there is what to do next, the box names it: a button with its words.)
+                (Some(section), _) if super::layout::leads_to(section, drawing.listed) && let Some(open) = described.actions.iter().find(|action| action.id == "open") => {
+                    Control::Buttons(vec![Push::new(open.title.clone(), Act::Section(section.clone()))])
+                }
                 (Some(section), _) if super::layout::leads_to(section, drawing.listed) => Control::Opens(Act::Section(section.clone())),
                 (Some(_), _) => Control::None,
                 (None, _) if let Some(integration) = &described.integration => Control::Opens(Act::Integration { id: integration.clone(), computer: described.integration_computer.clone() }),
@@ -484,10 +477,16 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     } else if let Some(face) = &described.face {
         drawn = drawn.leading(Leading::Face { bot: face.bot.clone(), look: face.look.clone() });
     } else if let Some(icon) = &described.icon {
-        drawn = drawn.leading(Leading::Icon(super::rows::icon_named(icon)));
+        let icon = super::rows::icon_named(icon);
+        drawn = drawn.leading(if described.plain_icon { Leading::Plain(icon) } else { Leading::Icon(icon) });
     } else if drawing.section == "accounts" && described.kind == Kind::Actions {
         // (An account whose service has no mark: its name's first letter, so the rows line up.)
         drawn = drawn.leading(Leading::Initial(described.title.clone()));
+    }
+    match described.state {
+        Some(State::Going) => drawn.leading = Leading::Going,
+        Some(State::Done) => drawn.leading = Leading::Done,
+        Some(State::Other) | None => {}
     }
     drawn.tags = described.tags.clone();
     drawn.standing = described.standing.as_ref().map(|standing| (standing.words.clone(), standing.icon.as_deref().map(super::rows::icon_named)));
@@ -500,6 +499,10 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     // never grows a line as it comes.
     if drawn.aside.is_none() {
         drawn.aside = described.version_words.clone().or_else(|| described.aside.clone());
+    }
+    drawn.measuring = described.measuring && drawn.aside.is_none();
+    if matches!(&drawn.control, Control::Text(words) if words.is_empty()) {
+        drawn.control = Control::None;
     }
     drawn.notice = described.notice.as_ref().map(|notice| (notice.words.clone(), if notice.tone == Said::Warning { Tone::Warning } else { Tone::Quiet }));
     drawn.flow = described.flow.as_ref().map(|flow| {
@@ -535,32 +538,6 @@ impl Push {
         });
         self
     }
-}
-
-/// Promote only the Mac's actionable warnings. The same action as the row opens the
-/// pane on that Mac, including when the person is looking at it from another computer.
-pub(super) fn permission_notices(page: &Page, drawing: &Drawing) -> Vec<super::PermissionWarning> {
-    page.rows().filter_map(|row| {
-        let permission = row.id.strip_prefix("allows-")?;
-        let (effect, pane) = match permission {
-            "screenRecording" => ("Agents can’t look at the screen", "Screen Recording"),
-            "accessibility" => ("Agents can’t click or type in other apps", "Accessibility"),
-            "fullDiskAccess" => ("Agents may be blocked from opening protected files", "Full Disk Access"),
-            _ => return None,
-        };
-        if row.tone != Said::Warning || row.kind != Kind::Actions {
-            return None;
-        }
-        let action = row.actions.iter().find(|action| action.id.strip_prefix("open-") == Some(permission))?;
-        let mut button = push(row, action, drawing);
-        let row_key = key(&row.id);
-        if drawing.busy.iter().any(|(busy, _)| *busy == row_key) {
-            button.act = None;
-        }
-        Some(super::PermissionWarning {
-            key: format!("overview-{}", row.id), effect, fix: format!("Turn on Kuvo Helper under {pane}."), button,
-        })
-    }).collect()
 }
 
 /// One of a row's actions as a button: it opens its address itself, or asks the box.

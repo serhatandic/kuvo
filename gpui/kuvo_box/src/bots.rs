@@ -137,6 +137,9 @@ pub struct Elsewhere {
     /// Plain subtitle when the bot's last reply takes priority over activity.
     #[serde(default, rename = "lastReply", deserialize_with = "lenient")]
     pub last_reply: Option<String>,
+    /// How its first work goes, as its box says it, where an agent made it from your yes.
+    #[serde(default, deserialize_with = "lenient")]
+    pub first: Option<First>,
     /// What its row says, where it lives with it, and the mark beside its name, in the box's
     /// words. None: no mark, or a box from before it worded them.
     #[serde(default, deserialize_with = "lenient")]
@@ -155,6 +158,18 @@ pub struct Elsewhere {
     /// Its making never finished there: there only to be deleted.
     #[serde(default)]
     pub unfinished: bool,
+}
+
+/// How the first work of a bot an agent made goes: what the card it was created on says from then on.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct First {
+    pub words: String,
+    /// "working", "done" or "stopped": only for its mark.
+    #[serde(default)]
+    pub state: String,
+    /// The start of what it said once it was through.
+    #[serde(default)]
+    pub result: Option<String>,
 }
 
 impl Elsewhere {
@@ -349,6 +364,39 @@ pub struct BotProject {
     pub directory: String,
     #[serde(default)]
     pub name: String,
+}
+
+/// Who a bot described in New Bot goes to now (`kuvo/bots/describe`), with the line under the field
+/// and its button.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default)]
+pub struct Describe {
+    /// The box doesn't know yet: nothing to press.
+    pub looking: bool,
+    pub to: DescribeTo,
+    pub words: String,
+    pub button: Option<String>,
+    /// What the sentence starts with where it's sent.
+    pub asks: String,
+    /// The model its session starts on, where that isn't this computer's own choice.
+    #[serde(deserialize_with = "lenient")]
+    pub model: Option<ModelRef>,
+    /// Chief, among the bots, and its conversation.
+    pub bot: Option<String>,
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DescribeTo {
+    Chief,
+    Session,
+    /// Settings › Accounts: no agent is signed in that could.
+    Accounts,
+    /// One a newer box names: nothing this app can do.
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 /// What New Bot offers on a box (`kuvo/bots/templates`).
@@ -674,6 +722,15 @@ impl BoxClient {
             return Err(Error::BadAnswer("The box didn’t list its bots.".into()));
         }
         Ok(said(&answer))
+    }
+
+    /// Who a bot described in New Bot goes to; none from a box from before.
+    pub fn bot_describe(&self) -> Result<Option<Describe>> {
+        match self.get("kuvo/bots/describe") {
+            Ok(said) => Ok(Some(said)),
+            Err(Error::Refused(refusal)) if refusal.status == 404 => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// What New Bot offers on this box.

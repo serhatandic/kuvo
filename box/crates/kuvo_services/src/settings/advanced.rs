@@ -1,20 +1,8 @@
-//! Advanced: this computer's logs, its
-//! diagnostics to copy (versions and what runs, never your names, files or sessions), Reset
-//! to Defaults for what these pages keep for it alone, and Remove Kuvo from it (`removal.rs`).
+//! Advanced: this computer's logs, and its diagnostics to copy (versions and what runs, never your
+//! names, files or sessions).
 
-use super::pages::computer_title;
 use super::*;
 use kuvo_protocol::settings_pages::advanced;
-
-/// What Reset to Defaults takes away: the choices these pages keep for this computer alone.
-const RESETS: [&str; 6] = [
-    kuvo_store::new_sessions::FILE,
-    "box/conversation-compaction.json",
-    kuvo_agents::session_view::BOTS_FILE,
-    kuvo_agents::session_view::SESSIONS_FILE,
-    "box/clean-up.json",
-    "box/agents-update-themselves.json",
-];
 
 /// A folder or file on this computer as an address its apps open.
 pub(super) fn address(path: &std::path::Path) -> Option<String> {
@@ -115,47 +103,8 @@ pub(super) async fn logs(ctx: &Context) -> Result<String, Refusal> {
 }
 
 pub async fn read(ctx: &Context) -> Value {
-    let title = computer_title(ctx).await;
-    // (Remove Kuvo is named as its sheet names the computer.)
-    let info = ctx.ask(Method::GET, "kuvo/info", None).await.unwrap_or_default();
-    let where_ = super::pages::in_words(&title);
-    let name = info["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(where_.as_str()).to_owned();
     stamped(advanced::page(&advanced::Advanced {
-        title: &title,
-        name: &name,
         diagnostics: &diagnostics(ctx).await,
         logs_denied: (!may_read_logs(ctx)).then_some(DENIED),
-        rented: kuvo_setup::leaving::rented(&ctx.settings.home),
     }))
-}
-
-pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
-    // (An app that doesn't open these sheets asks for them here.)
-    if at["id"] == "remove-kuvo" {
-        return Err(refused(StatusCode::CONFLICT, "Update Kuvo before removing it from a computer."));
-    }
-    if at["id"] == "cancel-sandbox" {
-        return Err(refused(StatusCode::CONFLICT, kuvo_setup::leaving::RENTED));
-    }
-    if at["id"] != "reset" || action["id"] != "reset" {
-        return Err(no_action());
-    }
-    let home = &ctx.settings.home;
-    for file in RESETS {
-        match std::fs::remove_file(home.join(file)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(refused(StatusCode::INTERNAL_SERVER_ERROR, format!("They couldn't all be reset: {error}")));
-            }
-            _ => {}
-        }
-    }
-    // (The mode new sessions start in: the approvals keep it, beside what you confirmed.)
-    kuvo_store::new_sessions::forget_mode(home)
-        .map_err(|error| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("They couldn't all be reset: {error}")))?;
-    // (A Mac kept awake while agents work, as it starts.)
-    let work = ctx.ask(Method::GET, "kuvo/work/settings", None).await.unwrap_or_default();
-    if work["keepsAwake"] == false {
-        ctx.ask(Method::PATCH, "kuvo/work/settings", Some(json!({"keepsAwake": true}))).await?;
-    }
-    Ok(())
 }

@@ -562,6 +562,8 @@ struct Shown {
     unheard: bool,
     /// Its box said it's somewhere else now: it's read where it was, as before, not opened again.
     moved: bool,
+    /// The newest page as last read, so its box sends only what changed since.
+    page: Option<Arc<kuvo_wire::page::Page>>,
 }
 
 /// The transcript boundary at disconnect, before a new feed can add messages.
@@ -717,10 +719,10 @@ enum Opening {
 
 /// [`read`], from `opened` where its box said it already (or else in one answer, where it can).
 fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates, opened: Option<Opening>) -> Read {
-    let (session, place, known, moved) = {
+    let (session, place, known, moved, had) = {
         let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         now.during = Some(Vec::new());
-        (now.conversation.session.clone(), now.conversation.place, now.reconnecting.take(), now.moved)
+        (now.conversation.session.clone(), now.conversation.place, now.reconnecting.take(), now.moved, now.page.clone())
     };
     // Where its box opens it in one answer, its page comes with whether it runs and its parts.
     // (One that moved since is read where it was, as before: its box there says where it went.)
@@ -730,7 +732,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
     };
     let opened = match opened {
         Some(opened) => Some(Ok(opened)),
-        None if !moved && client.advertised(messages::OPEN) => match client.open_conversation_on(&session, READ, computer) {
+        None if !moved && client.advertised(messages::OPEN) => match client.open_conversation_on(&session, READ, computer, had.as_deref()) {
             Ok(opened) if !opened.is_at(location, place) => {
                 shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).moved = true;
                 None
@@ -749,6 +751,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
         }
         Some(Ok(Opening::Together(mut opened))) => {
             told = Some((opened.run(), opened.take_parts()));
+            shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).page = opened.read.take().map(Arc::new);
             working = Some(opened.working_title);
             Ok(opened.page)
         }
@@ -989,13 +992,20 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
     // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     // row). A box from before says where it is first, then its page.
     let opens = client.has_feature(messages::OPEN).unwrap_or(false);
+    // The next read of a saved page leaves out the parts of unchanged messages too.
+    let mut had: Option<(kuvo_wire::page::Page, ReadParts)> = None;
     let (location, place, opened) = loop {
         let found = if opens {
-            match client.open_conversation_on(&session, READ, computer) {
-                Ok(opened) => match opened.found() {
+            match client.open_conversation_on(&session, READ, computer, had.as_ref().map(|(page, _)| page)) {
+                Ok(mut opened) => match opened.found() {
                     Some((location, place)) => Ok((location, place, Some(Opening::Together(opened)))),
                     // Its computer not answering: the last copy its nearest box kept, meanwhile.
                     None if opened.page.away.is_some() => {
+                        let mut parts = had.take().map(|(_, parts)| parts).unwrap_or_default();
+                        parts.take(opened.take_parts());
+                        parts.retain_for(&opened.page.data);
+                        parts.apply(&mut opened.page.data);
+                        had = opened.read.map(|page| (page, parts));
                         latest.put(ConversationUpdate::Conversation(away_copy(&session, opened.page)));
                         if backoff.wait(stop) {
                             return;
@@ -1050,7 +1060,13 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
     // (Going on from what was shown, where it was: its rows keep their revisions, the pages read
     // back stay while the newest reaches them, and what streams meanwhile goes on top of it.)
     let conversation = kept.filter(|kept| kept.place == place).unwrap_or_else(|| Conversation::new(&session, place));
-    let shown = Arc::new(Mutex::new(Shown { conversation, during: None, reconnecting: None, parts: ReadParts::default(), live: false, unheard: false, moved: false }));
+    let mut parts = had.map(|(_, parts)| parts).unwrap_or_default();
+    match &opened {
+        Some(Opening::Together(opened)) => parts.retain_for(&opened.page.data),
+        Some(Opening::Separate(page, _)) => parts.retain_for(&page.data),
+        None => {}
+    }
+    let shown = Arc::new(Mutex::new(Shown { conversation, during: None, reconnecting: None, parts, live: false, unheard: false, moved: false, page: None }));
     // Opened with its page: shown now. (Read again at once, below, once its events are watched:
     // what came between its page and then, and whether it still runs, are in that read.)
     if let Some(opened) = opened {

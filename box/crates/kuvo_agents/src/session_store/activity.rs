@@ -19,7 +19,10 @@ pub(super) fn lacks(header: &SessionHeader) -> bool {
         .is_some_and(|time| !time.contains_key("activity"))
 }
 
-pub(super) fn fill(folder: &Path, mut header: SessionHeader) -> SessionHeader {
+/// The header with when it was last active, and whether that's known (or known not to be): not
+/// where its transcript couldn't be read.
+pub(super) fn fill(folder: &Path, mut header: SessionHeader) -> (SessionHeader, bool) {
+    let mut known = true;
     if lacks(&header)
         && let Some(time) = std::sync::Arc::make_mut(&mut header.fields)
             .get_mut("time")
@@ -28,16 +31,16 @@ pub(super) fn fill(folder: &Path, mut header: SessionHeader) -> SessionHeader {
         let fallback = match saved(folder) {
             Ok(Some(at)) => Some(at),
             Ok(None) => time.get("created").and_then(serde_json::Value::as_u64),
-            Err(_) => time
-                .get("idle")
-                .or_else(|| time.get("created"))
-                .and_then(serde_json::Value::as_u64),
+            Err(_) => {
+                known = false;
+                time.get("idle").or_else(|| time.get("created")).and_then(serde_json::Value::as_u64)
+            }
         };
         if let Some(at) = fallback {
             time.insert("activity".into(), at.into());
         }
     }
-    header
+    (header, known)
 }
 
 fn saved(folder: &Path) -> io::Result<Option<u64>> {

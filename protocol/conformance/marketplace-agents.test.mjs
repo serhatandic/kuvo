@@ -314,8 +314,7 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   assert.equal(options.json.blocked, undefined);
 
   const body = { computer: here, version: fixtureAgent.version, request: "stable-marketplace-request", model };
-  // The compatibility route cannot be used to install shared skills by a caller
-  // that lacks the Add Agent route's authority.
+  // Making a bot, and with it installing shared skills, is the person's own: never an agent's.
   const denied = await request(ready, "POST", "kuvo/bots", {
     template: fixtureAgent.id, name: fixtureAgent.title, request: "not-a-desktop-request-id", model,
   });
@@ -460,7 +459,7 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
   assert.deepEqual(listed, { id, name: fixtureAgent.title, computer: key });
   // The skill kept by Studio travels back in the signed shared state before Lab can use it.
   await until(async () => {
-    const skill = await member("GET", "kuvo/marketplace/skills/review-changes", undefined, app);
+    const skill = await member("GET", `kuvo/marketplace/skills/${fixtureAgent.skills[0]}`, undefined, app);
     assert.equal(skill.status, 200, skill.text);
     return skill.json.installed === true;
   }, "Lab did not receive the required skill from Studio.", 30000);

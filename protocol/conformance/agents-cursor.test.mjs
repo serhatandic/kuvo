@@ -323,6 +323,67 @@ describe("Cursor (sign-in, sign-out and lazy catalog)", () => {
   });
 });
 
+test("Cursor runs each model with every setting its plan fixes, and a refused model is no usage limit", { timeout: 90000 }, async (t) => {
+  const cur = await scriptedCursor();
+  t.after(() => cur.close());
+  const params = (values) => Object.entries(values).map(([id, value]) => ({ id, value }));
+  const model = (id, extra, ...sets) => ({
+    id, displayName: id, ...extra,
+    parameters: Object.keys(sets[0]).map(key => ({ id: key, values: [...new Set(sets.map(set => set[key]))].map(value => ({ value })) })),
+    variants: sets.map((set, at) => ({ params: params(set), displayName: id, ...(at === 0 && { isDefault: true }) })),
+  });
+  write(path.join(cur.control, "models.json"), JSON.stringify([
+    model("composer-2.5", { aliases: ["composer-latest"] }, { fast: "false" }),
+    model("grok-4.7", {},
+      { context: "256k", reasoning_effort: "medium", fast: "false" },
+      { context: "256k", reasoning_effort: "low", fast: "false" }),
+  ]));
+  const id = "ses_cursor_plan";
+  cur.seed(id, { model: "composer-latest" });
+  await cur.start();
+  const offered = await request(cur.listener, "GET", "kuvo/models/offered?refresh=1", undefined, headers, 30000);
+  const rows = offered.json.models.filter(m => m.providerID === CURSOR_PROVIDER);
+  assert.deepEqual(rows.map(m => [m.id, m.efforts]), [["composer-2.5", []], ["grok-4.7", ["medium", "low"]]]);
+
+  let turns = 0;
+  const turn = async (text) => {
+    await cur.prompt(id, text);
+    return idles(await cur.idles(id, ++turns)).at(-1);
+  };
+  const pick = async (picked) => {
+    const answer = await request(cur.listener, "POST", `${cur.route(id)}/model`, { model: { providerID: CURSOR_PROVIDER, ...picked } }, headers);
+    assert.equal(answer.status, 200, answer.text);
+  };
+  const sent = () => {
+    const { id: name, params: list } = cur.sent().at(-1).model;
+    return [name, Object.fromEntries(list.map(p => [p.id, p.value]))];
+  };
+
+  assert.equal((await turn("by its other name")).outcome, "succeeded");
+  assert.deepEqual(sent(), ["composer-2.5", { fast: "false" }]);
+  assert.deepEqual(cur.heard().find(e => e.op === "create").model.params, params({ fast: "false" }));
+  await pick({ id: "grok-4.7" });
+  assert.equal((await turn("no effort picked")).outcome, "succeeded");
+  assert.deepEqual(sent(), ["grok-4.7", { context: "256k", reasoning_effort: "medium", fast: "false" }]);
+  await pick({ id: "grok-4.7", variant: "low" });
+  assert.equal((await turn("an effort picked")).outcome, "succeeded");
+  assert.deepEqual(sent(), ["grok-4.7", { context: "256k", reasoning_effort: "low", fast: "false" }]);
+
+  await pick({ id: "grok-4.7", variant: "high" });
+  assert.equal((await turn("an effort the plan lost")).outcome, "succeeded");
+  assert.deepEqual(sent(), ["grok-4.7", { context: "256k", reasoning_effort: "medium", fast: "false" }]);
+  await turn("the same effort again");
+  const said = (await cur.rows(id)).filter(row => row.type === "synthetic").map(row => row.text);
+  assert.equal(said.filter(text => /at high effort, so it runs at medium effort/.test(text)).length, 1, JSON.stringify(said));
+
+  cur.go("plan-refuses");
+  const refused = await turn("refused anyway");
+  assert.equal(refused.outcome, "failed");
+  assert.equal(refused.error.type, "agent", JSON.stringify(refused.error));
+  assert.equal(refused.error.limit, undefined);
+  assert.match(refused.error.message, /Pick another of its models/);
+});
+
 describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", () => {
   let cur;
   const pool = { plain: [], ask: [] };
@@ -481,6 +542,19 @@ describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", ()
     assert.ok(cur.cancels().length >= 1, "Cancel was never sent to Cursor SDK");
     assert.ok(texts(rows).join("").includes("Starting long command."));
     assertMatch(toolCalls(rows)[0], { state: { status: "error", error: { type: "aborted", message: "Stopped." } } });
+  });
+
+  test("an answer Cursor keeps repeating ends the turn as finished", { timeout: 60000 }, async () => {
+    const id = nextSession();
+    const pass = [{ type: "step-started" }, { type: "text-delta", text: "All done." }, { type: "step-completed" }];
+    // Kuvo's cancel is what ends it: the run waits for one after its passes.
+    cur.script("repeat yourself", { steps: [...pass, ...pass, ...pass, ...pass, "hang"] });
+    const before = cur.cancels().length;
+    await cur.prompt(id, "repeat yourself");
+    const rows = await cur.idles(id);
+    assert.equal(idles(rows).at(-1).outcome, "succeeded", JSON.stringify(idles(rows).at(-1)));
+    assert.equal(texts(rows).join("").split("All done.").length - 1, 2, JSON.stringify(texts(rows)));
+    assert.equal(cur.cancels().length, before + 1);
   });
 
   test("your instructions for every session go with a new conversation's first message", { timeout: 60000 }, async () => {

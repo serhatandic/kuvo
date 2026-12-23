@@ -6,6 +6,7 @@ pub mod pause_caps;
 pub mod ring_pins;
 pub mod usage_notices;
 pub mod auto_archive;
+pub mod bot_suggestions;
 mod actor;
 pub mod marketplace_data;
 pub mod backup;

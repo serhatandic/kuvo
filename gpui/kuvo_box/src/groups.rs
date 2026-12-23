@@ -208,9 +208,23 @@ pub struct Chat {
     pub activity: Vec<Activity>,
     #[serde(default)]
     pub stopped: Vec<String>,
+    /// What the chat itself asks: whether to start with the work as it's split. An older box
+    /// says none, and the split's own card asks.
+    #[serde(default, deserialize_with = "readable")]
+    pub asks: Vec<crate::asks::Ask>,
+}
+
+/// The message whose split the ask `id` is about.
+pub fn split_of(id: &str) -> Option<&str> {
+    id.strip_prefix("split:")
 }
 
 impl Chat {
+    /// Whether the split in `message` is asked about over the message box.
+    pub fn asks_split(&self, message: &str) -> bool {
+        self.asks.iter().any(|ask| split_of(ask.id()) == Some(message))
+    }
+
     /// A line with its messages, as the latest that had them said (kept in `last`): a line whose
     /// messages are as they were has them back, so none is lost when a line is passed over.
     pub fn filled(mut self, last: &mut Option<Vec<GroupMessage>>) -> Chat {

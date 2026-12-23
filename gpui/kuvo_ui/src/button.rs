@@ -851,6 +851,19 @@ fn focus_style<S: Styled>(style: S, accent: Hsla, ring: Hsla, gap: Hsla, filled:
     }
 }
 
+/// How a line of words that's pressed looks with the keyboard on it: as a ghost button does, an
+/// accent edge and the hover wash (a halo would show through it, over its words). The edge is
+/// drawn inside, so nothing moves.
+pub fn line_focus<S: Styled>(style: S, accent: Hsla, hover_fill: Hsla) -> S {
+    style.bg(hover_fill).shadow(vec![gpui::BoxShadow {
+        color: accent,
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(1.),
+        inset: true,
+    }])
+}
+
 /// A focus ring 2 px out from the edge, with the surface colour in between.
 pub fn offset_focus_ring(gap: Hsla, ring: Hsla) -> Vec<gpui::BoxShadow> {
     let spread = |px_: f32, color| gpui::BoxShadow {

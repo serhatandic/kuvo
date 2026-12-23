@@ -196,7 +196,8 @@ pub async fn usage(ctx: &Context) -> Value {
     };
     let data = answer.get("data").unwrap_or(&answer);
     let notifications = notifications(data).unwrap_or_default();
-    let can = if ctx.settings.setup.usage_setup().is_some_and(|setup| !setup.primary) {
+    // (An agent's change is sent to the main computer: `change_usage`.)
+    let can = if !ctx.for_agent && ctx.settings.setup.usage_setup().is_some_and(|setup| !setup.primary) {
         json!({"why":"Change your setup’s usage settings on its main computer."})
     } else { json!(true) };
     let rows = NOTICES.iter().map(|(id,title,line)| {
@@ -275,6 +276,15 @@ pub async fn usage(ctx: &Context) -> Value {
     );
     result
 }
+/// Keeps one of the usage settings (`part`), whole. On a computer that isn't its setup's main one
+/// an agent's change goes to the main computer, which keeps it for them all.
+async fn keep_usage(ctx: &Context, part: &str, value: Value, based: &Value) -> Result<Value, Refusal> {
+    if ctx.for_agent && ctx.settings.setup.usage_setup().is_some_and(|setup| !setup.primary) {
+        return ctx.settings.usage.save_part(part, value, based).await;
+    }
+    ctx.ask(Method::PUT, USAGE, Some(json!({part:value,"based":{part:based}}))).await
+}
+
 pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
     let id = at["id"].as_str().ok_or_else(no_action)?;
     if id.starts_with("cap-") {
@@ -298,7 +308,7 @@ pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<()
             "weekly" => threshold.weekly = percent,
             _ => return Err(no_action()),
         }
-        let answer = ctx.ask(Method::PUT, USAGE, Some(json!({"pauseCaps":caps,"based":{"pauseCaps":at["based"]}}))).await?;
+        let answer = keep_usage(ctx, "pauseCaps", json!(caps), &at["based"]).await?;
         if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|part|part == "pauseCaps")) {
             return Err(stale(usage(ctx).await));
         }
@@ -319,13 +329,7 @@ pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<()
         return Err(stale(usage(ctx).await));
     }
     notifications[id] = value.clone();
-    let answer = ctx
-        .ask(
-            Method::PUT,
-            USAGE,
-            Some(json!({"notifications":notifications,"based":{"notifications":at["based"]}})),
-        )
-        .await?;
+    let answer = keep_usage(ctx, "notifications", notifications, &at["based"]).await?;
     if answer["data"]["stale"]
         .as_array()
         .is_some_and(|parts| parts.iter().any(|part| part == "notifications"))
@@ -419,6 +423,19 @@ pub async fn act_account(
     }
     Ok(())
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub(super) const MODEL_MARKS: &[Marked] = &[
+    does("new-model", None),
+    does("title-model", None),
+    does("subagent-model", None),
+];
+
+pub(super) const USAGE_MARKS: &[Marked] = &[
+    does("underTenPercent", None),
+    asks("cap-default-*", None),
+    asks("cap-account-*", None),
+];
 
 #[cfg(test)]
 mod tests {

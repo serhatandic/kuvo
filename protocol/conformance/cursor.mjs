@@ -170,6 +170,17 @@ function validateModel(model) {
     throw new Error("Cannot use this model: " + model?.id + ". Available models: " + list.map(m => m.id).join(", "));
   }
 }
+// As a plan with fixed settings does: only a model's full variants run, and the refusal has the code of a limit.
+function planRefuses(model) {
+  const row = readJson(join(root, "models.json"), []).find(m => m.id === model?.id);
+  const key = params => JSON.stringify((params ?? []).map(p => p.id + "=" + p.value).sort());
+  const full = !row?.variants || row.variants.some(v => key(v.params) === key(model.params));
+  if (full && !existsSync(join(root, "plan-refuses"))) return null;
+  return { status: "error", error: {
+    code: "RATE_LIMITED_CHANGEABLE",
+    message: "Model unavailable on Plus Plus includes Composer 2.5, Grok 4.7, Grok 4.6, and Grok 4.5 with fixed settings. Switch to an included model to continue.",
+  } };
+}
 let nextAgent = 1;
 const makeAgent = (agentId, options) => ({
   agentId,
@@ -177,6 +188,7 @@ const makeAgent = (agentId, options) => ({
   async send(message, sendOptions) {
     validateModel(sendOptions.model);
     const text = typeof message === "string" ? message : message?.text ?? "";
+    const refused = planRefuses(sendOptions.model);
     log({
       op: "send",
       agentId,
@@ -187,6 +199,7 @@ const makeAgent = (agentId, options) => ({
       autoReview: options?.local?.autoReview,
       sandbox: options?.local?.sandboxOptions?.enabled,
     });
+    if (refused) return { wait: async () => refused, cancel: async () => {} };
     const scripts = readJson(scriptFile, {});
     const entry = Object.entries(scripts).find(([key]) => text.includes(key))?.[1];
     const spec = Array.isArray(entry) ? { steps: entry } : (entry ?? {
@@ -252,6 +265,7 @@ export const Agent = {
       autoReview: options?.local?.autoReview,
       sandbox: options?.local?.sandboxOptions?.enabled,
       cwd: options?.local?.cwd,
+      model: options?.model,
       agents: options?.agents,
       dirs: options?.local?.dirs,
       mcpServers: options?.mcpServers,

@@ -1,8 +1,10 @@
 //! The selected owner's page. A cached reading can be shown while disconnected,
 //! but it can never grant permission to edit.
 use super::*;
+use kuvo_box::Error;
 use kuvo_box::bots::{BotPage, PageRow};
 use kuvo_box::wakes::Cancel;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Tab {
@@ -19,6 +21,10 @@ pub(super) struct Overview {
     pub cache: HashMap<(String, String), (BotPage, f64)>,
     pub failed: bool,
     pub reading: bool,
+    /// Nobody answered: the read is taking too long, or its computer couldn't be reached.
+    pub unanswered: bool,
+    /// Try Again was pressed, and its answer isn't here yet.
+    pub retrying: bool,
     pub expanded: Vec<String>,
     pub confirm: Option<Cancel>,
     /// Each bot's notes, as last read.
@@ -26,6 +32,16 @@ pub(super) struct Overview {
     pub memory: memory::MemoryView,
     pub job: job::JobView,
 }
+
+/// How long a page that was never read may take before it says so. (One is read in under a second.)
+const UNANSWERED_AFTER: Duration = Duration::from_secs(15);
+/// How soon a computer that isn't reached yet (the app just opened, the Mac just woke) is asked
+/// again, while the page still says it's being read.
+const CONNECTING_AGAIN: Duration = Duration::from_secs(2);
+/// How soon a page that couldn't be read is asked for again by itself.
+const FAILED_AGAIN: Duration = Duration::from_secs(10);
+/// How long a read nobody answered is still waited for, before it's asked again.
+const UNANSWERED_AGAIN: Duration = Duration::from_secs(60);
 
 impl BotsView {
     pub(crate) fn set_sandbox_bots(&mut self, statuses: crate::bot_face::SandboxBots, cx: &mut Context<Self>) {
@@ -124,13 +140,89 @@ impl BotsView {
         self.tasks.insert("partial-page".into(), task);
     }
 
+    /// Why the page can't be shown, where it was never read. What's known of the bot stays over it.
+    pub(super) fn page_trouble(&self) -> Option<Item> {
+        if self.snapshot().is_some() {
+            return None;
+        }
+        // (A computer's own name stays as it's written.)
+        let computer = match self.owner().map(|owner| owner.computer.as_str()) {
+            Some(name) if !name.trim().is_empty() => name.to_owned(),
+            Some(name) => capitalized(computer_name(name)),
+            None => capitalized(&self.this_box),
+        };
+        let words = if self.overview.unanswered {
+            format!("{computer} isn’t answering. Kuvo keeps trying.")
+        } else if self.overview.failed {
+            format!("{computer} couldn’t open this page. Kuvo keeps trying.")
+        } else {
+            return None;
+        };
+        Some(Item::Failed { key: "page-failed".into(), words })
+    }
+
+    /// Forgets how the last read went, for a page that was never read: it's read anew.
+    pub(super) fn forget_trouble(&mut self) {
+        (self.overview.failed, self.overview.unanswered, self.overview.retrying) = (false, false, false);
+        self.stop_waiting();
+    }
+
+    pub(super) fn stop_waiting(&mut self) {
+        self.tasks.remove("page-wait");
+        self.tasks.remove("page-again");
+    }
+
+    /// Says when nobody answers for a page that was never read. It's still waited for, and reads
+    /// made meanwhile (the bot's row changed) don't start the wait over.
+    fn wait_for_page(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.contains_key("page-wait") || self.snapshot().is_some() || self.offline_line().is_some() {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(UNANSWERED_AFTER).await;
+            this.update(cx, |this, cx| {
+                this.tasks.remove("page-wait");
+                this.overview.unanswered = true;
+                this.overview.retrying = false;
+                this.rebuild(cx);
+            })
+            .ok();
+        });
+        self.tasks.insert("page-wait".into(), task);
+    }
+
+    /// Asks again by itself. A trouble that's shown renews this only while it's drawn.
+    pub(super) fn ask_again_later(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.contains_key("page-again") {
+            return;
+        }
+        let wait = match (self.overview.reading, self.page_trouble()) {
+            (true, _) => UNANSWERED_AGAIN,
+            (false, None) => CONNECTING_AGAIN,
+            (false, Some(_)) => FAILED_AGAIN,
+        };
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                this.tasks.remove("page-again");
+                if this.snapshot().is_none() && this.offline_line().is_none() {
+                    this.read_overview(cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.insert("page-again".into(), task);
+    }
+
     pub(super) fn read_overview(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.page_key() else { return };
         if self.offline_line().is_some() {
             self.editor = None;
         }
         self.tasks.remove("partial-page");
+        self.tasks.remove("page-again");
         self.overview.reading = true;
+        self.wait_for_page(cx);
         cx.notify();
         let requested = key.clone();
         let file = self.overview.memory.wanted.clone();
@@ -143,7 +235,15 @@ impl BotsView {
                 if this.page_key().as_ref() != Some(&key) {
                     return;
                 }
+                this.overview.retrying = false;
+                let unreached = matches!(answer, Err(Error::Unreachable(_) | Error::NotRunning(_)));
+                if unreached && !key.0.is_empty() && this.snapshot().is_none() && this.page_trouble().is_none() && this.tasks.contains_key("page-wait") {
+                    this.ask_again_later(cx);
+                    return;
+                }
+                this.stop_waiting();
                 this.overview.failed = answer.is_err();
+                this.overview.unanswered = unreached;
                 match answer {
                     Ok(mut page) => {
                         let notes = page.sections.iter().position(|section| section.id == "memory").map(|ix| page.sections.remove(ix));
@@ -351,6 +451,8 @@ impl BotsView {
                     }
                 } else if self.overview.failed {
                     items.extend(self.legacy_sessions());
+                } else if let Some(trouble) = self.page_trouble() {
+                    items.push(trouble);
                 } else {
                     items.push(Item::Note {
                         key: "page-pending".into(),

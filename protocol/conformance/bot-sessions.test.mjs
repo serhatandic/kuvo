@@ -1,7 +1,7 @@
 // A bot and the sessions it starts talk through Kuvo itself (PROTOCOL.md, "Work"): each request of
-// the bot's (its task, or its message) is answered once, whole, across a restart, when the session
-// ends its turn; what the session does by itself after that
-// wakes no one; a question it asks reaches its bot at
+// the bot's (its task, or its message) is told of as its first turn ends, and once more, with all it
+// said since, as nothing it left running goes on, across a restart; what the session does by itself
+// after that wakes no one; a question it asks reaches its bot at
 // once, every part of it, and is answered part by part; the session's messages to its bot aren't
 // delivered (its turn's end is its one channel), and it's told so in its own instructions. Through
 // a real bot on Claude Code's stand-in.
@@ -298,13 +298,16 @@ describe("a bot and the sessions it starts", () => {
     claude.go("completion-report-ends");
     await answerReaches("askAfter", { "Keep the release build?": "Yes" });
     await claude.idles(session, 4);
+    // The build is over: its final report, once, with what it said since the first.
+    await until(() => notices(wakes, session).length >= 4, () => `Its final report never came.\n${wakes(session).join("\n---\n")}`, 20000, 100);
     // (Given time to come twice.)
     await new Promise(resolve => setTimeout(resolve, 6000));
-    assert.deepEqual(wakes(session).map(text => text.split(" ")[0] + " " + text.split(" ")[1]), ["[Session asks]", "[Session finished]", "[Session asks]"],
-      `told:\n${wakes(session).join("\n---\n")}`);
+    assert.deepEqual(notices(wakes, session), ["asks", "finished", "asks", "finished"], `told:\n${wakes(session).join("\n---\n")}`);
+    assert.match(wakes(session)[3], /The build finished and its output was verified\.$/);
+    assert.doesNotMatch(wakes(session)[3], /Waiting on the build/);
   });
 
-  test("a request is answered once, with its report, however the session carries on by itself", async () => {
+  test("a request told of while its commands run is told once more as the last of them ends, with all it said since", async () => {
     const report = `Report: ${"the parser now handles every case in the spec, with tests for each; ".repeat(4)}nothing left.`;
     assert.ok(report.length >= 200);
     const notified = "Claude Code reported these background task notifications:";
@@ -324,7 +327,7 @@ describe("a bot and the sessions it starts", () => {
     claude.script(notified, [say("The build is done; the tests still run."), result(["$UUID"])]);
     claude.go("b1-ends");
     await claude.idles(session, 2);
-    // The user has a turn with it meanwhile: theirs, not the bot's, nor its report.
+    // The user has a turn with it meanwhile: the bot isn't told of it by itself.
     claude.script("How is it going?", [say("Going well; the tests still run."), result(["$UUID"])]);
     await claude.prompt(session, "How is it going?");
     await claude.idles(session, 3);
@@ -339,23 +342,26 @@ describe("a bot and the sessions it starts", () => {
     ]);
     claude.go("b2-ends");
     await claude.idles(session, 4);
+    // Nothing runs any more: the final report, with everything it said since the first, in order.
+    const last = await until(() => finished()[1], () => `Its final report never came.\n${told()}`, 20000, 100);
+    assert.ok(last.endsWith(":\nThe build is done; the tests still run.\n\nGoing well; the tests still run.\n\nThose background tasks are done."), last);
     claude.go("chatter-1");
     await claude.idles(session, 5);
     claude.go("chatter-2");
     await claude.idles(session, 6);
     // (Given time to come again.)
     await new Promise(resolve => setTimeout(resolve, 6000));
-    assert.equal(wakes(session).length, 1, told());
+    assert.equal(wakes(session).length, 2, told());
     // The bot writes to it again: a new request, answered once.
     claude.script("Now lint it", [say("Lint is clean."), result(["$UUID"])]);
     assert.equal((await tool("send_message", { to: session, text: "Now lint it" })).isError, false);
-    await until(() => finished().length >= 2, () => `Its second request was never answered.\n${told()}`, 20000, 100);
-    assert.match(finished()[1], /:\nLint is clean\.$/);
+    await until(() => finished().length >= 3, () => `Its second request was never answered.\n${told()}`, 20000, 100);
+    assert.match(finished()[2], /:\nLint is clean\.$/);
     await new Promise(resolve => setTimeout(resolve, 6000));
-    assert.equal(wakes(session).length, 2, told());
+    assert.equal(wakes(session).length, 3, told());
   });
 
-  test("a message from the bot while its build runs gets a separate report", async () => {
+  test("a message from the bot while its build runs is told of at once, and the build's report comes once it ends", async () => {
     const report = `Build report: ${"the release build passed, every target linked and the checks are green; ".repeat(3)}done.`;
     const session = await start("Build it alone", [
       bash("tool_solo", "cargo build --release"), started("t_solo", "tool_solo"), live(["t_solo"]),
@@ -373,8 +379,10 @@ describe("a bot and the sessions it starts", () => {
     claude.script("Claude Code reported these background task notifications:", [say(report), result(["$UUID"])]);
     claude.go("solo-ends");
     await claude.idles(session, 3);
+    await until(() => reports().length === 3, told, 20000, 100);
+    assert.ok(reports()[2].endsWith(`:\n${report}`), reports()[2]);
     await heardSoFar();
-    assert.equal(reports().length, 2, told());
+    assert.equal(reports().length, 3, told());
   });
 
   // The bot stopped it once, then set it going again with a message: what it asks after that is
@@ -420,7 +428,7 @@ describe("a bot and the sessions it starts", () => {
   // A session that schedules its own wake-up within the request ("I'll look at CI in an hour") is
   // finished once that wake-up's turn ends, with what it says then (#5584); one that schedules a
   // repeating wake-up is finished at once.
-  test("a wake-up the session schedules for itself within the request holds its finish, which carries the wake-up's report", async () => {
+  test("a wake-up the session schedules for itself within the request holds its finish, which carries what it says then too", async () => {
     const report = `CI report: ${"every job on the branch passed, and the release build and its checks are green; ".repeat(3)}done.`;
     const session = await start("Watch CI", [{ until: "ci-scheduled" }, say("CI runs; I'll look at it in an hour."), result(["$UUID"])]);
     const told = () => `told:\n${wakes(session).join("\n---\n")}`;
@@ -437,7 +445,7 @@ describe("a bot and the sessions it starts", () => {
     assert.equal(listed.length, 1, JSON.stringify(listed));
     assert.equal((await ask("POST", `${route}/now`, { wake: listed[0].id })).status, 200);
     const done = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")), () => `Its finish never came after its wake-up.\n${told()}`, 20000, 100);
-    assert.ok(done.endsWith(`:\n${report}`), done);
+    assert.ok(done.endsWith(`:\nCI runs; I'll look at it in an hour.\n\n${report}`), done);
     await new Promise(resolve => setTimeout(resolve, 6000));
     assert.equal(wakes(session).length, 1, told());
 
@@ -476,7 +484,7 @@ describe("a bot and the sessions it starts", () => {
     await until(async () => (sent = await ask("POST", `${route}/now`, { wake: listed[0].id })).status === 200,
       () => `Wake Up Now never went: ${sent?.status} ${sent?.text}`, 20000, 250);
     const done = await until(() => finished()[0], () => `Its held finish never came after the restart.\n${told()}`, 30000, 100);
-    assert.ok(done.endsWith(`:\n${report}`), done);
+    assert.ok(done.endsWith(`:\nDeploying; I'll check it in an hour.\n\n${report}`), done);
     await new Promise(resolve => setTimeout(resolve, 6000));
     assert.equal(finished().length, 1, told());
     await claude.stop();
@@ -655,10 +663,6 @@ describe("a bot and the sessions it starts", () => {
     const sent = await tool("send_message", { to: bot.session, text: "A note from the user's session." }, own);
     assert.equal(sent.isError, false, sent.text);
     await until(() => said().some(text => text.includes("A note from the user's session.")), "It never reached the bot.", 20000, 100);
-    // (A note from a session not on its list is information only: the bot's turn on it hands out
-    // no work. It ends before the next case has the bot start one.)
-    await until(async () => (await ask("GET", `kuvo/sessions/${bot.session}/open`)).json?.running === false,
-      "The bot's turn on the note never ended.", 20000, 100);
   });
 
   test("a stop at a usage limit is said as that, not as the user's pause", async () => {
@@ -718,6 +722,43 @@ describe("a bot and the sessions it starts", () => {
   });
 });
 
+describe("a message that arrives in the middle of the user's turn", () => {
+  const h = botHarness();
+  const { ask, tool, said, start } = h;
+  let claude, bot;
+  before(() => { ({ claude, bot } = h); });
+
+  // A note that only informs arrives while the bot is on what the user asked: the turn is still the
+  // user's, so the bot passes their go on in its own words, and starts a session for it.
+  test("an information-only message in the middle of the user's turn doesn't stop the bot from passing their go on", async () => {
+    const session = await start("Prepare the change", [say("Ready when you are."), result(["$UUID"])], { wake: "none" });
+    await claude.idles(session, 1);
+    claude.script("Go for it", [say("Passing it on."), { until: "go-passed-on" }, { wait: "user" }, say("Passed on."), result(["$UUID", "$UUID2"])]);
+    const asked = await ask("POST", `kuvo/agents/api/session/${bot.session}/prompt`, { id: "msg_usersgo01", text: "Go for it" });
+    assert.equal(asked.status, 200, asked.text);
+    const turn = async () => {
+      const rows = await claude.rows(bot.session);
+      const at = rows.findIndex(row => row.id === "msg_usersgo01");
+      return at < 0 ? [] : rows.slice(at);
+    };
+    await until(async () => (await turn()).some(row => row.type === "assistant"), "The bot never began the user's turn.", 20000, 100);
+    const own = "ses_userstarted01";
+    claude.seed(own, { directory: path.join(claude.home, "..") });
+    const note = await tool("send_message", { to: bot.session, text: "For your information: the nightly build passed." }, own);
+    assert.equal(note.isError, false, note.text);
+    assert.equal(note.delivery, "steered");
+    await until(async () => (await turn()).some(row => row.metadata?.kuvo?.informationOnly === true), "The note never reached the bot's turn.", 20000, 100);
+    const go = "The user says go: make the change you prepared.";
+    const sent = await tool("send_message", { to: session, text: go });
+    assert.equal(sent.isError, false, sent.text);
+    await start("Watch how the change lands", [say("Watching."), result(["$UUID"])], { wake: "none" });
+    assert.ok(!(await turn()).some(row => row.type === "idle"), "the user's turn ended before the bot passed it on");
+    await until(() => said().some(text => text.includes(go)), "The go never reached the session.", 20000, 100);
+    claude.go("go-passed-on");
+    await until(async () => (await turn()).some(row => row.type === "idle"), "The user's turn never ended.", 20000, 100);
+  });
+});
+
 describe("session reports at a usage limit", () => {
   const h = botHarness();
   const { ask, tool, wakes, start, heardSoFar } = h;
@@ -741,7 +782,7 @@ describe("session reports at a usage limit", () => {
     assert.equal(wakes(session)[2].split("\n").at(-1), "report-02");
   });
 
-  test("a usage limit without automatic resume answers the request as failed", async () => {
+  test("a usage limit without automatic resume is told as a failure, and the request finishes once it goes on", async () => {
     // No reset time on an account where a retry could spend money.
     write(path.join(claude.env.HOME, "claude-usage.json"), JSON.stringify({
       subscription_type: "max", rate_limits_available: true,
@@ -755,19 +796,20 @@ describe("session reports at a usage limit", () => {
     await until(() => wakes(session).length, "No limit notice", 30000);
     assert.equal((await ask("GET", `kuvo/sessions/${session}/queue`)).json.limit.goesOn, "you");
     assert.deepEqual(notices(wakes, session), ["failed"]);
-    assert.equal(receipt(claude, session).request, (await claude.rows(session)).find(row => row.type === "user").id);
+    const asked = (await claude.rows(session)).find(row => row.type === "user").id;
+    assert.deepEqual([receipt(claude, session).request, receipt(claude, session).open?.request], [undefined, asked]);
   });
 });
 
 // A session's report reaches its bot whole, and is never replaced by what it says after it. Claude
 // Code hands what ended in a turn to the model with its next request, with no message of its own:
 // Kuvo begins no turn after it for that (before, one began, and its "already handled" reply was
-// told in the report's place). A later completion still begins a turn without a second report.
+// told in the report's place). A later completion begins a turn, whose end is told as the final report.
 describe("a session's report, and what it left running", () => {
   const h = botHarness();
-  const { tool, said, wakes, start } = h;
-  let claude;
-  before(() => { ({ claude } = h); });
+  const { tool, said, wakes, start, heardSoFar } = h;
+  let claude, bot;
+  before(() => { ({ claude, bot } = h); });
   const notified = "Claude Code reported these background task notifications:";
   const requesting = () => ({ type: "system", subtype: "status", status: "requesting", session_id: "$SESSION", user_message_uuids: ["$UUID"] });
   const finished = session => wakes(session).filter(text => text.startsWith("[Session finished]"));
@@ -814,7 +856,7 @@ describe("a session's report, and what it left running", () => {
   for (const [kind, later] of [
     ["news", `The release build ended after my report and failed: ${"the linker ran out of memory on the arm64 target; ".repeat(4)}I'll look at it next.`],
     ["nothing new", `Nothing new: ${"that build's end changes nothing in my report; ".repeat(5)}the report stands.`],
-  ]) test(`a command that ends after its report, with ${kind}: a turn without another report`, async () => {
+  ]) test(`a command that ends after its report, with ${kind}: its turn's end is the final report`, async () => {
     const text = report(`Build report, ${kind}`);
     const task = `t_after${kind.replace(/\W/g, "")}`, call = `tool_${task}`, gate = `${task}-ends`;
     const session = await start(`Build and report, ${kind}`, [
@@ -828,8 +870,10 @@ describe("a session's report, and what it left running", () => {
     claude.go(gate);
     await claude.idles(session, 2);
     assert.ok(noticed(task), "what ended after the report began no turn");
+    const last = await until(() => finished(session)[1], () => told(session), 30000, 100);
+    assert.ok(last.endsWith(`:\n${later}`), last);
     await settle();
-    assert.equal(finished(session).length, 1, told(session));
+    assert.equal(finished(session).length, 2, told(session));
   });
 
   // (As an older Claude Code that hands nothing over says it, the first's command ending in its turn
@@ -849,10 +893,70 @@ describe("a session's report, and what it left running", () => {
     await claude.idles(session, handed ? 2 : 3);
     await until(() => finished(session).length >= 2, () => `A report never came.\n${told(session)}`, 30000, 100);
     const [one, two] = finished(session);
-    assert.ok(one.startsWith(`[Session finished] "${name} request"`) && one.endsWith(`\n${first}`), one);
+    assert.ok(one.startsWith(`[Session finished] "${name} request"`) && one.endsWith(`\n${first}${handed ? "" : "\n\nAlready handled."}`), one);
     assert.ok(two.endsWith(`:\n${second}`) && !two.includes(first), two);
     await settle();
     assert.equal(finished(session).length, 2, told(session));
+  });
+
+  // Kuvo restarts after the first report, its build still running, and the build ends while it's
+  // down: the final report comes once it's back, once, and not again after another restart.
+  test("a restart between a report with its build running and the build's end: the final report comes once", async () => {
+    const session = await start("Build across a restart", [
+      bash("tool_across", "cargo build --locked"), started("t_across", "tool_across"), live(["t_across"]),
+      say("Building across the restart."), result(["$UUID"]),
+      { background: [ended("t_across", "tool_across"), live([])], afterFile: "across-ends" },
+    ]);
+    await until(() => finished(session).length === 1, () => told(session), 20000, 100);
+    claude.script(notified, [say("Built across the restart."), result(["$UUID"])]);
+    // (A crash leaves its agent running, as an update does; a plain stop would end it too.)
+    await claude.crash();
+    claude.go("across-ends");
+    h.listener = await claude.start();
+    await until(() => finished(session).length === 2, () => told(session), 60000, 100);
+    assert.ok(finished(session)[1].endsWith(":\nBuilt across the restart."), told(session));
+    await claude.stop();
+    h.listener = await claude.start();
+    await new Promise(resolve => setTimeout(resolve, 18000));
+    assert.equal(finished(session).length, 2, told(session));
+  });
+
+  // The bot is in a turn, or being summarized, as both reports come: it hears each once after it.
+  for (const busy of ["in a turn", "being summarized"]) test(`both reports of a request reach a bot that's ${busy} as they come, once each`, async () => {
+    const name = busy.replace(/\W/g, ""), gate = `${name}-over`, task = `t_${name}`, call = `tool_${task}`;
+    if (busy === "in a turn") {
+      claude.script(`Busy ${name}`, [say("Busy."), { until: gate }, say("Free."), result(["$UUID"])]);
+      await claude.prompt(bot.session, `Busy ${name}`);
+      await until(() => said().some(text => text.startsWith(`Busy ${name}`)), "The bot's turn never started.", 20000, 100);
+    } else {
+      claude.script("/compact", [
+        { type: "system", subtype: "status", status: "compacting" }, { until: gate },
+        { type: "system", subtype: "status", status: null, compact_result: "success" },
+        { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 32985, post_tokens: 10541 } },
+        { type: "result", subtype: "success", is_error: false, result: "", num_turns: 0, session_id: "$SESSION" },
+      ]);
+      const summary = await claude.compact(bot.session);
+      assert.equal(summary.status, 200, summary.text);
+    }
+    const session = await start(`Build for a bot ${busy}`, [
+      bash(call, "cargo build --release"), started(task, call), live([task]),
+      say(`Building ${name}.`), result(["$UUID"]),
+      { background: [ended(task, call), live([])], afterFile: `${task}-ends` },
+    ]);
+    // (Told of with its build running, and on its way to the bot, before the build ends.)
+    await until(() => receipt(claude, session)?.open, "Its first report was never kept to be told.", 20000, 100);
+    claude.script(notified, [say(`Built ${name}.`), result(["$UUID"])]);
+    claude.go(`${task}-ends`);
+    await claude.idles(session, 2);
+    // (Both gathered and sent meanwhile.)
+    await new Promise(resolve => setTimeout(resolve, 10000));
+    assert.equal(wakes(session).length, 0, "the bot read its news before it was free");
+    claude.go(gate);
+    await until(() => wakes(session).length >= 2, () => `Its reports never reached the bot.\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
+    await heardSoFar();
+    const told = wakes(session);
+    assert.deepEqual(notices(wakes, session), ["finished", "finished"], told.join("\n---\n"));
+    assert.ok(told[0].includes(`Building ${name}.\n(Still running: \`cargo build --release\``) && told[1].endsWith(`:\nBuilt ${name}.`), told.join("\n---\n"));
   });
 });
 
@@ -924,6 +1028,15 @@ describe("a bot that asks before it makes a project", () => {
   const answer = (card, body) => ask("POST", `kuvo/sessions/${h.bot.session}/asks/${card.id}`, body);
   const heard = words => until(() => said().some(text => text.startsWith("[The user answered]") && text.includes(words)),
     () => `The bot never heard of ${words}:\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
+  /** The answered card, where its conversation has the answer. */
+  const landed = async (title, words, opens) => {
+    const kept = async () => (await h.claude.rows(h.bot.session)).map(row => row.metadata?.kuvo?.proposal).filter(card => card?.title === title);
+    const cards = await until(async () => { const found = await kept(); return found.length && found; }, `${title} left nothing in the chat.`, 20000, 100);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].kind, "project");
+    assert.match(cards[0].words, words);
+    assert.equal(cards[0].open?.split(":")[0], opens);
+  };
   /** The tool's answer, which must come without the user's. */
   const asked = async args => {
     const answered = await Promise.race([tool("make_project", args), new Promise(resolve => setTimeout(resolve, 10000, "held"))]);
@@ -961,6 +1074,7 @@ describe("a bot that asks before it makes a project", () => {
     assert.equal((await answer(card, { answer: "once", folder: picked })).status, 200);
     await heard("Harbor Notes");
     assert.ok(fs.existsSync(path.join(picked, "harbor-notes")));
+    await landed("Project Harbor Notes", /^Made at ~\/Work\/harbor-notes on .+\.$/, "project");
     assert.equal((await ask("GET", "kuvo/work/settings")).json.projectsFolder, picked);
     assert.deepEqual(await cards(), []);
     await until(async () => (await bot()).asking === 0, "The answered question still counted.", 20000, 100);
@@ -991,6 +1105,7 @@ describe("a bot that asks before it makes a project", () => {
     assert.ok(card.message.includes("https://example.com/pond.git"), card.message);
     assert.equal((await answer(card, { answer: "reject" })).status, 200);
     await heard("no to cloning");
+    await landed("Project Cloned", /^Not made\.$/);
     assert.ok(!fs.existsSync(path.join(h.claude.env.HOME, "Work", "cloned")));
   });
 });

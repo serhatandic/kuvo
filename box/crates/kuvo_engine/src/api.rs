@@ -89,6 +89,10 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+/// How often a pending sign-in is asked after while it's held, and for how long at most.
+const SIGN_IN_CHECK: Duration = Duration::from_secs(2);
+const SIGN_IN_LASTS: Duration = Duration::from_secs(30 * 60);
+
 fn startup_timeout() -> Refusal {
     Refusal::new(StatusCode::GATEWAY_TIMEOUT, "OpenCode didn't answer in time. Try again.")
 }
@@ -296,6 +300,27 @@ impl Engine {
                 return answer.map_err(refusal);
             }
         }).await.map_err(|_| startup_timeout())?
+    }
+
+    /// Keeps OpenCode up while a sign-in it started (`path`, its status) is pending, as the sign-in
+    /// lives only in its server, which stops once nothing uses it: until it completes, fails,
+    /// expires or is cancelled, whether or not a client still follows it. Whether it completed.
+    pub async fn hold_sign_in(&self, path: &str) -> bool {
+        // (OpenCode's own sign-ins expire well before this.)
+        let until = tokio::time::Instant::now() + SIGN_IN_LASTS;
+        let Some(lease) = self.opencode(Demand::Existing).await else { return false };
+        while tokio::time::Instant::now() < until {
+            match self.call_raw(&lease, Method::GET, path, None, Duration::from_secs(10)).await {
+                Ok(said) if said["data"]["status"] == "pending" => {}
+                Ok(said) => return said["data"]["status"] == "complete",
+                // Cancelled, or gone with its server.
+                Err(error) if error.missing() || error.connection_refused() => return false,
+                // (Not heard this once: it may still be pending.)
+                Err(_) => {}
+            }
+            tokio::time::sleep(SIGN_IN_CHECK).await;
+        }
+        false
     }
 
     /// A page may observe an engine without starting it or renewing its idle lifetime.

@@ -149,7 +149,7 @@ impl Work {
             }
             row["state"] = match &state {
                 Some(state) => state.clone(),
-                None => json!(ended_state(work, facts, &stopped[*id])),
+                None => json!(ended_state(work, &facts["unread"], &stopped[*id])),
             };
             if state.as_ref().is_some_and(|state| state == "asking") {
                 row["asks"] = json!(asks.get(*id).map_or(kuvo_protocol::display_words::WAITING_ON_YOU, String::as_str));
@@ -196,85 +196,139 @@ impl Work {
 }
 
 /// Where a session that's no longer at work ended up: stopped where you stopped it after its last
-/// turn ended (`stopped`, from `stopped.json`), else as its work says.
-fn ended_state(work: &Value, facts: &Value, stopped: &Value) -> &'static str {
-    if stopped.is_number() && num(ended(work, facts)) < num(stopped) {
+/// turn ended (`stopped`, from `stopped.json`), else as its work says. `unread`: that fact of it.
+fn ended_state(work: &Value, unread: &Value, stopped: &Value) -> &'static str {
+    if stopped.is_number() && num(ended(work, unread)) < num(stopped) {
         "stopped"
     } else {
-        finished(work, facts)
+        finished(work, unread)
     }
 }
 
-/// The most of a bot's ended sessions its conversation's Activity lists.
-const FINISHED_MOST: usize = 60;
+/// How many of a bot's ended sessions its conversation's Activity lists at once: the rest are
+/// read as they're scrolled to (`kuvo/work/background/<session>/finished`).
+pub const FINISHED_PAGE: usize = 60;
+
+/// Which of a bot's ended sessions are read: the latest, or those older than one.
+#[derive(Clone, Debug, Default)]
+pub struct Older {
+    /// When the last one read started (ms), and its id: those after it in the list.
+    pub before: Option<(u64, String)>,
+    /// Words in their titles, lowercase.
+    pub find: Option<String>,
+}
+
+/// A bot's sessions that ended: some of them as rows, and what's so of all of them.
+#[derive(Clone, Debug, Default)]
+pub struct Finished {
+    pub rows: Vec<Value>,
+    /// There are more of those asked for after these.
+    pub more: bool,
+    /// How many ended, whatever `rows` has.
+    pub all: usize,
+    /// How many of them failed, not looked at since.
+    pub failed: usize,
+    /// When the last of them ended (ms).
+    pub last: Option<f64>,
+}
+
+/// One that ended, before its row is read whole.
+struct Ended<'a> {
+    id: &'a str,
+    created: u64,
+    title: &'a str,
+    state: &'static str,
+    /// Nobody has looked at it since it ended.
+    unseen: bool,
+    at: f64,
+}
+
+/// `ended` counted whole, and those `older` asks for, the latest started first, cut to a page
+/// (each row still to be read, by its place in `ended`).
+fn page<'a>(mut ended: Vec<Ended<'a>>, older: &Older) -> (Finished, Vec<Ended<'a>>) {
+    let mut found = Finished {
+        all: ended.len(),
+        failed: ended.iter().filter(|one| one.state == "failed" && one.unseen).count(),
+        last: ended.iter().map(|one| one.at).filter(|at| *at > 0.0).max_by(f64::total_cmp),
+        ..Finished::default()
+    };
+    ended.retain(|one| {
+        older.before.as_ref().is_none_or(|(created, id)| (one.created, one.id) < (*created, id.as_str()))
+            && older.find.as_ref().is_none_or(|words| one.title.to_lowercase().contains(words))
+    });
+    ended.sort_unstable_by(|a, b| (b.created, b.id).cmp(&(a.created, a.id)));
+    found.more = ended.len() > FINISHED_PAGE;
+    ended.truncate(FINISHED_PAGE);
+    (found, ended)
+}
 
 /// A bot's sessions that ended (finished, failed or stopped), the latest started first, as its
 /// conversation's Activity lists them (`finished` in `kuvo/work/background/<session>`, #5196):
 /// each as `kuvo/work?bot=` lists it. Its conversation (`conversation`) and those still at work
-/// (`at_work`) aren't among them. `run` is the box's `run` folder.
+/// (`at_work`) aren't among them. `run` is the box's `run` folder. All are counted from what the
+/// list has in memory: only the rows given are read whole.
 pub fn finished_sessions(
     catalog: &kuvo_engine::SessionCatalog,
     run: &Path,
     bot: &str,
     conversation: &str,
     at_work: impl Fn(&str) -> bool,
-) -> Vec<Value> {
+    older: &Older,
+) -> Finished {
     let stopped = read(&run.join("work/stopped.json"));
-    // (The latest started first, cut before any row is read whole.)
-    let mut ids: Vec<(&str, u64)> = catalog
+    let ended = catalog
         .work_by_bot(bot)
         .iter()
         .filter(|id| *id != conversation && !at_work(id))
-        .filter_map(|id| Some((id.as_str(), catalog.row(id)?.created())))
+        .filter_map(|id| {
+            let row = catalog.row(id)?;
+            let (work, unread) = (row.work().unwrap_or(&Value::Null), row.fact("unread"));
+            let known = unread.unwrap_or(&Value::Null);
+            let state = ended_state(work, known, &stopped[id.as_str()]);
+            // (The idle time goes once the session is looked at: it last changed when it ended.)
+            let at = Some(num(ended(work, known))).filter(|at| *at > 0.0).unwrap_or(row.updated() as f64);
+            // (The catalog keeps the unread timestamp only until the session is viewed.)
+            (state != "idle").then(|| Ended { id, created: row.created(), title: row.title().unwrap_or("New Session"), state, unseen: unread.is_some(), at })
+        })
         .collect();
-    ids.sort_by(|(a, one), (b, other)| other.cmp(one).then(b.cmp(a)));
-    let rows: Vec<(&str, Value)> = ids
+    let (mut found, cut) = page(ended, older);
+    found.rows = cut
         .into_iter()
-        .take(FINISHED_MOST)
-        .filter_map(|(id, _)| Some((id, catalog.row(id)?.record())))
-        .filter(|(_, record)| record.is_object())
-        .collect();
-    rows.into_iter()
-        .filter_map(|(id, record)| {
+        .filter_map(|one| {
+            let record = catalog.row(one.id)?.record();
             let (facts, work) = (&record["facts"], &record["work"]);
-            let state = ended_state(work, facts, &stopped[id]);
-            if state == "idle" {
-                return None;
-            }
             let project = facts["project"].as_str().or(facts["directory"].as_str()).unwrap_or_default();
-            let mut row = work_row(id, facts, work, catalog.project_name(project));
+            let mut row = work_row(one.id, facts, work, catalog.project_name(project));
             if let Some(provider) = record["provider"].as_str()
                 .and_then(|provider| kuvo_engine::session_provider::resolve_session_provider(Some(provider), None, None))
             {
                 row["provider"] = json!(provider);
             }
-            // The catalog keeps the idle timestamp only until the session is viewed.
-            if state == "failed" && facts.get("unread").is_none() {
+            if one.state == "failed" && !one.unseen {
                 row["acknowledged"] = json!(true);
             }
-            row["state"] = json!(state);
-            // (The idle time goes once the session is looked at: it last changed when it ended.)
-            let at = Some(num(ended(work, facts))).filter(|at| *at > 0.0).unwrap_or_else(|| num(&facts["updated"]));
-            if at > 0.0 {
-                row["ended"] = json!(at);
+            row["state"] = json!(one.state);
+            if one.at > 0.0 {
+                row["ended"] = json!(one.at);
             }
             Some(row)
         })
-        .collect()
+        .collect();
+    found
 }
 
 /// When its last turn ended.
-fn ended<'a>(work: &'a Value, facts: &'a Value) -> &'a Value {
+fn ended<'a>(work: &'a Value, unread: &'a Value) -> &'a Value {
     if work["idle"].is_null() {
-        &facts["unread"]
+        unread
     } else {
         &work["idle"]
     }
 }
 
 /// Where a session's last turn ended up, as its work says.
-fn finished(work: &Value, facts: &Value) -> &'static str {
-    let ended = ended(work, facts);
+fn finished(work: &Value, unread: &Value) -> &'static str {
+    let ended = ended(work, unread);
     match work["outcome"].as_str() {
         Some("failed") => "failed",
         Some("interrupted") => "stopped",
@@ -316,4 +370,55 @@ fn work_row(id: &str, facts: &Value, work: &Value, project_name: Option<&str>) -
         }
     }
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `count` sessions, the first the oldest; every tenth failed unseen, and the oldest ended last.
+    fn ended(ids: &[String]) -> Vec<Ended<'_>> {
+        ids.iter().enumerate().map(|(at, id)| Ended {
+            id, created: 1_000 + at as u64 / 2, title: if at % 7 == 0 { "Check the Cart" } else { "Other" },
+            state: if at % 10 == 0 { "failed" } else { "finished" }, unseen: true, at: if at == 0 { 9e9 } else { 1e9 + at as f64 },
+        }).collect()
+    }
+
+    fn ids(count: usize) -> Vec<String> {
+        (0..count).map(|at| format!("ses_{at:05}")).collect()
+    }
+
+    /// Every page after the one before, to the end.
+    fn walk(ids: &[String], find: Option<&str>) -> (Vec<String>, Vec<usize>) {
+        let (mut all, mut pages, mut older) = (Vec::new(), Vec::new(), Older { before: None, find: find.map(str::to_owned) });
+        loop {
+            let (found, cut) = page(ended(ids), &older);
+            assert_eq!(found.all, ids.len(), "the number is of all of them, on every page");
+            pages.push(cut.len());
+            older.before = cut.last().map(|last| (last.created, last.id.to_owned()));
+            all.extend(cut.into_iter().map(|one| one.id.to_owned()));
+            if !found.more { return (all, pages); }
+        }
+    }
+
+    #[test]
+    fn a_bots_ended_sessions_are_all_counted_and_all_reached_a_page_at_a_time() {
+        for count in [0, 1, FINISHED_PAGE, 61, 2_345] {
+            let ids = ids(count);
+            let (found, cut) = page(ended(&ids), &Older::default());
+            assert_eq!((found.all, cut.len(), found.more), (count, count.min(FINISHED_PAGE), count > FINISHED_PAGE));
+            assert_eq!(found.failed, count.div_ceil(10), "one that failed is said however old it is");
+            assert_eq!(found.last, (count > 0).then_some(9e9), "an old one that ended last is the last");
+            let mut newest_first = ids.clone();
+            newest_first.reverse();
+            assert_eq!(walk(&ids, None).0, newest_first, "{count}: each once, ones started together too");
+        }
+    }
+
+    #[test]
+    fn a_search_reads_only_what_its_words_are_in_however_old() {
+        let ids = ids(2_345);
+        let (found, pages) = walk(&ids, Some("cart"));
+        assert_eq!((found.len(), found.last().unwrap().as_str(), pages.len()), (335, "ses_00000", 6));
+    }
 }

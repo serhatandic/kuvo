@@ -218,8 +218,18 @@ impl BoxClient {
 
     /// A file's metadata on this box's computer, without reading its contents.
     pub fn file_info(&self, uri: &str) -> Result<FileInfo> {
+        self.info_of(uri, "")
+    }
+
+    /// The same for a file about to be opened by its path on this computer: the box brings its
+    /// worktree back first if that was put away.
+    pub fn file_to_open(&self, uri: &str) -> Result<FileInfo> {
+        self.info_of(uri, "&open=1")
+    }
+
+    fn info_of(&self, uri: &str, extra: &str) -> Result<FileInfo> {
         let response = self.send(&Request::get(format!(
-            "kuvo/file/info?uri={}",
+            "kuvo/file/info?uri={}{extra}",
             paths::query_value(uri)
         )))?;
         let reply: InfoReply = decode(&response)?;

@@ -574,6 +574,7 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
     ("deletedBrowserDownloads", "the native browser keeps signed copies for seven-day Undo"),
     ("usageDataRunState", "usage data's IDs, queue and run marks came after the TypeScript box was frozen"),
     ("skillUpdateCheck", "the daily skill update check came after the TypeScript box was frozen"),
+    ("waitingProposals", "what agents propose for the person to approve came after the TypeScript box was frozen"),
 ];
 
 #[test]
@@ -608,11 +609,15 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 65);
+    assert_eq!(families.len(), 66);
 
-    for kind in ["group_chats", "groupChatPeerJournals"] {
+    for (kind, family) in [
+        ("group_chats", "Group chats"),
+        ("groupChatPeerJournals", "Group chats"),
+        ("waitingProposals", "Proposals waiting on the person"),
+    ] {
         let row = data(kind).unwrap();
-        assert_eq!(row.families, &["Group chats"]);
+        assert_eq!(row.families, &[family]);
         assert_eq!(row.owner.owner(None), Some(Owner::LocalComputer));
         assert_eq!(row.conflict, Conflict::OwnerOrder);
         assert_eq!(row.restore, Restore::NeedsFreshApproval);

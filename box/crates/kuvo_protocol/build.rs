@@ -14,7 +14,9 @@ mod bot_import;
 mod bot_memory;
 mod file_previews;
 mod message_files;
+mod bot_describe;
 mod model_look;
+mod finished_pages;
 mod generate;
 mod installed_app;
 mod project_place;
@@ -360,6 +362,8 @@ fn build() -> Result<(), Box<dyn Error>> {
     skill_import::extend(&mut answers)?;
     stale_lines::extend(&mut answers)?;
     model_look::extend(&mut answers)?;
+    bot_describe::extend(&mut answers)?;
+    finished_pages::extend(&mut answers)?;
     worded_facts::extend(&mut answers)?;
 
     let required = read(&protocol.join("gate-required.txt"), false)?;

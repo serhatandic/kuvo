@@ -1531,6 +1531,116 @@ mod live {
         assert_eq!(stand_in.seen_at("GET", "kuvo/bots/bot_mira/page").len(), reads);
     }
 
+    /// Docs, a bot on devbox, with its page's read held where `held`.
+    fn docs_on_devbox<'a>(cx: &'a mut TestAppContext, held: bool, ready: impl FnOnce(&StandIn)) -> (StandIn, StandIn, Entity<BotsView>, Option<async_channel::Sender<()>>, &'a mut VisualTestContext) {
+        let local = StandIn::at(Replies::Never, NOW);
+        let owner = local.peer_box("key_devbox").unwrap();
+        local.move_bot("bot_docs", "devbox");
+        owner.add_bot("bot_docs", "Docs", json!({"color":"mint","shape":"round","face":"calm"}));
+        ready(&owner);
+        let (page, cx) = host(cx, &local);
+        let release = held.then(|| page.update(cx, |page, _| page.hold_page_read()));
+        page.update(cx, |page, cx| page.show(Some("elsewhere:bot_docs"), cx));
+        cx.run_until_parked();
+        (local, owner, page, release, cx)
+    }
+
+    fn pass(cx: &mut VisualTestContext, seconds: u64) {
+        cx.executor().advance_clock(std::time::Duration::from_secs(seconds));
+        cx.run_until_parked();
+    }
+
+    const DOCS_PAGE: &str = "kuvo/bots/bot_docs/page";
+
+    #[gpui::test]
+    fn a_page_its_computer_cant_open_says_so_and_opens_by_itself_once_it_can(cx: &mut TestAppContext) {
+        let (_local, owner, _page, _, cx) = docs_on_devbox(cx, false, |owner| owner.bots_readable(false));
+        assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "page-failed") && !shown(cx, "elsewhere-loading"));
+        // Pressed while it still can't: the same line, with its button back.
+        click(cx, "page-failed-retry");
+        cx.run_until_parked();
+        assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "page-failed-retry"));
+        owner.bots_readable(true);
+        pass(cx, 10);
+        assert!(shown(cx, "bot-tab-memory") && !shown(cx, "page-failed"));
+        let reads = owner.seen_at("GET", DOCS_PAGE).len();
+        pass(cx, 120);
+        assert_eq!(owner.seen_at("GET", DOCS_PAGE).len(), reads, "a page that's there isn't asked for again");
+    }
+
+    #[gpui::test]
+    fn a_page_nobody_answers_for_says_so_and_a_late_answer_still_opens_it(cx: &mut TestAppContext) {
+        let (local, owner, page, release, cx) = docs_on_devbox(cx, true, |_| {});
+        assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "elsewhere-loading"));
+        // A bot at work changes its row all the time: neither the read nor the wait starts over.
+        let mut said = BoxClient::new(local.clone()).bots_said().unwrap();
+        for step in 0..4 {
+            pass(cx, 4);
+            said.elsewhere.iter_mut().find(|bot| bot.id == "bot_docs").unwrap().last_reply = Some(format!("Step {step}"));
+            page.update(cx, |page, cx| page.set_said(Reading::Ready(said.clone()), cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(owner.seen_at("GET", DOCS_PAGE).len(), 1);
+        assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "page-failed-retry") && !shown(cx, "elsewhere-loading"));
+        drop(release);
+        cx.run_until_parked();
+        assert!(shown(cx, "bot-tab-memory") && !shown(cx, "page-failed"));
+    }
+
+    #[gpui::test]
+    fn a_page_that_never_comes_is_asked_for_again(cx: &mut TestAppContext) {
+        let (_local, owner, page, release, cx) = docs_on_devbox(cx, true, |_| {});
+        pass(cx, 15);
+        assert!(shown(cx, "page-failed-retry"));
+        // Try Again says it's at it, in place, until it's too long again.
+        let again = page.update(cx, |page, _| page.hold_page_read());
+        click(cx, "page-failed-retry");
+        cx.run_until_parked();
+        assert!(shown(cx, "page-failed") && !shown(cx, "page-failed-retry"));
+        assert_eq!(owner.seen_at("GET", DOCS_PAGE).len(), 2);
+        pass(cx, 15);
+        assert!(shown(cx, "page-failed-retry"));
+        pass(cx, 60);
+        assert!(shown(cx, "bot-tab-memory") && !shown(cx, "page-failed"));
+        drop((release, again));
+    }
+
+    #[gpui::test]
+    fn a_computer_still_being_reached_isnt_called_silent_yet(cx: &mut TestAppContext) {
+        let (_local, owner, page, _, cx) = docs_on_devbox(cx, false, |owner| owner.set_down(true));
+        pass(cx, 4);
+        assert!(shown(cx, "elsewhere-loading") && !shown(cx, "page-failed"));
+        owner.set_down(false);
+        pass(cx, 2);
+        assert!(shown(cx, "bot-tab-memory"));
+        // One that stays silent is, and a bot opened after it starts afresh.
+        page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
+        cx.run_until_parked();
+        assert!(!shown(cx, "page-failed"));
+    }
+
+    #[gpui::test]
+    fn a_computer_that_stays_unreached_is_said_to_be_and_opens_once_its_back(cx: &mut TestAppContext) {
+        let (_local, owner, _page, _, cx) = docs_on_devbox(cx, false, |owner| owner.set_down(true));
+        for _ in 0..8 {
+            pass(cx, 2);
+        }
+        assert!(shown(cx, "elsewhere-head-bot_docs") && shown(cx, "page-failed-retry"));
+        owner.set_down(false);
+        pass(cx, 10);
+        assert!(shown(cx, "bot-tab-memory") && !shown(cx, "page-failed"));
+    }
+
+    #[gpui::test]
+    fn a_bot_with_thousands_of_sessions_opens_from_another_computer(cx: &mut TestAppContext) {
+        let (_local, _owner, _page, _, cx) = docs_on_devbox(cx, false, |owner| {
+            owner.set_bot_work("bot_docs", (0..3000).map(|n| json!({
+                "session":format!("ses_{n}"),"title":format!("Task {n}"),"folder":"/home/sam/docs","project":"/home/sam/docs","state":"finished","started":NOW - 60_000. * n as f64,
+            })).collect());
+        });
+        assert!(shown(cx, "bot-tab-memory") && shown(cx, "bot-section-sessions") && !shown(cx, "page-failed"));
+    }
+
     #[gpui::test]
     fn an_answer_that_comes_after_youve_gone_to_another_bot_is_its_own_bots(cx: &mut TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, NOW);
@@ -2565,4 +2675,62 @@ fn a_first_queue_item_starts_assigned_to_its_bot(cx: &mut TestAppContext) {
         workspace.area_view(Area::Queue).unwrap().read(cx).queue_page().unwrap().read(cx).draft().assignee.clone()
     });
     assert_eq!(assignee, Some(("bot".into(), "bot_release".into())));
+}
+
+/// New Bot takes a sentence: the box says who it goes to. Chief's chat opens with it sent.
+#[gpui::test]
+fn a_described_bot_goes_to_chief_in_your_words(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.with_chief(true);
+    stand_in.describe_bots(Some(json!({ "to": "chief", "words": "Describe it to Chief. You see the bot before it’s made.", "button": "Ask Chief", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" })));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    assert!(shown(cx, "new-describe-field"));
+    let field = page(&workspace, cx).read_with(cx, |page, _| page.describe_field().clone());
+    cx.simulate_input("Every Monday, tell me what changed");
+    cx.run_until_parked();
+    click(cx, "new-describe");
+    assert!(!shown(cx, "new-describe-field"));
+    assert!(workspace.read_with(cx, |workspace, _| workspace.bot_chat().is_some_and(|(bot, _)| bot == "bot_chief")), "Chief's chat");
+    let sent = bodies(&stand_in, "POST", "kuvo/sessions/ses_chief/send");
+    assert!(sent.iter().any(|body| body.to_string().contains("Make a bot: Every Monday, tell me what changed")), "{sent:?}");
+    assert!(field.read_with(cx, |field, _| field.text().is_empty()));
+}
+
+/// Chief can't: the box offers a session instead, and one that couldn't start keeps the sentence.
+#[gpui::test]
+fn a_described_bot_starts_a_session_where_chief_cant(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.describe_bots(Some(json!({ "to": "session", "words": "Describe it in a session. You see the bot before it’s made.", "button": "Start a Session", "asks": "Make a bot: " })));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    cx.simulate_input("Watch the build");
+    cx.run_until_parked();
+    click(cx, "new-describe");
+    let session = workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).expect("the session");
+    let sent = bodies(&stand_in, "POST", &format!("kuvo/sessions/{session}/send"));
+    assert!(sent.iter().any(|body| body.to_string().contains("Make a bot: Watch the build")), "{sent:?}");
+}
+
+/// While it isn't known who takes it there's nothing to press, and an older computer has no field.
+#[gpui::test]
+fn describing_a_bot_waits_until_its_known_who_takes_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.describe_bots(Some(json!({ "looking": true, "words": "Looking for Chief" })));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    let field = page(&workspace, cx).read_with(cx, |page, _| page.describe_field().clone());
+    field.update(cx, |field, cx| field.set_text("Watch the build", cx));
+    cx.run_until_parked();
+    click(cx, "new-describe");
+    assert!(shown(cx, "new-describe-field") && field.read_with(cx, |field, _| field.text() == "Watch the build"));
+    stand_in.describe_bots(None);
+    click(cx, "new-cancel");
+    click(cx, "new-bot");
+    assert!(!shown(cx, "new-describe-field") && shown(cx, "new-create"));
+    cx.simulate_input("Scout");
+    assert!(page(&workspace, cx).read_with(cx, |page, cx| page.new_fields().0.read(cx).text() == "Scout"));
 }

@@ -232,3 +232,92 @@ fn the_jump_button_shows_whenever_you_are_away_from_the_end_with_nothing_new(cx:
     cx.run_until_parked();
     assert!(!shown(cx), "back at the end");
 }
+
+#[gpui::test]
+fn what_opens_above_the_message_you_pressed_leaves_it_where_it_is(cx: &mut TestAppContext) {
+    let (view, cx) = conversation(cx, vec![300., 0., 700., 0., 500., 20., 400.]);
+    view.update(cx, |view, cx| {
+        view.list.scroll_by(px(-250.));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let pressed = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.painted.borrow()[&5]);
+    let before = pressed(cx);
+    assert!(before.top() > px(0.) && before.bottom() < px(400.), "in view: {before:?}");
+    let fold = |heights: [f32; 2], cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.list.hold(5);
+            for (ix, height) in [1, 3].into_iter().zip(heights) {
+                view.grow(ix, height, cx);
+            }
+        });
+        cx.run_until_parked();
+    };
+    // Far more than the list measures around the view, then closed again.
+    fold([1800., 160.], cx);
+    assert_eq!(pressed(cx), before);
+    fold([-1800., -160.], cx);
+    assert_eq!(pressed(cx), before);
+    // What opens inside the message itself, above its end: the end stays.
+    view.update(cx, |view, cx| {
+        view.list.hold(5);
+        view.grow(5, 700., cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pressed(cx).bottom(), before.bottom());
+}
+
+/// Something in a message at the latest opens under itself: what's above it holds still, in a
+/// conversation longer than the view and in one shorter, and closing it is as it was.
+#[gpui::test]
+fn what_opens_under_the_message_you_pressed_leaves_it_where_it_is_at_the_latest(cx: &mut TestAppContext) {
+    for heights in [vec![300., 500., 60., 40.], vec![80., 60., 40.]] {
+        let pressed = heights.len() - 2;
+        let (view, cx) = conversation(cx, heights);
+        let top = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.painted.borrow()[&pressed].top());
+        let before = top(cx);
+        for by in [150., 400.] {
+            view.update(cx, |view, cx| {
+                view.list.hold_above();
+                view.grow(pressed, by, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(top(cx), before, "opened by {by}");
+            // Drawn again, it's still there.
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            assert_eq!(top(cx), before);
+            assert!(!view.read_with(cx, |view, _| view.list.is_following()), "reading what opened");
+            view.update(cx, |view, cx| view.grow(pressed, -by, cx));
+            cx.run_until_parked();
+            assert_eq!(top(cx), before, "closed again");
+            assert!(view.read_with(cx, |view, _| view.list.is_following()), "at the latest again");
+        }
+    }
+}
+
+/// Held near a conversation's start, with less above it than the view had: the room stays over it.
+#[gpui::test]
+fn a_held_message_keeps_its_place_with_nothing_left_above_it(cx: &mut TestAppContext) {
+    let (view, cx) = conversation(cx, vec![600., 30., 900.]);
+    view.update(cx, |view, cx| {
+        view.list.scroll_by(px(-800.));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let end = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.painted.borrow()[&1].bottom());
+    let before = end(cx);
+    assert!(before > px(100.) && before < px(400.), "in view: {before:?}");
+    view.update(cx, |view, cx| {
+        view.list.hold(1);
+        view.grow(0, -590., cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(end(cx), before);
+    view.update(cx, |view, cx| {
+        view.list.hold(1);
+        view.grow(0, 590., cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(end(cx), before);
+}

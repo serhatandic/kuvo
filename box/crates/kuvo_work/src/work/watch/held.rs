@@ -198,7 +198,7 @@ impl Watcher {
             .bot_engine()
             .ok_or(())?;
         // (Gone, or moved away: nothing to wait for.)
-        let Some(session) = Self::session(&engine, id).await else {
+        let Some(session) = Self::session(&engine, id).await? else {
             self.kept().let_go_of(id).await;
             return Ok(());
         };

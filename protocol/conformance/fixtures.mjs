@@ -41,7 +41,9 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
   // A conversation, as this box keeps it: the coding agents' store (it has no engine). One that
   // takes a turn in the scenario takes it on the scripted Grok, in a folder, asking before it does
   // anything.
-  const takesTurns = new Set(scenario.steps.flatMap(step => [step.given?.session?.running && step.given.session.id, step.given?.engineEvent?.data?.sessionID]).filter(Boolean));
+  const takesTurns = new Set(scenario.steps.flatMap(({ given }) => [
+    given?.session?.running && given.session.id, given?.engineEvent?.data?.sessionID, given?.userTurn,
+  ]).filter(Boolean));
   const conversation = data => {
     engine.sessions.push(data);
     const turns = takesTurns.has(data.id) && {
@@ -94,13 +96,15 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
       // (`minutesAgo`: last active that long before the scenario runs; `outcome`: how its last turn ended.)
       const updated = given.minutesAgo === undefined ? given.updated : Date.now() - given.minutesAgo * 60_000;
       conversation({ ...sessionOf({ ...given, updated }), ...(given.model ? { model: given.model } : {}), ...(given.metadata ? { metadata: given.metadata } : {}), ...(given.outcome ? { outcome: given.outcome } : {}) });
-      if (given.running) {
-        await live();
-        await agents.holdTurn(given.id);
-      }
+      if (given.running) await fixtures.userTurn(given.id);
       if (given.running) engine.running.add(given.id);
       engine.emit({ type: "session.created", data: { sessionID: given.id } });
       if (given.running) engine.emit({ type: "session.execution.started", data: { sessionID: given.id } });
+    },
+    // A direct user prompt to an existing bot or session. Its turn stays open for the next steps.
+    async userTurn(id) {
+      await live();
+      await agents.holdTurn(id);
     },
     // `count` conversations alike, each as `session` gives one: `#` in its id and title is its
     // number from 1, and each is a minute older than the one before it, from `minutesAgo`.

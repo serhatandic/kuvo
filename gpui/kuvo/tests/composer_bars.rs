@@ -12,7 +12,7 @@ use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
 use kuvo_box::models::StartIn;
 use kuvo_ui::{Appearance, Theme};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// 2026-11-14, 09:53 UTC.
 const NOW: f64 = 1_794_650_000_000.0;
@@ -1558,6 +1558,102 @@ fn the_sessions_list_searches_and_shows_older(cx: &mut TestAppContext) {
     cx.simulate_input(" nothing");
     cx.run_until_parked();
     assert!(shown(cx, "activity-sessions-none"));
+}
+
+/// Activity with thousands behind it, its sessions' list open.
+fn thousands<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> &'a mut VisualTestContext {
+    kuvo::stand_in::activity_cases::set(stand_in, "thousands", NOW);
+    let (_, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(700.)));
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-sessions-count-2138") && shown(cx, "activity-subagents-count-1289"));
+    assert!(older_reads(stand_in).is_empty(), "opening it reads nothing more");
+    click(cx, "activity-sessions");
+    cx
+}
+
+fn older_reads(stand_in: &StandIn) -> Vec<kuvo::stand_in::Seen> {
+    stand_in.seen_at("GET", "kuvo/work/background/ses_mira/finished")
+}
+
+/// The number is of every session that ended, and scrolling to the end brings the older ones.
+#[gpui::test]
+fn older_sessions_come_as_the_list_is_scrolled_to_its_end(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let cx = thousands(cx, &stand_in);
+    assert!(shown(cx, "activity-shown-8 of 2134 finished"));
+    click(cx, "activity-show-older");
+    assert!(shown(cx, "activity-shown-28 of 2134 finished") && older_reads(&stand_in).is_empty(), "those its box listed");
+    for _ in 0..300 {
+        wheel_moves(cx, "activity-search");
+        if shown(cx, "activity-session-ses_case_done2133") {
+            break;
+        }
+    }
+    assert!(shown(cx, "activity-session-ses_case_done2133"), "the oldest is reached");
+    assert_eq!(older_reads(&stand_in).len(), 35, "each page once");
+    assert!(!shown(cx, "activity-show-older") && !shown(cx, "activity-session-ses_case_done0"), "rows far off screen aren't drawn");
+}
+
+/// A page that can't be had says so and waits to be asked again; what was read stays.
+#[gpui::test]
+fn older_sessions_that_cant_be_read_say_so_and_are_tried_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.older_rows_fail(true);
+    let cx = thousands(cx, &stand_in);
+    for _ in 0..6 {
+        wheel_moves(cx, "activity-search");
+    }
+    assert!(shown(cx, "activity-shown-Couldn’t load older sessions") && shown(cx, "activity-session-ses_case_done59"));
+    let failed = older_reads(&stand_in).len();
+    wheel_moves(cx, "activity-search");
+    assert_eq!((failed, older_reads(&stand_in).len()), (1, 1), "scrolling doesn't ask again by itself");
+    stand_in.older_rows_fail(false);
+    click(cx, "activity-show-older");
+    assert!(shown(cx, "activity-session-ses_case_done60"));
+}
+
+/// A search looks through them all, not only those read.
+#[gpui::test]
+fn searching_sessions_finds_those_not_read_yet(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut work: Vec<Value> = (0..200).map(|ix| json!({ "session": format!("ses_w{ix:03}"), "title": if ix == 190 { "Refunds: say when" } else { "Other work" }, "state": "finished", "acknowledged": true, "folder": "/Users/sam/Projects/shop", "startedBy": "bot_mira", "depth": 1, "tokens": 0,
+        "started": NOW - 3_600_000. * (ix + 2) as f64, "ended": NOW - 3_600_000. * (ix + 1) as f64 })).collect();
+    work.rotate_left(50);
+    kuvo::stand_in::activity_cases::set(&stand_in, "at-rest", NOW);
+    stand_in.set_bot_work("bot_mira", work);
+    let (_, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    click(cx, "activity-sessions");
+    click(cx, "activity-search");
+    cx.simulate_input("refunds");
+    cx.run_until_parked();
+    assert!(shown(cx, "activity-session-ses_w190") && !shown(cx, "activity-show-older"));
+    cx.simulate_input(" nothing");
+    cx.run_until_parked();
+    assert!(shown(cx, "activity-sessions-none"));
+}
+
+/// A computer behind says of its latest alone: never a number as if they were all.
+#[gpui::test]
+fn a_computer_behind_says_its_number_is_at_least_that(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_lacks(&[kuvo_box::background::PAGES]);
+    kuvo::stand_in::activity_cases::set(&stand_in, "thousands", NOW);
+    let (_, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-sessions-count-64+") && shown(cx, "activity-subagents-count-102+"));
+    click(cx, "activity-sessions");
+    for _ in 0..6 {
+        wheel_moves(cx, "activity-search");
+    }
+    assert!(shown(cx, "activity-session-ses_case_done59") && !shown(cx, "activity-show-older") && older_reads(&stand_in).is_empty());
 }
 
 /// The pictures' list shows whole rows of three.

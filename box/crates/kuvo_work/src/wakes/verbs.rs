@@ -39,7 +39,7 @@ pub enum Verb {
 
 /// A time as `kuvo-wake` reads it (seconds since 1970): +30m, +2h, +1d; a time like
 /// 2026-10-16T09:00 on the folder's clock, or with its zone (Z, +03:00, -0500); or seconds.
-fn seconds(when: &str, zone: &TimeZone, now: i64) -> Option<i64> {
+pub(crate) fn seconds(when: &str, zone: &TimeZone, now: i64) -> Option<i64> {
     if let Some(count) = when.strip_prefix('+') {
         let (count, unit) = count.split_at(count.len().checked_sub(1)?);
         // (No leading zero, which the script reads as octal.)
@@ -211,6 +211,9 @@ pub struct WakeResult {
     wake_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cancel_summary: Option<String>,
+    /// What `bot_change` did, with its Undo, or the bot `bot_propose` suggested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<serde_json::Value>,
 }
 
 /// A wake-up or watch canceled by its ID (or a wake-up's letters, which a repeating one keeps).

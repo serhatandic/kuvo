@@ -27,7 +27,9 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// The files a header with no activity stamp of its own is told by.
 fn transcript(folder: &Path) -> Option<[Stamp; 3]> {
     let wal = format!("{TRANSCRIPT}-wal");
-    Some([stamp(&folder.join(TRANSCRIPT))?, stamp(&folder.join(wal))?, stamp(&folder.join("messages.json"))?])
+    // (Opening a transcript with no WAL leaves an empty one beside it: the same.)
+    let wal = stamp(&folder.join(wal))?.filter(|(_, _, size, _)| *size != 0);
+    Some([stamp(&folder.join(TRANSCRIPT))?, wal, stamp(&folder.join("messages.json"))?])
 }
 
 struct Kept {
@@ -95,6 +97,8 @@ struct Cache {
     /// Those whose header couldn't be read when last looked at: looked at again at the next
     /// listing (one kept stays as it was meanwhile).
     retry: BTreeSet<String>,
+    /// Those listed, but whose last use couldn't be read.
+    unsure: BTreeSet<String>,
     /// The listing as last handed out, while nothing in it has changed.
     listing: Option<Arc<Vec<SessionHeader>>>,
     /// Something was read again since the listing was made (`look`).
@@ -149,6 +153,26 @@ impl Listed {
         ids: impl FnOnce() -> io::Result<Vec<String>>,
         whole: bool,
     ) -> io::Result<Arc<Vec<SessionHeader>>> {
+        self.read(root, ids, whole).map(|(headers, _)| headers)
+    }
+
+    /// As `headers`, or an error where one couldn't be read now: for whoever would take one that
+    /// isn't listed for deleted, or one that's listed for as it was.
+    pub(super) fn all(&self, root: &Path, ids: impl FnOnce() -> io::Result<Vec<String>>) -> io::Result<Arc<Vec<SessionHeader>>> {
+        let (headers, unread) = self.read(root, ids, true)?;
+        match unread {
+            Some(id) => Err(io::Error::other(format!("The session {id} couldn't be read."))),
+            None => Ok(headers),
+        }
+    }
+
+    /// The headers, and one that couldn't be read now.
+    fn read(
+        &self,
+        root: &Path,
+        ids: impl FnOnce() -> io::Result<Vec<String>>,
+        whole: bool,
+    ) -> io::Result<(Arc<Vec<SessionHeader>>, Option<String>)> {
         let mut cache = self.0.kept.lock().expect("listed conversations");
         let changed = self.0.changes.lock().expect("listed conversations").take();
         let mut unkept = Vec::new();
@@ -200,10 +224,11 @@ impl Listed {
             }
         }
         cache.changed = false;
+        let unread = cache.retry.iter().chain(&cache.unsure).next().cloned();
         if unkept.is_empty()
             && let Some(listing) = &cache.listing
         {
-            return Ok(Arc::clone(listing));
+            return Ok((Arc::clone(listing), unread));
         }
         let mut headers: Vec<SessionHeader> =
             cache.kept.values().map(|kept| kept.header.clone()).collect();
@@ -215,7 +240,7 @@ impl Listed {
         if cache.unkept.is_empty() {
             cache.listing = Some(Arc::clone(&headers));
         }
-        Ok(headers)
+        Ok((headers, unread))
     }
 }
 
@@ -223,6 +248,7 @@ impl Listed {
 /// when its files couldn't be stamped (it's looked at again at each listing). Gone, it's left out.
 fn look(root: &Path, id: &str, old: Option<Kept>, cache: &mut Cache) -> Option<SessionHeader> {
     let folder = root.join(id);
+    cache.unsure.remove(id);
     let header_file = stamp(&folder.join("session.json"));
     if let (Some(header_file), Some(was)) = (header_file, old.as_ref())
         && was.header_file == header_file
@@ -241,6 +267,15 @@ fn look(root: &Path, id: &str, old: Option<Kept>, cache: &mut Cache) -> Option<S
             }
             return None;
         }
+        // (Its header is gone or another's, but what was said in it isn't: not deleted, unread.)
+        Ok(None) if [TRANSCRIPT, "messages.json", "session.json"].iter().any(|name| std::fs::symlink_metadata(folder.join(name)).is_ok()) => {
+            cache.retry.insert(id.to_owned());
+            if old.is_some() {
+                cache.listing = None;
+                cache.changed = true;
+            }
+            return None;
+        }
         // (Gone: if it was listed, the listing as it was handed out is no longer.)
         Ok(None) => {
             if old.is_some() {
@@ -255,7 +290,7 @@ fn look(root: &Path, id: &str, old: Option<Kept>, cache: &mut Cache) -> Option<S
     cache.changed = true;
     let old_auto = header.fields.get("model").is_some_and(|model| model["providerID"] == "auto");
     let told = (activity::lacks(&header) || old_auto).then(|| transcript(&folder));
-    let mut header = activity::fill(&folder, header);
+    let (mut header, known) = activity::fill(&folder, header);
     let model_read = if old_auto {
         match super::last_assistant_model(&folder, None) {
             Ok(model) => {
@@ -268,10 +303,13 @@ fn look(root: &Path, id: &str, old: Option<Kept>, cache: &mut Cache) -> Option<S
         true
     };
     // (A file that couldn't be stamped or read is read again each time.)
-    if model_read && let (Some(header_file), None | Some(Some(_))) = (header_file, told) {
+    if known && model_read && let (Some(header_file), None | Some(Some(_))) = (header_file, told) {
         cache.kept.insert(id.to_owned(), Kept { header_file, transcript: told.flatten(), header });
         return None;
     }
     cache.unkept.insert(id.to_owned());
+    if !known {
+        cache.unsure.insert(id.to_owned());
+    }
     Some(header)
 }

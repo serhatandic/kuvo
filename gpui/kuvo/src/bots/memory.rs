@@ -435,7 +435,9 @@ impl BotsView {
             this.update(cx, |this, cx| {
                 this.tasks.remove("notes-again");
                 if key == this.page_key() && this.overview.memory.failed {
-                    this.read_overview(cx);
+                    if this.overview.failed && this.snapshot().is_some() {
+                        this.read_overview(cx);
+                    }
                     this.want_notes(cx);
                 }
             })

@@ -1,0 +1,438 @@
+//! What an agent proposes, on its card over the composer: read, changed where it's read, added or
+//! put away, and what stays when that can't be done; then the record the conversation keeps, and
+//! the way back from "not now". Against the stand-in box; clicks and keys go through the window.
+
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::ask_card::AskCard;
+use kuvo::stand_in::proposals::{Proposal, ask};
+use kuvo::stand_in::{Replies, StandIn};
+use kuvo::workspace::Workspace;
+use kuvo_box::BoxClient;
+use kuvo_ui::{Appearance, Theme};
+use serde_json::{Value, json};
+
+const NOW: f64 = 1_794_650_000_000.0;
+const CHAT: &str = "ses_dark";
+
+struct Desk<'a> {
+    stand_in: StandIn,
+    workspace: Entity<Workspace>,
+    cx: &'a mut VisualTestContext,
+}
+
+/// The window with the chat open in which its agent proposed `which`.
+fn desk<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn, height: f32) -> Desk<'a> {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1200.), px(height)));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+    });
+    let mut desk = Desk { stand_in: stand_in.clone(), workspace, cx };
+    desk.read();
+    desk
+}
+
+fn proposed(cx: &mut TestAppContext, which: Proposal) -> Desk<'_> {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.proposing(CHAT, which, NOW);
+    desk(cx, &stand_in, 820.)
+}
+
+impl Desk<'_> {
+    /// The conversation and what it waits for, as they are now.
+    fn read(&mut self) {
+        self.workspace.update_in(self.cx, |workspace, window, cx| workspace.open_read_at_once(CHAT, window, cx));
+        self.cx.run_until_parked();
+    }
+
+    fn card(&mut self) -> Entity<AskCard> {
+        self.workspace.read_with(self.cx, |workspace, cx| workspace.conversation().unwrap().read(cx).asks().clone())
+    }
+
+    fn at(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
+        self.cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+    }
+
+    fn shows(&mut self, selector: &str) -> bool {
+        self.at(selector).is_some()
+    }
+
+    fn click(&mut self, selector: &str) {
+        let at = self.at(selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+        self.cx.simulate_click(at.center(), Modifiers::default());
+        self.cx.run_until_parked();
+    }
+
+    fn write(&mut self, key: &str, words: &str) {
+        self.click(&format!("proposal-{key}"));
+        self.cx.simulate_keystrokes("cmd-a");
+        self.cx.simulate_input(words);
+        self.cx.run_until_parked();
+    }
+
+    fn text(&mut self, key: &str) -> String {
+        let card = self.card();
+        card.read_with(self.cx, |card, cx| card.proposed_field(key).unwrap().read(cx).text().to_owned())
+    }
+
+    fn sent(&self) -> Vec<Value> {
+        self.stand_in.seen_at("POST", &format!("kuvo/sessions/{CHAT}/asks/prp_release")).into_iter().map(|seen| seen.body.unwrap()).collect()
+    }
+}
+
+/// Read, changed in place, added: only what was changed goes, and the conversation keeps the card
+/// with what came of it. The composer never waits for it.
+#[gpui::test]
+fn a_proposed_skill_is_added_as_the_person_left_it(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::New);
+    assert!(desk.shows("composer-card") && !desk.shows("proposal-waits"));
+    // It's read first, as it will look; Edit Text makes its texts fields.
+    assert!(desk.shows("proposal-accept") && desk.shows("proposal-reject") && !desk.shows("proposal-description"));
+    let folded = desk.at("proposal-body").unwrap().size.height;
+    desk.click("proposal-instructions-fold");
+    assert!(desk.at("proposal-body").unwrap().size.height > folded, "all of its lines");
+    desk.click("proposal-edit");
+    assert!(desk.shows("proposal-description") && !desk.shows("proposal-edit"));
+
+    // Return and digits in a text are its words.
+    desk.write("description", "Someone asks for a release 1");
+    desk.cx.simulate_keystrokes("enter");
+    desk.cx.run_until_parked();
+    assert_eq!(desk.sent(), Vec::<Value>::new());
+    let used = desk.text("description");
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.a", "edited": { "description": used } })]);
+    assert!(!desk.shows("proposal-accept"));
+
+    desk.read();
+    assert!(desk.shows("proposed-prp_release") && desk.shows("proposed-prp_release-open"));
+    assert!(!desk.shows("proposed-prp_release-again"));
+    desk.click("proposed-prp_release-open");
+    assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), kuvo::area::Area::Marketplace);
+}
+
+/// A name that's taken puts the person at the name, with everything they wrote still there; the
+/// words go as soon as it's another one.
+#[gpui::test]
+fn a_taken_name_is_said_at_the_name_and_loses_nothing(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::New);
+    desk.click("proposal-edit");
+    desk.write("instructions", "Just tag it.");
+    desk.stand_in.refuse_proposal(409, "You already have a skill called Release checklist. Give this one another name.", Some("name"));
+    desk.click("proposal-accept");
+    let card = desk.card();
+    let failed = |desk: &mut Desk| card.read_with(desk.cx, |card, _| card.failed().map(str::to_owned));
+    assert_eq!(failed(&mut desk).as_deref(), Some("You already have a skill called Release checklist. Give this one another name."));
+    assert!(desk.shows("proposal-failed"));
+
+    // (The name is selected: typing replaces it.)
+    desk.cx.simulate_input("Release steps");
+    desk.cx.run_until_parked();
+    assert_eq!(desk.text("name"), "Release steps");
+    assert_eq!(failed(&mut desk), None);
+    assert_eq!(desk.text("instructions"), "Just tag it.");
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent().last(), Some(&json!({ "answer": "once", "version": "1.a", "edited": { "name": "Release steps", "instructions": "Just tag it." } })));
+
+    // Nothing about a text: the same button tries again.
+    let mut desk = proposed(desk.cx, Proposal::New);
+    desk.stand_in.refuse_proposal(503, "The main computer couldn’t be reached.", None);
+    desk.click("proposal-accept");
+    assert!(desk.shows("proposal-failed"));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent().len(), 2);
+    assert!(!desk.shows("proposal-accept"));
+}
+
+/// A change shows the lines that differ; Edit Text brings all of it, to change there. The skill
+/// changed meanwhile: the texts follow, but never over what the person wrote.
+#[gpui::test]
+fn a_change_shows_what_differs_and_keeps_what_was_written_when_the_skill_moves_on(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::Change);
+    assert!(desk.shows("proposal-edit") && !desk.shows("proposal-description"));
+    desk.click("proposal-edit");
+    assert!(desk.shows("proposal-description") && desk.shows("proposal-instructions") && !desk.shows("proposal-edit"));
+    desk.write("description", "A release is ready");
+
+    let mut since = ask(Proposal::Since, CHAT);
+    since["proposal"]["changes"][2]["now"] = json!("As it is now.");
+    desk.stand_in.set_asks(CHAT, vec![since]);
+    desk.read();
+    assert!(desk.shows("proposal-said"));
+    assert_eq!(desk.text("description"), "A release is ready");
+    assert_eq!(desk.text("instructions"), "As it is now.");
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.b", "edited": { "description": "A release is ready" } })]);
+}
+
+/// Not now leaves one line in the conversation, from which the card comes back. The person's own
+/// skill has nothing to save until they change something.
+#[gpui::test]
+fn put_away_it_comes_back_and_by_hand_save_waits_for_a_change(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::New);
+    desk.click("proposal-reject");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "reject", "version": "1.a" })]);
+    desk.read();
+    assert!(!desk.shows("proposal-accept") && !desk.shows("proposed-prp_release-open"));
+    desk.click("proposed-prp_release-again");
+    assert_eq!(desk.sent().last(), Some(&json!({ "answer": "again" })));
+    desk.read();
+    assert!(desk.shows("proposal-accept"));
+    // (One card at a time: its record is back once it's answered again.)
+    assert!(!desk.shows("proposed-prp_release-again"));
+
+    let mut desk = proposed(desk.cx, Proposal::ByHand);
+    assert!(!desk.shows("proposal-accept") && !desk.shows("proposal-reject") && !desk.shows("proposal-said"));
+    let was = desk.text("description");
+    desk.write("description", "A release");
+    assert!(desk.shows("proposal-accept") && desk.shows("proposal-said"));
+    desk.write("description", &was);
+    assert!(!desk.shows("proposal-accept"));
+}
+
+/// What was written stays through closing the app, until the agent proposes something else.
+/// Left until it ended by itself: its line is where the chat was then, and opens it again.
+#[gpui::test]
+fn one_nobody_answered_leaves_a_line_that_opens_it_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.proposing(CHAT, Proposal::New, NOW);
+    stand_in.offer_left(CHAT, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    assert!(!desk.shows("proposal-accept"));
+    desk.click("proposed-prp_release-again");
+    assert_eq!(desk.sent().last(), Some(&json!({ "answer": "again" })));
+    desk.read();
+    assert!(desk.shows("proposal-accept") && !desk.shows("proposed-prp_release-again"));
+}
+
+#[gpui::test]
+fn what_was_written_is_there_after_the_app_starts_again(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.proposing(CHAT, Proposal::New, NOW);
+    cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+    let mut desk = self::desk(cx, &stand_in, 820.);
+    desk.click("proposal-edit");
+    desk.write("description", "A release is ready");
+    desk.cx.update(|window, cx| {
+        kuvo::unsent::write_now(cx).unwrap();
+        window.remove_window();
+    });
+    let cx: &mut TestAppContext = desk.cx;
+    cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+    let mut again = self::desk(cx, &stand_in, 820.);
+    assert_eq!(again.text("description"), "A release is ready");
+    again.click("proposal-accept");
+    assert_eq!(again.sent().last(), Some(&json!({ "answer": "once", "version": "1.a", "edited": { "description": "A release is ready" } })));
+}
+
+/// In a short window the buttons stay on screen; the texts scroll.
+#[gpui::test]
+fn its_buttons_stay_in_a_short_window(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.proposing(CHAT, Proposal::New, NOW);
+    let mut desk = desk(cx, &stand_in, 480.);
+    let accept = desk.at("proposal-accept").expect("the button");
+    let card = desk.at("ask-card").expect("the card");
+    assert!(accept.bottom() < px(480.) && accept.bottom() <= card.bottom(), "{accept:?} {card:?}");
+    assert!(card.top() > px(0.));
+}
+
+/// A new bot is its face, its name, the start of its real job, when it works and on which plan,
+/// and what it's told each time. Details shows the rest; a press on the job writes in it.
+#[gpui::test]
+fn a_new_bot_shows_the_start_of_its_job_and_all_of_it_on_one_press(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::Bot);
+    for part in ["proposal-name", "proposal-job", "proposal-when", "proposal-model", "proposal-wake:0", "proposal-accept", "proposal-reject"] {
+        assert!(desk.shows(part), "{part}");
+    }
+    assert!(!desk.shows("proposal-edit") && !desk.shows("proposal-computer") && !desk.shows("proposal-personality"));
+    let short = desk.at("proposal-job").unwrap().size.height;
+    desk.click("proposal-job-all");
+    assert!(desk.at("proposal-job").unwrap().size.height > short, "all of its lines");
+    assert!(desk.shows("proposal-computer") && desk.shows("proposal-personality") && !desk.shows("proposal-details"));
+    desk.click("proposal-job-less");
+    assert!(!desk.shows("proposal-computer"));
+    desk.click("proposal-details");
+    assert!(desk.shows("proposal-computer"));
+    desk.click("proposal-job-less");
+
+    // The job itself is a way in: it opens to be written in, and only that goes with the yes.
+    desk.click("proposal-job");
+    desk.cx.simulate_keystrokes("cmd-a");
+    desk.cx.simulate_input("Read the storefront only.");
+    desk.cx.run_until_parked();
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.a", "edited": { "job": "Read the storefront only." } })]);
+}
+
+/// While its agent reads what the person wrote there's no yes to the old one; proposed again, it's
+/// the same card, as open as it was, and can be created.
+#[gpui::test]
+fn a_new_bot_being_changed_waits_and_comes_back_on_the_same_card(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::Bot);
+    desk.click("proposal-details");
+    desk.stand_in.set_asks(CHAT, vec![ask(Proposal::BotHeld, CHAT)]);
+    desk.read();
+    assert!(desk.shows("proposal-working"));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), Vec::<Value>::new());
+
+    desk.stand_in.set_asks(CHAT, vec![ask(Proposal::BotChanged, CHAT)]);
+    desk.read();
+    assert!(!desk.shows("proposal-working") && desk.shows("proposal-computer"), "as open as it was");
+    assert!(desk.text("job").contains("five lines"));
+    // (The first press on what was just put there only settles the card.)
+    desk.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "2.a" })]);
+}
+
+/// Created, the card stays in the chat and follows the bot's first work to the start of what it
+/// says. Its chat opens from there once the bot is listed, not before.
+#[gpui::test]
+fn a_created_bots_card_follows_its_first_work(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::Bot);
+    desk.click("proposal-accept");
+    desk.read();
+    assert!(desk.shows("proposed-prp_release-said") && !desk.shows("proposed-prp_release-open"));
+
+    let now = |desk: &mut Desk, first: Value| {
+        desk.stand_in.digest_works(first, NOW);
+        desk.workspace.update_in(desk.cx, |workspace, _, cx| workspace.read_bots_at_once(cx));
+        desk.cx.run_until_parked();
+    };
+    now(&mut desk, json!({ "state": "working", "words": "Created. It’s on its first work." }));
+    assert!(desk.shows("proposed-prp_release-working") && desk.shows("proposed-prp_release-open"));
+    let before = desk.at("proposed-prp_release").unwrap().size.height;
+    now(&mut desk, json!({ "state": "done", "words": "Its first work is done.", "result": "Customers can now pay with a saved card. Two checkout errors are fixed." }));
+    assert!(!desk.shows("proposed-prp_release-working") && desk.shows("proposed-prp_release-said"));
+    assert!(desk.at("proposed-prp_release").unwrap().size.height > before, "the start of what it said");
+    desk.click("proposed-prp_release-open");
+    assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), kuvo::area::Area::Bots);
+}
+
+/// What an agent changed at once is a line each, with its own way back: that one goes, the rest stay,
+/// and its line says how it is again.
+#[gpui::test]
+fn each_change_to_a_bot_goes_back_by_itself(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.changed_bots(CHAT, false, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    for id in ["prp_model", "prp_job", "prp_pause"] {
+        assert!(desk.shows(&format!("changed-{id}-undo")), "{id}");
+    }
+    let tall = desk.at("changed-prp_job").unwrap().size.height;
+    assert!(tall > desk.at("changed-prp_model").unwrap().size.height, "with the lines that differ");
+    desk.click("changed-prp_model-undo");
+    let sent: Vec<Value> = desk.stand_in.seen_at("POST", &format!("kuvo/sessions/{CHAT}/asks/prp_model")).into_iter().map(|seen| seen.body.unwrap()).collect();
+    assert_eq!(sent, vec![json!({ "answer": "undo" })]);
+    desk.read();
+    assert!(desk.shows("changed-prp_model") && !desk.shows("changed-prp_model-undo"), "its line stays, and can't go back twice");
+    assert!(desk.shows("changed-prp_job-undo") && desk.shows("changed-prp_pause-undo"));
+    assert!(!desk.shows("proposed-prp_model"), "said once, where the change stands");
+}
+
+/// Changed again since, it can't go back: the line says so and opens the bot.
+#[gpui::test]
+fn a_change_that_was_changed_since_offers_no_undo(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.changed_bots(CHAT, true, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    assert!(!desk.shows("changed-prp_job-undo") && desk.shows("changed-prp_job-open"));
+    assert!(desk.shows("changed-prp_model-undo"));
+    desk.workspace.update_in(desk.cx, |workspace, _, cx| workspace.read_bots_at_once(cx));
+    desk.cx.run_until_parked();
+    desk.click("changed-prp_job-open");
+    assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), kuvo::area::Area::Bots);
+}
+
+/// A suggested bot is a line under the answer: no card until it's asked for, and a no is said there
+/// and can be taken back.
+#[gpui::test]
+fn a_suggested_bot_is_one_line_until_the_person_wants_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.suggested_bot(CHAT, NOW);
+    let mut desk = desk(cx, &stand_in, 820.);
+    let line = "changed-prp_suggest";
+    assert!(desk.shows(&format!("{line}-undo")) && desk.shows(&format!("{line}-show")) && !desk.shows("proposal-accept"));
+    desk.click(&format!("{line}-undo"));
+    desk.read();
+    assert!(desk.shows(&format!("{line}-undo")) && !desk.shows(&format!("{line}-show")), "only its Undo is left");
+    desk.click(&format!("{line}-undo"));
+    desk.read();
+    desk.click(&format!("{line}-show"));
+    desk.read();
+    assert!(desk.shows("proposal-accept"), "its card");
+    assert!(!desk.shows(line), "a withdrawn offer doesn't leave its suggestion in the chat");
+    let sent: Vec<Value> = desk.stand_in.seen_at("POST", &format!("kuvo/sessions/{CHAT}/asks/prp_suggest")).into_iter().map(|seen| seen.body.unwrap()).collect();
+    assert_eq!(sent, vec![json!({ "answer": "undo" }), json!({ "answer": "restore" }), json!({ "answer": "show" })]);
+}
+
+/// A team is one card with a row each: one left out isn't in the yes, whose words count along. A
+/// row opens to all of its bot, and Back returns; what's written there goes with that bot.
+#[gpui::test]
+fn a_team_is_one_card_and_the_yes_is_for_those_left_in(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::BotTeam);
+    for row in ["bot_digest", "bot_review", "bot_deps"] {
+        assert!(desk.shows(&format!("proposal-row-{row}")) && desk.shows(&format!("proposal-row-{row}-in")), "{row}");
+    }
+    assert!(!desk.shows("proposal-back"));
+    desk.click("proposal-row-bot_deps-in");
+    assert!(desk.shows("proposal-row-bot_deps"), "left out, and still there to take in again");
+    assert!(!desk.shows("proposal-back"), "a press on its tick opens nothing");
+
+    desk.click("proposal-row-bot_review");
+    assert!(desk.shows("proposal-back") && !desk.shows("proposal-row-bot_digest"));
+    for part in ["proposal-bot_review/name", "proposal-bot_review/when", "proposal-bot_review/wake:0", "proposal-accept"] {
+        assert!(desk.shows(part), "{part}");
+    }
+    desk.write("bot_review/name", "Reviewer");
+    desk.click("proposal-back");
+    assert!(desk.shows("proposal-row-bot_digest") && !desk.shows("proposal-back"));
+    desk.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.a", "edited": { "bot_review/name": "Reviewer" }, "picked": ["bot_digest", "bot_review"] })]);
+}
+
+/// With all of them left out there's nothing to say yes to. Escape goes back from one before it
+/// puts the card away.
+#[gpui::test]
+fn a_team_with_nobody_left_in_has_no_yes(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::BotTeam);
+    for row in ["bot_digest", "bot_review", "bot_deps"] { desk.click(&format!("proposal-row-{row}-in")); }
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), Vec::<Value>::new());
+    desk.click("proposal-row-bot_digest-in");
+    desk.click("proposal-row-bot_digest");
+    desk.cx.simulate_keystrokes("escape");
+    desk.cx.run_until_parked();
+    assert!(desk.shows("proposal-row-bot_digest") && !desk.shows("proposal-back"));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.a", "picked": ["bot_digest"] })]);
+}
+
+/// Two of three are made: their rows say so, and Try Again is for the missing one alone. Once all
+/// are, each row in the chat follows its bot.
+#[gpui::test]
+fn a_team_made_in_part_tries_only_the_missing_one_again(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::BotTeamPart);
+    assert!(!desk.shows("proposal-row-bot_digest-in") && !desk.shows("proposal-row-bot_deps-in"));
+    desk.click("proposal-accept");
+    assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.b", "picked": ["bot_deps"] })]);
+    desk.read();
+    assert!(desk.shows("proposed-prp_release-bot_digest") && !desk.shows("proposed-prp_release-bot_digest-open"), "not listed yet");
+    desk.stand_in.team_works(NOW);
+    desk.workspace.update_in(desk.cx, |workspace, _, cx| workspace.read_bots_at_once(cx));
+    desk.cx.run_until_parked();
+    desk.click("proposed-prp_release-bot_deps-open");
+    assert_eq!(desk.workspace.read_with(desk.cx, |workspace, _| workspace.area()), kuvo::area::Area::Bots);
+}
