@@ -209,7 +209,7 @@ mod tests {
     /// The items a view lists with `owners=` these.
     fn found(owner: &str) -> Vec<String> {
         let (owners, query) = (owners(), Query::read(&format!("kuvo/work-queue?owner=all&owners={owner}")));
-        items().iter().filter(|item| query.includes(item, "", &owners)).map(|item| item["id"].as_str().unwrap().to_owned()).collect()
+        items().iter().filter(|item| query.includes(&super::super::Row::told((*item).clone()), "", &owners)).map(|item| item["id"].as_str().unwrap().to_owned()).collect()
     }
 
     #[test]
@@ -310,7 +310,7 @@ mod tests {
         );
         let found = |owner: &str| {
             let query = Query::read(&format!("kuvo/work-queue?owner=all&owners={owner}"));
-            items.iter().filter(|item| query.includes(item, "", &owners)).map(|item| item["id"].as_str().unwrap()).collect::<Vec<_>>()
+            items.iter().filter(|item| query.includes(&super::super::Row::told((*item).clone()), "", &owners)).map(|item| item["id"].as_str().unwrap()).collect::<Vec<_>>()
         };
         assert_eq!(found("claude-code"), ["here", "working", "idle"]);
         assert_eq!(found("codex-cli"), ["nested"]);

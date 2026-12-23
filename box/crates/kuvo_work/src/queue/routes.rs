@@ -5,7 +5,7 @@ use super::{
     reads::Reads,
     refs::References,
     sessions::Sessions,
-    store::{Error, Store, owner_id},
+    store::{Error, Item, Store, owner_id},
     told,
     view::{self, Query},
 };
@@ -27,9 +27,10 @@ use kuvo_server::{
     Access, Caller, JsonLine, LocalOrigin, Refusal, Registry, RouteReply, Transport,
 };
 use kuvo_setup::SetupHandle;
+use kuvo_store::files::FileStamp;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::{io, path::Path, sync::Arc, time::Duration};
+use std::{io, path::Path, sync::{Arc, Weak}, time::Duration};
 
 pub struct Network {
     pub peers: Reader,
@@ -428,6 +429,12 @@ impl Views {
             .collect())
     }
 
+    /// None where it can't be said: then it counts as changed.
+    async fn standing(&self) -> Option<Standing> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || Standing::read(&store).ok()).await.ok().flatten()
+    }
+
     async fn read(&self, query: Arc<Query>, wait: Duration) -> Result<Value, Refusal> {
         self.read_with_deadline(query, wait).await.map(|(value, _)| value)
     }
@@ -467,6 +474,33 @@ impl Views {
     }
 }
 
+/// What a list is made from in the queue's own folder, to tell whether it changed since without
+/// making the list. (A receipt or a journal is written there too, and shows in none.)
+struct Standing {
+    /// (Not held: the store changes its own list in place, as long as no one holds it. Its
+    /// allocation stays while this does, so its address names it.)
+    items: Weak<Vec<Arc<Item>>>,
+    main: Option<String>,
+    beside: Vec<Option<FileStamp>>,
+}
+
+/// The files and folders beside the items that a list shows something of.
+const BESIDE: [&str; 7] = ["peers", "to-main", "moved.json", "taken.json", "labels.json", "seen.json", "opened.json"];
+
+impl Standing {
+    fn read(store: &Store) -> Result<Self, Error> {
+        Ok(Self {
+            items: Arc::downgrade(&store.items()?),
+            main: super::copies::files::checked_mark(store)?.map(|mark| mark.main),
+            beside: BESIDE.iter().map(|name| kuvo_store::files::file_stamp(&store.root.join(name))).collect::<io::Result<_>>()?,
+        })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.items, &other.items) && self.main == other.main && self.beside == other.beside
+    }
+}
+
 fn query(path: &str) -> Result<Query, Refusal> {
     let query = Query::read(path);
     if query.owner != "all" && !owner_id(&query.owner) {
@@ -495,7 +529,8 @@ fn follow(registry: &mut Registry, views: Views) {
             let mut peer_view = peers.view();
             let mut setup = reader.setup.clone();
             let mut readings = reader.github.changes();
-            let mut outside = super::store::outside_changes();
+            // (Told once a change is finished, however many files it wrote.)
+            let mut writes = super::store::writes();
             let mut bots_files = kuvo_os::watch::FileSet::new(watchers.clone());
             if let Some(home) = folder.parent().and_then(std::path::Path::parent) {
                 bots_files.set_child_files(home.join("bots"), ["bot.json", "session"]);
@@ -503,6 +538,7 @@ fn follow(registry: &mut Registry, views: Views) {
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let mut last = None;
                 loop {
+                    let standing = reader.standing().await;
                     let Ok((value, read_at)) = reader.read_with_deadline(query.clone(), Duration::ZERO).await else { break };
                     // The due-date calculation needs the local calendar and time zone.
                     let date = jiff::Zoned::now();
@@ -523,12 +559,13 @@ fn follow(registry: &mut Registry, views: Views) {
                         let peer_deadline = peer_view.next_standing_change(peer_now)
                             .map(|at| now.saturating_add(at.saturating_sub(peer_now)));
                         let deadline = [read_at, midnight, peer_deadline].into_iter().flatten().min();
+                        let mut written = false;
                         let relevant = tokio::select! {
                             () = call.cancel.cancelled() => return,
-                            () = queue_change(&mut files) => true,
-                            _ = outside.changed() => true,
+                            () = beside_change(&mut files) => true,
+                            _ = writes.changed() => { written = true; true }
                             _ = bots_files.changed() => true,
-                            changed = catalog.changed() => if !changed { return } else { true },
+                            changed = catalog.changed_beyond_moments() => if !changed { return } else { true },
                             changed = setup.changed() => if !changed { return } else { true },
                             changed = readings.changed() => if changed.is_err() { return } else { true },
                             changed = peers.changed() => {
@@ -540,6 +577,11 @@ fn follow(registry: &mut Registry, views: Views) {
                             }
                             () = wait_follow(deadline) => true,
                         };
+                        if written && let Some(before) = &standing
+                            && reader.standing().await.is_some_and(|now| now.same(before))
+                        {
+                            continue;
+                        }
                         if relevant { break; }
                     }
                 }
@@ -557,7 +599,9 @@ async fn wait_follow(at: Option<i64>) {
     }
 }
 
-async fn queue_change(watcher: &mut Option<Subscription>) {
+/// A change to the files beside the items. (The items' own are told of by `writes`, those another
+/// program changed included.)
+async fn beside_change(watcher: &mut Option<Subscription>) {
     use kuvo_os::watch::Notice;
     if let Some(watcher) = watcher {
         while let Some(notice) = watcher.recv().await {
@@ -565,7 +609,7 @@ async fn queue_change(watcher: &mut Option<Subscription>) {
                 Notice::Changed { paths }
                     if !paths.iter().any(|path| {
                         path.components().next().is_some_and(|part| {
-                            ["queues", "peers", "copy", "to-main", "moved.json", "labels.json", "seen.json"]
+                            ["peers", "to-main", "moved.json", "labels.json", "seen.json"]
                                 .iter()
                                 .any(|name| part.as_os_str() == *name)
                         })
@@ -645,3 +689,6 @@ pub(crate) fn local_work_queue_app(caller: &Caller) -> bool {
         })
     )
 }
+
+#[cfg(test)]
+mod line_tests;

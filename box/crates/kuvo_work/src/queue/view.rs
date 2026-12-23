@@ -15,7 +15,8 @@ use kuvo_setup::{QueueLabel as Label, QueueSetup};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, HashSet},
+    borrow::Cow,
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -24,6 +25,10 @@ mod history;
 mod nesting;
 mod owners;
 mod related;
+mod rows;
+use rows::Row;
+#[cfg(test)]
+pub(super) use rows::made;
 
 /// The labels filter for items without a label (`labels=none`): a label's id is always `lbl_…`.
 pub(crate) const NO_LABEL: &str = "none";
@@ -160,31 +165,24 @@ impl Query {
             .all(|word| search.contains(word))
     }
 
-    fn includes(&self, summary: &Value, key: &str, owners: &owners::Owners<'_>) -> bool {
+    fn includes(&self, row: &Row<'_>, key: &str, owners: &owners::Owners<'_>) -> bool {
         self.filters.iter().all(|(filter, names)| {
             let contains = |name: &str| names.iter().any(|each| each == name);
             match filter.as_str() {
-                "computers" => summary["computer"]["key"]
-                    .as_str()
-                    .map_or_else(|| contains("") || contains(key), contains),
+                "computers" => row.computer.as_ref()
+                    .map_or_else(|| contains("") || contains(key), |computer| contains(&computer.key)),
                 // (One of `ownerFilters` by its id, or an item's `owner` as it is.)
                 "owners" => {
-                    let owner = summary["owner"].as_str().unwrap_or_default();
+                    let (owner, sessions, assignee) = row.whose();
                     contains(owner)
                         || owners
-                            .of(owner, array(summary.get("sessions")), &summary["assignee"])
+                            .of(owner, sessions, assignee)
                             .into_iter()
                             .any(contains)
                 }
-                "sources" => contains(summary["source"]["kind"].as_str().unwrap_or("none")),
-                "labels" => {
-                    let labels = array(summary.get("labels"));
-                    if labels.is_empty() {
-                        contains(NO_LABEL)
-                    } else {
-                        labels.iter().filter_map(Value::as_str).any(contains)
-                    }
-                }
+                "sources" => contains(row.source.as_deref().unwrap_or("none")),
+                "labels" if row.labels.is_empty() => contains(NO_LABEL),
+                "labels" => row.labels.iter().any(|label| contains(label)),
                 _ => true,
             }
         })
@@ -304,6 +302,8 @@ pub(super) fn list(
     setup: Option<&QueueSetup>,
     peers: &View,
 ) -> Result<Value, Error> {
+    #[cfg(test)]
+    rows::made(store, 1, 0);
     let all = store.items()?;
     let seen = Seen::read(store)?;
     let mut labels = labels::shown(store, setup)?;
@@ -359,12 +359,15 @@ pub(super) fn list(
     // A sub-item names its parent, and a parent how many of its sub-items are done, so a list
     // nests them.
     let parents = super::refs::parents(&all);
-    let mut subs: std::collections::HashMap<&str, (usize, usize)> = std::collections::HashMap::new();
-    for (child, parent) in &parents {
-        let done = all.iter().any(|item| item.id == *child && item.status == "done");
-        let count = subs.entry(*parent).or_default();
-        count.0 += usize::from(done);
-        count.1 += 1;
+    let mut subs: HashMap<&str, (usize, usize)> = HashMap::new();
+    for parent in parents.values() {
+        subs.entry(*parent).or_default().1 += 1;
+    }
+    let done: HashSet<&str> = all.iter()
+        .filter(|item| item.status == "done" && parents.contains_key(item.id.as_str()))
+        .map(|item| item.id.as_str()).collect();
+    for child in done {
+        subs.entry(parents[child]).or_default().0 += 1;
     }
     // Sidebar counts are of the owner's whole queue, not the current search or filters.
     let mut labels_open: BTreeMap<&str, usize> =
@@ -378,14 +381,7 @@ pub(super) fn list(
                 continue;
             }
             // Use the effective status, including a closure read from GitHub.
-            let open = if let Some(source) = item.source() {
-                let mut row = json!({"status": item.status, "source": source});
-                seen.apply(references, &mut row);
-                row["status"].as_str().is_some_and(|id| !status::closed(id))
-            } else {
-                !status::closed(&item.status)
-            };
-            if open {
+            if !status::closed(&rows::standing(item, references, &seen).status) {
                 open_total += 1;
                 let mut labelled = false;
                 for id in &item.labels {
@@ -420,19 +416,7 @@ pub(super) fn list(
         .into_iter()
         .filter(|item| query.finds(item, &labels))
     {
-        let mut row = summary(item, today, references, &seen, sessions, &assignees);
-        if let Some(parent) = parents.get(item.id.as_str()) {
-            row["parent"] = (*parent).into();
-        }
-        if let Some((done, count)) = subs.get(item.id.as_str()) {
-            row["subItems"] = json!({"done": done, "all": count});
-        }
-        row["labels"] = json!(
-            item.labels
-                .iter()
-                .filter(|id| labels.iter().any(|label| label.id == **id))
-                .collect::<Vec<_>>()
-        );
+        let row = Row::of(item, parents.get(item.id.as_str()).copied(), &labels, references, &seen);
         if !query.includes(&row, key, &filed) {
             continue;
         }
@@ -468,89 +452,89 @@ pub(super) fn list(
         }
         row
     };
-    let keep_remote = |row: &Value| query.finds_told(row, &labels) && query.includes(row, key, &filed);
-    items.extend(elsewhere.items.into_iter().filter(keep_remote).map(remote));
+    // (An older computer's rows come whole: there are none once it's updated.)
+    let keep_remote = |row: &Value| query.finds_told(row, &labels) && query.includes(&Row::told(row.clone()), key, &filed);
+    items.extend(elsewhere.items.into_iter().filter(keep_remote).map(remote).map(Row::told));
     removed.extend(
         elsewhere
             .removed
             .into_iter()
             .filter(keep_remote)
             .map(remote)
-            .map(|row| (row["removed"]["at"].as_f64().unwrap_or_default(), row)),
+            .map(|row| (row["removed"]["at"].as_f64().unwrap_or_default(), Row::told(row))),
     );
     // Count chips before the status narrowing, and everything else after it.
     let mut chip_statuses: BTreeMap<&str, usize> =
         STATUSES.iter().map(|status| (status.id, 0)).collect();
-    for row in &items {
-        if let Some(id) = row["status"].as_str() {
-            *chip_statuses.entry(id).or_default() += 1;
-        }
+    for row in items.iter().filter(|row| !row.status.is_empty()) {
+        *chip_statuses.entry(&row.status).or_default() += 1;
     }
     let open_matching: usize = chip_statuses.iter()
         .filter(|(id, _)| !status::closed(id))
         .map(|(_, count)| count)
         .sum();
     let chip_statuses = json!(chip_statuses);
-    items.retain(|row| query.includes_status(row["status"].as_str().unwrap_or_default()));
+    items.retain(|row| query.includes_status(&row.status));
     if !query.includes_status("removed") {
         removed.clear();
     }
-    let place = |item: &Value| {
-        STATUSES
-            .iter()
-            .position(|status| item["status"].as_str() == Some(status.id))
-            .unwrap_or(99)
-    };
-    let computer = |item: &Value| {
-        item.get("computer").map_or_else(
-            || "0".to_owned(),
-            |computer| {
-                format!(
-                    "1 {} {}",
-                    computer["name"].as_str().unwrap_or_default(),
-                    computer["key"].as_str().unwrap_or_default()
-                )
-            },
-        )
-    };
     let collation = Collator::try_new(Default::default(), CollatorOptions::default())
         .expect("the root collation is compiled in");
     items.sort_by(|left, right| {
-        place(left)
-            .cmp(&place(right))
-            .then_with(|| collation.compare(&computer(left), &computer(right)))
+        left.place
+            .cmp(&right.place)
+            .then_with(|| match (&left.computer, &right.computer) {
+                (Some(left), Some(right)) => collation.compare(&left.words, &right.words),
+                (left, right) => left.is_some().cmp(&right.is_some()),
+            })
             .then_with(|| {
-                if !query.newest || !left["status"].as_str().is_some_and(status::closed) {
+                if !query.newest || !status::closed(&left.status) {
                     return std::cmp::Ordering::Equal;
                 }
-                let closed = |row: &Value| row["doneAt"].as_f64().unwrap_or_else(|| row["updated"]["at"].as_f64().unwrap_or_default());
-                closed(right).total_cmp(&closed(left))
+                right.closed.total_cmp(&left.closed)
             })
-            .then_with(|| {
-                left["order"]
-                    .as_f64()
-                    .unwrap_or_default()
-                    .total_cmp(&right["order"].as_f64().unwrap_or_default())
-            })
+            .then_with(|| left.order.total_cmp(&right.order))
     });
     removed.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut removed: Vec<_> = removed.into_iter().map(|(_, row)| row).collect();
     // Counted whole, before each status is cut to as far down as the view asks.
-    let mut counted = counts(&items, &removed, &labels, key, &elsewhere.computers);
-    counted["lanes"] = nesting::lanes(&items, &counted["statuses"]);
+    let mut counted = counts(&items, removed.len(), &labels, key, &elsewhere.computers);
+    counted["lanes"] = nesting::lanes(&items.iter().map(Row::spot).collect::<Vec<_>>(), &counted["statuses"]);
     // Each status listed as far down as the view asks, and how many more it has.
     let mut more = BTreeMap::<String, usize>::new();
     let mut listed = BTreeMap::<String, usize>::new();
     items.retain(|row| {
-        let status = row["status"].as_str().unwrap_or_default();
-        let shown = listed.entry(status.to_owned()).or_default();
-        let keep = query.window(status).is_none_or(|rows| *shown < rows);
+        let shown = match listed.get_mut(row.status.as_ref()) {
+            Some(shown) => shown,
+            None => listed.entry(row.status.clone().into_owned()).or_default(),
+        };
+        let keep = query.window(&row.status).is_none_or(|rows| *shown < rows);
         *shown += usize::from(keep);
         keep
     });
     if let Some(rows) = query.window("removed") {
         removed.truncate(rows);
     }
+    // Only now is a full row made, for each that's sent.
+    let full = |row: Row<'_>| {
+        let item = match row.full {
+            rows::Full::Told(row) => return row,
+            rows::Full::Of(item) => item,
+        };
+        #[cfg(test)]
+        rows::made(store, 0, 1);
+        let mut full = summary(item, today, references, &seen, sessions, &assignees);
+        if let Some(parent) = row.parent {
+            full["parent"] = parent.into();
+        }
+        if let Some((done, count)) = subs.get(item.id.as_str()) {
+            full["subItems"] = json!({"done": done, "all": count});
+        }
+        full["labels"] = json!(row.labels);
+        full
+    };
+    let mut items: Vec<Value> = items.into_iter().map(full).collect();
+    let removed: Vec<Value> = removed.into_iter().map(full).collect();
     nesting::place(&mut items);
     for (status, all) in counted["statuses"].as_object().into_iter().flatten() {
         let left = (all.as_u64().unwrap_or_default() as usize)
@@ -605,8 +589,8 @@ pub(super) fn list(
 
 /// A view's counts, of every row it has.
 fn counts<'a>(
-    items: &'a [Value],
-    removed: &[Value],
+    items: &'a [Row<'a>],
+    deleted: usize,
     labels: &'a [Label],
     key: &'a str,
     computers: &'a [Value],
@@ -626,22 +610,21 @@ fn counts<'a>(
             .map(|key| (key, 0)),
     );
     let mut open = 0;
-    let deleted = removed.len();
     for row in items {
         *by_computer
-            .entry(row["computer"]["key"].as_str().unwrap_or(key))
+            .entry(row.computer.as_ref().map_or(key, |computer| &computer.key))
             .or_default() += 1;
-        if let Some(status) = row["status"].as_str() {
-            *by_status.entry(status).or_default() += 1;
-            open += usize::from(!status::closed(status));
+        if !row.status.is_empty() {
+            *by_status.entry(&row.status).or_default() += 1;
+            open += usize::from(!status::closed(&row.status));
         }
-        if let Some(priority) = row["priority"].as_str() {
-            *by_priority.entry(priority).or_default() += 1;
+        if !row.priority.is_empty() {
+            *by_priority.entry(&row.priority).or_default() += 1;
         }
-        for label in array(row.get("labels")).iter().filter_map(Value::as_str) {
+        for label in &row.labels {
             *by_label.entry(label).or_default() += 1;
         }
-        if let Some(source) = row["source"]["kind"].as_str() {
+        if let Some(source) = row.source.as_deref() {
             *sources.entry(source).or_default() += 1;
         }
     }
@@ -649,8 +632,8 @@ fn counts<'a>(
     // page listed.)
     let needs_you_at: Vec<i64> = items
         .iter()
-        .filter(|row| row["computer"].is_null() && row["status"] == "needs-you")
-        .filter_map(|row| row["updated"]["at"].as_f64().map(|at| at as i64))
+        .filter(|row| row.computer.is_none() && row.status == "needs-you")
+        .map(|row| row.updated as i64)
         .collect();
     json!({
         "open": open, "statuses": by_status, "priorities": by_priority, "labels": by_label,
