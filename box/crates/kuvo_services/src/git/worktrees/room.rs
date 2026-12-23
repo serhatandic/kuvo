@@ -125,6 +125,11 @@ pub(super) fn left_empty(root: &Path) -> bool {
     }
 }
 
+/// It's certain that nothing is at `path`.
+fn not_there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 /// When any of the sessions was last used; none where one doesn't say.
 pub(super) fn last_used(rows: &[&WorktreeConversation]) -> Option<SystemTime> {
     rows.iter()
@@ -158,6 +163,7 @@ impl Owner {
             .folders()
             .close(&tree.root)
             .ok_or_else(|| Stays::for_now("Something works in it."))?;
+        self.set_right(&tree.root).await?;
         if left_empty(&tree.root) {
             return self.tidy_leftover(&tree, tree.has_session(rows)).await.map(|()| 0);
         }
@@ -308,10 +314,10 @@ impl Owner {
 
     /// The worktree is where it was, and nothing says it was to go.
     async fn undo(&self, moving: &Moving) {
-        if moving.aside.exists() {
+        if !not_there(&moving.aside) {
             // (Something can have made its folder again meanwhile, empty.)
             let _ = std::fs::remove_dir(&moving.root);
-            if moving.root.exists() || rename(&moving.aside, &moving.root).is_err() {
+            if !not_there(&moving.root) || rename(&moving.aside, &moving.root).is_err() {
                 // It's noted, so it's tried again: nothing of it is lost where it is.
                 eprintln!("A worktree set aside couldn't have its name back: {}", moving.aside.display());
                 return;
@@ -319,6 +325,24 @@ impl Owner {
         }
         self.drop_kept(&moving.project, &moving.root, &moving.id).await;
         let _ = change(&self.home, |records| records.over(moving)).await;
+    }
+
+    /// One that stays, whose folder is still set aside, gets its name back. Refused where it can't yet:
+    /// what's in it isn't gone, so nothing else is made in its place.
+    async fn set_right(&self, root: &Path) -> Result<(), Stays> {
+        let halfway = || -> Result<_, Stays> {
+            let records = read(&self.home).map_err(|_| unread(()))?;
+            let here = records.worktrees.iter().any(|tree| tree.root == root);
+            let moving = records.moving.iter().find(|moving| here && moving.to == To::Away && moving.root == root).cloned();
+            Ok(moving.map(|moving| (records, moving)))
+        };
+        if let Some((records, moving)) = halfway()? {
+            self.recover_one(&records, &moving).await;
+            if halfway()?.is_some() {
+                return Err(Stays::for_now("Its folder can’t be put back just now. Nothing in it is lost."));
+            }
+        }
+        Ok(())
     }
 
     /// Whether what the records know of a worktree from before there were marks says it's Kuvo's: it's
@@ -473,6 +497,10 @@ impl Owner {
     }
 
     async fn recover_one(&self, records: &Records, moving: &Moving) {
+        // (Its disk isn't connected: nobody knows yet what's there.)
+        if !moving.root.parent().is_some_and(Path::is_dir) {
+            return;
+        }
         let away = records.restorable.iter().any(|saved| saved.id.as_deref() == Some(&moving.id));
         match moving.to {
             To::Gone => self.finish(moving).await,
@@ -482,9 +510,12 @@ impl Owner {
                 let git = Git { low: false };
                 // (Someone else can have made one at its place meanwhile: only the one Kuvo marked.)
                 let there = put_away::gitdir_of(git, &moving.project, &moving.root).await;
-                let whole = !moving.aside.exists()
-                    && moving.mark.is_some()
-                    && there.is_some_and(|gitdir| kuvo_engine::mark(&gitdir).is_ok_and(|mark| mark == moving.mark));
+                let mark = there.and_then(|gitdir| kuvo_engine::mark(&gitdir).ok());
+                if mark.is_none() && not_there(&moving.aside) && !left_empty(&moving.root) {
+                    // (What's at its place can't be told now: it's asked again.)
+                    return;
+                }
+                let whole = not_there(&moving.aside) && moving.mark.is_some() && mark.is_some_and(|mark| mark == moving.mark);
                 if whole {
                     let _ = self.is_back(moving, None).await;
                 } else {
@@ -506,8 +537,11 @@ impl Owner {
             }
             records.restorable.iter().find(|saved| inside(&saved.tree)).cloned()
         };
-        // (Its folder was deleted by someone: it comes back as its last commit.)
         let here = read(&self.home).map(|records| records.worktrees).unwrap_or_default();
+        if let Some(tree) = here.iter().find(|tree| inside(tree) && left_empty(&tree.root)) {
+            self.set_right(&tree.root).await.map_err(|stays| stays.why)?;
+        }
+        // (Its folder was deleted by someone: it comes back as its last commit.)
         if let Some(tree) = here.iter().find(|tree| inside(tree) && left_empty(&tree.root)) {
             // (Empty, and nothing of it can come back: whoever goes on there works in it as it is.)
             match self.tidy_leftover(tree, true).await {

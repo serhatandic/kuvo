@@ -633,6 +633,37 @@ async fn a_stop_halfway_leaves_it_here_or_put_away_and_never_half() {
     }
 }
 
+/// Set aside when Kuvo stopped, and it can't have its name back at once: its disk isn't connected
+/// yet, or something holds it. Its session never goes on without what's in it.
+#[tokio::test]
+async fn one_still_set_aside_comes_back_with_all_thats_in_it() {
+    for unplugged in [true, false] {
+        let mut here = Here::new().await;
+        work(&here.root);
+        let before = whole(&here.root);
+        at_step(&here, Step::Renamed, async |_| {}).await;
+        here.restarted();
+        let (trees, away) = (here.root.parent().unwrap().to_owned(), here.project.with_file_name("unplugged"));
+        let held = |mode| std::fs::set_permissions(&trees, std::fs::Permissions::from_mode(mode)).unwrap();
+        if unplugged {
+            std::fs::rename(&trees, &away).unwrap();
+            here.owner.recover().await;
+            std::fs::rename(&away, &trees).unwrap();
+        } else {
+            held(0o555);
+            here.owner.recover().await;
+            let said = here.go_on(&here.root).await;
+            held(0o755);
+            assert!(said.unwrap_err().contains("Nothing in it is lost"));
+            assert_eq!(here.records().worktrees.len(), 1);
+        }
+        assert_eq!(here.records().moving.len(), 1);
+        here.go_on(&here.root).await.unwrap();
+        assert_eq!(whole(&here.root), before, "{unplugged}");
+        here.assert_settled();
+    }
+}
+
 #[tokio::test]
 async fn a_stop_while_it_comes_back_loses_nothing_either() {
     for step in [Step::MadeAside, Step::Moved, Step::RecordedBack] {
