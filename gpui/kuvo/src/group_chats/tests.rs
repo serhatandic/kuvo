@@ -959,7 +959,7 @@ fn a_result_without_work_has_no_who_does_what(cx: &mut TestAppContext) {
 /// A chat's computer as its feed is: each follower gets pages from where it began to follow, the
 /// first hundred messages at most.
 #[derive(Clone)]
-struct Feeding(Arc<Mutex<Fed>>);
+struct Feeding(Arc<Mutex<Fed>>, Host);
 struct Fed {
     detail: Value,
     messages: u64,
@@ -995,6 +995,9 @@ impl Transport for Feeding {
     fn send(&self, r: &Request) -> Result<Response> {
         if let Some(answer) = kuvo_box::line::by_routes::send(r) {
             return answer;
+        }
+        if !r.route().starts_with("kuvo/group_chats/") {
+            return self.1.send(r);
         }
         assert_eq!(r.route(), "kuvo/group_chats/group_chat_search");
         let body = self.0.lock().unwrap().page(after(r)).into_bytes();
@@ -1034,7 +1037,9 @@ impl Transport for Feeding {
 
 #[gpui::test]
 fn a_chat_of_more_than_a_hundred_messages_goes_on_showing_new_ones(cx: &mut TestAppContext) {
-    let feed = Feeding(Arc::new(Mutex::new(Fed { detail: Host::new().state.lock().unwrap().detail.clone(), messages: 101, followers: BTreeMap::new(), opened: 0 })));
+    let host = Host::new();
+    let detail = host.state.lock().unwrap().detail.clone();
+    let feed = Feeding(Arc::new(Mutex::new(Fed { detail, messages: 101, followers: BTreeMap::new(), opened: 0 })), host);
     let client = BoxClient::new(feed.clone());
     let group_chat = serde_json::from_value(json!({"host":"keyA","id":"group_chat_search"})).unwrap();
     let data = cx.new(|_| super::projection::Projection::new(client, group_chat, true, true));
