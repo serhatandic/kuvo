@@ -125,13 +125,16 @@ impl GroupChatVoice {
         self.check(&key).await?;
         let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
         let mut changed = source.message_changes().ok_or(GroupChatError::Unsupported)?;
-        let mut running = source.running_changes().ok_or(GroupChatError::Unsupported)?;
         let session = &key.conversation;
         let mut cursor = key.prompt.clone();
         loop {
+            // The prompt is saved before the agent starts, including during
+            // recovery. Only the transcript can tell us how this turn ended.
             changed.borrow_and_update();
-            let active = running.borrow_and_update().contains(session);
             let page = source.after(session, &cursor, 128).await?;
+            if page.is_empty() && !source.has_message(session, &cursor).await? {
+                return Ok(Settlement::Unavailable);
+            }
             for row in &page {
                 match row["type"].as_str() {
                     Some("idle") => {
@@ -151,17 +154,7 @@ impl GroupChatVoice {
             if page.len() == 128 {
                 continue;
             }
-            if !active {
-                return Ok(if source.has_message(session, &key.prompt).await? {
-                    Settlement::NoReply
-                } else {
-                    Settlement::Unavailable
-                });
-            }
-            tokio::select! {
-                result = changed.changed() => result.map_err(unavailable)?,
-                result = running.changed() => result.map_err(unavailable)?,
-            }
+            changed.changed().await.map_err(unavailable)?;
         }
     }
 }
@@ -302,6 +295,7 @@ mod tests {
         store: SessionStore,
         sent: Mutex<Vec<(String, bool)>>,
         running: watch::Sender<Arc<BTreeSet<String>>>,
+        page_read: tokio::sync::Notify,
     }
     impl AgentSessionSource for Agent {
         fn inventory(&self) -> AgentSessionRead<'_> {
@@ -375,12 +369,13 @@ mod tests {
         }
         fn after<'a>(&'a self, id: &'a str, msg: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
             Box::pin(async move {
-                Ok(self
+                let page = self
                     .store
                     .message_page(id, Some(msg.into()), limit, MessageOrder::OldestFirst)
                     .await?
-                    .unwrap()
-                    .messages)
+                    .unwrap();
+                self.page_read.notify_one();
+                Ok(page.messages)
             })
         }
         fn has_message<'a>(&'a self, id: &'a str, msg: &'a str) -> AgentCall<'a, bool> {
@@ -480,6 +475,7 @@ mod tests {
         let agent = Arc::new(Agent {
             store: store.clone(),
             sent: Default::default(),
+            page_read: Default::default(),
             running: watch::channel(Arc::new(BTreeSet::from([
                 lead.into(),
                 "ses_existing".into(),
@@ -544,6 +540,61 @@ mod tests {
                 .unwrap();
         }
         (root, peers, work, agent, store)
+    }
+
+    #[tokio::test]
+    async fn a_slow_starting_leader_settles_only_when_its_own_turn_ends() {
+        let (_root, _peers, work, agent, store) = setup().await;
+        let voice = work.group_chat_voice(store.clone());
+        let computer = work.group_chat_computer().unwrap();
+        let key = GrantKey {
+            group_chat: GroupChatRef {
+                host: computer.clone(),
+                id: "group_chat_test".parse().unwrap(),
+            },
+            revision: 1,
+            grant: "plan".into(),
+            member: MemberId::Bot("bot_lead".into()),
+            computer,
+            conversation: "ses_lead".into(),
+            prompt: "msg_plan".into(),
+        };
+        // The opening turn ended. The queued planning prompt is on disk
+        // before the agent publishes that the next turn is running.
+        agent.running.send_modify(|ids| {
+            Arc::make_mut(ids).remove("ses_lead");
+        });
+        store
+            .write_messages(
+                "ses_lead",
+                vec![
+                    json!({"type":"idle","id":"idl_open","outcome":"succeeded","time":{"created":9}}),
+                    json!({"type":"user","id":key.prompt,"time":{"created":10},
+                        "metadata":{"kuvo":{"groupChatGrant":key,"informationOnly":true}}}),
+                ],
+            )
+            .await
+            .unwrap();
+        let turn = async {
+            agent.page_read.notified().await;
+            agent.running.send_modify(|ids| {
+                Arc::make_mut(ids).insert("ses_lead".into());
+            });
+            // A distinct outcome proves which end the group chat observed.
+            store
+                .write_messages(
+                    "ses_lead",
+                    vec![json!({"type":"idle","id":"idl_plan","outcome":"failed","time":{"created":11}})],
+                )
+                .await
+                .unwrap();
+        };
+        let (settled, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(voice.follow(key), turn)
+        })
+        .await
+        .unwrap();
+        assert_eq!(settled.unwrap(), Settlement::Failed);
     }
 
     #[tokio::test]
