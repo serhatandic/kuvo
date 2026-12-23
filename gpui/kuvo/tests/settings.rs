@@ -172,23 +172,24 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
     assert!(shown(cx, "settings-tabs") && shown(cx, "row-storage"), "its Overview");
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Overview"));
     // Only the tab on screen asks the box anything.
-    assert!(stand_in.seen_at("GET", "kuvo/settings/browser").is_empty());
-    for (tab, row) in [("accounts", "row-account-agents-claude-code"), ("agents", "row-new-model"), ("permissions", "row-default-mode"), ("browser", "row-search-engine")] {
+    assert!(stand_in.seen_at("GET", "kuvo/settings/tabs/permissions").is_empty());
+    for (tab, row) in [("accounts", "row-account-agents-claude-code"), ("advanced", "row-logs-folder"), ("permissions", "row-default-mode")] {
         click(cx, &format!("settings-tab-{tab}"));
         assert!(shown(cx, row), "{tab} shows {row}");
     }
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Browser"));
-    // Archived sessions are the sessions list's filter, skills Marketplace's.
-    for gone in ["archived", "skills", "clock"] {
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Permissions"));
+    // Archived sessions are the sessions list's filter, skills Marketplace's; the browser's
+    // choices are General's.
+    for gone in ["archived", "skills", "clock", "browser"] {
         assert!(!shown(cx, &format!("settings-tab-{gone}")), "no {gone} tab");
     }
     // Back goes to the tab before; the Settings button keeps where it was.
     cx.simulate_keystrokes("cmd-[");
     park(cx);
-    assert!(shown(cx, "row-default-mode"));
+    assert!(shown(cx, "row-logs-folder"));
     click(cx, "rail-sessions");
     click(cx, "rail-settings");
-    assert!(shown(cx, "row-default-mode"), "Permissions, as it was left");
+    assert!(shown(cx, "row-logs-folder"), "Advanced, as it was left");
 }
 
 /// The user's (#997): "the settings view is reset when I switch to another tab and get back."
@@ -198,22 +199,22 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
 /// settings as Computers has them.
 #[gpui::test]
 fn settings_comes_back_as_it_was_left_after_another_area(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let (workspace, cx) = open(cx, stand_in.clone());
-    // A computer's settings, at Browser; then Sessions; then the Settings button: where it was.
-    section(&workspace, cx, "Browser");
+    // A computer's settings, at Projects; then Sessions; then the Settings button: where it was.
+    section(&workspace, cx, "Worktrees");
     click(cx, "rail-sessions");
     click(cx, "rail-settings");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
-    assert!(shown(cx, "row-search-engine"), "its Browser, as it was left");
+    assert!(shown(cx, "row-starts-from"), "its Projects, as it was left");
     // A topic, then the computer again: the tab last open there, not its first.
     click(cx, "setting-appearance");
     click(cx, "settings-computer-here");
-    assert!(shown(cx, "row-search-engine"), "its last tab");
+    assert!(shown(cx, "row-starts-from"), "its last tab");
     // Another computer opens at the tab open here.
     click(cx, "settings-computer-key_devbox");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
-    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Browser"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Projects"));
 }
 
 /// A computer's settings are its own (#997): a flaky connection to it doesn't reset its page
@@ -221,13 +222,13 @@ fn settings_comes_back_as_it_was_left_after_another_area(cx: &mut TestAppContext
 /// another computer's settings are shown.
 #[gpui::test]
 fn a_computers_settings_stay_through_a_flaky_connection_and_another_computers(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
-    click(cx, "settings-tab-browser");
-    assert!(shown(cx, "row-never-staging.example"));
+    click(cx, "settings-tab-projects");
+    assert!(shown(cx, "row-folder-staging"));
     let view = settings(&workspace, cx);
     let sections_read = devbox.seen_at("GET", "kuvo/settings").len();
     let listed = workspace.read_with(cx, |workspace, _| match workspace.computers() {
@@ -240,13 +241,13 @@ fn a_computers_settings_stay_through_a_flaky_connection_and_another_computers(cx
         view.update(cx, |view, cx| view.set_computers(kuvo::areas::Reading::Ready(computers), cx));
         park(cx);
     }
-    assert!(shown(cx, "row-never-staging.example"), "devbox's page, as it was");
+    assert!(shown(cx, "row-folder-staging"), "devbox's page, as it was");
     assert_eq!(devbox.seen_at("GET", "kuvo/settings").len(), sections_read, "its sections kept, not read all over again");
     // This Mac's settings, then devbox's again: devbox's sections as they were left.
     pick(&workspace, cx, "This Mac");
-    assert!(shown(cx, "row-never-bank.example"));
+    assert!(shown(cx, "row-folder-bank"));
     pick(&workspace, cx, "devbox");
-    assert!(shown(cx, "row-never-staging.example"));
+    assert!(shown(cx, "row-folder-staging"));
     assert_eq!(devbox.seen_at("GET", "kuvo/settings").len(), sections_read, "kept while This Mac's were shown");
 }
 
@@ -255,7 +256,7 @@ fn a_computers_settings_stay_through_a_flaky_connection_and_another_computers(cx
 fn each_settings_page_opens_where_it_was_scrolled(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Permissions");
+    let view = section(&workspace, cx, "Accounts");
     // (A short window, so the page scrolls.)
     cx.simulate_resize(size(px(1280.), px(560.)));
     park(cx);
@@ -263,7 +264,7 @@ fn each_settings_page_opens_where_it_was_scrolled(cx: &mut TestAppContext) {
     park(cx);
     section(&workspace, cx, "Browser");
     assert_eq!(view.read_with(cx, |view, _| view.page_scrolled_to()), 0, "another page opens at its top");
-    section(&workspace, cx, "Permissions");
+    section(&workspace, cx, "Accounts");
     assert_eq!(view.read_with(cx, |view, _| view.page_scrolled_to()), 3, "where it was left");
 }
 
@@ -304,14 +305,14 @@ fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut Te
 fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Permissions");
     pick(&workspace, cx, "studio-mini");
     // Nothing was ever read from it: the box's quiet empty state, with Try Again (#994).
-    assert!(shown(cx, "settings-unreached") && shown(cx, "settings-unreached-retry") && !shown(cx, "row-search-engine"));
+    assert!(shown(cx, "settings-unreached") && shown(cx, "settings-unreached-retry") && !shown(cx, "row-default-mode"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("studio-mini"));
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.stale_line()).map(|(words, _)| words).as_deref(), Some("Can’t reach studio-mini yet"));
-    assert!(!shown(cx, "settings-tabs") && !shown(cx, "row-search-engine"), "none of its tabs are listed");
+    assert!(!shown(cx, "settings-tabs") && !shown(cx, "row-default-mode"), "none of its tabs are listed");
     // Try Again asks the window's box to reach it again: Refreshing… while it's being reached,
     // never "tried" before that's over.
     click(cx, "settings-unreached-retry");
@@ -339,7 +340,7 @@ fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut Te
 fn the_rails_accounts_and_usage_are_the_windows_computers_whichever_settings_shows(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Permissions");
     pick(&workspace, cx, "studio-mini");
     assert!(shown(cx, "settings-unreached"));
     click(cx, "rail-sessions");
@@ -352,22 +353,22 @@ fn the_rails_accounts_and_usage_are_the_windows_computers_whichever_settings_sho
 
 #[gpui::test]
 fn a_computer_removed_while_its_settings_show_gives_way_to_the_windows(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
-    assert!(shown(cx, "row-never-staging.example"));
+    assert!(shown(cx, "row-folder-staging"));
     // Removed (from another of your computers, say): the list comes back without it.
     stand_in.computers_alone();
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "This Mac");
-    assert!(shown(cx, "row-never-bank.example") && !shown(cx, "row-never-staging.example"), "this Mac's own page, read afresh");
+    assert!(shown(cx, "row-folder-bank") && !shown(cx, "row-folder-staging"), "this Mac's own page, read afresh");
     // A change now is this Mac's, never the one that left's.
-    click(cx, "row-tidies-switch");
-    assert_eq!(stand_in.seen_at("PATCH", "kuvo/settings/browser").len(), 1);
-    assert!(stand_in.peer_box("key_devbox").expect("devbox").seen_at("PATCH", "kuvo/settings/browser").is_empty());
+    click(cx, "row-fetches-switch");
+    assert_eq!(stand_in.seen_at("PATCH", "kuvo/settings/worktrees").len(), 1);
+    assert!(stand_in.peer_box("key_devbox").expect("devbox").seen_at("PATCH", "kuvo/settings/worktrees").is_empty());
     // Back, to the place kept from when it was there, is the window's too: nothing waits forever.
     cx.simulate_keystrokes("cmd-[");
     park(cx);
@@ -464,7 +465,7 @@ fn a_row_naming_a_section_its_computer_doesnt_show_is_no_link(cx: &mut TestAppCo
 fn a_place_naming_a_section_goes_by_its_own_computer_and_never_falls_to_advanced(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
-    for (each, tab) in [(&stand_in, "storage"), (&devbox, "browser")] {
+    for (each, tab) in [(&stand_in, "storage"), (&devbox, "projects")] {
         each.add_settings_section(
             json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": tab }),
             json!({ "id": "conversations", "title": "Conversations", "groups": [{ "id": "g", "rows": [{ "id": "kept", "title": "Kept", "kind": "status", "value": "Yes" }] }] }),
@@ -477,7 +478,7 @@ fn a_place_naming_a_section_goes_by_its_own_computer_and_never_falls_to_advanced
     pick(&workspace, cx, "devbox");
     pick(&workspace, cx, "This Mac");
     for (named, opens) in [
-        ("box/key_devbox/conversations", "box/key_devbox/browser"),
+        ("box/key_devbox/conversations", "box/key_devbox/projects"),
         ("box//conversations", "box//storage"),
         ("box/key_devbox/retired", "box/key_devbox/overview"),
         ("box//retired", "box//overview"),
@@ -537,7 +538,7 @@ fn a_result_in_a_section_its_computer_doesnt_list_is_left_out_and_the_rest_open_
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let page = |id: &str, row: &str| json!({ "id": id, "title": id, "groups": [{ "id": "g", "rows": [{ "id": row, "title": "Zephyr", "kind": "status", "value": "Yes" }] }] });
-    for (each, tab) in [(&stand_in, "storage"), (&devbox, "browser")] {
+    for (each, tab) in [(&stand_in, "storage"), (&devbox, "projects")] {
         each.add_settings_section(json!({ "id": "tomorrow", "title": "Tomorrow", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "tomorrow" }), page("tomorrow", "from-tomorrow"));
         each.add_settings_section(json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": tab }), page("conversations", "kept"));
     }
@@ -545,14 +546,14 @@ fn a_result_in_a_section_its_computer_doesnt_list_is_left_out_and_the_rest_open_
     your_settings(&workspace, cx);
     let view = settings(&workspace, cx);
     for (result, place, row) in [
-        ("found-key_devbox-conversations-kept", "box/key_devbox/browser", "row-kept"),
+        ("found-key_devbox-conversations-kept", "box/key_devbox/projects", "row-kept"),
         ("found-here-conversations-kept", "box//storage", "row-kept"),
         ("found-here-tomorrow-from-tomorrow", "box//advanced", "row-from-tomorrow"),
     ] {
         click(cx, "settings-search");
         cx.simulate_input("zephyr");
         park(cx);
-        assert_eq!(view.read_with(cx, |view, _| view.found_groups()), ["This Mac › Storage", "This Mac › Advanced", "devbox › Browser"]);
+        assert_eq!(view.read_with(cx, |view, _| view.found_groups()), ["This Mac › Storage", "This Mac › Advanced", "devbox › Projects"]);
         assert!(!shown(cx, "found-key_devbox-tomorrow-from-tomorrow"), "devbox doesn't list it");
         click(cx, result);
         assert_eq!(view.read_with(cx, |view, _| view.place()), place, "{result}");
@@ -608,25 +609,24 @@ fn settings_model_rows_open_the_shared_picker_without_nested_controls(cx: &mut T
 
 #[gpui::test]
 fn a_row_changed_since_it_was_read_is_turned_down_and_the_page_shows_what_it_is_now(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Browser");
+    let view = section(&workspace, cx, "Worktrees");
     // Another app turned it off meanwhile.
-    stand_in.set_browser_setting("tidiesAgentTabs", json!(false));
-    click(cx, "row-tidies-switch");
+    stand_in.set_added_row("worktrees", "fetches", json!(false));
+    click(cx, "row-fetches-switch");
     assert!(shown(cx, "settings-problem"));
     assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some("It changed since you read it."));
     // The page is the box's now: the next flip is from its revision, and turns it on.
-    click(cx, "row-tidies-switch");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/browser");
+    click(cx, "row-fetches-switch");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/worktrees");
     assert_eq!(sent.len(), 2);
     assert_eq!((sent[0]["value"].clone(), sent[1]["value"].clone()), (json!(false), json!(true)));
     assert_ne!(sent[0]["was"], sent[1]["was"]);
     assert!(!shown(cx, "settings-problem"));
     // A change to one row never turns down another's.
-    stand_in.set_browser_setting("offersToSave", json!(false));
-    click(cx, "row-search-engine-menu");
-    click(cx, "menu-item-Kagi");
+    stand_in.set_added_row("worktrees", "fetches", json!(false));
+    click(cx, "row-starts-from-segment-1");
     assert!(!shown(cx, "settings-problem"));
 }
 
@@ -715,23 +715,29 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     // On This Mac's Permissions: what's elsewhere is found as well.
     section(&workspace, cx, "Permissions");
     click(cx, "settings-search");
-    cx.simulate_input("search engine");
+    cx.simulate_input("recent kuvo");
     park(cx);
     let view = settings(&workspace, cx);
     assert_eq!(title(&workspace, cx).as_deref(), Some("Search"));
     // Each computer's own box was asked, the search's words with it.
     for each in [&stand_in, &devbox] {
-        assert!(each.seen_at("GET", "kuvo/settings").iter().any(|seen| seen.path.contains("q=search%20engine")), "{:?}", each.seen_at("GET", "kuvo/settings"));
+        assert!(each.seen_at("GET", "kuvo/settings").iter().any(|seen| seen.path.contains("q=recent%20kuvo")), "{:?}", each.seen_at("GET", "kuvo/settings"));
     }
-    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Browser".to_owned(), "devbox › Browser".to_owned()]);
-    assert!(shown(cx, "found-here-browser-search-engine") && shown(cx, "found-key_devbox-browser-search-engine"));
-    assert!(shown(cx, "found-here-browser-browser"), "the section, by the words its box gave it");
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Advanced".to_owned(), "devbox › Advanced".to_owned()]);
+    assert!(shown(cx, "found-here-advanced-logs-folder") && shown(cx, "found-key_devbox-advanced-logs-folder"));
     assert!(!shown(cx, "row-default-mode") && !shown(cx, "settings-tabs"), "the page open gives way to the results");
     // Away, and on an older Kuvo: asked nothing, and each says so.
     for (key, name) in [("key_studio", "studio-mini"), ("key_old", "old-mini")] {
         assert!(shown(cx, &format!("search-no-answer-{key}")), "{name}");
         assert!(view.read_with(cx, |view, _| view.page_words()).contains(&format!("{name} didn’t answer.")));
     }
+    // What counts on every computer is found once, on its topic, however many computers say it.
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("search engine");
+    park(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["General".to_owned()]);
+    assert!(shown(cx, "found-here-browser-search-engine") && !shown(cx, "found-key_devbox-browser-search-engine"));
+    assert!(shown(cx, "found-here-browser-browser"), "the section, by the words its box gave it");
     // Your own topics are found here, each under its own name, before the computers.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("dark");
@@ -743,9 +749,9 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("full access");
     park(cx);
-    // Full Access is a choice both for new sessions under Agents and under Permissions; what macOS
-    // allows (Full Disk Access) is said on Overview.
-    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Overview".to_owned(), "This Mac › Agents".to_owned(), "This Mac › Permissions".to_owned()]);
+    // Full Access is a choice under Permissions alone; what macOS allows (Full Disk Access) is said
+    // on Overview.
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Overview".to_owned(), "This Mac › Permissions".to_owned()]);
     assert!(shown(cx, "search-no-answer-key_devbox"));
     devbox.settings_readable(true);
     click(cx, "search-no-answer-key_devbox-action");
@@ -808,22 +814,27 @@ fn a_computer_reached_during_a_search_is_asked_and_the_others_arent_again(cx: &m
 #[gpui::test]
 fn a_result_opens_its_page_at_its_row_on_its_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    let rows: Vec<_> = (0..20).map(|n| json!({ "id": format!("kept-{n}"), "title": if n == 19 { "Zephyr".to_owned() } else { format!("Kept {n}") }, "kind": "status", "value": "Yes" })).collect();
+    stand_in.peer_box("key_devbox").expect("devbox").add_settings_section(
+        json!({ "id": "listed", "title": "Listed", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "storage" }),
+        json!({ "id": "listed", "title": "Listed", "groups": [{ "id": "g", "title": "Listed", "rows": rows }] }),
+    );
     let (workspace, cx) = open(cx, stand_in.clone());
     // (A short window, so the row is down the page.)
     cx.simulate_resize(size(px(1280.), px(560.)));
     side(&workspace, cx, Side::Yours);
     click(cx, "settings-search");
-    // (A row last on devbox's Permissions, below the fold.)
-    cx.simulate_input("use skills");
+    // (A row last on devbox's Storage, below the fold.)
+    cx.simulate_input("zephyr");
     park(cx);
-    click(cx, "found-key_devbox-permissions-when-skill");
+    click(cx, "found-key_devbox-listed-kept-19");
     let view = settings(&workspace, cx);
-    assert_eq!(view.read_with(cx, |view, _| view.place()), "box/key_devbox/permissions");
+    assert_eq!(view.read_with(cx, |view, _| view.place()), "box/key_devbox/storage");
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "devbox");
     assert!(!view.read_with(cx, |view, _| view.is_searching()), "the search is left");
     // Scrolled to its row (not the page's top), drawn.
     assert!(view.read_with(cx, |view, _| view.page_scrolled_to()) > 0);
-    assert!(shown(cx, "row-when-skill"), "landed on the row");
+    assert!(shown(cx, "row-kept-19"), "landed on the row");
     // One of your own: its topic, at its row.
     click(cx, "settings-search");
     cx.simulate_input("dark");
@@ -2053,11 +2064,11 @@ fn new_folder_in_the_folder_chooser_makes_it_and_opens_it(cx: &mut TestAppContex
 #[gpui::test]
 fn multiline_instructions_keep_whitespace_and_return_adds_a_line(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never,NOW);
-    stand_in.add_settings_section(json!({"id":"git","title":"Git","group":"Projects","icon":"branch"}),json!({
-        "id":"git","title":"Git","groups":[{"id":"instructions","rows":[{"id":"instructions","title":"Instructions","kind":"text","can":true,"value":"","lines":{"min":3,"max":8}}]}]
+    stand_in.add_settings_section(json!({"id":"worktrees","title":"New Projects","group":"Projects","icon":"branch"}),json!({
+        "id":"worktrees","title":"New Projects","groups":[{"id":"instructions","rows":[{"id":"instructions","title":"Instructions","kind":"text","can":true,"value":"","lines":{"min":3,"max":8}}]}]
     }));
     let (workspace,cx)=open(cx,stand_in.clone());
-    section(&workspace,cx,"git");
+    section(&workspace,cx,"worktrees");
     click(cx,"row-instructions-field");
     cx.simulate_input("  First");
     cx.simulate_keystrokes("enter");
@@ -2065,11 +2076,11 @@ fn multiline_instructions_keep_whitespace_and_return_adds_a_line(cx: &mut TestAp
     click(cx, "markdown-preview");
     assert!(shown(cx, "markdown-rendered"));
     click(cx, "markdown-write");
-    assert!(bodies(&stand_in,"PATCH","kuvo/settings/git").is_empty());
+    assert!(bodies(&stand_in,"PATCH","kuvo/settings/worktrees").is_empty());
     // Saved as it's left: a press anywhere else on the page.
     click(cx,"settings-title");
     park(cx);
-    let sent=bodies(&stand_in,"PATCH","kuvo/settings/git");
+    let sent=bodies(&stand_in,"PATCH","kuvo/settings/worktrees");
     assert_eq!(sent[0]["value"],json!("  First\nSecond  "));
 }
 
@@ -2329,7 +2340,7 @@ fn agents_are_listed_as_the_box_says_and_edited_in_its_form(cx: &mut TestAppCont
     stand_in.show_agents();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "agents");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Agents"));
     // Yours, each with its description and actions.
     for row in ["row-agent-docs-writer", "row-agent-reviewer", "row-agent-security-auditor"] {
         assert!(shown(cx, row), "{row}");
@@ -3040,8 +3051,8 @@ fn the_activity_card_is_on_appearance_not_on_a_computers_agents_tab(cx: &mut Tes
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("activity-side-chats"), json!(false)));
 }
 
-/// Your instructions for every session are on the Agents topic (with nothing else there: what's
-/// each computer's own is on its Agents tab): written full width, and saved to the box as they're
+/// Your instructions for every session are on the Agents topic (with what else counts on every
+/// computer): written full width, and saved to the box as they're
 /// left.
 #[gpui::test]
 fn instructions_for_every_session_are_on_agents_for_all_your_computers(cx: &mut TestAppContext) {
@@ -3051,10 +3062,9 @@ fn instructions_for_every_session_are_on_agents_for_all_your_computers(cx: &mut 
     click(cx, "setting-agents");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Agents"));
     assert!(shown(cx, "row-instructions-field") && !shown(cx, "settings-shared") && !shown(cx, "row-agents-each"));
-    // Not again on a computer's tabs.
+    // Not again on a computer's tabs: with nothing of its own there, it has no Agents tab.
     click(cx, "settings-computer-here");
-    click(cx, "settings-tab-agents");
-    assert!(!shown(cx, "row-instructions-field"));
+    assert!(!shown(cx, "settings-tab-agents"));
     click(cx, "setting-agents");
     click(cx, "row-instructions-field");
     cx.simulate_input("Answer in Turkish.");
@@ -3107,8 +3117,7 @@ fn advanced_copies_diagnostics_and_a_section_goes_on_the_tab_its_box_names(cx: &
     click(cx, "settings-computer-here");
     click(cx, "settings-tab-storage");
     assert!(shown(cx, "row-moved-here"), "on the tab its box names");
-    click(cx, "settings-tab-agents");
-    assert!(!shown(cx, "row-moved-here"), "not where this app's table had it");
+    assert!(!shown(cx, "settings-tab-agents"), "not where this app's table had it");
     click(cx, "settings-tab-advanced");
     assert!(shown(cx, "row-from-tomorrow") && shown(cx, "row-logs-folder"));
     assert!(!shown(cx, "row-settings-file"), "Kuvo's settings aren't a file to edit (#5211)");
@@ -3563,19 +3572,19 @@ fn a_mac_added_as_a_machine_shows_macos_in_settings(cx: &mut TestAppContext) {
 /// to be offline: the revision guard keeps an edit on old data safe).
 #[gpui::test]
 fn a_computer_that_stops_answering_keeps_its_page_with_one_quiet_line_until_it_answers(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
-    click(cx, "settings-tab-browser");
-    assert!(shown(cx, "row-never-staging.example") && !shown(cx, "settings-stale"));
+    click(cx, "settings-tab-projects");
+    assert!(shown(cx, "row-folder-staging") && !shown(cx, "settings-stale"));
     let view = settings(&workspace, cx);
 
     // It stops answering; the page is read again (its tab picked again).
     devbox.set_down(true);
-    click(cx, "settings-tab-browser");
-    assert!(shown(cx, "row-never-staging.example"), "what was read stays");
+    click(cx, "settings-tab-projects");
+    assert!(shown(cx, "row-folder-staging"), "what was read stays");
     assert!(shown(cx, "settings-stale") && shown(cx, "settings-stale-retry"));
     let (words, writes) = view.read_with(cx, |view, _| view.stale_line()).expect("the line");
     assert!(words.starts_with("Couldn’t refresh from devbox · showing data from "), "{words}");
@@ -3586,13 +3595,13 @@ fn a_computer_that_stops_answering_keeps_its_page_with_one_quiet_line_until_it_a
 
     // Try Again, still not answering: the line comes back, tried just now.
     click(cx, "settings-stale-retry");
-    assert!(shown(cx, "settings-stale-tried") && shown(cx, "row-never-staging.example"));
+    assert!(shown(cx, "settings-stale-tried") && shown(cx, "row-folder-staging"));
     assert!(!view.read_with(cx, |view, _| view.stale_retrying()));
 
     // It answers again: Try Again reads it, and the line goes.
     devbox.set_down(false);
     click(cx, "settings-stale-retry");
-    assert!(!shown(cx, "settings-stale") && shown(cx, "row-never-staging.example"));
+    assert!(!shown(cx, "settings-stale") && shown(cx, "row-folder-staging"));
     assert_eq!(view.read_with(cx, |view, _| view.stale_line()), None);
 }
 
@@ -3600,40 +3609,40 @@ fn a_computer_that_stops_answering_keeps_its_page_with_one_quiet_line_until_it_a
 /// are off, quietly (nothing is sent to it), and come back with it.
 #[gpui::test]
 fn a_computer_known_offline_keeps_its_page_with_its_changes_off(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
-    click(cx, "settings-tab-browser");
-    assert!(shown(cx, "row-never-staging.example"));
+    click(cx, "settings-tab-projects");
+    assert!(shown(cx, "row-folder-staging"));
     let view = settings(&workspace, cx);
 
     stand_in.set_away("key_devbox", true);
     devbox.set_down(true);
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
-    assert!(shown(cx, "row-never-staging.example") && shown(cx, "settings-tabs"), "its page, as last read");
+    assert!(shown(cx, "row-folder-staging") && shown(cx, "settings-tabs"), "its page, as last read");
     let (words, writes) = view.read_with(cx, |view, _| view.stale_line()).expect("the line");
     assert!(words.starts_with("devbox is offline · showing data from ") && words.ends_with(" · changes aren’t available while it’s offline"), "{words}");
     assert!(!writes);
     assert!(!shown(cx, "settings-away"));
-    // Its switch and menu are drawn off; Offer Again too.
-    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-tidies")), Some(false));
-    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-search-engine")), Some(false));
-    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-never-staging.example")), Some(false));
-    click(cx, "row-tidies-switch");
-    assert!(devbox.seen_at("PATCH", "kuvo/settings/browser").is_empty());
+    // Its switch and menu are drawn off; Forget too.
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-fetches")), Some(false));
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-starts-from")), Some(false));
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-folder-staging")), Some(false));
+    click(cx, "row-fetches-switch");
+    assert!(devbox.seen_at("PATCH", "kuvo/settings/worktrees").is_empty());
 
     // Back: read again, the line gone, its changes on.
     stand_in.set_away("key_devbox", false);
     devbox.set_down(false);
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
-    assert!(!shown(cx, "settings-stale") && shown(cx, "row-never-staging.example"));
-    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-tidies")), Some(true));
-    click(cx, "row-tidies-switch");
-    assert_eq!(devbox.seen_at("PATCH", "kuvo/settings/browser").len(), 1);
+    assert!(!shown(cx, "settings-stale") && shown(cx, "row-folder-staging"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-fetches")), Some(true));
+    click(cx, "row-fetches-switch");
+    assert_eq!(devbox.seen_at("PATCH", "kuvo/settings/worktrees").len(), 1);
 }
 
 /// A computer's own page keeps its rows while it's away, and says how old they are; one that this app
@@ -3668,15 +3677,15 @@ fn a_computers_page_says_how_old_its_rows_are_or_why_there_are_none(cx: &mut Tes
 /// Refreshing…).
 #[gpui::test]
 fn try_again_under_way_ends_when_the_computer_goes_away(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
-    click(cx, "settings-tab-browser");
+    click(cx, "settings-tab-projects");
     let view = settings(&workspace, cx);
     devbox.set_down(true);
-    click(cx, "settings-tab-browser");
+    click(cx, "settings-tab-projects");
     assert!(shown(cx, "settings-stale-retry"));
     // (Pressed, its reads still on their way.)
     view.update(cx, |view, cx| view.show_retrying(cx));
@@ -3694,20 +3703,20 @@ fn try_again_under_way_ends_when_the_computer_goes_away(cx: &mut TestAppContext)
 /// the page comes back as it is now, and it says where it was updated from (#994).
 #[gpui::test]
 fn an_edit_on_another_computers_old_data_is_refused_and_the_page_refreshes(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
-    click(cx, "settings-tab-browser");
+    click(cx, "settings-tab-projects");
     let view = settings(&workspace, cx);
     // Changed on devbox meanwhile.
-    devbox.set_browser_setting("tidiesAgentTabs", json!(false));
-    click(cx, "row-tidies-switch");
+    devbox.set_added_row("worktrees", "fetches", json!(false));
+    click(cx, "row-fetches-switch");
     assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some("Updated from devbox — check and try again"));
     // The page is devbox's now: the next flip is from its revision.
-    click(cx, "row-tidies-switch");
-    let sent = bodies(&devbox, "PATCH", "kuvo/settings/browser");
+    click(cx, "row-fetches-switch");
+    let sent = bodies(&devbox, "PATCH", "kuvo/settings/worktrees");
     assert_eq!(sent.len(), 2);
     assert_ne!(sent[0]["was"], sent[1]["was"]);
     assert_eq!(sent[1]["value"], json!(true));
@@ -4144,25 +4153,6 @@ fn flow_new_session_picker_saves_model_and_thinking(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn agents_retries_an_older_computers_unavailable_defaults(cx: &mut TestAppContext) {
-    let stand = StandIn::at(Replies::Never, NOW);
-    let peer = stand.peer_box("key_devbox").unwrap();
-    let old = "This machine's settings still come from your Mac. Connect it from Kuvo Code on your Mac once.";
-    peer.refuse_config_read(Some(old));
-    let (workspace, cx) = open(cx, stand);
-    let view = side(&workspace, cx, Side::Computer);
-    pick(&workspace, cx, "devbox");
-    click(cx, "settings-tab-agents");
-    assert!(!shown(cx, "row-new-model"));
-    assert!(!shown(cx, "row-defaults-unavailable"));
-    assert!(!view.read_with(cx, |view, _| view.page_words()).contains(old));
-    peer.refuse_config_read(None);
-    click(cx, "note-models-0-action");
-    assert!(shown(cx, "row-new-model") && shown(cx, "row-subagent-model"));
-    assert!(!shown(cx, "note-models-0-action"));
-}
-
-#[gpui::test]
 fn flow_new_sessions_shows_the_confirmed_account_start_separately_from_the_fallback(cx: &mut TestAppContext) {
     let stand = StandIn::at(Replies::Never, NOW);
     stand.set_offered_answer(json!({
@@ -4363,108 +4353,108 @@ const WAKE: &str = "kuvo/computers/key_devbox/connect";
 
 #[gpui::test]
 fn sleeping_sandbox_keeps_the_tab_and_wakes_only_on_edit(cx: &mut TestAppContext) {
-    let home = StandIn::at(Replies::Never, NOW);
+    let home = StandIn::at(Replies::Never, NOW).with_projects();
     let peer = home.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, home.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
-    click(cx, "settings-tab-browser");
+    click(cx, "settings-tab-projects");
     pick(&workspace, cx, "This Mac");
     sandbox_reach(&home, "away");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
     pick(&workspace, cx, "devbox");
     let view = settings(&workspace, cx);
-    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-tidies")), Some(true));
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-fetches")), Some(true));
     assert!(home.seen_at("POST", WAKE).is_empty());
-    click(cx, "row-tidies-switch");
+    click(cx, "row-fetches-switch");
     assert_eq!(home.seen_at("POST", WAKE).len(), 1);
-    assert!(peer.seen_at("PATCH", "kuvo/settings/browser").is_empty());
-    assert!(shown(cx, "row-tidies-busy-label"));
+    assert!(peer.seen_at("PATCH", "kuvo/settings/worktrees").is_empty());
+    assert!(shown(cx, "row-fetches-busy-label"));
     sandbox_reach(&home, "connected");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
-    let edits = bodies(&peer, "PATCH", "kuvo/settings/browser");
+    let edits = bodies(&peer, "PATCH", "kuvo/settings/worktrees");
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0]["value"], false);
     assert!(edits[0]["was"].is_string());
-    assert!(home.seen_at("PATCH", "kuvo/settings/browser").is_empty());
+    assert!(home.seen_at("PATCH", "kuvo/settings/worktrees").is_empty());
 }
 
 #[gpui::test]
 fn sleeping_sandbox_keeps_a_change_when_waking_fails(cx: &mut TestAppContext) {
-    let home = StandIn::at(Replies::Never, NOW);
+    let home = StandIn::at(Replies::Never, NOW).with_projects();
     let peer = home.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, home.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
-    click(cx, "settings-tab-browser");
+    click(cx, "settings-tab-projects");
     sandbox_reach(&home, "away");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
     let view = settings(&workspace, cx);
-    let before = view.read_with(cx, |view, _| view.row_detail("row-tidies"));
-    click(cx, "row-tidies-switch");
-    let pending = view.read_with(cx, |view, _| view.row_detail("row-tidies"));
+    let before = view.read_with(cx, |view, _| view.row_detail("row-fetches"));
+    click(cx, "row-fetches-switch");
+    let pending = view.read_with(cx, |view, _| view.row_detail("row-fetches"));
     assert_ne!(pending, before);
     cx.executor().advance_clock(std::time::Duration::from_secs(130));
     park(cx);
-    assert!(peer.seen_at("PATCH", "kuvo/settings/browser").is_empty());
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-tidies")), pending);
+    assert!(peer.seen_at("PATCH", "kuvo/settings/worktrees").is_empty());
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-fetches")), pending);
     home.manage_refused("Couldn’t wake devbox");
     click(cx, "settings-stale-retry");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-tidies")), pending);
-    assert!(peer.seen_at("PATCH", "kuvo/settings/browser").is_empty());
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-fetches")), pending);
+    assert!(peer.seen_at("PATCH", "kuvo/settings/worktrees").is_empty());
     click(cx, "settings-stale-retry");
     assert_eq!(home.seen_at("POST", WAKE).len(), 3);
     sandbox_reach(&home, "connected");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
-    let edits = bodies(&peer, "PATCH", "kuvo/settings/browser");
+    let edits = bodies(&peer, "PATCH", "kuvo/settings/worktrees");
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0]["value"], false);
 }
 
 #[gpui::test]
 fn sleeping_sandbox_wakes_to_read_a_missing_tab(cx: &mut TestAppContext) {
-    let home = StandIn::at(Replies::Never, NOW);
+    let home = StandIn::at(Replies::Never, NOW).with_projects();
     sandbox_reach(&home, "away");
     let (workspace, cx) = open(cx, home.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
     assert_eq!(home.seen_at("POST", WAKE).len(), 1);
     assert!(shown(cx, "page-loading"));
     sandbox_reach(&home, "connected");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
-    assert!(shown(cx, "row-tidies-switch"));
+    assert!(shown(cx, "row-fetches-switch"));
 }
 
 #[gpui::test]
 fn sleeping_sandbox_edit_follows_its_computer_when_the_user_moves_on(cx: &mut TestAppContext) {
-    let home = StandIn::at(Replies::Never, NOW);
+    let home = StandIn::at(Replies::Never, NOW).with_projects();
     let peer = home.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, home.clone());
-    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
-    click(cx, "settings-tab-browser");
+    click(cx, "settings-tab-projects");
     sandbox_reach(&home, "away");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
-    click(cx, "row-tidies-switch");
+    click(cx, "row-fetches-switch");
     pick(&workspace, cx, "This Mac");
     sandbox_reach(&home, "connected");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
     pick(&workspace, cx, "devbox");
     assert_eq!(home.seen_at("POST", WAKE).len(), 1);
-    assert_eq!(peer.seen_at("PATCH", "kuvo/settings/browser").len(), 1);
-    assert!(home.seen_at("PATCH", "kuvo/settings/browser").is_empty());
+    assert_eq!(peer.seen_at("PATCH", "kuvo/settings/worktrees").len(), 1);
+    assert!(home.seen_at("PATCH", "kuvo/settings/worktrees").is_empty());
 }
 
 #[gpui::test]
 fn sleeping_sandbox_overview_keeps_its_tabs_until_an_unread_one_needs_it(cx: &mut TestAppContext) {
-    let home = StandIn::at(Replies::Never, NOW);
+    let home = StandIn::at(Replies::Never, NOW).with_projects();
     let (workspace, cx) = open(cx, home.clone());
     section(&workspace, cx, "Computer");
     pick(&workspace, cx, "devbox");
@@ -4476,11 +4466,11 @@ fn sleeping_sandbox_overview_keeps_its_tabs_until_an_unread_one_needs_it(cx: &mu
     pick(&workspace, cx, "devbox");
     assert!(shown(cx, "row-version") && shown(cx, "settings-tabs"));
     assert!(home.seen_at("POST", WAKE).is_empty());
-    click(cx, "settings-tab-browser");
+    click(cx, "settings-tab-projects");
     assert!(shown(cx, "page-loading"));
     assert_eq!(home.seen_at("POST", WAKE).len(), 1);
     sandbox_reach(&home, "connected");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
-    assert!(shown(cx, "row-tidies-switch"));
+    assert!(shown(cx, "row-fetches-switch"));
 }

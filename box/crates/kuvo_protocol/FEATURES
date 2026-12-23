@@ -278,10 +278,12 @@ sessions.read.project
 sessions.side
 sessions.start
 sessions.start.empty
+sessions.sub-sessions
 sessions.suggestion
 sessions.summary-limits
 sessions.unread
 settings
+settings.away
 settings.flows
 settings.room
 settings.tabs

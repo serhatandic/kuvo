@@ -12,7 +12,7 @@ use kuvo_agents::{
     roster::{Agent, Factory},
     runtime::{AdapterCall, Adoption, Runtime},
     session::{
-        ActiveTurn, EventEnvelope, Outcome, Prompt, SessionContext, Steer, SteerReceipt, TextKind,
+        ActiveTurn, EventEnvelope, MessageRead, Outcome, Prompt, SessionContext, Steer, SteerReceipt, TextKind,
         Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
     },
     session_runs::{Cancelled, Edited, Handover, LineEdit, SessionRuns, Update},
@@ -26,6 +26,9 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
+
+#[path = "inbox/reads.rs"]
+mod reads;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -53,6 +56,10 @@ struct Script {
     mode: Mode,
     steering: Steering,
     receipts: bool,
+    /// What its agent says of a steer it takes, as it takes it. (Some say nothing then.)
+    reads: Option<MessageRead>,
+    /// What its turn never read, as it says when it ends.
+    missed: Vec<String>,
     /// A steer waits for this before answering.
     gate: Option<Arc<Notify>>,
     /// Its thread opens (its agent started) only once this says so.
@@ -60,6 +67,8 @@ struct Script {
     /// Its turns say their first words only once this says so, and say so back once they're
     /// answered (saved, or kept to be).
     words: Option<Arc<Notify>>,
+    /// How many of its turns have said their first words.
+    spoke: usize,
     resolve: Option<bool>,
     signed_out: bool,
     fails_to_open: bool,
@@ -94,9 +103,12 @@ fn script() -> Shared {
         sink: None,
         steering: Steering::Never,
         receipts: false,
+        reads: Some(MessageRead::Now),
+        missed: Vec::new(),
         gate: None,
         opening: None,
         words: None,
+        spoke: 0,
         resolve: None,
         signed_out: false,
         fails_to_open: false,
@@ -265,7 +277,7 @@ impl Thread for StandThread {
                 script.release.push(release);
                 (script.mode, script.words.clone())
             };
-            tokio::spawn(run(sink, mode, text, words, stopped, released));
+            tokio::spawn(run(script.clone(), sink, mode, text, words, stopped, released));
             let turn: Arc<dyn ActiveTurn> = Arc::new(StandTurn { script, stop });
             Ok(turn)
         })
@@ -282,6 +294,7 @@ impl Thread for StandThread {
 }
 
 async fn run(
+    script: Shared,
     sink: Arc<dyn TurnSink>,
     mode: Mode,
     text: String,
@@ -325,6 +338,7 @@ async fn run(
             delta: words,
         }))
         .await;
+    script.lock().unwrap().spoke += 1;
     if let Some(gate) = &words_gate {
         gate.notify_one();
     }
@@ -344,11 +358,12 @@ async fn run(
             error: None,
         }))
         .await;
+    let missed = script.lock().unwrap().missed.clone();
     let _ = sink
         .event(say(TurnEvent::Finished(TurnResult {
             outcome,
             took_prompt: true,
-            missed: Vec::new(),
+            missed,
         })))
         .await;
 }
@@ -377,6 +392,18 @@ impl ActiveTurn for StandTurn {
             };
             if let Some(gate) = gate {
                 gate.notified().await;
+            }
+            let says = {
+                let script = self.script.lock().unwrap();
+                let sink = script.sink.as_ref().and_then(std::sync::Weak::upgrade);
+                script.reads.filter(|_| script.steering == Steering::Takes).zip(sink)
+            };
+            if let Some((read, sink)) = says {
+                sink.event(EventEnvelope {
+                    position: None,
+                    delivery: kuvo_agents::session::Delivery::Live,
+                    event: TurnEvent::Message { id: prompt.id.clone(), read },
+                }).await?;
             }
             let mut script = self.script.lock().unwrap();
             Ok(match script.steering {
@@ -2064,7 +2091,7 @@ async fn an_uncertain_handoff_is_settled_by_its_receipt_never_sent_again() {
         .unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "Kuvo is checking whether Codex took this message."
+        "The agent may have that message already."
     );
     // The turn ends: the uncertain one doesn't go as a turn of its own.
     case.with(|script| script.mode = Mode::Replies);
@@ -2572,47 +2599,32 @@ async fn a_steer_taken_mid_turn_is_said_delivered_once_its_agent_took_it() {
     case.settled(&id, 1).await;
 }
 
-// A steered message's row is in the conversation before its agent is asked, so an answer
-// arriving while acceptance is still on its way stays after the message that asked for it.
+// An agent can read a message and answer it before Kuvo hears that it took it: the message stands
+// before its answer all the same, once.
 #[tokio::test]
 async fn an_answer_arriving_while_a_steer_is_being_asked_stays_after_its_message() {
     let mut case = Case::new().await;
     let gate = Arc::new(Notify::new());
-    case.with(|script| {
-        script.mode = Mode::Works;
-        script.steering = Steering::Takes;
-        script.gate = Some(gate.clone());
-    });
-    let id = case.create("ses_steerAnswer");
-    case.send(&id, "first", Delivery::Steer).await;
-    until("the first turn", || case.runs().len() == 1).await;
+    let id = case.under_way("ses_steerAnswer", Some(MessageRead::Now)).await;
+    case.with(|script| script.gate = Some(gate.clone()));
     let mut events = case.runs.events();
     let steered = case.send(&id, "What's 2+2", Delivery::Steer).await;
     until("its agent is asked", || case.with(|script| script.asked) == 1).await;
-    // The answer row arrives before the steer is accepted.
-    assert!(case.store.write_messages(&id, vec![json!({
-        "id": "msg_answer_early", "type": "assistant", "agent": "build",
-        "model": {"providerID": "codex-cli", "id": "one"}, "time": {"created": 2},
-        "content": [{"type": "text", "text": "4"}],
-    })]).await.unwrap());
-    let rows = case.rows(&id).await;
-    let at = |wanted: &str| rows.iter().position(|row| row["id"] == wanted).unwrap_or_else(|| panic!("no row {wanted}: {rows:?}"));
-    assert!(at(&steered) < at("msg_answer_early"), "the message went before its answer: {rows:?}");
     assert!(!case.store.has_message(&id, &steered).await.unwrap(), "it was taken for delivered while its agent was still being asked");
     assert_eq!(case.inbox(&id).await.len(), 1, "it waits in the line meanwhile");
-    gate.notify_one();
+    case.says([
+        TurnEvent::Message { id: steered.clone(), read: MessageRead::Now },
+        TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: "4".into() },
+    ]).await;
     let said = tokio::time::timeout(Duration::from_secs(5), said_delivered(&mut events))
         .await
         .expect("the steer was never said delivered");
     assert_eq!(said, steered);
-    let rows = case.rows(&id).await;
-    let at = |wanted: &str| rows.iter().position(|row| row["id"] == wanted).unwrap_or_else(|| panic!("no row {wanted}: {rows:?}"));
-    assert!(at(&steered) < at("msg_answer_early"), "the message went before its answer: {rows:?}");
-    let row = &rows[at(&steered)];
-    assert_eq!(row["text"], "What's 2+2");
-    assert!(row.pointer("/metadata/kuvo/steerPending").is_none(), "the accepted row is no longer pending: {row:?}");
+    gate.notify_one();
+    until("the steer", || case.with(|script| script.steered.len()) == 1).await;
     case.release(Outcome::Succeeded);
     case.settled(&id, 1).await;
+    assert_eq!(case.shape(&id).await, ["> first", "working", "> What's 2+2", "4", "succeeded"]);
 }
 
 // A restart with an unreadable saved line must still check its uncertain handoffs
@@ -3855,7 +3867,7 @@ async fn busy_mail(kind: AgentKind, initially: Steering) {
     if initially == Steering::Never {
         let sink = case.with(|s| {
             s.steering = Steering::Takes;
-            s.sink.take().unwrap().upgrade().unwrap()
+            s.sink.clone().unwrap().upgrade().unwrap()
         });
         sink.event(EventEnvelope {
             position: None,
@@ -4523,11 +4535,16 @@ impl Suggesting {
     }
 
     fn pick(&self, model: Option<&str>) {
+        self.picked_elsewhere(model);
+        self.suggestions.setting_changed();
+    }
+
+    /// As the setup writes what another computer chose.
+    fn picked_elsewhere(&self, model: Option<&str>) {
         let file = self.case.root.join(kuvo_store::settings::FILE);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let settings = model.map_or(json!({}), |model| json!({"suggestion_model": model}));
         std::fs::write(file, settings.to_string()).unwrap();
-        self.suggestions.setting_changed();
     }
 
     fn asked(&self) -> usize {
@@ -4577,6 +4594,18 @@ async fn an_answered_message_gets_one_suggestion_until_the_next_one() {
     turn_idle(&mut on.case.events, &id).await;
     on.case.with(|script| script.mode = Mode::Replies);
     on.nothing_for(&mut shown).await;
+}
+
+// Turned off on another computer, what's shown here goes too.
+#[tokio::test]
+async fn a_suggestion_goes_when_another_computer_turns_them_off() {
+    let mut on = Suggesting::new("Run the tests again").await;
+    let id = on.case.create("ses_elsewhere");
+    let mut shown = on.suggestions.watch(&id);
+    on.case.send(&id, "Fix the login", Delivery::Steer).await;
+    suggested(&mut shown).await;
+    on.picked_elsewhere(None);
+    tokio::time::timeout(Duration::from_secs(20), shown.wait_for(Option::is_none)).await.expect("it goes").unwrap();
 }
 
 // Made only for who has the conversation open: when it's opened later, once, and not again.

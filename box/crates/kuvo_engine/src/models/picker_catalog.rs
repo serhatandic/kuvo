@@ -259,6 +259,42 @@ async fn a_configured_agent_default_starts_new_sessions_and_bots_on_that_agent_m
     );
 }
 
+/// The default model is one for every computer of the setup. This one has Claude Code and Codex signed in,
+/// and maybe OpenAI through OpenCode: it starts on what it can run, and never on an error.
+#[tokio::test]
+async fn a_default_this_computer_cant_run_starts_as_if_none_were_chosen() {
+    let opus = json!({"providerID":"claude-code","id":"opus"});
+    let openai = json!({"providerID":"openai","id":"gpt-6"});
+    for (default, agent, opencode, starts) in [
+        // The account is another computer's: the same model on the one here.
+        ("claude-code@5e9389de/opus", None, false, &opus),
+        ("codex-cli@work/gpt-6", None, true, &json!({"providerID":"codex-cli","id":"gpt-6"})),
+        // Not here at all, or no longer offered.
+        ("cursor/auto", None, false, &opus),
+        ("cursor/auto", None, true, &opus),
+        ("codex-cli/old", None, false, &opus),
+        ("mistral/large", None, false, &opus),
+        ("mistral/large", None, true, &opus),
+        ("mistral/large", Some("codex-cli"), true, &json!({"providerID":"codex-cli","id":"gpt-6"})),
+        ("mistral/large", Some("cursor"), true, &opus),
+        ("openai/gpt-6", None, true, &openai),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        std::fs::write(home.path().join("box/kuvo-settings-v1.json"), json!({"model":default}).to_string()).unwrap();
+        kuvo_store::new_sessions::write(home.path(), &kuvo_store::new_sessions::NewSessions { agent: agent.map(str::to_owned), thinking: Some("high".into()) }).unwrap();
+        if opencode {
+            let accounts = vec![json!({"id":"openai","name":"OpenAI"})];
+            kept::keep(home.path(), &kept::Raw { providers: accounts.clone(), accounts, models: vec![json!({"providerID":"openai","id":"gpt-6","name":"GPT-6"})], fallback: Some(openai.clone()) });
+        }
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_model_source(std::sync::Arc::new(Agents));
+        let list = LocalSessions::start(engine.clone());
+        let case = format!("{default} {agent:?} {opencode}");
+        assert_eq!(&engine.offered_here(&list, None, false).await.unwrap()["starting"], starts, "{case}");
+        assert_eq!(crate::start_session::starting_model(&engine).await.as_ref(), Some(starts), "{case}");
+    }
+}
+
 #[tokio::test]
 async fn fresh_setup_offers_the_signed_in_agent_in_windows_projects_bots_and_chats() {
     use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Transport};

@@ -30,7 +30,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Rows and lists
 
-- `NavRow`: a sidebar row (an icon or mark, a label, an end), selected, under the keyboard, with a second line (`detail`) where a search or "Needs you" says more.
+- `NavRow`: a sidebar row (an icon or mark, a label, an end), selected, under the keyboard, with a second line (`detail`) where a search or "Needs you" says more. `fold` puts the arrow that folds what's under it in its mark's place (a session's sub-sessions), with a small button's press area; give it while the pointer or the keyboard is on the row, and where no mark rests on an open or unfolded one.
 - `SectionHeader`: a sidebar section's header, its actions under the pointer.
 - `ListRow`: a row of a page or a card (its start, title, description, end, toggle, opens). Use `status_mark` to align icons, dots and spinners. Use `wrap_title` when a warning or instruction needs to stay readable beside a button, and `leads` for something tall under it (a sign-in's form), so its icon and buttons stay beside its title.
 - `column_row`, `pressable_column_row`, `column`: a table's row, its first cell taking the room left and fixed-width columns lining up row to row (an account's limits, the Work Queue); `column_row_of`/`pressable_column_row_of` with `ColumnRowHeight::Tall` for a row that leads a group with a mark or a meter (Insights, the Work Queue), `Dense` for a tight line in a tree (the Files tree), and `Large` for a row with a thumbnail (the Library's list). `selectable_column_row` / `selectable_column_row_of` for a list where one row is picked to show more of it (an agent's plans in its usage card, a file in the tree): the selected one keeps its fill. Shown on the gallery's Tables page.
@@ -70,7 +70,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - Use `limits::provider_stack` for the overlapping provider marks on a group of subagents.
 - `ring`: a share as a ring.
 - `WorkingLine`: the one line under a conversation while its agent works, in every kind of chat: the bot's face or the `Worker`'s provider logo, what its last step does or did (`LineWords`), how long once that's worth saying, and in a session its steps (`StepCount`). Where several may speak, `named` puts whose line it is before the words. It stays one row of one height. The face or logo nods once when a step finishes (`nods`), and nothing in it loops: at rest it asks for no frame. Words and pace are the box's (`activity.line`). A finished turn leaves only its `StepCount`. Pressed, the steps open right above the line, which stays where it is (`ChatListState::hold`); the reply over them isn't rearranged.
-- `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a line that opens a list above itself (`StepCount`), as `above()` (› folded, ⌃ open); a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects, files) leads with it.
+- `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a line that opens a list above itself (`StepCount`), as `above()` (› folded, ⌃ open); a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects and sessions, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
 - `bot_row`: a bot or a group chat in the sidebar, a 40 px face (or two of its members') and its two lines. `bot_lines` lays those out: the name with a computer or a time beside it, and under them the subtitle with the status mark at its end.
 - `Avatar`, `AvatarFrame`: someone or something with no face of its own; the frame that holds a face (`AvatarFrame::tile` for one that holds an icon). Bot faces are in `bot`.
@@ -78,6 +78,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `QuoteChip`: what's quoted in a message being written, above its field.
 - `count_badge`: a count in a pill.
 - `status_words`: a status line where only what waits on you is coloured.
+- `words_action`: one thing to do at the end of a line of words, as words of that line (who changed a setting and what it was, then Undo).
 - `KeyCap`, `Keystrokes`: keys and shortcuts as caps. `KeyButton`: a key's cap that can be pressed too, for what the key does right here (Tab in the message box).
 - `PathLine`, `middle_cut`: a path on one line, cut in its middle; `middle_cut_to_fit` cuts a name once to the width it has (a tile's caption).
 - `EndKept`: a name said "plan · login" on one line, its first part cut before the rest (an account beside its agent's mark); `PickerItem::end_kept` for a picker's.

@@ -25,5 +25,5 @@ pub fn page(advanced: &Advanced) -> Value {
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
 pub const MARKS: &[super::marks::Marked] = &[
-    super::marks::never("logs-folder", Some("show"), "Logs can hold private details, so only the person opens them: Settings › Advanced › Show Logs."),
+    super::marks::never("logs-folder", Some("show"), "Logs can hold private details, so only the person opens them: Settings › this computer › Advanced › Show Logs."),
 ];

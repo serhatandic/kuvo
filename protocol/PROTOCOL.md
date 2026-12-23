@@ -690,6 +690,10 @@ every client, and with no client connected.
   `message`. A box before #5616 says none of these: a client offers Steer while the run goes on,
   Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
   while nothing runs.
+- **Given to the turn under way**: a message the agent has, or is being given, waits in the
+  conversation (`shownIn`) until the agent reads it, and its `actions` offer nothing: no `go`, an
+  empty `menu`. Its row comes where the agent read it, so what the agent was still writing stays above it.
+  A box from before this puts the row in as it gives the message.
 - **Before the box can answer**, a client draws what `kuvo/info` said when it was last read, and
   asks nothing more: `sendingOffer` (`{actions, shownIn}`, as a listed message's) on a message of
   yours on its way, until a list has it and its row's own take their place; and `answerFailed`,
@@ -1048,6 +1052,20 @@ the line with `tried=1` to show `retry`. The general offline list still omits st
   targets are hidden. The first entry can be opened directly when none is shown.
   Mark All uses the same unread-turn eligibility on each owner, and also reads the
   separate Bots and group chat marks; it reports an incomplete read rather than success.
+- **A session's sub-sessions** (`sessions.sub-sessions`): in the merged list
+  (`kuvo/setup/sessions/list/events`) a session's row has `subSessions`, the ids of its
+  subagents, its side chats, and the sessions and reviews it started, on any computer: those
+  waiting on you first, then those at work, then the newest. Each has its own row in the list, with
+  its title and state. Archived ones are left out, and a row without the field has none. The box
+  that makes the merged list works them out from the rows it has; computers never send them to
+  each other, and `kuvo/sessions/list` doesn't say them. A box without the feature says only a
+  session's `subagents`.
+  A client that draws them under their session follows the list with `started=under`: a session
+  another started is then left out of its project's list, or `chats` (`shown`, `total`, `more`),
+  where that one is in the same list. It keeps its own row while it's pinned, when its starter is a
+  bot, archived, in another project or itself listed only under another, and always in `pinned`. A
+  session over one at work or waiting on you is ordered as those are. The cursors of these lists
+  give their pages the same way.
 
 ### What waits on you
 
@@ -1615,6 +1633,16 @@ What a client must know that the routes don't say.
   client keeps no index of them. An `open` row with `integration` opens that integration's sheet in
   Integrations (the same on every computer); a row's `logo` is a picture route of the same box,
   drawn before its title.
+- **Choices for every computer.** With `settings.away`, the sections `models`, `new-sessions`, `git`,
+  `agents`, `browser` and `rules` are the same on every computer of a setup. Draw them once, from the
+  box the window is on, and send changes there. It writes them into its own settings and sends them on;
+  while the main computer is away they count here and wait. A row's `said: {words, undo?, wordsChangeAt?}`
+  is a line under it: who changed it elsewhere, or that others don't have it yet. `undo: {title, value}`
+  is an ordinary change of that row to `value`. How sessions start (`permissions`), `computer` and
+  folders stay each computer's own. The section `away` has what's another computer's own, a group for
+  each by its key, with rows like `other-computers:<key>`: draw a group on that computer's page only
+  while it can't answer, and change it through this box. A computer on an older Kuvo keeps its own
+  choices, and the page's notes name it.
 - **Your time zone.** One pick for all your computers, carried in the agents mail. A pick is counted
   past what the box had, and is at least its time in ms. The higher count wins, then the name that
   sorts later, so every box keeps the same one. Until you pick one, each box goes by its own clock.

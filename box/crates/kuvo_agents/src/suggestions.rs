@@ -11,6 +11,7 @@ use crate::{
     session_runs::SessionRuns,
     session_store::{MessageOrder, SessionStore},
 };
+use kuvo_os::watch::{FileSet, WatchHub};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -81,6 +82,8 @@ pub enum Standing {
 struct Conversation {
     /// Its followers have the conversation open.
     shown: watch::Sender<Option<Suggestion>>,
+    /// The model that made it.
+    by: Option<ModelRef>,
     turn: Option<String>,
     /// What went into the conversation since it was last idle, and whether the person typed it.
     delivered: Vec<(String, bool)>,
@@ -126,6 +129,7 @@ impl Suggestions {
         mac: bool,
         plans: Arc<dyn Plans>,
     ) -> Self {
+        let settings = home.join(kuvo_store::settings::FILE);
         let events = runs.events();
         let feed = agents.feed().subscribe();
         let service = Self(Arc::new(Inner {
@@ -137,7 +141,7 @@ impl Suggestions {
             plans,
             conversations: Mutex::default(),
         }));
-        tokio::spawn(follow(Arc::downgrade(&service.0), events, feed));
+        tokio::spawn(follow(Arc::downgrade(&service.0), events, feed, settings));
         service
     }
 
@@ -171,8 +175,12 @@ async fn follow(
     service: Weak<Inner>,
     mut events: broadcast::Receiver<InboxEvent>,
     mut feed: broadcast::Receiver<crate::feed::FeedEvent>,
+    settings: PathBuf,
 ) {
     use broadcast::error::RecvError;
+    // (The model may be picked on another computer, or by hand.)
+    let mut files = FileSet::new(WatchHub::default());
+    files.set_files(vec![settings]);
     loop {
         let missed = tokio::select! {
             event = events.recv() => match event {
@@ -197,6 +205,11 @@ async fn follow(
                 Err(RecvError::Lagged(_)) => true,
                 Err(RecvError::Closed) => return,
             },
+            _ = files.changed() => {
+                let Some(service) = service.upgrade() else { return };
+                service.keep_only_the_picked();
+                false
+            }
         };
         if missed {
             // What was missed may have been a newer message.
@@ -212,6 +225,17 @@ async fn follow(
 impl Inner {
     fn conversations(&self) -> MutexGuard<'_, HashMap<String, Conversation>> {
         self.conversations.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// What another model than the one picked now suggested goes.
+    fn keep_only_the_picked(&self) {
+        let picked = self.picked();
+        for conversation in self.conversations().values_mut() {
+            let made = conversation.shown.borrow().is_some();
+            if made && !same(conversation.by.as_ref(), picked.as_ref()) {
+                conversation.clear();
+            }
+        }
     }
 
     fn taken_back(&self, session: &str) {
@@ -287,17 +311,18 @@ impl Inner {
         let (service, session, epoch) = (Arc::downgrade(self), session.to_owned(), conversation.epoch);
         conversation.making = Some(AbortOnDropHandle::new(tokio::spawn(async move {
             let Some(service) = service.upgrade() else { return };
-            let text = match service.make(&session).await {
-                Ok(text) => text,
+            let made = match service.make(&session).await {
+                Ok(made) => made,
                 Err(error) => {
                     eprintln!("Kuvo made no suggestion for {session}: {error}");
                     None
                 }
             };
-            let Some(text) = text else { return };
+            let Some((text, model)) = made else { return };
             if let Some(conversation) = service.conversations().get_mut(&session)
                 && conversation.epoch == epoch
             {
+                conversation.by = Some(model);
                 conversation.shown.send_replace(Some(Suggestion { id: turn, text }));
             }
         })));
@@ -338,7 +363,7 @@ impl Inner {
         }
     }
 
-    async fn make(&self, session: &str) -> io::Result<Option<String>> {
+    async fn make(&self, session: &str) -> io::Result<Option<(String, ModelRef)>> {
         // Off: nothing is read, and nothing leaves this computer.
         let Some(mut model) = self.picked() else { return Ok(None) };
         let Some(header) = self.store.read(session).await? else { return Ok(None) };
@@ -372,15 +397,14 @@ impl Inner {
         if let Some(usage) = usage {
             self.plans.spent(session, &model, usage);
         }
-        let still = self.picked().is_some_and(|now| now.provider == model.provider && now.id == model.id);
-        if !still || self.waits(session).await? {
+        if !same(self.picked().as_ref(), Some(&model)) || self.waits(session).await? {
             return Ok(None);
         }
         let last = messages.iter().rev().find_map(|said| match said {
             Said::Person(text) => Some(text.as_str()),
             Said::Agent(_) => None,
         });
-        Ok(clean(&text, last))
+        Ok(clean(&text, last).map(|text| (text, model)))
     }
 
     /// Whether something of `session` waits already: a message to go, or a question to answer.
@@ -412,6 +436,12 @@ impl Inner {
         said.reverse();
         Ok(said)
     }
+}
+
+/// Whether both are the same model, at whatever effort.
+fn same(one: Option<&ModelRef>, other: Option<&ModelRef>) -> bool {
+    let name = |model: &ModelRef| (model.provider.clone(), model.id.clone());
+    one.map(name) == other.map(name)
 }
 
 /// Forgets conversations nobody has open: at once where nothing is due, else past `UNOPENED`.

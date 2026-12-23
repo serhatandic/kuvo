@@ -53,6 +53,9 @@ mod turn_steps;
 #[path = "shots/joined.rs"]
 mod joined;
 
+#[path = "shots/everywhere.rs"]
+mod everywhere;
+
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -162,9 +165,9 @@ fn ui1127_create_project_empty(workspace: &mut Workspace, window: &mut Window, c
     workspace.add_project(window, cx);
 }
 
-/// A computer's settings left at Browser, then Sessions, then the Settings button: back at Browser.
+/// A computer's settings left at Accounts, then Sessions, then the Settings button: back at Accounts.
 fn ui1127_settings_back(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.show_setting("box//browser", window, cx);
+    workspace.show_setting("box//accounts", window, cx);
     workspace.show_area(kuvo::area::Area::Sessions, window, cx);
     workspace.open_settings(window, cx);
 }
@@ -732,12 +735,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "suggest-narrow-short", width: 720., height: 480., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
     Screen { slug: "suggest-narrow-long", width: 720., height: 480., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
     Screen { slug: "suggest-wide-long", width: 1720., height: 640., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
-    Screen { slug: "suggest-settings-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
-    Screen { slug: "suggest-settings-picked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
-    Screen { slug: "suggest-settings-signed-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
-    Screen { slug: "suggest-settings-quota", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
-    Screen { slug: "suggest-settings-narrow-signed-out", width: 720., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
-    Screen { slug: "suggest-settings-narrow-quota", width: 720., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "suggest-settings-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_agents) },
+    Screen { slug: "suggest-settings-picked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_agents) },
+    Screen { slug: "suggest-settings-signed-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_agents) },
+    Screen { slug: "suggest-settings-quota", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_agents) },
+    Screen { slug: "suggest-settings-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_agents) },
+    Screen { slug: "suggest-settings-narrow-signed-out", width: 720., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_agents) },
+    Screen { slug: "suggest-settings-narrow-quota", width: 720., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "composer5269-session-empty", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_empty) },
     Screen { slug: "composer5269-session-typed", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_typed) },
     Screen { slug: "composer5269-session-attachments", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_attachments) },
@@ -1157,7 +1161,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "import-page-details", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_page_details) },
     Screen { slug: "import-zip", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(import_zip) },
     Screen { slug: "import-new-bot-link", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
-    Screen { slug: "import-settings-row", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     // New Bot's model picker open: its first row, the model the box starts a bot on (#5454).
     Screen { slug: "bot-new-model-picker", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
     // New Bot's model picked, at an effort of its own: the picker open on it, and the form after.
@@ -1401,12 +1404,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1129-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "settings1129-this-mac-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_overview) },
     Screen { slug: "settings1129-this-mac-accounts", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
-    Screen { slug: "settings1129-this-mac-agents", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "settings1129-this-mac-permissions", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_permissions) },
     Screen { slug: "settings1129-this-mac-projects", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_projects) },
     // New Folder… in the folder chooser (Worktree folder), the name being typed in place.
     Screen { slug: "settings-row-folder-new", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings_folder_new) },
-    Screen { slug: "settings1129-this-mac-browser", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_browser) },
     // (#5799) The Vault as the box describes it now: the integration tokens the Items card's last
     // row, Pause Agents' Use under Agents' Access, Backup under its own heading.
     Screen { slug: "settings5799-vault", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings5799_vault) },
@@ -1416,8 +1417,8 @@ const SCREENS: &[Screen] = &[
     // Agents with Models, and Storage, each whole and as it's read (one quiet line, nothing else).
     Screen { slug: "tabs5807-accounts", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
     Screen { slug: "tabs5807-accounts-reading", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
-    Screen { slug: "tabs5807-models", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
-    Screen { slug: "tabs5807-models-reading", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "tabs5807-models", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
+    Screen { slug: "tabs5807-models-reading", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "tabs5807-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     // Storage in each state it can be in, wide and narrow, and what it opens.
     Screen { slug: "storage-usual", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
@@ -1429,6 +1430,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "storage-nothing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
     Screen { slug: "storage-more-kinds", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
     Screen { slug: "storage-unread", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-alone", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-alone-list", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-alone-list-picked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-alone-list-picked-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
     Screen { slug: "storage-usual-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
     Screen { slug: "storage-some-stayed-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
     Screen { slug: "storage-in-use", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
@@ -1455,7 +1460,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "stale994-never", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_never) },
     Screen { slug: "stale994-computers", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "stale994-computer", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
-    Screen { slug: "settings1130-agent-menu", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "settings1130-agent-menu", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "settings1130-bell", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_bell) },
     Screen { slug: "settings1201-search-all", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_all) },
     Screen { slug: "settings1201-search-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_none) },
@@ -1491,10 +1496,31 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue5261-note-editing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_editing) },
     Screen { slug: "queue5261-note-delete", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_delete) },
     Screen { slug: "sidebar5386-unread-hidden", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sidebar5386_unread_hidden) },
-    // #5606: a subagent's line under its open conversation, at work as its box says, and only
+    // #5811: a session's sub-sessions behind its arrow, in each state, wide and narrow.
+    Screen { slug: "subs-rest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_pointer) },
+    Screen { slug: "subs-keyboard", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_keyboard) },
+    Screen { slug: "subs-open", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-working", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-reply", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-pinned", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-pinned-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_pointer) },
+    Screen { slug: "subs-unfolded", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded) },
+    Screen { slug: "subs-unfolded-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded_pointer) },
+    Screen { slug: "subs-twelve", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded) },
+    Screen { slug: "subs-chat", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_chat) },
+    Screen { slug: "subs-narrow-rest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-narrow-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_pointer) },
+    Screen { slug: "subs-narrow-unfolded", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded) },
+    Screen { slug: "subs-arrow", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-crowded", width: 1280., height: 1100., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-full", width: 1280., height: 1500., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-full-thirty", width: 1280., height: 2100., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_all) },
+    // #5606: a subagent's line under its unfolded conversation, at work as its box says, and only
     // holding a command it left running (not at work: no spinner).
-    Screen { slug: "sidebar5606-subagent-at-work", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "sidebar5606-subagent-holding-command", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "sidebar5606-subagent-at-work", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_signup) },
+    Screen { slug: "sidebar5606-subagent-holding-command", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_signup) },
     Screen { slug: "bell5344-update-named", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5344_update_named) },
     Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -2597,6 +2623,12 @@ fn next_prompt_said(stand_in: &StandIn, slug: &'static str) {
     if slug.ends_with("-signed-out") {
         stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so nothing is suggested.", Some(("codex-cli", "Codex")));
     }
+    if slug.ends_with("-elsewhere") {
+        stand_in.set_everywhere(|said| {
+            said.changed.insert("suggestion-model".into(), ("studio-mini".into(), "just now".into(), serde_json::json!("automatic")));
+            said.cant.insert("suggestion-model".into(), "devbox isn’t signed in to Codex, so nothing is suggested there.".into());
+        });
+    }
     if slug.ends_with("-quota") {
         stand_in.stop_suggestions("Codex’s weekly limit is used up. Suggestions start again Thursday at 09:00.", None);
     }
@@ -3426,7 +3458,6 @@ settings_shot!(settings1129_updates, "yours/updates", "");
 settings_shot!(settings1129_agents, "yours/agents", "");
 settings_shot!(settings1129_this_mac_overview, "box//overview", "");
 settings_shot!(settings1129_this_mac_accounts, "box//accounts", "");
-settings_shot!(settings1129_this_mac_agents, "box//agents", "");
 settings_shot!(settings1129_this_mac_permissions, "box//permissions", "");
 settings_shot!(settings1129_this_mac_projects, "box//projects", "");
 /// The folder chooser of This Mac's Worktree folder, in ~/Projects, with New Folder… open and a
@@ -3444,7 +3475,6 @@ fn settings_folder_new(w: &mut Workspace, window: &mut Window, cx: &mut Context<
         field.update(cx, |field, cx| field.set_text("trees", cx));
     }
 }
-settings_shot!(settings1129_this_mac_browser, "box//browser", "");
 settings_shot!(settings1129_this_mac_vault, "box//vault", "");
 settings_shot!(settings5799_vault, "box//vault", "");
 settings_shot!(settings1129_this_mac_storage, "box//storage", "");
@@ -3463,8 +3493,8 @@ fn settings1205_advanced_copied(w: &mut Workspace, window: &mut Window, cx: &mut
     view.update(cx, |view, cx| view.act(kuvo::settings::Act::Copy(kuvo::stand_in::settings::DIAGNOSTICS.into()), cx));
 }
 settings_shot!(settings1129_devbox_overview, "box/key_devbox/overview", "");
-settings_shot!(stale994_devbox, "box/key_devbox/browser", "");
-settings_shot!(stale994_never, "box/key_studio/browser", "");
+settings_shot!(stale994_devbox, "box/key_devbox/permissions", "");
+settings_shot!(stale994_never, "box/key_studio/permissions", "");
 settings_shot!(settings1129_search_sleep, "box//overview", "sleep");
 
 /// The bell over `w`'s box, hearing these rows, newest first, as that box words them.
@@ -4069,6 +4099,15 @@ fn storage_opens(slug: &str, page: &kuvo_box::settings_pages::Page, view: &mut S
             view.toggle_pick(&item.id, cx);
         }
     }
+    if slug.starts_with("storage-alone-list") {
+        view.act(kuvo::settings::Act::Picks("worktrees-alone".into()), cx);
+    }
+    if slug.starts_with("storage-alone-list-picked") {
+        let items = page.row("worktrees-alone").and_then(|row| row.pick.clone()).expect("its list").items;
+        for item in items.iter().take(2) {
+            view.toggle_pick(&item.id, cx);
+        }
+    }
     if slug.starts_with("storage-old-sessions") {
         let (row, delete) = page.action("old-sessions", "delete").expect("Delete…");
         let form = delete.form.clone().expect("its question");
@@ -4155,8 +4194,8 @@ fn search_computer(w: &mut Workspace, window: &mut Window, cx: &mut Context<Work
 /// A switch flipped after another app changed it: the box turns it down, and says what's there.
 fn stale(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "Browser", window, cx);
-    let row = w.client().settings_page("browser").ok().and_then(|page| page.row("tidies").cloned());
-    let _ = w.client().set_browser_settings(serde_json::json!({ "tidiesAgentTabs": false }));
+    let row = w.client().settings_page("browser").ok().and_then(|page| page.row("offers").cloned());
+    let _ = w.client().set_browser_settings(serde_json::json!({ "offersToSave": false }));
     if let Some(row) = row {
         view.update(cx, |view, cx| view.act(kuvo::settings::Act::Change { at: kuvo::settings::At::of("browser", &row), value: serde_json::json!(false), asked: false }, cx));
     }
@@ -5715,6 +5754,112 @@ fn ring_card_confirm(workspace: &mut Workspace, _: &mut Window, cx: &mut Context
     });
 }
 
+/// The sub-sessions the `subs-` screens show: three under the webhook test's session (a subagent,
+/// a side chat and a session it started) and one under a chat's, in the state the screen names.
+fn stage_subs(stand_in: &StandIn, slug: &str) {
+    let ago = |minutes: f64| NOW - minutes * 60_000.;
+    let lead = "ses_webhook";
+    stand_in.share_setup_lists();
+    stand_in.add_sub_session(lead, "ses_sub_retry", "Sign the webhook retries", ago(60.), serde_json::json!({}));
+    stand_in.add_sub_session(lead, "ses_sub_side", "Why a queue and not a timer?", ago(80.), serde_json::json!({ "kind": "hidden", "sideOf": lead }));
+    stand_in.add_sub_session(lead, "ses_sub_load", "Write the load test", ago(90.), serde_json::json!({}));
+    stand_in.add_sub_session("ses_recipes", "ses_sub_recipe", "Compare two lasagne recipes", ago(200.), serde_json::json!({}));
+    if slug.contains("twelve") {
+        for (ix, title) in ["Count requests in Redis", "Read the retry header", "Log every dropped call", "Name the error codes", "Check the time zones", "Try it with no network", "Add the missing index", "Tidy the test names", "Update the API guide"].iter().enumerate() {
+            stand_in.add_sub_session(lead, &format!("ses_sub_more{ix}"), title, ago(100. + ix as f64), serde_json::json!({}));
+        }
+    }
+    let busy = |id: &str| stand_in.set_facts(id, |facts| facts["running"] = serde_json::json!(true));
+    match slug {
+        "subs-working" | "subs-unfolded" | "subs-unfolded-pointer" | "subs-narrow-unfolded" => busy("ses_sub_retry"),
+        "subs-crowded" => crowd(stand_in),
+        "subs-full" | "subs-full-thirty" => full(stand_in),
+        "subs-waiting" => stand_in.set_facts("ses_sub_retry", |facts| facts["asked"] = serde_json::json!(ago(4.))),
+        "subs-reply" => stand_in.unread("ses_sub_retry", ago(4.)),
+        "subs-pinned" | "subs-pinned-pointer" => stand_in.set_facts(lead, |facts| facts["pinned"] = serde_json::json!(true)),
+        _ => {}
+    }
+}
+
+/// A busy day's list, as the drawing has it: twenty-odd rows, some of them over sub-sessions of
+/// their own, one of those at work and one a session started there.
+fn crowd(stand_in: &StandIn) {
+    let ago = |hours: f64| NOW - hours * 3_600_000.;
+    let row = |id: &str, project: &str, title: &str, hours: f64, more: serde_json::Value| {
+        let folder = format!("/Users/sam/Projects/{project}");
+        let mut facts = serde_json::json!({ "kind": "project", "project": folder, "directory": folder });
+        facts.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        stand_in.add_sub_session("ses_webhook", id, title, ago(hours), facts);
+    };
+    let none = || serde_json::json!({});
+    row("ses_price", "website", "Redesign the pricing page", 2., serde_json::json!({ "pinned": true }));
+    row("ses_home", "website", "Cut the home page’s load time in half", 24., none());
+    for (ix, title) in ["Move the pictures to one folder", "Tidy the footer links", "Try a wider layout", "Fix the broken anchors"].iter().enumerate() {
+        row(&format!("ses_site{ix}"), "website", title, 100. + ix as f64, none());
+    }
+    row("ses_billing", "api", "Move every customer to the new billing plan", 2., none());
+    row("ses_database", "api", "Upgrade the database to version 18", 48., serde_json::json!({ "pinned": true }));
+    row("ses_error", "api", "Return a clear error when a key runs out", 0.1, serde_json::json!({ "running": true }));
+    row("ses_crash", "mobile", "Crash when a photo is shared twice", 0.7, none());
+    row("ses_drafts", "mobile", "Offline drafts for messages", 24., none());
+    row("ses_tablet", "mobile", "Tablet layout for the inbox", 96., none());
+    stand_in.unread("ses_crash", ago(0.7));
+    stand_in.add_sub_session("ses_dark", "ses_sub_posts", "Check every page in the dark", ago(1.), serde_json::json!({ "running": true }));
+    stand_in.add_sub_session("ses_price", "ses_sub_plans", "Compare three plan layouts", ago(2.), none());
+    row("ses_sub_customers", "api", "List the customers on the old plan", 1., serde_json::json!({ "line": ["ses_billing"] }));
+}
+
+/// The crowded list with more of everything: more projects, a session with one sub-session and one
+/// with thirty, one at work, two that wait on you, new replies, and titles longer than the sidebar.
+fn full(stand_in: &StandIn) {
+    crowd(stand_in);
+    let ago = |hours: f64| NOW - hours * 3_600_000.;
+    let tasks = [
+        "Count requests in Redis", "Read the retry header", "Log every dropped call", "Name the error codes", "Check the time zones",
+        "Try it with no network", "Add the missing index", "Tidy the test names", "Update the API guide",
+        "Compare how three other payment services sign, retry and give up on a webhook that never answers",
+    ];
+    for ix in 0..27 {
+        let at_work = ix == 3;
+        stand_in.add_sub_session("ses_webhook", &format!("ses_full{ix}"), tasks[ix % tasks.len()], ago(3. + ix as f64), serde_json::json!({ "running": at_work }));
+    }
+    for (project, name, titles) in [
+        ("payments", "Payments", ["Send a receipt after each payment", "Refund a half-used month and say on the invoice how the amount was worked out"]),
+        ("docs", "Docs", ["Rewrite the quick start", "Check every link"]),
+        ("infra", "Infra", ["Move the backups to another region", "Rotate the old keys"]),
+        ("design", "Design", ["Icons for the new menu", "Colours that read well in the dark"]),
+    ] {
+        let folder = format!("/Users/sam/Projects/{project}");
+        stand_in.add_project(&folder, name);
+        for (ix, title) in titles.iter().enumerate() {
+            stand_in.add_sub_session("ses_webhook", &format!("ses_{project}{ix}"), title, ago(5. + 20. * ix as f64), serde_json::json!({ "kind": "project", "project": folder, "directory": folder }));
+        }
+        stand_in.add_sub_session(&format!("ses_{project}1"), &format!("ses_{project}_sub"), "Look for what’s there already", ago(26.), serde_json::json!({}));
+    }
+    // One a session started waits on you (on top, in Needs You), and a subagent of another.
+    let docs = "/Users/sam/Projects/docs";
+    stand_in.add_sub_session("ses_docs0", "ses_docs_ask", "Pick the first example", ago(0.2), serde_json::json!({ "kind": "project", "project": docs, "directory": docs, "line": ["ses_docs0"], "asked": ago(0.2) }));
+    stand_in.set_facts("ses_infra_sub", |facts| facts["asked"] = serde_json::json!(ago(0.3)));
+    stand_in.unread("ses_design_sub", ago(1.));
+}
+fn subs_all(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.toggle_subs("ses_webhook", cx);
+    workspace.show_all_subs("ses_webhook", cx);
+}
+fn subs_pointer(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(workspace, "ses_webhook", cx) }
+fn subs_unfolded(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { workspace.toggle_subs("ses_webhook", cx) }
+fn subs_signup(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { workspace.toggle_subs("ses_signup", cx) }
+fn subs_chat(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { workspace.toggle_subs("ses_recipes", cx) }
+fn subs_unfolded_pointer(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    subs_unfolded(workspace, window, cx);
+    subs_pointer(workspace, window, cx);
+}
+fn subs_keyboard(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    while workspace.walked() != Some("session-project:ses_webhook") {
+        workspace.walk(1, window, cx);
+    }
+}
+
 fn session_menu_row_hover(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.pin_session("ses_recipes", true, cx);
     workspace.set_hovered_row(Some("session-project:ses_dark".into()), cx);
@@ -6063,7 +6208,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1041);
+    assert_eq!(screens(&[]).count(), 1181);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -6084,6 +6229,7 @@ fn storage_state(slug: &str) -> Storage {
         ("some-stayed", Storage::SomeStayed),
         ("nothing", Storage::NothingToClear),
         ("more-kinds", Storage::MoreKinds),
+        ("alone", Storage::Alone),
         ("unread", Storage::Unread),
     ];
     state.into_iter().find(|(begins, _)| name.starts_with(begins)).map_or(Storage::Usual, |(_, state)| state)
@@ -6141,7 +6287,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 let width = match screen.slug {
                     "sidebar-wide" => 420.,
-                    "sidebar-narrow-sessions" => 228.,
+                    "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     "sidebar-narrow-bots" | "bots-compact-states" | "calm-bots-compact" | "sidebar-search-results" | "sidebar-search-empty" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
@@ -6181,6 +6327,7 @@ fn main() -> anyhow::Result<()> {
                     { "item": "wqi_245", "kind": "parent-of" }, { "item": "wqi_245", "kind": "mentions" }, { "item": "wqi_244", "kind": "mentioned-in" },
                 ] }), None);
             },
+            _ if screen.slug.starts_with("subs-") => stage_subs(&stand_in, screen.slug),
             _ if screen.slug.starts_with("sidebar-chats-") => {
                 use kuvo_box::transport::{Request, Transport as _};
                 for _ in 0..10 {
@@ -7982,7 +8129,7 @@ fn main() -> anyhow::Result<()> {
                         cx.run_until_parked();
                     }
                 }
-                if screen.slug.starts_with("storage-in-use") || screen.slug.starts_with("storage-old-sessions") {
+                if screen.slug.starts_with("storage-in-use") || screen.slug.starts_with("storage-alone-list") || screen.slug.starts_with("storage-old-sessions") {
                     cx.update_window(any, |root, _, cx| {
                         let workspace = root.downcast::<Workspace>().expect("the workspace");
                         let page = workspace.read(cx).client().settings_page("storage").expect("Storage");
@@ -8038,11 +8185,11 @@ fn main() -> anyhow::Result<()> {
                         if step == "offline" {
                             return workspace.read_at_once(cx);
                         }
-                        let view = settings(workspace, "box/key_devbox/browser", window, cx);
+                        let view = settings(workspace, "box/key_devbox/permissions", window, cx);
                         view.update(cx, |view, cx| match step {
                             "updating" => view.show_slow(cx),
                             _ => {
-                                view.set_place("box/key_devbox/browser", cx);
+                                view.set_place("box/key_devbox/permissions", cx);
                                 if step == "refreshing" {
                                     view.show_retrying(cx);
                                 } else if step == "tried" {
@@ -8277,6 +8424,24 @@ fn main() -> anyhow::Result<()> {
                     position: gpui::point(px(150.), px(PROJECTS_Y)), pressed_button: None, modifiers: Modifiers::default(),
                 })))?;
                 cx.run_until_parked();
+            }
+            // The pointer on a session's arrow, which is there once it's on the row.
+            if screen.slug == "subs-arrow" {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                let row = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get("session-project:ses_webhook").copied()).expect("the row is drawn");
+                for x in [15., 16.] {
+                    cx.update_window(any, |_, window, cx| {
+                        mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position: gpui::point(row.left() + px(x), row.center().y), pressed_button: None, modifiers: Modifiers::default() }));
+                        window.refresh();
+                    })?;
+                    cx.run_until_parked();
+                }
+                cx.advance_clock(std::time::Duration::from_millis(550));
+                cx.run_until_parked();
+                cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
             }
             // The pointer resting on a row or mark, where the batch's screens say.
             // The pointer on a mark, where the shots kept where it's drawn (batch 2's tooltips), or a
@@ -8709,6 +8874,7 @@ fn main() -> anyhow::Result<()> {
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
     computer_page_shots(&mut cx, &only, &out)?;
+    everywhere::shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     live_line::shots(&mut cx, &only, &out)?;

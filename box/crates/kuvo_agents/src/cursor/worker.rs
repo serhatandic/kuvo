@@ -83,7 +83,11 @@ async function answer(method, params) {
   if (method === "steer") {
     const run = runs.get(params.run)
     if (!run || typeof run.steer !== "function") return { outcome: "unsupported" }
-    return { outcome: await run.steer(params.text) }
+    // It answers once the turn has the message, however long its step takes.
+    const outcome = await run.steer(params.text)
+    // Said among the turn's own updates, so it's known what came before the message.
+    if (outcome === "complete_delivered" && params.message) send({ method: "read", params: { run: params.run, message: params.message } })
+    return { outcome }
   }
   if (method === "cancel") { await runs.get(params.run)?.cancel(); return {} }
   if (method === "close") { const a = agents.get(params.agent); agents.delete(params.agent); a?.close?.(); return {} }

@@ -22,7 +22,7 @@ To add a project, click **+** beside **Projects**, or choose **File › Open Fol
 - **⌘Return** queues the message for after this run. Queued messages wait above the field. **Send Now** stops the agent's current step and gives it the message.
 - **Stop** stops the current step.
 
-After an answer, the field can suggest what you'd write next, in faint words: **Tab** or **→** puts it in the field to change or send, **Esc** puts it away. It's off until you pick a model in **Settings**: pick the computer, then **Agents**, and **Suggest what to write next**. Your recent messages go to that model, and each suggestion uses a little of its plan.
+After an answer, the field can suggest what you'd write next, in faint words: **Tab** or **→** puts it in the field to change or send, **Esc** puts it away. It's off until you pick a model in **Settings**, under **Agents**, at **Suggest what to write next**. The model you pick counts on all your computers. Your recent messages go to that model, and each suggestion uses a little of its plan.
 
 Type `@` to mention a bot or session. Drop files on the field, or click **Attach**, to send them along.
 

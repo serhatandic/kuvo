@@ -402,3 +402,53 @@ fn the_keyboard_opens_and_closes_them_and_walks_through_them(cx: &mut TestAppCon
     key("space", cx);
     assert!(bounds(cx, "output-did4:0").is_some(), "the keyboard went on to the step after them");
 }
+
+/// A message sent while the agent works, then what it does after it: a turn of its own.
+fn sent_meanwhile(done: usize, after: usize, running: bool) -> Conversation {
+    let mut messages = vec![asked("before", 99_000.0), said("old", 98_000.0, 30), asked("ask", 90_000.0)];
+    messages.extend(did(0, done));
+    messages.push(asked("meanwhile", 70_000.0));
+    messages.extend((0..after).map(|n| step(&format!("next{n}"), 60_000.0 - n as f64, "tool-calls", json!([command(&format!("test-{n}"), "completed")]))));
+    if !running {
+        messages.push(said("answer", 20_000.0, 1));
+        messages.push(json!({ "type": "idle", "id": "end", "time": { "created": NOW - 10_000.0 }, "outcome": "succeeded" }));
+    }
+    conversation(&messages, running, None)
+}
+
+/// The steps before your message stay with their own line above it, open where you had them open,
+/// and what the agent does next is counted by the line under it: live, as it ends, and read again.
+#[gpui::test]
+fn a_message_you_send_while_it_works_starts_a_turn_of_its_own(cx: &mut TestAppContext) {
+    let (view, cx) = open(at_work(4), cx);
+    press(at(cx, "steps-now").center(), cx);
+    assert_eq!(listed(5, cx).len(), 5);
+    let counts = |view: &Entity<ConversationView>, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.entries().iter().filter_map(|entry| match entry {
+        Entry::Count(count) => Some((count.turn.clone(), count.steps)),
+        _ => None,
+    }).collect::<Vec<_>>());
+    for after in 0..3 {
+        take(&view, sent_meanwhile(5, after, true), cx);
+        assert_eq!(counts(&view, cx), [("did0".to_owned(), Some(5))], "{after} after it");
+        assert_eq!(listed(5, cx).len(), 5, "still open");
+        assert!(at(cx, "tool-did4:0").bottom() <= at(cx, COUNT).top() && at(cx, COUNT).bottom() <= at(cx, "entry-meanwhile").top());
+        // (Its line has nothing to open before its first step.)
+        assert!(after == 0 || at(cx, "entry-meanwhile").bottom() <= at(cx, "steps-now").top());
+        assert!(bounds(cx, "tool-next0:0").is_none(), "the next turn's stay closed");
+    }
+    // The second turn's open without closing the first's, and both stay as it ends.
+    press(at(cx, "steps-now").center(), cx);
+    for running in [true, false] {
+        take(&view, sent_meanwhile(5, 3, running), cx);
+        assert_eq!(listed(5, cx).len(), 5);
+        assert!(at(cx, "entry-meanwhile").bottom() <= at(cx, "tool-next0:0").top());
+    }
+    assert_eq!(counts(&view, cx), [("did0".to_owned(), Some(5)), ("next0".to_owned(), Some(3))]);
+    press(at(cx, COUNT).center(), cx);
+    assert!(listed(5, cx).is_empty() && bounds(cx, "tool-next0:0").is_some());
+
+    // Opened again later: the same two turns, both closed.
+    let (view, cx) = open(sent_meanwhile(5, 3, false), cx);
+    assert_eq!(counts(&view, cx), [("did0".to_owned(), Some(5)), ("next0".to_owned(), Some(3))]);
+    assert!(listed(5, cx).is_empty());
+}

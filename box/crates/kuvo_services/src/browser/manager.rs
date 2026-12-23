@@ -2040,9 +2040,6 @@ impl Living {
         self.publish().await;
     }
     async fn tidy_tabs(&self, age: Duration) {
-        if self.home.join("browser/keeps-agent-tabs").exists() {
-            return;
-        }
         let tabs = self.tabs.lock().await;
         let eligible = |target: &str, claim: &Claim, tabs: &Tabs| {
             claim.used.elapsed() >= age

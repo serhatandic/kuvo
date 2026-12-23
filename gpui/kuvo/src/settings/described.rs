@@ -504,6 +504,10 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     if matches!(&drawn.control, Control::Text(words) if words.is_empty()) {
         drawn.control = Control::None;
     }
+    drawn.said = described.said.as_ref().map(|said| super::rows::Said {
+        words: said.words.clone(),
+        undo: said.undo.as_ref().filter(|_| can).map(|undo| (undo.title.clone(), change(undo.value.clone()))),
+    });
     drawn.notice = described.notice.as_ref().map(|notice| (notice.words.clone(), if notice.tone == Said::Warning { Tone::Warning } else { Tone::Quiet }));
     // (A choice draws no buttons of its own: what its notice asks for is in the notice.)
     if drawn.notice.is_some() && described.kind == Kind::Choice {
@@ -609,11 +613,11 @@ mod tests {
         let page: Page = serde_json::from_value(json!({ "id": "conversations", "title": "Conversations", "groups": [{ "id": "context", "rows": [
             { "id": "compaction", "title": "Summarize long conversations at", "kind": "choice", "revision": "r1", "value": "400000", "can": true,
               "choices": [{ "id": "200000", "title": "200k tokens" }, { "id": "400000", "title": "400k tokens" }, { "id": "600000", "title": "600k tokens" }, { "id": "never", "title": "Never (large windows)" }] },
-            { "id": "tidies", "title": "Close agents’ tabs", "kind": "switch", "revision": "r2", "value": true, "can": true }
+            { "id": "offers", "title": "Offer to save sign-ins", "kind": "switch", "revision": "r2", "value": true, "can": true }
         ] }] }))
         .unwrap();
         let filters = std::collections::HashMap::new();
-        let busy = [("row-compaction".to_owned(), "Saving…".to_owned()), ("row-tidies".to_owned(), "Saving…".to_owned())];
+        let busy = [("row-compaction".to_owned(), "Saving…".to_owned()), ("row-offers".to_owned(), "Saving…".to_owned())];
         let drawing = Drawing { section: "conversations", listed: None, busy: &busy, replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false, lists: None, page_stamp: 0 };
         let Some(Block::Group(_, _, rows)) = blocks(&page, &drawing).into_iter().next() else { panic!("no group") };
         assert!(matches!(&rows[0].control, Control::Menu { shown: Some(shown), .. } if shown == "400k tokens"), "{:?}", rows[0].control);

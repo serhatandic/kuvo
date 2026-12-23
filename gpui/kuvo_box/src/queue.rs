@@ -157,6 +157,13 @@ impl Item {
         self.from.is_none()
     }
 
+    /// Its agent has it, or is being given it: its box offers nothing on it any more.
+    pub fn handed_over(&self) -> bool {
+        self.on == "engine" && self.actions.as_ref().is_some_and(|offered| {
+            [&offered.running, &offered.idle].iter().all(|state| state.go.is_none() && state.menu.is_empty())
+        })
+    }
+
     /// Waiting for the run to end (not for the agent's next step).
     pub fn is_queued(&self) -> bool {
         !matches!(self.delivery, ItemDelivery::Steer)

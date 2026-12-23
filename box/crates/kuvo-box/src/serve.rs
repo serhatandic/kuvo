@@ -593,8 +593,8 @@ pub async fn run(
         });
     }
     let pages = peers.reader();
-    let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step| {
-        kuvo_peers::routes::merged_project_page(&pages, project, shown, step)
+    let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step, under| {
+        kuvo_peers::routes::merged_project_page(&pages, project, shown, step, under)
     });
     if let Some(inventory) = agent_reads {
         agents::sessions::register_reads(inventory, sessions.clone(), engine.clone(), &mut routes);
@@ -772,6 +772,14 @@ pub async fn run(
             }
         }
     });
+    let setup_choices = tokio::spawn(kuvo_services::setup_choices::follow(
+        kuvo_services::config::ConfigPaths::for_home(home, kind == ComputerKind::Mac),
+        Arc::new(kuvo_work::own_choices::OwnChoices {
+            work: kuvo_work::work::WorkSettings::new(home, &account, kind == ComputerKind::Mac),
+            approvals: kuvo_work::approval::Approvals::new(home, kind == ComputerKind::Mac),
+        }),
+        setup.handle(),
+    ));
     let places = kuvo_services::files::Places {
         home: account.clone(),
         box_home: home.to_owned(),
@@ -1801,6 +1809,8 @@ pub async fn run(
     let _ = queue_waiting_source.await;
     auto_archive.abort();
     let _ = auto_archive.await;
+    setup_choices.abort();
+    let _ = setup_choices.await;
     archive_source.abort();
     let _ = archive_source.await;
     if let Some(owner_requests) = owner_requests {

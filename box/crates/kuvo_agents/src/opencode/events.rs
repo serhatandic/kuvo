@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use super::server::Kind;
 use crate::output_tail::{OUTPUT_LIMIT, keep_last_chars};
 use crate::session::{
-    Limit, ModelRef, Outcome, TextKind, ToolOutput, ToolState, TurnError, TurnEvent,
+    Limit, MessageRead, ModelRef, Outcome, TextKind, ToolOutput, ToolState, TurnError, TurnEvent,
     Usage,
 };
 
@@ -202,7 +202,11 @@ impl Projection {
                     ended = None;
                     events.extend(self.replay_step(row));
                 }
-                Some("user" | "synthetic") => ended = None,
+                Some("user") => {
+                    ended = None;
+                    events.extend(row["id"].as_str().map(read));
+                }
+                Some("synthetic") => ended = None,
                 Some("idle") => {
                     ended = Some(match row["outcome"].as_str() {
                         Some("interrupted") => Ended::Interrupted,
@@ -531,6 +535,11 @@ fn limit_of(error: &Value) -> Option<Limit> {
         .or_else(|| now.checked_add(error["retryAfterMs"].as_u64().filter(|ms| *ms > 0)?))
         .or_else(|| kuvo_store::time_labels::resets_in(error["message"].as_str()?, now));
     Some(Limit { scope, resets_at, brief: false })
+}
+
+/// A message sent during the turn, where OpenCode gives it to the model.
+pub(super) fn read(id: &str) -> TurnEvent {
+    TurnEvent::Message { id: id.to_owned(), read: MessageRead::Now }
 }
 
 #[cfg(test)]

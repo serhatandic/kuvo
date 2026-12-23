@@ -8,12 +8,14 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
 
 use crate::{
+    button::{Button, ButtonSize},
     icon::{Icon, IconName, IconSize},
+    marks::Disclosure,
     theme::{
         APCA_BODY, APCA_FAINT, APCA_MUTED, ActiveTheme, StyledType, TextRole, TypeSize,
         ensure_minimum_contrast, radius, space,
@@ -56,6 +58,15 @@ pub struct NavRow {
     inert: bool,
     tight_end: bool,
     popover: bool,
+    fold: Option<Fold>,
+}
+
+/// The arrow that folds what's under a row, in its leading mark's place ([`NavRow::fold`]).
+struct Fold {
+    open: bool,
+    label: SharedString,
+    tooltip: SharedString,
+    on_click: ClickHandler,
 }
 
 impl NavRow {
@@ -81,7 +92,18 @@ impl NavRow {
             inert: false,
             tight_end: false,
             popover: false,
+            fold: None,
         }
+    }
+
+    /// An arrow in the leading mark's place that folds and unfolds what's under the row, without
+    /// opening the row: a small button's press area around it, and nothing beside it moves.
+    /// `label` says what a press does ("Show 3 sub-sessions"), `tooltip` that and what the mark it
+    /// covers means. Give it only while it shows: under the pointer or the keyboard, or where no
+    /// mark rests.
+    pub fn fold(mut self, open: bool, label: impl Into<SharedString>, tooltip: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.fold = Some(Fold { open, label: label.into(), tooltip: tooltip.into(), on_click: Rc::new(on_click) });
+        self
     }
 
     /// A second line under the label, in the detail's colour, up to `lines` lines: the row grows
@@ -238,6 +260,7 @@ impl RenderOnce for NavRow {
 
         let side = if self.popover { crate::popover::bordered_row_side() } else { space::S2 };
         let mark = self.popover.then(|| format!("{}-mark", self.id));
+        let fold_id = SharedString::from(format!("{}-fold", self.id));
         let mut row = div()
             .id(self.id)
             .group(group.clone())
@@ -289,7 +312,30 @@ impl RenderOnce for NavRow {
             }
         }
 
-        let leading = match (self.leading, self.icon) {
+        let fold = self.fold.map(|fold| {
+            let press = fold.on_click;
+            let button = Button::mark_only(fold_id, Disclosure::new(fold.open).color(icon_color), fold.tooltip)
+                .size(ButtonSize::Small)
+                .accessible_name(fold.label)
+                .keeps_focus()
+                .on_click(move |event, window, cx| press(event, window, cx));
+            // (Centred over the mark's place, wider than it: the label stays where it is. Its
+            // presses are its own.)
+            let over = (IconSize::Nav.pixels() - ButtonSize::Small.height()) / 2.;
+            div()
+                .relative()
+                .size(IconSize::Nav.pixels())
+                .child(
+                    div()
+                        .absolute()
+                        .top(over)
+                        .left(over)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(button),
+                )
+                .into_any_element()
+        });
+        let leading = match (fold.or(self.leading), self.icon) {
             (Some(element), _) => Some(element),
             (None, Some(icon)) => {
                 Some(Icon::new(icon).size(IconSize::Nav).color(icon_color).into_any_element())
