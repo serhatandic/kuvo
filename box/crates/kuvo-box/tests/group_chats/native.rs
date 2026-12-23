@@ -535,15 +535,8 @@ impl Machine {
             .write_messages(session, vec![step])
             .await
             .unwrap();
-        self.work
-            .agent_tool(
-                name,
-                args.as_object().unwrap(),
-                Some(session),
-                None,
-                None,
-                &Default::default(),
-            )
+        // (On the heap, as a route's is: held in every caller, it's too much for a test's stack.)
+        Box::pin(self.work.agent_tool(name, args.as_object().unwrap(), Some(session), None, None, &Default::default()))
             .await
             .unwrap()
     }
@@ -1377,16 +1370,22 @@ async fn only_what_you_wrote_or_answered_counts_as_yours() {
         assert_eq!(yours(&turn), (json!(false), false), "a turn in the chat");
         let result = a.finish_now(json!({"summary":"Two ways","decided":[],"open":[{"point":"first","question":"Which clip first?","forYou":true,"cites":{}}]})).await;
         a.complete(LEAD).await;
-        let body = json!({"groupChat":r,"ask":format!("question:{}:0", result.id),"yes":true,"text":"The short one.","operation":"answer"});
-        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
+        let (here, chats) = (a.here(), a.group_chats.clone());
+        let post = async |ask: String, mut body: Value| {
+            body["groupChat"] = json!(r);
+            body["ask"] = json!(ask);
+            request(chats.clone(), here.clone(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await
+        };
+        post(format!("question:{}:0", result.id), json!({"operation":"answer","yes":true,"text":"The short one."})).await;
         let answer = a.saved(&r).messages.iter().find(|m| m.text == "The short one.").unwrap().clone();
         assert!(answer.kind == MessageKind::User && answer.author.is_none(), "{answer:?}");
         // The leader hears it in a turn of the chat's, which isn't your own message to it.
         let turn = a.take(LEAD).await;
         assert!(turn["text"].as_str().unwrap().contains("The short one."));
         assert_eq!(yours(&turn), (json!(false), false), "a turn over your answer");
-        a.finish_now(json!({"summary":"The short one","decided":[],"open":[],"go":true,
+        let result = a.finish_now(json!({"summary":"The short one","decided":[],"open":[],
             "assignments":[{"member":{"session":BUILD},"task":"Record it"}]})).await;
+        post(format!("split:{}", result.id), json!({"operation":"go","yes":true})).await;
         let task = a.take(BUILD).await;
         assert!(task["metadata"]["kuvo"]["groupChatTask"].is_string());
         assert_eq!(yours(&task), (json!(false), false), "handed out work");
