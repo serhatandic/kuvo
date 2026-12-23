@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On a computer with many worktrees, a renamed, pinned, archived or deleted session no longer takes a second or more to change in the lists now and then. A worktree you’re done with leaves the list sooner after you delete its last session.
 - An agent can ask you to save a key, sign-in, file or note in your Vault without getting to use it. Its card says what, under which name and why; you paste it there, and the agent only hears that it’s saved.
 - Adding a Vault item just after joining a setup no longer stalls while the computers exchange their lists.
 - Changing a setting here no longer briefly credits another computer or offers to undo its earlier change.
