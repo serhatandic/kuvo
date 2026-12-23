@@ -559,6 +559,9 @@ impl Worker {
                             continue;
                         }
                         let relative = path.strip_prefix(folder).expect("a folder above the path");
+                        if is_shared_memory(relative) {
+                            continue;
+                        }
                         // ReadDirectoryChangesW watches a directory's contents,
                         // not its own metadata. A recursively watched ancestor
                         // also reports metadata changes to the logical root:
@@ -644,6 +647,15 @@ impl Worker {
             }
         });
     }
+}
+
+/// SQLite's shared memory beside a database (`history.sqlite-shm`): it changes as the database is
+/// read and holds no content. Told as a change, each reader's own look asked for another.
+fn is_shared_memory(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix("-shm"))
+        .is_some_and(|database| database.contains('.'))
 }
 
 fn mode(recursive: bool) -> RecursiveMode {
@@ -1220,6 +1232,26 @@ mod report_tests {
         assert_eq!(told(&mut sibling), ["failed"]);
         assert!(told(&mut polled).is_empty());
         assert_eq!(registry.watched(), [Path::new("/home/ada/project/docs")]);
+    }
+
+    /// Reading a thousand databases (a look at everything) writes each one's shared memory. Told,
+    /// they'd fill a folder's 128 waiting notices, which means looking at everything again.
+    #[test]
+    fn reading_databases_is_no_change() {
+        let mut registry = Registry::new();
+        let mut sessions = registry.watch("/home/ada/sessions", Backend::Native);
+        let mut shared = registry.watch("/home/ada/sessions/posix-shm", Backend::Native);
+        let data = EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content));
+        for n in 0..1000 {
+            registry.event(data, &[&format!("/home/ada/sessions/ses_{n}/messages-v1.sqlite-shm")]);
+        }
+        assert!(sessions.try_recv().is_err(), "a read was told as a change");
+        registry.event(data, &["/home/ada/sessions/ses_1/messages-v1.sqlite-wal"]);
+        assert_eq!(told(&mut sessions), ["changed ses_1/messages-v1.sqlite-wal"]);
+        // A folder of that name is one like any other.
+        registry.event(EventKind::Remove(RemoveKind::Folder), &["/home/ada/sessions/posix-shm"]);
+        assert_eq!(told(&mut sessions), ["changed posix-shm"]);
+        assert_eq!(told(&mut shared), ["failed"]);
     }
 
     /// The cost of telling one change to ~200 watched folders, as on a busy Mac mini (#5260).
