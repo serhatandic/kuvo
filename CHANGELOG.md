@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
 - On Linux, quitting Kuvo now stops the remaining agents even when one exits just as Kuvo asks it to stop.
 - On Linux, background services with extra permissions no longer prevent Kuvo from deleting browser downloads or clearing expired recovery copies.
 - On Linux, a background service with extra permissions no longer prevents Kuvo from putting away or removing unused worktrees.
