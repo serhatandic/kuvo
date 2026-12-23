@@ -14,11 +14,9 @@ use std::collections::{HashMap, HashSet};
 
 mod chat;
 mod create;
-mod link;
 mod projection;
 mod transcript;
 use chat::Chat;
-pub(crate) use link::GroupChatLink;
 
 pub(crate) const NEW: &str = "new-group-chat";
 pub(crate) fn key(group_chat: &Reference) -> String {

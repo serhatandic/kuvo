@@ -447,12 +447,13 @@ fn reread(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn a_card_opens_the_referenced_group_chat_even_on_a_narrow_screen(cx: &mut TestAppContext) {
+fn its_line_in_a_members_own_chat_opens_it_even_on_a_narrow_screen(cx: &mut TestAppContext) {
     let host = Host::new();
     host.base.add_message(
         "ses_dark",
-        json!({"type":"user","id":"linked","time":{"created":NOW},"text":"Offline search",
-        "metadata":{"kuvo":{"groupChat":{"host":"keyA","id":"group_chat_search"}}}}),
+        json!({"type":"user","id":"turn","time":{"created":NOW},"text":"[Group Chat] Answer",
+        "metadata":{"kuvo":{"person":false,"informationOnly":true,"note":{"from":"Group Chat","line":"Offline search"},
+            "groupTurn":{"groupChat":{"host":"keyA","id":"group_chat_search"},"name":"Offline search","kind":"speak"}}}}),
     );
     let (workspace, cx) = open(cx, host.clone(), Appearance::Dark);
     cx.simulate_resize(size(px(840.), px(850.)));
@@ -462,7 +463,7 @@ fn a_card_opens_the_referenced_group_chat_even_on_a_narrow_screen(cx: &mut TestA
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("group-chat-status").is_none());
-    click(cx, "open-group-chat");
+    click(cx, "group-group_chat_search:keyA");
     assert_eq!(workspace.read_with(cx, |w, _| w.area()), Area::Bots);
     assert!(cx.debug_bounds("composer-card").is_some());
     click(cx, "group-chat-roster");

@@ -9,6 +9,7 @@ use crate::{
 };
 use serde::de::DeserializeOwned;
 
+pub use kuvo_protocol::bot_words::MarkKind;
 pub use kuvo_protocol::group_chats::{
     Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, FEATURE, MessageKind, GroupChatDetail, GroupChatList, GroupChatState, GroupChatSummary,
 };

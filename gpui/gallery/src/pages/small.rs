@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
-    ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, EndKept, IconName, IconSize, Meter, PathLine, ScrollFade,
-    LineWords, MessageActions, MessageFace, QuietLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, Worker, WorkingLine, bot_message_inset,
+    ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, EndKept, Icon, IconName, IconSize, Meter, PathLine, ScrollFade,
+    LineWords, MessageActions, MessageFace, PlaceLine, QuietLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, Worker, WorkingLine, bot_message_inset,
     bot::{Look, Manner, Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, check_mark, count_badge, spinner, words_action},
@@ -38,7 +38,7 @@ pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>
             section("Avatars and faces", avatars(cx), cx),
             section("The line of an agent at work", working(), cx),
             section("A bot’s message", bot_message(cx), cx),
-            section("A bot’s quiet work", quiet_work(), cx),
+            section("A bot’s quiet work", quiet_work(cx), cx),
             section("Meters, chevrons and spinners", meters(cx), cx),
             section("Tabs, fades and path lines", tabs(cx), cx),
             section("The opens mark and breadcrumbs, a solid chip, key caps, and steps", opens(cx), cx),
@@ -249,8 +249,12 @@ fn bot_message(cx: &App) -> AnyElement {
 }
 
 /// What a bot did that needs nobody: one line, and one for several in a row, closed and open.
-fn quiet_work() -> AnyElement {
-    let line = |id: &'static str, words: &'static str, time: &'static str, open| QuietLine::new(id, words, time, open).on_click(|_, _| {});
+fn quiet_work(cx: &App) -> AnyElement {
+    let line = |id: &'static str, words: &'static str, time: &'static str, open| QuietLine::new(id, words, time, open, |_, _| {});
+    let place = |id: &'static str, asks: bool, name: &'static str, says: Option<&'static str>| {
+        let mark = if asks { StatusDot::new(cx.theme().colors.warning).into_any_element() } else { Icon::new(IconName::Bots).size(IconSize::XSmall).color(cx.theme().colors.text_faint).into_any_element() };
+        PlaceLine::new(id, mark, name, says.map(Into::into), |_, _| {})
+    };
     let column = || div().w(px(360.)).flex().flex_col().gap(space::S1);
     div().flex().gap(space::S8).items_start()
         .child(column()
@@ -261,6 +265,10 @@ fn quiet_work() -> AnyElement {
             .child(line("quiet-several-open", "", "", true).count("4 updates"))
             .child(line("quiet-listed", "The picker's fix is on main.", "14:02", false).listed())
             .child(line("quiet-listed-open", "The full tests pass.", "14:20", true).listed()))
+        .child(column()
+            .child(place("place-works", false, "The next beta", Some("Foreman is answering")))
+            .child(place("place-asks", true, "Pricing", Some("Needs your answer")))
+            .child(place("place-unknown", false, "Launch posts", None)))
         .into_any_element()
 }
 

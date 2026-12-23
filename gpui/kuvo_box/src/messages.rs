@@ -216,16 +216,46 @@ impl UserMessage {
     pub fn is_letter(&self) -> bool {
         // (Its news is for apps that don't draw your answers as yours.)
         if self.your_answer().is_some() { return false; }
-        !self.news().is_empty() || self.unread_news().is_some() || self.parts().mail.is_some() || self.wake().is_some() || self.is_passed_on()
+        !self.news().is_empty() || self.unread_news().is_some() || self.parts().mail.is_some() || self.wake().is_some() || self.group_result().is_some() || self.is_passed_on()
     }
 
     /// Not yours, says its box (`kuvo.person`), and nothing else of it says whose. One from before
     /// the mark isn't told apart here.
     pub fn is_passed_on(&self) -> bool {
         let Some(kuvo) = self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")) else { return false };
-        // (A group chat's card is drawn as that.)
-        kuvo["person"] == false && kuvo["groupChat"].is_null() && !self.is_box_note()
+        kuvo["person"] == false && !self.is_box_note()
     }
+
+    /// The group chat it gives this bot a turn in (`kuvo.groupTurn`).
+    pub fn group_turn(&self) -> Option<GroupTurn> {
+        group_turn(self.metadata.as_ref())
+    }
+
+    /// The group chat that has the result the person asked for here (`kuvo.groupResult`).
+    pub fn group_result(&self) -> Option<GroupTurn> {
+        let kuvo = self.metadata.as_ref()?.get("kuvo")?;
+        let group_chat = serde_json::from_value(kuvo.pointer("/groupResult/groupChat")?.clone()).ok()?;
+        Some(GroupTurn { group_chat, name: kuvo.pointer("/note/line").and_then(Value::as_str).unwrap_or("Group Chat").to_owned() })
+    }
+
+    /// Your answer to what a group chat's turn asked: a part of that turn.
+    pub fn answers_group(&self) -> bool {
+        let Some(kuvo) = self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")) else { return false };
+        kuvo["groupCard"].is_string() || kuvo["questionAnswer"]["turn"].is_string()
+    }
+}
+
+/// A group chat a bot's turn is for, and its name then.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupTurn {
+    pub group_chat: crate::group_chats::Reference,
+    #[serde(default)]
+    pub name: String,
+}
+
+fn group_turn(metadata: Option<&Value>) -> Option<GroupTurn> {
+    serde_json::from_value(metadata?.get("kuvo")?.get("groupTurn")?.clone()).ok()
 }
 
 /// What you answered a question, as its box words it.
@@ -376,6 +406,12 @@ impl Step {
     /// the limit's state says them instead.
     pub fn limit_words(&self) -> Vec<usize> {
         self.parts_marked("limitWords")
+    }
+
+    /// The group chat whose turn a page begins in the middle of with it, as its box says
+    /// (`kuvo.groupTurn`).
+    pub fn group_turn(&self) -> Option<GroupTurn> {
+        group_turn(self.metadata.as_ref())
     }
 
     /// Its parts whose words go with the steps around them, as its box says of a bot's own chat

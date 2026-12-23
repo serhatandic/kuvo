@@ -18,6 +18,7 @@ use gpui::{
 };
 use kuvo_box::messages::{Activity, Content, Message, News, Step};
 use kuvo_box::{Conversation, Parts, pictures};
+use kuvo_box::group_chats::{GroupChatSummary, MarkKind};
 use kuvo_box::parts::Pasted;
 use kuvo_box::attachments::{Carried, How};
 use kuvo_box::pictures::Picture;
@@ -27,7 +28,7 @@ use crate::dots::Dot;
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineWords, LoadingLabel, MessageActions, MessageFace, Notice, QuietLine, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Timed, Worker, WorkingLine,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineWords, LoadingLabel, MessageActions, MessageFace, Notice, PlaceLine, QuietLine, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Timed, Worker, WorkingLine,
     bot::Look, bot_message_inset,
     chat_list::{Opened, Reached},
     markdown::{self, Markdown, Selectable},
@@ -85,6 +86,9 @@ pub enum Entry {
     /// Several of them in a row, over all of theirs: the `turns`, what the last one says, and
     /// whether they're all there (`whole`: no earlier one is still to be read).
     Updates { key: String, turns: Vec<String>, line: String, at: f64, rows: usize, whole: bool },
+    /// A group chat it has a part in, where that began: the one line of all its turns there, which
+    /// say nothing here. `chat`: which one, and its name then.
+    Group { key: String, chat: kuvo_box::messages::GroupTurn },
     /// What a finished turn did, at its end: how many steps, which it opens, and the files it changed.
     Count(TurnCount),
     /// A run under way, after what it has said so far.
@@ -302,7 +306,7 @@ impl Entry {
             Entry::Count(count) => &count.key,
             Entry::Message(message) => message.id(),
             Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } | Entry::Proposed { id, .. } => id,
-            Entry::Quiet { key, .. } | Entry::Updates { key, .. } | Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Asked { key, .. } | Entry::Changed { key, .. } => key,
+            Entry::Group { key, .. } | Entry::Quiet { key, .. } | Entry::Updates { key, .. } | Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Asked { key, .. } | Entry::Changed { key, .. } => key,
         }
     }
 
@@ -407,6 +411,8 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     // whose rows are being made starts, whatever was said in it.
     let mut quiet: Vec<(Range<usize>, Entry)> = Vec::new();
     let mut began = rows.len();
+    // Whether what's read is in a group chat's turn, until it ends or you write here yourself.
+    let mut in_group = false;
     // One opened again has a later answer: only the last is its record.
     let mut answered: HashMap<String, String> = HashMap::new();
     for message in &conversation.messages {
@@ -416,6 +422,31 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     }
     for message in std::mem::take(&mut conversation.messages) {
         let revision = conversation.revision(message.id());
+        // A group chat's turn: its line, once, and nothing of what the agent is told or does there.
+        let groups = match &message {
+            Message::User(user) => user.group_turn(),
+            Message::Assistant(step) => step.group_turn(),
+            _ => None,
+        };
+        if let Some(chat) = groups {
+            group = None;
+            turn.close(!turn.over, &mut rows, &mut revisions);
+            in_group = true;
+            let key = format!("group-{}:{}", chat.group_chat.id, chat.group_chat.host);
+            if !rows.iter().any(|row| row.key() == key) {
+                rows.push(Entry::Group { key, chat });
+                revisions.push(0);
+            }
+            (began, turn.start) = (rows.len(), rows.len());
+        }
+        match &message {
+            Message::User(user) if in_group => {
+                if user.group_turn().is_some() || user.answers_group() { continue; }
+                in_group = user.is_letter() || user.is_box_note() && user.your_answer().is_none();
+            }
+            Message::Assistant(_) if in_group => continue,
+            _ => {}
+        }
         // Idle ends a reply even when neither it nor the next turn's wake draws a row.
         // Keep the boundary on the last agent row so a marker adds no space to the list.
         if matches!(message, Message::Idle { .. }) {
@@ -429,6 +460,11 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
                 quiet.push((of.clone(), Entry::Quiet { key: format!("quiet-{id}"), turn: id.clone(), line: line.clone(), at: time.completed.unwrap_or(time.created), rows: of.len(), listed: false }));
             }
             began = rows.len();
+            // (That it failed is said here too, and that it was stopped, there.)
+            if std::mem::take(&mut in_group) && matches!(&message, Message::Idle { end, .. } if end.as_ref().is_none_or(|end| end.limit.is_none() && end.tone.as_deref() != Some("danger"))) {
+                summarizing = None;
+                continue;
+            }
         }
         if let Message::Assistant(mut step) = message {
             for n in step.limit_words() {
@@ -526,6 +562,10 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     }
     if !conversation.running {
         turn.close(false, &mut rows, &mut revisions);
+        return with_quiet(rows, revisions, quiet);
+    }
+    // (Its group chat's line right there says what it does.)
+    if in_group && matches!(rows.last(), Some(Entry::Group { .. })) {
         return with_quiet(rows, revisions, quiet);
     }
     let (steps, id) = turn.settle(&mut rows);
@@ -981,6 +1021,10 @@ pub struct Around {
     pub asks: Rc<HashSet<Fold>>,
     /// What's known of its answered proposals; none where they only show.
     pub records: Option<crate::proposal::Records>,
+    /// What goes on now in a group chat, by its id and its computer; none where it isn't known.
+    pub group_chat: Rc<dyn Fn(&kuvo_box::group_chats::Reference, &App) -> Option<kuvo_box::group_chats::GroupChatSummary>>,
+    /// Opens it.
+    pub open_group_chat: Rc<dyn Fn(&kuvo_box::group_chats::Reference, &mut Window, &mut App)>,
     pub start: Start,
     pub now: f64,
     /// Where the row stands, in a bot's own chat (none: a session's, or a group's).
@@ -1000,7 +1044,7 @@ pub enum Start {
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, start: Start::Loading, now: time::now_ms(), bot: None }
+        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, group_chat: Rc::new(|_, _| None), open_group_chat: Rc::new(|_, _, _| {}), start: Start::Loading, now: time::now_ms(), bot: None }
     }
 }
 
@@ -1045,7 +1089,6 @@ pub fn render(
             outgoing(ix, entry.key(), &shown_words(&sent), shown, state, (open, toggle), sel, own, cx)
         }
         Entry::Message(message) => match &**message {
-            message if let Some(card) = crate::group_chats::GroupChatLink::of(message) => card.into_any_element(),
             Message::User(user) if user.is_letter() => {
                 let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
                 from_agents_with(&user.id, &letters(user), None, bot.is_some(), user.time.created, open, toggle, around, &sel, looks, cx)
@@ -1094,13 +1137,22 @@ pub fn render(
         Entry::Limit { id, title, account, detail, words, .. } => limit_row(id, title, account.as_deref(), detail.as_deref(), words.as_deref(), open, toggle, cx),
         Entry::Quiet { key, turn, line, at, listed, .. } => {
             let fold = Fold::Quiet(turn.clone());
-            let row = QuietLine::new(SharedString::from(key.clone()), line.clone(), time::when(*at, around.now), entry.quiet_open(open)).count("1 update").on_click(move |_, cx| toggle(fold.clone(), cx));
+            let row = QuietLine::new(SharedString::from(key.clone()), line.clone(), time::when(*at, around.now), entry.quiet_open(open), move |_, cx| toggle(fold.clone(), cx)).count("1 update");
             if *listed { row.listed() } else { row.uncounted() }.into_any_element()
         }
         Entry::Updates { key, turns, line, at, whole, .. } => {
             let fold = Fold::Updates(turns[0].clone());
             let count = if *whole { format!("{} updates", turns.len()) } else { "Updates".to_owned() };
-            QuietLine::new(SharedString::from(key.clone()), line.clone(), time::when(*at, around.now), entry.quiet_open(open)).count(count).on_click(move |_, cx| toggle(fold.clone(), cx)).into_any_element()
+            QuietLine::new(SharedString::from(key.clone()), line.clone(), time::when(*at, around.now), entry.quiet_open(open), move |_, cx| toggle(fold.clone(), cx)).count(count).into_any_element()
+        }
+        Entry::Group { key, chat } => {
+            let now = (around.group_chat)(&chat.group_chat, cx);
+            let asks = now.as_ref().and_then(GroupChatSummary::mark).is_some_and(|mark| mark.kind == MarkKind::NeedsYou);
+            let mark = if asks { Dot::NeedsYou.row(cx) } else { Icon::new(IconName::Bots).size(IconSize::XSmall).color(cx.theme().colors.text_faint).into_any_element() };
+            let name = now.as_ref().map_or(&chat.name, |now| &now.name).clone();
+            let says = now.map(|now| now.goes_on().to_owned().into());
+            let (open, chat) = (around.open_group_chat.clone(), chat.group_chat.clone());
+            PlaceLine::new(SharedString::from(key.clone()), mark, name, says, move |window, cx| open(&chat, window, cx)).into_any_element()
         }
         Entry::Asked { key, line, answer } => asked_line(key, line, answer, around),
         // (Open again, it's the card over the composer: its place here is empty.)
@@ -1139,7 +1191,7 @@ pub fn render(
     let gap = match entry {
         _ if nothing => px(0.),
         Entry::Quiet { .. } | Entry::Updates { .. } if entry.quiet_open(open) => space::S1,
-        Entry::Quiet { listed: true, .. } if around.bot.is_some_and(|row| row.listed) => px(0.),
+        Entry::Quiet { listed: true, .. } | Entry::Group { .. } if around.bot.is_some_and(|row| row.listed) => px(0.),
         Entry::Words { joined: true, .. } | Entry::Steps { joined: true, .. } => PARAGRAPHS,
         // (What started it stands right over what it said; opened, a little apart.)
         Entry::Message(message) if bot.is_some_and(|row| row.leads) => match open.iter().any(|fold| matches!(fold, Fold::Card(card, _) if card == message.id())) {
@@ -1363,7 +1415,7 @@ pub struct BotRow {
     pub leads: bool,
     /// What its turn did, where nothing it wrote is right above: a line of its own, always there.
     pub alone: bool,
-    /// A quiet turn's line with another right under it.
+    /// A quiet turn's line, or a group chat's, with another right under it.
     pub listed: bool,
     /// Its turn's end, which the message has said more of already (why its agent stopped).
     pub said: bool,
@@ -1463,6 +1515,12 @@ pub fn bot_rows(rows: &[Entry], open: &HashSet<Fold>, there: impl Fn(usize) -> b
                 told = Told::Nothing;
                 stands[ix].inset = true;
                 stands[ix].listed = matches!(rows.get(ix + of + 1), Some(Entry::Quiet { listed: true, .. }));
+            }
+            Entry::Group { .. } => {
+                close(&mut stands, &mut message, false);
+                told = Told::Nothing;
+                stands[ix].inset = true;
+                stands[ix].listed = matches!(rows.get(ix + 1), Some(Entry::Group { .. }));
             }
             Entry::Words { ends_turn, .. } | Entry::Steps { ends_turn, .. } | Entry::Sent { ends_turn, .. } => {
                 if told == Told::All {
@@ -2828,10 +2886,11 @@ pub struct Letter {
 }
 
 /// What a message line's › opens: the conversation it came from or went to, or a group chat.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Opens {
     Session(String),
     Group(String),
+    GroupChat(kuvo_box::group_chats::Reference),
 }
 
 impl Letter {
@@ -2905,7 +2964,7 @@ impl Letter {
             (Kind::Started, _) => (IconName::Plus, c.text_faint),
             (Kind::Mail, _) | (Kind::News, None) => (IconName::Message, c.text_faint),
             (Kind::Wake, _) => (IconName::Alarm, c.text_faint),
-            (Kind::News, Some("finished")) => (IconName::Check, c.success),
+            (Kind::News, Some("finished" | "has its result")) => (IconName::Check, c.success),
             (Kind::News, Some("asks")) => (IconName::Question, c.text_faint),
             (Kind::News, Some("stopped" | "not summarized")) => (IconName::Warning, c.warning),
             (Kind::News, Some("stopped by you")) => (IconName::Close, c.text_faint),
@@ -2920,6 +2979,10 @@ pub fn letters(user: &kuvo_box::messages::UserMessage) -> Vec<Letter> {
     // Its sessions' news its box couldn't read: whole, from them, rather than lost.
     if let Some(text) = user.unread_news() {
         return vec![Letter { kind: Kind::News, from: "Its sessions".into(), status: None, said: text, preview: None, target: None, busy: false, error: None, note: None }];
+    }
+    // The result of a group chat it's told to tell you.
+    if let Some(chat) = user.group_result() {
+        return vec![Letter { kind: Kind::News, from: chat.name, status: Some("has its result".into()), said: String::new(), preview: None, target: Some(Opens::GroupChat(chat.group_chat)), busy: false, error: None, note: None }];
     }
     // A wake-up of its own: its summary, opening to its note.
     if let Some(wake) = user.wake() {
@@ -3052,7 +3115,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
         };
         // ›: the session, the bot or the group chat, on its own (the rest of the line opens the text).
         let opens_party = letter.target.clone().filter(|_| around.parties).map(|target| {
-            let (open_session, open_group) = (around.open_session.clone(), around.open_group.clone());
+            let (open_session, open_group, open_group_chat) = (around.open_session.clone(), around.open_group.clone(), around.open_group_chat.clone());
             let selector = format!("open-{message}-{n}");
             div()
                 .id(SharedString::from(selector.clone()))
@@ -3070,6 +3133,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
                     match &target {
                         Opens::Session(session) => open_session(session, window, cx),
                         Opens::Group(group) => open_group(group, window, cx),
+                        Opens::GroupChat(chat) => open_group_chat(chat, window, cx),
                     }
                 })
                 .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Open").build(cx))

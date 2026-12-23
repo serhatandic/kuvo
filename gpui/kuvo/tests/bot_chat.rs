@@ -73,11 +73,15 @@ fn open<'a>(session: &str, messages: &[Value], running: bool, cx: &'a mut TestAp
 
 /// `read`: the lists (the bots' among them) have come.
 fn opened<'a>(session: &str, messages: &[Value], running: bool, read: bool, cx: &'a mut TestAppContext) -> (Entity<ConversationView>, &'a mut VisualTestContext) {
+    opened_with(StandIn::at(Replies::Never, NOW), session, messages, running, read, cx)
+}
+
+fn opened_with<'a>(stand_in: StandIn, session: &str, messages: &[Value], running: bool, read: bool, cx: &'a mut TestAppContext) -> (Entity<ConversationView>, &'a mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
     });
-    let client = BoxClient::new(StandIn::at(Replies::Never, NOW));
+    let client = BoxClient::new(stand_in);
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
@@ -317,6 +321,63 @@ fn work_that_needs_nobody_is_one_line_and_opens_where_it_is(cx: &mut TestAppCont
     // (Opened again, each is its line.)
     click(cx, "updates-end1");
     assert!(shown(cx, "quiet-end2") && !shown(cx, "entry-note2#1"));
+}
+
+fn groups_turn(id: &str, at: f64, chat: &str, name: &str) -> Value {
+    json!({ "type": "user", "id": id, "time": { "created": NOW - at }, "text": "[Group Chat] As leader, frame the points.",
+        "metadata": { "kuvo": { "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": name }, "groupTurn": { "groupChat": { "host": "keyA", "id": chat }, "name": name, "kind": "plan" } } } })
+}
+
+/// A group chat is one line where the bot's part in it began, however many turns it had there: what
+/// it's told and does for it says nothing here, until you write to the bot yourself.
+#[gpui::test]
+fn a_group_chat_is_one_line_in_the_bots_own_chat(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.list_group_chats(&[("group_chat_beta", "The next beta", json!({ "status": "Foreman is answering…" })), ("group_chat_price", "Pricing", json!({ "state": "resting", "status": "", "end": "decided" }))]);
+    let all = [
+        you("you", 90_000.), said_with("answer", 80_000., json!([ran("check"), words("Halfway.")])), over("over1", 79_000.),
+        groups_turn("beta1", 70_000., "group_chat_beta", "Beta"), said_with("framed", 69_000., json!([ran("plan"), words("I framed the points.")])), over("over2", 68_000.),
+        groups_turn("price", 60_000., "group_chat_price", "Pricing"), said_with("priced", 59_000., json!([words("I gave my view.")])), over("over3", 58_000.),
+        woke("wake", 50_000.), said_with("report", 49_000., json!([words("The nightly build failed.")])), over("over4", 48_000.),
+        groups_turn("beta2", 40_000., "group_chat_beta", "Beta"), said_with("chose", 39_000., json!([ran("choose"), words("I chose Foreman.")])),
+    ];
+    let (view, cx) = opened_with(stand_in, BOT, &all[..5], true, true, cx);
+    let keys = |view: &Entity<ConversationView>, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.entries().iter().map(|entry| entry.key().to_owned()).collect::<Vec<_>>());
+    assert_eq!(keys(&view, cx).last().unwrap(), "group-group_chat_beta:keyA", "its line says it works");
+    take(&view, conversation(BOT, &all, true), cx);
+    assert_eq!(keys(&view, cx), ["you", "answer", "answer#1", "count-answer", "group-group_chat_beta:keyA", "group-group_chat_price:keyA", "wake", "report", "working"]);
+    assert_eq!(faces(&view, cx), ["answer#1", "wake"], "no face at a group chat's line");
+    let (one, other) = (at(cx, "group-group_chat_beta:keyA"), at(cx, "group-group_chat_price:keyA"));
+    assert_eq!(one.bottom(), other.top(), "one under the other");
+
+    // You write while it's at that: from there on it's your conversation.
+    let mut yours = all.to_vec();
+    yours.extend([you("you2", 30_000.), said_with("reply", 29_000., json!([ran("look"), words("Yes.")])), over("over5", 28_000.)]);
+    take(&view, conversation(BOT, &yours, false), cx);
+    assert_eq!(keys(&view, cx)[8..], ["you2", "reply", "reply#1", "count-reply"]);
+
+    // It failed there: said here too. Stopped, only there.
+    for (outcome, tone, said) in [("failed", "danger", true), ("interrupted", "quiet", false)] {
+        let mut ended = all.to_vec();
+        ended.push(json!({ "type": "idle", "id": "end", "time": { "created": NOW - 30_000. }, "outcome": outcome, "line": "It ended", "tone": tone }));
+        take(&view, conversation(BOT, &ended, false), cx);
+        assert_eq!(keys(&view, cx).last().unwrap() == "end", said, "{outcome}");
+    }
+
+    click(cx, "group-group_chat_beta:keyA");
+    assert!(shown(cx, "group-chat-status") || !shown(cx, "entry-you"), "it opens the group chat");
+}
+
+/// The result you asked this bot for is a message of its own, under a line that opens the group chat.
+#[gpui::test]
+fn a_group_chats_result_is_the_bots_own_message(cx: &mut TestAppContext) {
+    let result = json!({ "type": "user", "id": "result", "time": { "created": NOW - 60_000. }, "text": "[Group Chat] The group chat “Beta” has its result.",
+        "metadata": { "kuvo": { "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": "Beta" }, "groupResult": { "groupChat": { "host": "keyA", "id": "group_chat_beta" }, "result": "r" } } } });
+    let (view, cx) = open(BOT, &[you("you", 90_000.), groups_turn("beta", 80_000., "group_chat_beta", "Beta"), over("over1", 79_000.), result, said_with("told", 50_000., json!([words("We ship on Friday.")])), over("over2", 49_000.)], false, cx);
+    assert_eq!(faces(&view, cx), ["result"]);
+    assert!(shown(cx, "letter-result-0-line") && shown(cx, "open-result-0") && shown(cx, "entry-told"));
+    click(cx, "letter-result-0-line");
+    assert!(!shown(cx, "letter-result-0-said"), "what it was told says nothing more");
 }
 
 #[gpui::test]

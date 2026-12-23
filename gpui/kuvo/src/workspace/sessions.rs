@@ -255,7 +255,14 @@ impl Workspace {
         let group_opener: crate::work_bars::GroupOpener = std::rc::Rc::new(move |group: &str, window: &mut Window, cx: &mut App| {
             workspace.update(cx, |workspace, cx| workspace.open_group(group, window, cx)).ok();
         });
+        let group_chats = self.area_view(Area::Bots).and_then(|view| view.read(cx).group_chats()).cloned();
+        let workspace = cx.entity().downgrade();
         view.read(cx).bars().clone().update(cx, |bars, cx| {
+            if let Some(chats) = group_chats {
+                bars.set_group_chats(chats, std::rc::Rc::new(move |chat, window, cx| {
+                    workspace.update(cx, |workspace, cx| workspace.open_group_chat(chat, window, cx)).ok();
+                }), cx);
+            }
             bars.set_opener(opener);
             bars.set_group_opener(group_opener);
             bars.set_panel_opener(panel);

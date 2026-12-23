@@ -32,6 +32,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot decides what’s worth a message. What it does by itself that needs nobody is one quiet line in its chat, several in a row are one line like “4 updates”, and each opens where it is. A quiet line gives no dot and no notification. An answer to you, a question, something that failed and a file or picture it shows are always messages.
 - What a bot says on the way to its answer is now among its steps, unless it’s long, a list or a table. Its first words after a message you send while it works stay right under that message.
 - A bot’s messages notify you by themselves, up to 3 an hour and 12 a day for what it does on its own. Answers to you and what needs you always do. Bots no longer have a separate way to send you a notification.
+- A group chat is one line in the chat of each bot that takes part, where it began. The line says what goes on there now, and opens it. If you asked for the group chat in a bot’s chat, that bot tells you the result there as its own message.
 - Your message also starts a new part of the chat: what the agent did before it folds into its own steps line, and what it does after goes into the next.
 - A message sent to Cursor during a long step is no longer sent twice.
 - If Kuvo can’t read a saved conversation, opening it no longer says it’s gone. Other conversations can still be found or confirmed missing.

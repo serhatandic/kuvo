@@ -19,10 +19,11 @@ const LONG: &str = "Yes, and there are two ways to do it. I'd take the first.\n\
 const CODE: &str = "The page is refused because `lastReply` isn't in its list of allowed fields. This is the whole fix:\n\n```rust\nconst PAGE_FIELDS: &[&str] = &[\n    \"id\", \"name\", \"sessions\", \"commands\", \"queue\",\n    \"lastReply\", // beta.102 and newer send it with every bot page they answer\n];\n```\n\n| Computer | Version | Page loads | After the fix |\n| --- | --- | --- | --- |\n| Studio | beta.102 | No | Yes |\n| devbox | beta.102 | No | Yes |\n| Office PC | beta.101 | Yes | Yes |";
 
 /// Each state, and how wide its window is.
-const STATES: [(&str, f32); 29] = [
+const STATES: [(&str, f32); 34] = [
     ("empty", 1080.), ("working", 1080.), ("working-said", 1080.), ("short", 1080.), ("pointed", 1080.), ("keyboard", 1080.), ("steps", 1080.), ("changed", 1080.), ("long", 1080.),
     ("code", 1080.), ("started", 1080.), ("started-opened", 1080.), ("turns", 1080.), ("error", 1080.), ("failed-step", 1080.), ("stopped", 1080.), ("silent", 1080.), ("stopped-early", 1080.), ("card", 1080.), ("answered", 1080.), 
-    ("quiet", 1080.), ("quiet-opened", 1080.), ("quiet-several", 1080.), ("quiet-several-opened", 1080.), ("quiet-one-of-several", 1080.), ("quiet-narrow", 440.),
+    ("quiet", 1080.), ("quiet-opened", 1080.), ("quiet-several", 1080.), ("quiet-several-opened", 1080.), ("quiet-one-of-several", 1080.), ("quiet-narrow", 440.), ("unread", 1080.),
+    ("group-working", 1080.), ("groups", 1080.), ("groups-narrow", 440.), ("group-result", 1080.),
     ("narrow", 440.), ("code-narrow", 440.), ("session", 1080.),
 ];
 
@@ -127,11 +128,72 @@ fn short() -> Vec<Value> {
     ]
 }
 
+/// The group chats Mira has a part in, each as its computer last said it.
+const GROUPS: [(&str, &str); 6] = [("beta", "0.8.0 on X"), ("price", "Pricing page"), ("docs", "Docs before the release"), ("keys", "Who holds the signing key"), ("names", "Names for the new theme"), ("site", "Website on small screens")];
+
+fn group_chats() -> Vec<(String, &'static str, Value)> {
+    let said = [
+        json!({ "status": "Foreman is answering…" }),
+        json!({ "status": "Waiting for VPS Manager on devbox", "waiting": true }),
+        json!({ "state": "resting", "status": "", "end": "decided" }),
+        json!({ "state": "resting", "status": "", "end": "open", "waitsForYou": 1 }),
+        json!({ "state": "resting", "status": "", "end": "stopped" }),
+        json!({ "state": "resting", "status": "", "attention": "Mira stopped without a result." }),
+    ];
+    GROUPS.iter().zip(said).map(|((id, name), said)| (format!("group_chat_{id}"), *name, said)).collect()
+}
+
+/// A turn it's given in one of them, and what it writes for itself there.
+fn in_group(n: usize, minutes: f64) -> Vec<Value> {
+    let (id, name) = GROUPS[n];
+    vec![
+        json!({ "type": "user", "id": format!("bc_g{n}"), "time": { "created": at(minutes) }, "text": "[Group Chat] As leader, frame the points.",
+            "metadata": { "kuvo": { "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": name }, "groupTurn": { "groupChat": { "host": "keyA", "id": format!("group_chat_{id}") }, "name": name, "kind": "plan" } } } }),
+        bot(&format!("bc_h{n}"), minutes - 0.2, vec![read("t1", "notes/plan.md"), words("I framed the points.")]),
+        over(&format!("bc_o{n}"), minutes - 0.5),
+    ]
+}
+
+fn groups(state: &str) -> Vec<Value> {
+    let asked = || vec![you("bc_u", 64., "plan the 0.8.0 posts for X with Foreman, and tell me what you two decide"), bot("bc_a", 63., vec![ran("t0", "ls notes"), words("I've opened a group chat with Foreman about it. You'll have our plan here.")]), over("bc_i", 62.)];
+    match state {
+        "group-working" => {
+            let mut all = asked();
+            all.extend(in_group(0, 61.));
+            all.pop();
+            all
+        }
+        "group-result" => {
+            let mut all = asked();
+            all.extend(in_group(2, 61.));
+            all.extend([
+                json!({ "type": "user", "id": "bc_r", "time": { "created": at(8.) }, "text": "[Group Chat] The group chat has its result.",
+                    "metadata": { "kuvo": { "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": GROUPS[2].1 }, "groupResult": { "groupChat": { "host": "keyA", "id": "group_chat_docs" }, "result": "r" } } } }),
+                bot("bc_t", 7., vec![words("We have the plan: three posts on release day, and the first one shows the new chat.\n\n- **Foreman** writes the drafts tonight.\n- **I** record the two clips tomorrow.\n\nOne thing is yours: whether the price goes in the first post. The group chat asks you there.")]),
+                over("bc_v", 6.),
+            ]);
+            all
+        }
+        _ => {
+            let mut all = asked();
+            for n in 0..3 { all.extend(in_group(n, 60. - 3. * n as f64)); }
+            all.extend([
+                woke("bc_x", 30., "The beta is built", "The beta is built."),
+                bot("bc_f", 29., vec![ran("t9", "ls dist"), words("**The beta is ready for you to sign.** All three fixes are in, and its tests pass on both computers.")]),
+                over("bc_p", 28.),
+            ]);
+            for n in 3..6 { all.extend(in_group(n, 24. - 3. * n as f64)); }
+            all
+        }
+    }
+}
+
 fn finished(state: &str) -> Vec<Value> {
     let ask = |text: &str, reply: &str| vec![you("bc_u", 12., text), bot("bc_a", 11., vec![read("t1", "src/skills/list.rs"), ran("t2", "git log --oneline -5"), words(reply)]), over("bc_i", 10.)];
     match state {
         "empty" => Vec::new(),
-        "quiet" | "quiet-opened" => by_itself(false),
+        "group-working" | "groups" | "groups-narrow" | "group-result" => groups(state),
+        "quiet" | "quiet-opened" | "unread" => by_itself(false),
         "quiet-several" | "quiet-several-opened" | "quiet-one-of-several" | "quiet-narrow" => by_itself(true),
         "long" => ask("can we stop hitting that GitHub limit?", LONG),
         "code" | "code-narrow" => ask("why don't the bot pages load?", CODE),
@@ -202,7 +264,7 @@ fn finished(state: &str) -> Vec<Value> {
 }
 
 fn conversation(state: &str, session: &str) -> Conversation {
-    let running = matches!(state, "working" | "working-said" | "card");
+    let running = matches!(state, "working" | "working-said" | "card" | "group-working");
     let mut messages = match state {
         "working" => vec![you("bc_u", 2., "is the marketplace rework done?"), json!({ "type": "assistant", "id": "bc_a", "time": { "created": at(1.) }, "agent": "build", "content": [read("t1", "notes/marketplace.md")] })],
         "working-said" => vec![you("bc_u", 2., "is the marketplace rework done?"), json!({ "type": "assistant", "id": "bc_a", "time": { "created": at(1.) }, "agent": "build", "content": [read("t1", "notes/marketplace.md"), words("The box half is in. I'm checking whether the page itself compiles.")] })],
@@ -248,6 +310,16 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
             let stand_in = StandIn::at(Replies::Never, NOW);
             if state == "card" {
                 stand_in.set_asks("ses_mira", vec![question()]);
+            }
+            if state == "unread" {
+                // (One wrote to you; the open one's quiet work, like the third's, is no message.)
+                stand_in.unread("ses_docs", NOW - 5. * 60_000.);
+                stand_in.set_bot_reply("bot_docs", "The new guide is ready for you to read.");
+                stand_in.set_bot_reply("bot_mira", "The beta is ready for you to sign.");
+            }
+            if state.starts_with("group") {
+                let chats = group_chats();
+                stand_in.list_group_chats(&chats.iter().map(|(id, name, said)| (id.as_str(), *name, said.clone())).collect::<Vec<_>>());
             }
             let session = if state == "session" { "ses_dark" } else { "ses_mira" };
             let client = BoxClient::new(stand_in.clone());

@@ -68,7 +68,7 @@ pub use popover::{PopoverCard, Raised};
 pub use card::Card;
 pub use ask::{AskFact, AskFold, AskFrame, AskLead, AskOption, AskRow, AskText, FactIcon};
 pub use divider::Divider;
-pub use bot_message::{MessageActions, MessageFace, QuietLine, bot_message_inset};
+pub use bot_message::{MessageActions, MessageFace, PlaceLine, QuietLine, bot_message_inset};
 pub use button::{Button, ButtonSize, ButtonStyle, Leads, ShownState};
 pub use group::{Empty, ListHeader};
 pub use icon::{Assets, Icon, IconName, IconSize};

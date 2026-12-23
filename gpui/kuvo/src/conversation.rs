@@ -3172,13 +3172,15 @@ impl Render for ConversationView {
                 };
                 let toggle_view = list_view.clone();
                 let toggle = move |fold: Fold, cx: &mut App| toggle_view.update(cx, |this, cx| this.toggle(fold, cx));
-                let (bars, group_bars) = (this.bars.clone(), this.bars.clone());
+                let (bars, group_bars, chats, chat_bars) = (this.bars.clone(), this.bars.clone(), this.bars.clone(), this.bars.clone());
                 let bot = bot_rows.as_ref().and_then(|rows| rows.get(ix).copied());
                 let around = entries::Around {
                     bot,
                     sign_ins: sign_ins.clone(),
                     open_session: Rc::new(move |session: &str, window: &mut Window, cx: &mut App| bars.update(cx, |bars, cx| bars.open(session, None, window, cx))),
                     open_group: Rc::new(move |group: &str, window: &mut Window, cx: &mut App| group_bars.update(cx, |bars, cx| bars.open_group(group, window, cx))),
+                    group_chat: Rc::new(move |chat, cx| chats.read(cx).group_chat(chat, cx)),
+                    open_group_chat: Rc::new(move |chat, window, cx| chat_bars.update(cx, |bars, cx| bars.open_group_chat(chat, window, cx))),
                     parties: true,
                     worker: this.worker(cx),
                     instead: this.working_instead(cx),
