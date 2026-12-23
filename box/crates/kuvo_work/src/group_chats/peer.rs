@@ -397,7 +397,7 @@ impl GroupChats {
                                 .0
                                 .actor
                                 .watch(&grant.key.group_chat)
-                                .is_ok_and(|rx| rx.borrow().grant.as_ref() != Some(grant)))
+                                .is_ok_and(|rx| rx.borrow().grant.as_ref().is_none_or(|g| g.key != grant.key)))
                     {
                         let _ = group_chats.mark_sent(&key);
                         break;
@@ -949,8 +949,8 @@ impl GroupChats {
                 self.0.voice.cancel(key.clone()).await?;
                 Ok(ack)
             }
+            // (The turn was given to that computer, even if the member has moved since.)
             Settle { key, outcome } if key.computer == sender && key.group_chat.host == self.here() => {
-                self.require_owner(&key.member, sender)?;
                 self.submit(
                     key.group_chat.clone(),
                     Command::Settled {
@@ -962,7 +962,6 @@ impl GroupChats {
                 Ok(ack)
             }
             Limited { key, n, limit } if key.computer == sender && key.group_chat.host == self.here() => {
-                self.require_owner(&key.member, sender)?;
                 let limited = Command::Limited { key: key.clone(), n: *n, limit: limit.clone() };
                 self.submit(key.group_chat.clone(), limited).await?;
                 Ok(ack)

@@ -452,12 +452,15 @@ fn result(group_chat: &GroupChat, index: usize, waiting: &[asks::Waits], now: u6
             let leader = group_chat.member(&MemberId::Bot(later.leader.clone()))?.name.clone();
             Some((text, leader, later.at))
         });
-        open.push(serde_json::json!({
+        let mut shown = serde_json::json!({
             "id":format!("open_{i}"),"point":q.point,"question":q.question,"missing":q.missing,"cites":q.cites,
             "positions":super::result::positions(group_chat, q),
             "forYou":waits.then_some(true),
             "answer":answer.map(|(text, by, at)| serde_json::json!({"text":text,"by":by,"at":at,"timeWords":when(at, now)})),
-        }));
+        });
+        // (What it doesn't have is left out: a client takes no null.)
+        shown.as_object_mut().expect("made here").retain(|_, value| !value.is_null());
+        open.push(shown);
     }
     Ok(ResultCard {
         id: r.id.clone(),

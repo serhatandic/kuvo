@@ -249,6 +249,8 @@ impl Actor {
         >::new();
         let mut active = HashMap::<String, AbortHandle>::new();
         let mut alarm = None;
+        // When to try again to tell the bot the person asked.
+        let mut again = None;
         let mut retry = Duration::from_secs(1);
         let mut reload = false;
         let mut clock = (Instant::now(), 0u64);
@@ -265,7 +267,14 @@ impl Actor {
                     let Some(Ok((mut delivery,error)))=done else {continue};
                     if let Some(handle)=active.get(&delivery.id){handle.abort()}
                     let Some(error)=error else {continue};
-                    if matches!(error,GroupChatError::Unavailable(_)) && matches!(delivery.effect,Effect::Note{..}|Effect::Card{..}|Effect::Cancel(_)){continue}
+                    if matches!(error,GroupChatError::Unavailable(_)) && matches!(delivery.effect,Effect::Note{..}|Effect::Card{..}|Effect::Cancel(_)){
+                        if matches!(delivery.effect,Effect::Card{tell:true,..}){
+                            let at=Instant::now()+Duration::from_secs(60);
+                            again=Some(at);
+                            alarm=Some(alarm.map_or(at,|old:Instant|old.min(at)));
+                        }
+                        continue
+                    }
                     delivery.status=DeliveryStatus::Failed;
                     delivery.reason=Some(error.to_string());
                     (Command::Delivery(delivery),elapsed(),None)
@@ -273,6 +282,7 @@ impl Actor {
             };
             clock = (Instant::now(), now);
             let resume = matches!(c, Command::Resume);
+            again = again.filter(|at| *at > Instant::now());
             // A failed seal may have already replaced the file. Read and
             // seal the published revision before replaying its deadlines.
             let changed = (|| {
@@ -325,6 +335,7 @@ impl Actor {
                     .checked_add(Duration::from_millis(d.saturating_sub(now)))
                     .unwrap_or_else(|| Instant::now() + Duration::from_secs(86400))
             });
+            alarm = alarm.into_iter().chain(again).min();
             let Some(group_chat) = current else { continue };
             let pending = |d: &Delivery| match &d.effect {
                 Effect::Prompt(g) => group_chat.grant.as_ref().is_some_and(|live| live.key == g.key),
@@ -605,7 +616,7 @@ mod tests {
         fn waiting(&self, away: &str, arrived: bool) -> Option<view::WaitingFor> {
             let place = |id: &str, _: Option<&String>| {
                 let state = if id == away { "unavailable" } else { "fresh" };
-                serde_json::from_value(json!({"id":id,"name":id,"freshness":state})).unwrap()
+                serde_json::from_value(json!({"key":id,"name":id,"freshness":state})).unwrap()
             };
             let facts = view::Facts { now: self.now, zone: jiff::tz::TimeZone::UTC, arrived };
             view::waiting_for(&self.group_chat(), place, &facts)
@@ -1481,6 +1492,102 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn stop_ends_the_turn_that_opened_the_chat_even_while_it_still_runs() {
+        for planned in [false, true] {
+            let s = Script::new();
+            s.open(json!([{"session":"review"}])).await;
+            let lead = || MemberId::Bot("lead".into());
+            let plan = json!({"points":[{"id":"p","question":"Ready?","sources":sources()}]});
+            if planned {
+                s.send(own(&s, lead(), "home", "group_chat_plan", plan.clone())).await;
+            }
+            s.send(s.client("stop", json!({"operation":"stop"}))).await;
+            let mut late = own(&s, lead(), "home", "group_chat_plan", plan);
+            if let Command::Tool(call) = &mut late {
+                call.operation = "late".into();
+            }
+            let why = s.actor.submit(s.key.clone(), late, s.now).await.unwrap_err().to_string();
+            assert!(why.contains("stopped"), "{why}");
+            s.rests(RestReason::Stopped);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_leader_that_stops_by_itself_isnt_you_stopping_the_chat() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"},{"bot":"ops"}])).await;
+        s.plan(sources()).await;
+        s.settle(Settlement::Cancelled).await;
+        s.rests(RestReason::NoAnswer);
+        s.send(s.client("lead", json!({"operation":"lead","leader":"ops"}))).await;
+        assert_eq!(s.grant().key.member, MemberId::Bot("ops".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn someone_who_couldnt_join_can_be_invited_again() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.plan(json!([{"id":"a","role":"Builder"}])).await;
+        let add = json!({"additions":[{"member":{"fresh":{"title":"late","computer":"A","chat":true,"model":"small"}},"need":need("a")}],
+            "floor":{"point":"p","question":"What about a?","needs":[need("a")]}});
+        let ToolOutcome::Added { admissions: first, .. } = s.act("group_chat_add", add.clone()).await else { panic!() };
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Failed, reason: Some("It’s offline.".into()), ..first[0].clone() })).await;
+        // Nobody tries again by itself. Something new from you allows it.
+        assert!(s.refused("group_chat_add", add.clone()).await.contains("didn’t answer"));
+        s.say_as_user("retry", "It’s back.", json!([])).await;
+        s.settle(Settlement::NoReply).await;
+        let members = s.group_chat().members.len();
+        let ToolOutcome::Added { admissions: again, .. } = s.act("group_chat_add", add).await else { panic!() };
+        assert_ne!(again[0].operation, first[0].operation);
+        assert_eq!(s.group_chat().members.len(), members);
+        // A late answer to the first invitation is no answer to this one.
+        let late = Command::Admitted(AdmissionReceipt { status: Admission::Joined, ..first[0].clone() });
+        assert!(s.actor.submit(s.key.clone(), late, s.now).await.is_err());
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Joined, ..again[0].clone() })).await;
+        assert_eq!(s.group_chat().messages.iter().filter(|m| m.text == "late joined the group chat.").count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_sent_again_carries_only_what_there_was_when_it_was_given() {
+        let s = Script::new();
+        s.open(json!([])).await;
+        let grant = s.grant();
+        s.say_as_user("later", "And tags?", json!([])).await;
+        let page = service::prompt_page(&s.group_chat(), &grant);
+        assert!(page.messages.iter().all(|m| m.text != "And tags?") && !page.more);
+        s.send(Command::Delivered { key: grant.key, through: page.through }).await;
+        s.settle(Settlement::NoReply).await;
+        assert!(s.grant().question.contains("And tags?"));
+    }
+
+    /// The bot's conversation can be out of reach just when the result is written.
+    #[tokio::test(start_paused = true)]
+    async fn telling_the_bot_you_asked_is_tried_again_by_itself() {
+        struct Away(mpsc::UnboundedSender<bool>);
+        impl Dispatch for Away {
+            fn deliver(&self, _: Arc<GroupChat>, d: Delivery) -> Pending<'_, ()> {
+                Box::pin(async move {
+                    let Effect::Card { tell, .. } = d.effect else { return Ok(()) };
+                    let _ = self.0.send(tell);
+                    Err(GroupChatError::Unavailable("Its conversation is moving.".into()))
+                })
+            }
+        }
+        let mut s = Script::new();
+        let (tx, mut told) = mpsc::unbounded_channel();
+        s.actor = Runner::new(Arc::new(store::Store::new(s.home.path())), Arc::new(Away(tx)), s.directory.clone());
+        s.send(Command::Tool(ToolCall {
+            operation: "open".into(), member: MemberId::Bot("lead".into()), computer: "A".into(), conversation: "ses_lead".into(),
+            prompt: "home".into(), grant: None, work_source: None,
+            tool: GroupChatTool::GroupChatOpen(Open { name: "Review".into(), purpose: "Ready?".into(), item: None, asked: true, members: vec![] }),
+        })).await;
+        s.finish().await;
+        for _ in 0..3 {
+            assert_eq!(told.recv().await, Some(true));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_members_own_message_takes_up_a_resting_chat_once_and_never_a_stopped_one() {
         let review = || MemberId::Session("review".into());
         let lead = || MemberId::Bot("lead".into());
@@ -1584,6 +1691,10 @@ mod tests {
                     s.act("group_chat_say", json!({"text":"Agreed."})).await;
                 }
                 assert_eq!(s.grant().kind, GrantKind::Record);
+            }
+            if step == "plan" {
+                // Only the turn that opened the chat has a second try.
+                s.settle(Settlement::NoReply).await;
             }
             let asked = s.prompts();
             s.settle(Settlement::NoReply).await;

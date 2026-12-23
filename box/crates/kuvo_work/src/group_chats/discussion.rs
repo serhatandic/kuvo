@@ -82,10 +82,13 @@ impl GroupChat {
         m.admission.operation = operation.clone();
         m.read_through = 0;
         m.invited_at = None;
-        if let Some(id) = &m.admission.member
-            && let Some(old) = self.member(id)
+        let known = self.members.iter().position(|old| {
+            old.admission.member.is_some() && old.admission.member == m.admission.member
+        });
+        if let Some(i) = known
+            && self.members[i].admission.status != Admission::Failed
         {
-            return Ok(old.admission.clone());
+            return Ok(self.members[i].admission.clone());
         }
         if matches!(m.admission.status, Admission::Starting | Admission::Pending)
             && self.state != GroupChatState::AwaitingPurpose
@@ -111,8 +114,18 @@ impl GroupChat {
                 "The member’s conversation couldn’t be verified.",
             )?;
         }
-        self.members.push(m.clone());
+        // One that couldn't join before is invited anew, in its old place.
+        match known {
+            Some(i) => self.members[i] = m.clone(),
+            None => self.members.push(m.clone()),
+        }
         Ok(m.admission)
+    }
+
+    fn joined(&self) -> impl Iterator<Item = &MemberId> {
+        self.members.iter()
+            .filter(|m| m.admission.status == Admission::Joined)
+            .filter_map(|m| m.admission.member.as_ref())
     }
 
     fn admitted(&mut self, receipt: AdmissionReceipt) -> Reply<()> {
@@ -185,6 +198,10 @@ impl GroupChat {
 
     fn cancel_grant(&mut self) -> Option<Grant> {
         let g = self.grant.take()?;
+        if let Some(d) = self.outbox.iter_mut().find(|d| d.id == g.key.grant && d.status == DeliveryStatus::Pending) {
+            d.status = DeliveryStatus::Failed;
+            d.reason = Some("The turn was taken back.".into());
+        }
         self.enqueue(format!("cancel_{}", g.key.grant), Effect::Cancel(g.key.clone()));
         Some(g)
     }
@@ -540,8 +557,8 @@ impl GroupChat {
         });
         let reason = match outcome {
             _ if spoke => RestReason::Answered,
-            Settlement::NoReply | Settlement::Skipped => RestReason::NoAnswer,
-            Settlement::Cancelled => RestReason::Stopped,
+            // (Its agent can stop by itself. Only `stop` is the person stopping the chat.)
+            Settlement::NoReply | Settlement::Skipped | Settlement::Cancelled => RestReason::NoAnswer,
             Settlement::Failed => RestReason::Failed,
             Settlement::Unavailable => RestReason::Unavailable,
         };
@@ -597,17 +614,13 @@ impl GroupChat {
         let mut admissions = vec![];
         for a in &f.add {
             rules::available(self, &a.need)?;
-            let before = self.members.len();
+            let before: Vec<_> = self.joined().cloned().collect();
             let receipt = self.invite(host, a.member.clone(), source.clone())?;
             let id = receipt.member.as_ref().ok_or(GroupChatError::Missing)?;
             rules::bind(self, &a.need, id)?;
-            if self.members.len() > before && receipt.status == Admission::Joined {
-                let name = &self.members.last().expect("invited").name;
-                self.post(
-                    MessageKind::Added,
-                    Some(id.clone()),
-                    format!("{name} joined the group chat."),
-                );
+            if !before.contains(id) && receipt.status == Admission::Joined {
+                let text = format!("{} joined the group chat.", self.name_of(id));
+                self.post(MessageKind::Added, Some(id.clone()), text);
             }
             if f.member.is_none() && f.needs.contains(&a.need) {
                 f.member = Some(id.clone())
@@ -914,6 +927,10 @@ impl GroupChat {
                 if self.grant.as_ref().is_some_and(|g| g.key.member != call.member) {
                     return Err(self.out_of_turn(&call.member));
                 }
+                // The turn that opened the chat can still run when the person has stopped it.
+                let ended = self.rest.as_ref().is_some_and(|r| r.reason == RestReason::Stopped)
+                    && self.outbox.iter().any(|d| matches!(&d.effect, Effect::Prompt(g) if g.key.prompt == call.prompt));
+                require(!ended, "The person stopped this group chat. It goes on when they write in it.")?;
                 let points = rules::plan(self, plan, true)?;
                 if self.grant.as_ref().is_some_and(|g| g.key.opens()) {
                     self.take_grant()?;

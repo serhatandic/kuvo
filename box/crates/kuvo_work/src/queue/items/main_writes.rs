@@ -1165,7 +1165,7 @@ mod group_chat_tests {
                     "conversation":"ses_lead","status":"joined"}}],
             "agenda":[],"messages":[],"viewedThrough":0,"asked":[],"scopes":[],"reserved":[],
             "leaderDue":false,"requests":[],"checks":[],
-            "results":[{"at":2,"leader":"bot_lead","tasks":[],
+            "results":[{"at":2,"leader":"bot_lead","tasks":[],"answers":[],"aside":false,
                 "result":{"id":"result_review","end":"decided","fallback":false,"summary":"Hold.",
                     "decided":[],"open":[],"assignments":[]}}],"outbox":[],"receipts":[]
         })).unwrap();

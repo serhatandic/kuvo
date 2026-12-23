@@ -340,6 +340,12 @@ impl GroupChats {
             }
             Effect::Prompt(grant) => {
                 if self.destination(&grant.key.member).await? != grant.key.computer {
+                    if delivery.status == DeliveryStatus::Accepted {
+                        // It moved after its turn began: nobody there tells how that ended.
+                        let settled = Command::Settled { key: grant.key, outcome: Settlement::Unavailable };
+                        self.submit(group_chat.group_chat.clone(), settled).await?;
+                        return Ok(());
+                    }
                     return Err(GroupChatError::Conflict);
                 }
                 let snapshot = self.0.actor.watch(&group_chat.group_chat)?.borrow().clone();
@@ -438,13 +444,17 @@ impl GroupChats {
     }
 }
 
-fn prompt_page(group_chat: &GroupChat, grant: &Grant) -> ReadPage {
+pub(super) fn prompt_page(group_chat: &GroupChat, grant: &Grant) -> ReadPage {
     let after = group_chat
         .members
         .iter()
         .find(|m| m.admission.member.as_ref() == Some(&grant.key.member))
         .map_or(0, |m| m.read_through);
-    let (rows, more) = view::page(group_chat, after);
+    // Only what was there when the turn was given, however late or often it's sent: what came
+    // later gets a turn of its own.
+    let (rows, _) = view::page(group_chat, after);
+    let rows = &rows[..rows.partition_point(|m| m.sequence <= grant.through)];
+    let through = rows.last().map_or(after, |m| m.sequence);
     let leader = grant.key.member == MemberId::Bot(group_chat.leader.clone());
     ReadPage {
         name: Some(group_chat.name.clone()),
@@ -477,8 +487,8 @@ fn prompt_page(group_chat: &GroupChat, grant: &Grant) -> ReadPage {
             vec![]
         },
         messages: rows.iter().map(|m| Message { turn: None, ..m.clone() }).collect(),
-        through: rows.last().map_or(after, |m| m.sequence),
-        more,
+        through,
+        more: through < grant.through,
         result: group_chat.result().cloned(),
     }
 }

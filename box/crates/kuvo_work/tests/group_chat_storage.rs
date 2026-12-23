@@ -70,6 +70,7 @@ fn the_first_message_and_its_receipt_survive_an_interrupted_replacement() {
         mentions: vec![],
         attachments: vec![],
         result_id: None,
+        answers: None,
         turn: None,
     });
     started.receipts.push(Receipt {
@@ -228,8 +229,13 @@ fn a_chat_the_last_version_closed_opens_at_rest_and_its_first_change_leaves_the_
         {"id":"note","effect":{"note":{"id":"item_1","number":1}},"status":"pending","reason":null},
         {"id":"card","effect":{"card":{"bot":"bot_ivy"}},"status":"accepted","reason":null}
     ]);
+    saved["checks"] = serde_json::json!([{
+        "wait":{"need":{"point":"p","stage":"gather","source":"c"},"operation":{"computer":"keyA","event":"feed"},"neededBy":5},"outcome":null
+    }]);
     let group_chat = earlier(home, &saved);
     assert_eq!(group_chat.state, GroupChatState::Resting);
+    // Its check wakes nobody any more.
+    assert_eq!(group_chat.checks[0].outcome, Some(CheckOutcome::Cancelled));
     assert_eq!(group_chat.rest.as_ref().unwrap().reason, RestReason::Earlier);
     assert_eq!(group_chat.result().unwrap().id, "result_old");
     assert_eq!(group_chat.results[0].at, 2);
@@ -250,6 +256,30 @@ fn a_chat_the_last_version_closed_opens_at_rest_and_its_first_change_leaves_the_
     assert_eq!(fs::read(old).unwrap(), bytes);
     assert_eq!(store.load(&group_chat.group_chat.id).unwrap(), renamed);
     assert_eq!(store.list().unwrap(), [group_chat.group_chat.id]);
+}
+
+#[test]
+fn handing_out_work_in_the_last_version_is_read_as_the_answer_it_is_now() {
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::new(scratch.path());
+    let address = serde_json::json!({"host":"keyA","id":"group_chat_search"});
+    let command = |command: serde_json::Value| serde_json::json!({"kuvo":1,"delivery":"start","body":{"kind":"client","command":command}});
+    let mut entry = journal();
+    entry.mail = serde_json::from_value(command(serde_json::json!({
+        "action":"answer","body":{"operation":"op","groupChat":address,"ask":"split:result_1","yes":true}
+    }))).unwrap();
+    store.save_journal(&entry).unwrap();
+    let new = peer_file(scratch.path());
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&new).unwrap()).unwrap();
+    value["kuvo"] = 1.into();
+    value["mail"] = command(serde_json::json!({
+        "action":"start-work","body":{"operation":"op","groupChat":address,"resultId":"result_1","revision":7}
+    }));
+    files::write_new(&scratch.path().join("group_chats/peer").join(new.file_name().unwrap()), &serde_json::to_vec(&value).unwrap()).unwrap();
+    fs::remove_file(new).unwrap();
+    let kept = store.journals().unwrap();
+    entry.digest = kept[0].digest.clone();
+    assert_eq!(kept, [entry]);
 }
 
 #[test]

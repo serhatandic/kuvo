@@ -82,6 +82,7 @@ impl Projection {
                         }
                     };
                     sequence = detail.sequence.as_u64();
+                    let mut paged = false;
                     loop {
                         match this.update(cx, |v, cx| (v.take(detail, cx), v.through)) {
                             Err(_) => return,
@@ -93,7 +94,7 @@ impl Projection {
                                 after = cursor;
                                 break;
                             }
-                            Ok((Ok(Some(cursor)), _)) => after = cursor,
+                            Ok((Ok(Some(cursor)), _)) => (after, paged) = (cursor, true),
                         }
                         let (reader, target) = (client.clone(), group_chat.clone());
                         detail = match cx.background_executor().spawn(async move { reader.group_chat_detail(&target, after) }).await {
@@ -103,6 +104,10 @@ impl Projection {
                                 return;
                             }
                         };
+                    }
+                    // (What it follows starts where this one did: from here on, only what's new.)
+                    if paged {
+                        break;
                     }
                 }
             }

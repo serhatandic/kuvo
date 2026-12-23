@@ -738,6 +738,9 @@ async fn app_and_service_save_the_same_field_and_fallback() {
             "additions":[{"member":{"session":NEON},"need":need("b")}],
             "floor":{"point":"p","question":"Can the service provide that field?","needs":[need("b")]}
         })).await;
+        // Meanwhile the leader could go on with the other question. It leaves it.
+        a.take(LEAD).await;
+        a.complete(LEAD).await;
         b.say(NEON, "Service sends displayName with title as fallback.")
             .await;
         let result = a.finish("Use displayName with title as fallback.").await;
@@ -840,7 +843,7 @@ async fn a_leader_that_plans_as_it_opens_gets_one_answer_and_hears_later_news_fr
         let told = a.take(LEAD).await;
         assert!(told["text"].as_str().unwrap().contains("Undo isn’t out yet."));
         assert_ne!(asked["id"], told["id"]);
-        a.finish("Four, without Undo.").await;
+        a.finish_now(json!({"summary":"Four, without Undo.","decided":[],"open":[]})).await;
         assert_eq!(a.saved(&r).results.len(), 2);
         assert!(a.messages.try_recv().is_err());
     })

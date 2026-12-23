@@ -285,7 +285,7 @@ impl Voice for GroupChatVoice {
                     .engine
                     .admit_agent_prompt(&session)
                     .await
-                    .map_err(|_| GroupChatError::Held)?;
+                    .map_err(|_| GroupChatError::Unavailable("Its conversation is moving.".into()))?;
                 let digest = hex::encode(kuvo_wire::json::digest(&json!([session, group_chat])));
                 // It stays: a member can add something long after a result.
                 let instruction = format!(

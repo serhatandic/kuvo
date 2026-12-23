@@ -460,7 +460,7 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_group_chat_wit
             question: "Which index?".into(),
             needs: vec![],
             since: NOW as u64,
-            through: 0,
+            through: 1,
         };
         group_chat.members.push(Member {
             spec: MemberSpec::Session("ses_neon".into()),
@@ -648,7 +648,7 @@ async fn a_busy_remote_member_receives_one_prompt_until_it_reaches_the_conversat
             question: "Ready?".into(),
             needs: vec![],
             since: NOW as u64,
-            through: 0,
+            through: 1,
         };
         group_chat.grant = Some(grant.clone());
         a.script.commit(&group_chat).unwrap();

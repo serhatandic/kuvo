@@ -39,6 +39,16 @@ pub(super) fn page(page: Option<&mut Value>) {
 pub(super) fn mail(mail: &mut Value) {
     page(mail.pointer_mut("/body/page"));
     page(mail.pointer_mut("/body/receipt/outcome/page"));
+    // Handing out the work was a command of its own. Now it answers what the result asks.
+    if let Some(command) = mail.pointer_mut("/body/command")
+        && command["action"] == "start-work"
+    {
+        let old = command["body"].take();
+        *command = json!({"action":"answer","body":{
+            "operation":old["operation"],"groupChat":old["groupChat"],"yes":true,
+            "ask":format!("split:{}", old["resultId"].as_str().unwrap_or_default())
+        }});
+    }
     if let Some(outcome) = mail.pointer_mut("/body/outcome")
         && ["finished", "stalled", "expired"].iter().any(|old| outcome == old)
     {
@@ -58,6 +68,10 @@ pub(super) fn read(bytes: &[u8]) -> Reply<GroupChat> {
         chat["state"] = "resting".into();
         let stopped = chat["result"]["end"] == "stopped" || chat["result"].is_null();
         chat["rest"] = json!({"reason":if stopped {"stopped"} else {"earlier"},"at":at,"member":null});
+        // Nobody waits for a check of a closed chat, so its time wakes nobody.
+        for check in each(&mut chat, "checks").filter(|c| c["outcome"].is_null()) {
+            check["outcome"] = "cancelled".into();
+        }
     } else {
         chat["rest"] = Value::Null;
     }
