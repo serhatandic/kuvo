@@ -10,7 +10,11 @@ are never changed.
 Undo and Edit never take back what stands above the message. So a message sent
 during a turn gets its before-tree where its row is written, when its agent read
 it, and not when it was sent (`TurnSnapshots::read`). One never read gets it as the
-turn ends. The turn doesn't wait for Git: if a tool starts before the tree is kept,
+turn ends. Some agents never say they read one: the sign is their next step, which can
+be a tool already changing files. So while a message waits for such a sign, the tree is
+kept ahead, as it's handed over and after each tool, whenever no tool runs
+(`TurnSnapshots::message_waits`): one capture at a time, and one that's late before it
+began isn't made. The turn doesn't wait for Git: if a tool starts before the tree is kept,
 if one still ran as the agent read the message, or if the read was only heard
 later (a turn taken up after a restart), the note is `unsure`. Such a message
 isn't offered for Edit, and Undo takes back only the conversation and says why.

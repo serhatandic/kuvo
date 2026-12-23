@@ -43,6 +43,8 @@ use super::{
 const INSTRUCTIONS: &str = "opencodeInstructions";
 /// Told to stop, it's taken as stopped if it doesn't say it has by then.
 const STOP: Duration = Duration::from_secs(10);
+/// How long it's asked, as its turn ends, whether it has a message.
+const ASKS_ITS_INBOX: Duration = Duration::from_secs(3);
 const COLD_RECEIPT_TRIES: u8 = 3;
 
 /// The model the agent picks itself: none is set for it.
@@ -2019,8 +2021,18 @@ impl Listener {
         }
         self.asks.abort_all();
         let _ = self.sink.cancel_asks().await;
-        // (What it hasn't taken up waits in its own inbox, and begins its next run.)
+        // What it has and hasn't taken up waits in its own inbox, and begins its next run. Only it
+        // says so: one that was sent and isn't there may never have arrived, so Kuvo tells its next turn.
+        let mut missed = Vec::new();
         for id in self.sent.iter().filter(|id| **id != self.first && !self.delivered.contains(*id)) {
+            let has = self.admitted.contains(id) || tokio::time::timeout(ASKS_ITS_INBOX, confirmed(
+                &self.turn.caller, &self.turn.directory,
+                &SteerReceipt { thread: self.native.clone(), turn: self.first.clone(), message: id.clone(), holder: None },
+            )).await.unwrap_or(false);
+            if !has {
+                missed.push(id.clone());
+                continue;
+            }
             let keeps = TurnEvent::Message { id: id.clone(), read: MessageRead::NextTurn };
             let _ = self.sink.event(envelope(keeps)).await;
         }
@@ -2032,7 +2044,7 @@ impl Listener {
             .event(envelope(TurnEvent::Finished(TurnResult {
                 outcome,
                 took_prompt,
-                missed: vec![],
+                missed,
             })))
             .await;
         // (Only now that its end is written: a box making way meanwhile leaves it for the next,
@@ -3099,6 +3111,103 @@ mod tests {
         assert_eq!(sink.left.lock().unwrap().clone(), Some(vec!["turn_msg_1".to_owned()]), "left until its end is written");
         let left = carried.all().into_iter().filter_map(|note| note.turn).collect::<Vec<_>>();
         assert_eq!(left, vec!["turn_msg_2".to_owned()], "the next turn stays left");
+    }
+
+    // Sent as it works, and its turn ends: OpenCode keeps only what it says it has, in its answer
+    // or its inbox. One it never got, or can't be asked about, is told by Kuvo's next turn.
+    #[tokio::test]
+    async fn only_what_opencode_says_it_has_is_kept_for_its_next_run() {
+        use http_body_util::Full;
+        use hyper::{Request, Response, body::{Bytes, Incoming}, service::service_fn};
+        use std::{convert::Infallible, sync::Mutex as Plain};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let http = tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let service = service_fn(|request: Request<Incoming>| async move {
+                        let inbox = json!({"data": [{"id": "msg_inbox", "type": "user", "sessionID": "ses_run"}]});
+                        let (status, body) = if request.uri().path().ends_with("/inbox") { (200, inbox) } else { (404, json!({})) };
+                        Ok::<_, Infallible>(Response::builder().status(status).body(Full::new(Bytes::from(body.to_string()))).unwrap())
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(tcp), service)
+                        .await;
+                });
+            }
+        });
+        #[derive(Default)]
+        struct Heard { kept: Plain<Vec<String>>, missed: Plain<Vec<String>> }
+        impl AskSink for Heard {
+            fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> { Box::pin(async { Ok(Preflight::NoOverride) }) }
+            fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> { Box::pin(async { Ok(Decision::Once.into()) }) }
+            fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> { Box::pin(async { Ok(Answer::Dismissed { reason: None }) }) }
+            fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> { Box::pin(async { Ok(()) }) }
+        }
+        impl TurnSink for Heard {
+            fn event(&self, envelope: EventEnvelope) -> AdapterCall<'_, ()> {
+                Box::pin(async move {
+                    match envelope.event {
+                        TurnEvent::Message { id, read: MessageRead::NextTurn } => self.kept.lock().unwrap().push(id),
+                        TurnEvent::Finished(result) => *self.missed.lock().unwrap() = result.missed,
+                        _ => {}
+                    }
+                    Ok(())
+                })
+            }
+            fn save_state(&self, _: VendorState) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
+        }
+        for (outcome, port, kept, missed) in [
+            (Outcome::Succeeded, port, vec!["msg_answered", "msg_inbox"], vec!["msg_lost"]),
+            (Outcome::Interrupted, port, vec!["msg_answered", "msg_inbox"], vec!["msg_lost"]),
+            // (Its server is gone.)
+            (Outcome::AgentExited(None), 1, vec!["msg_answered"], vec!["msg_inbox", "msg_lost"]),
+        ] {
+            let scratch = tempfile::tempdir().unwrap();
+            let home = scratch.path();
+            let sink = Arc::new(Heard::default());
+            let server = Server::new(
+                home,
+                super::super::OpenCodeProgram { executable: home.join("unused-opencode"), env: Default::default() },
+            );
+            let used = Use::test_http(server, port);
+            let (control, _controls) = mpsc::unbounded_channel();
+            let turn = Arc::new(Live { caller: used.caller(), native: "ses_run".into(), directory: home.to_owned(), control, own: None });
+            let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<HashSet<_>>();
+            let reader = Listener {
+                session: "ses_run".into(),
+                carried: Arc::new(Carried::load(home)),
+                _used: used,
+                after: Box::pin(async {}),
+                sink: sink.clone(),
+                native: "ses_run".into(),
+                model: ModelRef { provider: "opencode-agent".into(), id: "default".into(), variant: None },
+                projection: Projection::default(),
+                children: HashMap::new(),
+                pending_children: HashMap::new(),
+                delivered: ids(&["msg_first", "msg_read"]),
+                sent: ids(&["msg_first", "msg_read", "msg_answered", "msg_inbox", "msg_lost"]),
+                submitting: HashSet::new(),
+                admitted: ids(&["msg_answered"]),
+                background_waiting: HashSet::new(),
+                background_notified: HashSet::new(),
+                background_reports: HashSet::new(),
+                stopping: false,
+                gap_pending: false,
+                pending_success: false,
+                first: "msg_first".into(),
+                compact: false,
+                asks: tokio::task::JoinSet::new(),
+                shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
+                commands: None,
+                turn: turn.clone(),
+            };
+            reader.finish(outcome).await;
+            let sorted = |ids: &Plain<Vec<String>>| { let mut ids = ids.lock().unwrap().clone(); ids.sort(); ids };
+            assert_eq!((sorted(&sink.kept), sorted(&sink.missed)), (kept.into_iter().map(str::to_owned).collect(), missed.into_iter().map(str::to_owned).collect()));
+        }
+        http.abort();
     }
 
     #[test]

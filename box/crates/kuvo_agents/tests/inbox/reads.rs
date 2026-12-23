@@ -245,6 +245,62 @@ async fn one_never_read_stands_at_the_end_once_and_the_next_turn_is_told_it() {
     }
 }
 
+// It answers in plain text, with nothing that says it read the message: the question stands above
+// all that can be its answer, no sentence is cut, and what it had said before stays above. Its next
+// turn is told the message with what it said after it, as nobody knows whether it answered.
+#[tokio::test]
+async fn one_answered_without_a_sign_stands_above_its_answer() {
+    let ended = || TurnEvent::StepEnded { usage: None, finish: None, error: None };
+    for (n, (before, after, stopped, wanted)) in [
+        (vec![text(" on it.")], vec![text(" Tests"), text(" are next.")], false, vec!["working on it.", "> also this", "Tests are next."]),
+        (vec![text(" on it.")], vec![text("Tests are next.")], true, vec!["working on it.", "> also this", "Tests are next."]),
+        (vec![text(" on it. Almost thr")], vec![text("ough. Tests are next."), ended()], false,
+            vec!["working on it.", "> also this", "Almost through. Tests are next."]),
+        // (Mid-sentence from the start: all it said moves below.)
+        (vec![], vec![text(" on it. Tests are next.")], false, vec!["> also this", "working on it. Tests are next."]),
+        // After a tool, which it got it during or after.
+        (vec![tool("make", false), tool("make", true)], vec![text("Tests are next.")], false, vec!["working [shell]", "> also this", "Tests are next."]),
+        (vec![text(" on it."), thinks("Hm")], vec![text("Tests are next.")], false, vec!["working on it. Hm", "> also this", "Tests are next."]),
+        // It said no more: it answered nothing.
+        (vec![text(" on it.")], vec![text("\n"), ended()], false, vec!["working on it.\n", "> also this"]),
+    ].into_iter().enumerate() {
+        let mut case = Case::new().await;
+        let id = case.under_way(&format!("ses_plain{n}"), Some(MessageRead::AfterStep)).await;
+        case.says(before).await;
+        case.taken(&id, "also this").await;
+        case.says(after).await;
+        if stopped {
+            case.runs.interrupt(id.clone()).await.unwrap();
+        } else {
+            case.release(Outcome::Succeeded);
+        }
+        case.settled(&id, 1).await;
+        let shape = case.shape(&id).await;
+        assert_eq!(shape[1..shape.len() - 1], wanted, "{n}");
+        assert!(case.told_next(&id, "also this").await, "{n}: its agent may never have read it");
+        assert_eq!(case.shape(&id).await[..shape.len()], shape, "{n}: it moved");
+        let told = case.runs().last().unwrap().clone();
+        assert_eq!(told.contains("Tests are next."), wanted.last() != Some(&"> also this"), "{n}: with what it said since: {told}");
+    }
+}
+
+// Two of them, each above what it said since it got it.
+#[tokio::test]
+async fn two_answered_without_a_sign_stand_above_what_came_after_each() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_plain_two", Some(MessageRead::AfterStep)).await;
+    case.says([text(" on it.")]).await;
+    case.taken(&id, "also this").await;
+    case.says([text(" Tests are next. And")]).await;
+    case.taken(&id, "and that").await;
+    case.says([text(" then docs. All done.")]).await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.shape(&id).await, ["> first", "working on it.", "> also this", "Tests are next.", "> and that", "And then docs. All done.", "succeeded"]);
+    assert!(case.told_next(&id, "also this").await);
+    assert!(case.runs().last().unwrap().contains("and that"));
+}
+
 // An agent that keeps it for its own next turn isn't told it by Kuvo too.
 #[tokio::test]
 async fn one_its_agent_keeps_for_its_next_turn_isnt_told_again() {

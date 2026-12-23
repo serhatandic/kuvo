@@ -281,6 +281,20 @@ test("Grok: a message stands after the step under way and its tools", { timeout:
   await ends(acp, ["> Build it", early, "> " + question, answer, "succeeded"]);
 });
 
+test("Grok: a message answered in plain text stands above its answer", { timeout: 90000 }, async t => {
+  const acp = await scriptedAcp({ names: ["grok"], grok: true, agy: false });
+  t.after(() => acp.close());
+  acp.seed(id, providers.grok, folder(acp));
+  acp.script("Build it", [words("It builds. Almost through"), { until: "early" }, words(" the build."), words(answer)]);
+  await acp.start();
+  await acp.prompt(id, "Build it");
+  await says(acp, "Almost through");
+  await send(acp);
+  await waits(acp);
+  acp.go("early");
+  await ends(acp, ["> Build it", "It builds.", "> " + question, early + answer, "succeeded"]);
+});
+
 test("OpenCode: a message stands where its next step takes it up", {
   timeout: 90000, skip: process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.",
 }, async () => {

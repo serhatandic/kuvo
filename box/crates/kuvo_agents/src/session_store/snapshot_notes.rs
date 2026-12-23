@@ -3,6 +3,7 @@
 
 use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, write_messages};
 use kuvo_store::{files, message_origin::has_automated_opening, sqlite};
+use futures_util::{FutureExt, future::{BoxFuture, Shared}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
@@ -158,12 +159,51 @@ pub(super) fn notes(agent: &Map<String, Value>) -> BTreeMap<String, Note> {
 pub(crate) struct TurnSnapshots {
     directory: PathBuf,
     messages: Vec<String>,
-    /// Taken while the turn goes on, each with whether something that changes files came first.
-    taking: Vec<(tokio::task::JoinHandle<()>, Arc<AtomicBool>)>,
+    /// Notes being saved while the turn goes on.
+    saving: Vec<tokio::task::JoinHandle<()>>,
+    /// What the files are since nothing that runs changes them, kept ahead for a message that waits.
+    ahead: Option<Kept>,
+    /// Those a message read uses, with nothing that changes files since.
+    used: Vec<Kept>,
+    /// One at a time: in a large project the next waits here, and isn't kept at all once late.
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
+
+/// The files, as Git keeps them meanwhile.
+#[derive(Clone)]
+struct Kept {
+    note: Shared<BoxFuture<'static, Note>>,
+    /// Something that changes files ran before Git was done.
+    late: Arc<AtomicBool>,
+    /// A message was read with it: it's kept, late or not.
+    wanted: Arc<AtomicBool>,
+}
+
 impl TurnSnapshots {
     pub fn new(directory: PathBuf, messages: Vec<String>) -> Self {
-        Self { directory, messages, taking: Vec::new() }
+        Self { directory, messages, saving: Vec::new(), ahead: None, used: Vec::new(), turn: Default::default() }
+    }
+    fn keep(&self, store: &SessionStore) -> Kept {
+        let (late, wanted) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (store, directory, turn) = (store.clone(), self.directory.clone(), self.turn.clone());
+        let (was_late, is_wanted) = (late.clone(), wanted.clone());
+        let task = tokio::spawn(async move {
+            let _turn = turn.lock().await;
+            if was_late.load(Ordering::SeqCst) && !is_wanted.load(Ordering::SeqCst) {
+                return Note { unsure: true, ..Note::default() };
+            }
+            let note = store.snapshot_before(&directory).await.unwrap_or(Note { failed: true, ..Note::default() });
+            Note { unsure: was_late.load(Ordering::SeqCst), ..note }
+        });
+        let note = async move { task.await.unwrap_or(Note { failed: true, ..Note::default() }) }.boxed().shared();
+        Kept { note, late, wanted }
+    }
+    /// A message waits to be read, and nothing that runs changes files: they're kept now, as the
+    /// first sign that it was read can be a tool that changes them.
+    pub fn message_waits(&mut self, store: &SessionStore) {
+        if self.ahead.is_none() {
+            self.ahead = Some(self.keep(store));
+        }
     }
     /// Its agent has read `messages`, whose rows are written next. `sure`: nothing shown above
     /// them still works. The turn doesn't wait for Git: a tool that starts before it's done
@@ -175,29 +215,38 @@ impl TurnSnapshots {
         {
             return Ok(());
         }
-        let unsure = Arc::new(AtomicBool::new(!sure));
+        let kept = self.ahead.take().filter(|_| sure).unwrap_or_else(|| self.keep(store));
+        kept.wanted.store(true, Ordering::SeqCst);
+        self.used.push(kept.clone());
         // (Noted first: what came before can be undone to all the while.)
         store.save_notes(id, messages.iter().map(|message| (message.clone(), Note { unsure: true, ..Note::default() })).collect()).await?;
         self.messages.extend(messages.iter().cloned());
-        let (store, id, directory, late) = (store.clone(), id.to_owned(), self.directory.clone(), unsure.clone());
-        let task = tokio::spawn(async move {
-            let note = store.snapshot_before(&directory).await.unwrap_or(Note { failed: true, ..Note::default() });
-            let note = Note { unsure: late.load(Ordering::SeqCst), ..note };
+        let (store, id) = (store.clone(), id.to_owned());
+        self.saving.push(tokio::spawn(async move {
+            let note = kept.note.await;
+            let note = Note { unsure: note.unsure || !sure, ..note };
             if let Err(error) = store.save_notes(&id, messages.into_iter().map(|message| (message, note.clone())).collect()).await {
                 eprintln!("Kuvo could not note the repository snapshot: {error}");
             }
-        });
-        self.taking.push((task, unsure));
+        }));
         Ok(())
     }
     pub fn tool_runs(&mut self) {
-        self.taking.retain(|(task, _)| !task.is_finished());
-        for (_, unsure) in &self.taking {
-            unsure.store(true, Ordering::SeqCst);
+        for kept in self.used.drain(..).chain(self.ahead.take()) {
+            kept.late.store(true, Ordering::SeqCst);
         }
     }
+    /// Done keeping what they are for a message that waits.
+    #[cfg(test)]
+    pub async fn kept_ahead(&self) {
+        self.ahead.clone().expect("a message waits").note.await;
+    }
     pub async fn finish(self, store: &SessionStore, id: &str) -> io::Result<()> {
-        for (task, _) in self.taking {
+        // (Kept for one that wasn't read: not begun if it isn't yet.)
+        if let Some(kept) = &self.ahead {
+            kept.late.store(true, Ordering::SeqCst);
+        }
+        for task in self.saving {
             let _ = task.await;
         }
         store.snapshot_finish(id, self.messages).await
@@ -1363,6 +1412,64 @@ mod tests {
 
     async fn soon<T>(what: &str, waits: impl Future<Output = T>) -> T {
         tokio::time::timeout(Duration::from_secs(30), waits).await.unwrap_or_else(|_| panic!("it still waits for {what}"))
+    }
+
+    // The first sign that its agent read a message is the tool that changes the files: they were kept
+    // before, as nothing ran. So going back to that message leaves what it did before, and takes back
+    // the rest.
+    #[tokio::test]
+    async fn a_message_read_as_the_next_tool_runs_is_undone_to_the_files_before_it() {
+        let scratch = tempfile::tempdir().unwrap();
+        let project = scratch.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        git(&project, &["init", "-q"]);
+        let file = project.join("notes.txt");
+        std::fs::write(&file, "before\n").unwrap();
+        let id = "ses_next_tool";
+        let mut sent = crate::inbox::Input::new("msg_sent".into(), "Also this".into(), vec![], crate::inbox::Delivery::Steer);
+        sent.steer_receipt = Some(serde_json::from_value(json!({
+            "provider": "codex-cli", "taken": true, "receipt": {"thread": "", "turn": "", "message": "msg_sent"},
+        })).unwrap());
+        let store = conversation(scratch.path(), id, &project, json!({}), vec![user("msg_first", "Start")]).await;
+        store.edit_line(id, move |line| (line.inputs.push(sent), true)).await.unwrap();
+        assert!(store.snapshot_start(id, "msg_first", &project).await.unwrap());
+        let input = TurnInput {
+            id: "msg_first".into(),
+            kind: TurnKind::AgentStarted,
+            model: ModelRef { provider: "codex-cli".into(), id: "one".into(), variant: None },
+            instructions: String::new(),
+            permissions: PermissionMode::AskFirst,
+            plan: false,
+            start_cancel: Default::default(),
+            bot: false,
+        };
+        let mut writer = Projection::start(store.clone(), id.into(), "build".into(), &input, None, None)
+            .await
+            .unwrap()
+            .with_snapshots(TurnSnapshots::new(project.clone(), vec!["msg_first".into()]));
+        let edit = |tool: &str, done: bool| {
+            let input = json!({"path": "notes.txt"});
+            let state = if done { crate::session::ToolState::Completed { input, content: vec![] } } else { crate::session::ToolState::Running { input } };
+            EventEnvelope { position: None, delivery: Delivery::Live, event: TurnEvent::Tool { id: tool.into(), name: "edit".into(), state, metadata: Default::default() } }
+        };
+        let taken = TurnEvent::Message { id: "msg_sent".into(), read: crate::session::MessageRead::AfterStep };
+        writer.apply(&edit("one", false)).await.unwrap();
+        writer.apply(&EventEnvelope { position: None, delivery: Delivery::Live, event: taken }).await.unwrap();
+        std::fs::write(&file, "above\n").unwrap();
+        writer.apply(&edit("one", true)).await.unwrap();
+        soon("the files", writer.files_kept_ahead()).await;
+        // (Git is too slow for anything begun only now.)
+        let held = store.snapshots.hold(&project).await;
+        soon("the next tool", writer.apply(&edit("two", false))).await.unwrap();
+        std::fs::write(&file, "below\n").unwrap();
+        drop(held);
+        writer.apply(&edit("two", true)).await.unwrap();
+        let end = TurnEvent::Finished(TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] });
+        soon("the turn's end", writer.apply(&EventEnvelope { position: None, delivery: Delivery::Live, event: end })).await.unwrap();
+
+        assert_eq!(editable(&store, id).await, ["msg_first", "msg_sent"]);
+        store.edit_resend(id, "msg_sent", replacement("Not this"), None, None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "above\n");
     }
 
     // Its agent goes on to change files before Git has kept what they were as it read the message:
