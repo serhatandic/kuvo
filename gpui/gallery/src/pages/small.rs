@@ -4,7 +4,7 @@ use kuvo_ui::{
     QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, TypeSize, UnderlineTabs, Worker, WorkingLine,
     bot::{Manner, MarkKind, Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
-    small::{Checkbox, Chip, ChipTone, FilterChip, Switch, check_mark, count_badge, spinner},
+    small::{Checkbox, Chip, ChipTone, FilterChip, Switch, check_mark, count_badge, spinner, words_action},
     theme::{radius, space},
 };
 
@@ -474,6 +474,10 @@ fn ends(cx: &mut Context<Gallery>) -> impl IntoElement + use<> {
             .child(label("Check marks", cx))
             .child(div().flex().items_center().gap(space::S1_5).child(check_mark(true, px(16.), c.text_faint, c.surface)).child(div().text_ui(TypeSize::Small).text_color(c.text).child("Done")))
             .child(div().flex().items_center().gap(space::S1_5).child(check_mark(false, px(16.), c.text_faint, c.surface)).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("To do")))
+            .into_any_element(),
+        line()
+            .child(label("Said of a row", cx))
+            .child(div().flex().gap_x(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted).child("Studio changed this at 21:40. It was kuvo/.").child(words_action("g-undo", "Undo", |_, _, _| {}, cx)))
             .into_any_element(),
         line()
             .child(label("Quote chips", cx))
