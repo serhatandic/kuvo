@@ -1853,11 +1853,11 @@
     },
     "POST kuvo/vault/asks/:id": {
       "area": "vault",
-      "description": "Answers one (`{answer: once | always | no, item?}`); A bot’s unanswered request survives the calling turn and computer restart. A later answer goes to its conversation; a command is not replayed automatically."
+      "description": "Answers one (`{answer: once | always | no, item?}`); A bot’s unanswered request survives the calling turn and computer restart. A later answer goes to its conversation; a command is not replayed automatically. A request to save is answered with `reserveSave`, then `saved`, under a `ticket` (409 with `saveConflict` where its name is taken); the value never comes here."
     },
     "GET kuvo/vault/tools": {
       "area": "vault",
-      "description": "The agents' vault tools (`vault_items`, `vault_ask`, `vault_withdraw`, `vault_run`), for a tool server to list."
+      "description": "The agents' vault tools (`vault_items`, `vault_ask`, `vault_withdraw`, `vault_run`, `vault_ask_to_save`), for a tool server to list."
     },
     "POST kuvo/vault/tools": {
       "area": "vault",

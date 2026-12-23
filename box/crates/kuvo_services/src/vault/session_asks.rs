@@ -10,6 +10,7 @@ use kuvo_protocol::{
         GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultNeed as Need,
         GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultAddApiKey as Form,
         GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultAddItem as AddItem,
+        GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultSaveConflict as SaveConflict,
         GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultAddItemKind as Input,
     },
 };
@@ -82,6 +83,8 @@ const NOT_A_CLIENT: &str =
     "Answer it in the Kuvo app: only the app on this computer, or on a computer paired with it, can answer it.";
 pub(super) const NOT_ASKED_KIND: &str = "That isn’t the kind of item it asked for.";
 const LOCKED: &str = "This computer’s vault is locked: unlock it to give it an item.";
+const LOCKED_TO_SAVE: &str = "This computer’s vault is locked: unlock it to save this.";
+const NEWER_APP: &str = "This app can’t save it yet. Save it in the Kuvo app on a computer with the latest version.";
 
 impl Resident {
     pub async fn session_asks(
@@ -112,21 +115,11 @@ impl Resident {
                 .check_client(&mut local.vault, &viewer, viewer.method != Method::POST)
                 .is_some();
             let locked = local.vault.locked();
-            let mut taken = HashSet::new();
-            let items =
-                if client && !locked && asks.iter().any(|ask| matches!(ask.kind, AskKind::Item)) {
-                    let items = local.vault.items()?;
-                    // Lookup by name also accepts IDs, with an exact ID taking precedence.
-                    for (id, name) in items.iter().map(|item| (item.id.as_str(), item.name.as_str()))
-                        .chain(local.vault.listed_items())
-                    {
-                        taken.insert(name.to_lowercase());
-                        taken.insert(id.to_owned());
-                    }
-                    items
-                } else {
-                    Vec::new()
-                };
+            let (items, taken) = if client && !locked && asks.iter().any(|ask| matches!(ask.kind, AskKind::Item | AskKind::Save)) {
+                entry_names(&mut local.vault)?
+            } else {
+                (Vec::new(), HashSet::new())
+            };
             Ok(asks
                 .iter()
                 .filter_map(|ask| {
@@ -238,8 +231,18 @@ impl Resident {
                 AskKind::Use if answer.decision == Decision::No => "Not allowed.".to_owned(),
                 AskKind::Use => format!("Allowed, {how_long}."),
                 AskKind::Item => "Not given.".to_owned(),
+                AskKind::Save => "Not saved.".to_owned(),
             };
             let response = match question.kind {
+                AskKind::Save => {
+                    given = answer.saved_name;
+                    if let Some(name) = &given {
+                        came = "You saved it in your Vault.".into();
+                        format!("The user saved it in the Vault as “{name}”. You weren't given access to it.")
+                    } else {
+                        "The user chose not to save it. Go on without it.".to_owned()
+                    }
+                }
                 AskKind::Item => {
                     let added = answer.saved.is_some();
                     let (response, once, name) = resident.give_item(&caller, answer).await?;
@@ -338,6 +341,7 @@ pub(super) fn plain(ask: &Question) -> String {
     match ask.kind {
         AskKind::Use if ask.command.is_some() => "to run a command with vault items".into(),
         AskKind::Use => "to use a vault item".into(),
+        AskKind::Save => "to save an item".into(),
         AskKind::Item => match ask.wanted_words() {
             Some(what) => format!("for {} {what}", if what.ends_with("key") { "an" } else { "a" }),
             None => "for a vault item".into(),
@@ -360,6 +364,7 @@ pub(super) fn title(ask: &Question) -> String {
             "{asker} wants to use {}",
             ask.item_name.as_deref().unwrap_or("an item")
         ),
+        AskKind::Save => format!("{asker} asks you to save {}", ask.need.as_deref().unwrap_or("an item")),
         AskKind::Item => format!(
             "{asker} needs {}",
             ask.need.as_deref().unwrap_or("something from your vault")
@@ -372,13 +377,15 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
     let always = ask.always && ask.group.is_none();
     let need = match ask.kind {
         AskKind::Use => Need::Use,
-        AskKind::Item => Need::Item,
+        AskKind::Item | AskKind::Save => Need::Item,
     };
     let title = title(ask);
     let mut choices = Vec::new();
     let mut suggested = None;
     let mut add_api_key = None;
     let mut add_item = None;
+    let mut save_item = None;
+    let mut save_conflict = None;
     let note = if !client {
         Some(NOT_A_CLIENT.into())
     } else {
@@ -426,6 +433,15 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
                     ));
                 }
                 None
+            }
+            AskKind::Save if locked => Some(LOCKED_TO_SAVE.into()),
+            AskKind::Save => {
+                if let Some(offer) = inline_offer(ask, who, taken) {
+                    save_conflict = save_collision(ask, &offer.form.name, items, taken);
+                    save_item = Some(offer);
+                }
+                // (Only an app without the fields to save it with shows this.)
+                Some(NEWER_APP.into())
             }
             AskKind::Item if locked => Some(LOCKED.into()),
             AskKind::Item => {
@@ -478,7 +494,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         };
         choices.push(choice(
             ChoiceAnswer::Reject,
-            "Don’t Allow",
+            if ask.kind == AskKind::Save { "Don’t Save" } else { "Don’t Allow" },
             "It goes on without it".into(),
             None,
             None,
@@ -490,11 +506,12 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
     let asks = match ask.kind {
         AskKind::Use if ask.command.is_some() => format!("Let {who} use {} for this command?", quoted(&ask.item_names)),
         AskKind::Use => format!("Let {who} use {}?", ask.item_name.as_ref().map_or_else(|| "an item".into(), |name| format!("“{name}”"))),
+        AskKind::Save => save_item.as_ref().map(|o|o.form.title.clone()).unwrap_or_else(|| title.clone()),
         AskKind::Item => suggested_title.clone().or_else(|| form.map(|form| form.title.clone())).unwrap_or_else(|| title.clone()),
     };
     // (What's typed into the form is kept or not: nothing is allowed that was there before.)
     let shown = serde_json::json!({ "title": asks, "about": "vault", "waits": !ask.posted(), "why": ask.why.as_deref().unwrap_or_default(),
-        "no": if form.is_some() { "Don’t Add" } else { "Don’t Allow" } });
+        "no": if ask.kind == AskKind::Save { "Don’t Save" } else if form.is_some() { "Don’t Add" } else { "Don’t Allow" } });
     VaultCard {
         shown: serde_json::from_value(shown).ok(),
         id: ask.id.clone(),
@@ -511,6 +528,8 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         suggested_title,
         add_api_key,
         add_item,
+        save_item,
+        save_conflict,
         choices,
         // (Said as the conversation's asks are read: the answers its keys give, where it is.)
         keys: None,
@@ -530,10 +549,10 @@ fn inline_offer(ask: &Question, who: &str, taken: &HashSet<String>) -> Option<Ad
         _ => return None,
     };
     let name = ask.want_name.as_deref().map(|name| {
-        super::import::unique_name(name, None, taken)
+        if ask.kind == AskKind::Save { name.to_owned() } else { super::import::unique_name(name, None, taken) }
     }).unwrap_or_default();
     let need = ask.need.as_deref().unwrap_or("a Vault item");
-    Some(AddItem {
+    let mut offer = AddItem {
         kind,
         site_label: (kind == Input::SignIn && ask.site.is_none()).then(|| "Website".into()),
         username_label: (kind == Input::SignIn).then(|| "Username (optional)".into()),
@@ -554,6 +573,46 @@ fn inline_offer(ask: &Question, who: &str, taken: &HashSet<String>) -> Option<Ad
             save_failed: "Kuvo couldn’t confirm the save. Check Vault before trying again.".into(),
             answer_failed: "The item is saved. Check the request in Vault to see if it still needs an answer.".into(),
         },
+    };
+    if ask.kind == AskKind::Save {
+        let kind = ask.wanted_words()?;
+        let what = ask.need.clone().unwrap_or_else(|| format!("{} {kind}", if kind.ends_with("key") { "an" } else { "a" }));
+        let who = ask.bot_name.as_deref().unwrap_or("the agent");
+        offer.form.title = format!("Save {what} in your Vault?");
+        offer.form.save = "Save".into();
+        offer.form.storage = format!("Goes into your Vault, never into the chat, and {who} can’t use it.");
+        offer.form.answer_failed = format!("It’s saved in your Vault. Kuvo couldn’t let {who} know, so it may ask again.");
+    }
+    Some(offer)
+}
+
+/// This computer's items, and every name and ID that's taken, in lower case: those of items still
+/// arriving too, and IDs because a lookup by name takes an ID first.
+pub(super) fn entry_names(vault: &mut super::Vault) -> super::Result<(Vec<Item>, HashSet<String>)> {
+    let items = vault.items()?;
+    let mut taken = HashSet::new();
+    for (id, name) in items.iter().map(|item| (item.id.as_str(), item.name.as_str())).chain(vault.listed_items()) {
+        taken.insert(name.to_lowercase());
+        taken.insert(id.to_lowercase());
+    }
+    Ok((items, taken))
+}
+
+/// What the person can do about a name that's taken: save beside it under a numbered name, or, where
+/// it's an item of the very kind asked for, replace it. Neither is ever chosen for them.
+pub(super) fn save_collision(ask: &Question, name: &str, items: &[Item], taken: &HashSet<String>) -> Option<SaveConflict> {
+    if name.is_empty() || !taken.contains(&name.to_lowercase()) { return None; }
+    let previous = items.iter().find(|item| item.name.to_lowercase() == name.to_lowercase())
+        .filter(|item| item.can_replace() && ask.accepts(item));
+    let copy = super::import::unique_name(name, None, taken);
+    let mut notice = format!("“{name}” is taken. Keep Both saves this as “{copy}”.");
+    if previous.is_some() {
+        notice += " Replace deletes the old one, and nobody may use the new one yet.";
+    }
+    Some(SaveConflict {
+        name: name.to_owned(), notice, copy,
+        keep_both: "Keep Both".into(), replace_title: "Replace".into(),
+        replace: previous.map(Item::replacement_id),
     })
 }
 
