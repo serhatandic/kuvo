@@ -301,6 +301,37 @@ async fn two_answered_without_a_sign_stand_above_what_came_after_each() {
     assert!(case.runs().last().unwrap().contains("and that"));
 }
 
+// Two messages keep the order they were sent in, whatever the agent says of each: nothing of the
+// one it got between a tool and its last words, that it keeps it for its next turn, or that it read
+// the later one.
+#[tokio::test]
+async fn two_keep_the_order_they_were_sent_in() {
+    let ended = || TurnEvent::StepEnded { usage: None, finish: None, error: None };
+    for (n, (first, second, wanted)) in [
+        (MessageRead::AfterStep, MessageRead::AfterStep, vec!["> also this", "Tests are next.", "> and that", "Docs come last."]),
+        (MessageRead::NextTurn, MessageRead::AfterStep, vec!["Tests are next.", "> also this", "> and that", "Docs come last."]),
+        (MessageRead::AfterStep, MessageRead::Now, vec!["Tests are next. Do", "> also this", "> and that", "cs come last."]),
+    ].into_iter().enumerate() {
+        let mut case = Case::new().await;
+        let id = case.under_way(&format!("ses_order{n}"), Some(first)).await;
+        case.says([tool("make", false), tool("make", true)]).await;
+        case.taken(&id, "also this").await;
+        case.says([ended(), step(), text("Tests are next. Do")]).await;
+        case.with(|script| script.reads = Some(second));
+        case.send(&id, "and that", Delivery::Steer).await;
+        until("the second", || case.with(|script| script.asked) == 2).await;
+        line_until(&case, &id, "the turn has the second", |line| {
+            line.iter().find(|input| input.text == "and that").is_none_or(|input| input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken))
+        }).await;
+        case.says([text("cs come last.")]).await;
+        case.release(Outcome::Succeeded);
+        case.settled(&id, 1).await;
+        let shape = case.shape(&id).await;
+        assert_eq!(shape[..2], ["> first", "working [shell]"], "{n}");
+        assert_eq!(shape[2..shape.len() - 1], wanted, "{n}");
+    }
+}
+
 // An agent that keeps it for its own next turn isn't told it by Kuvo too.
 #[tokio::test]
 async fn one_its_agent_keeps_for_its_next_turn_isnt_told_again() {
