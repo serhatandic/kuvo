@@ -19,7 +19,7 @@ pub struct Described {
 
 /// Every section a box has, in its order. (`kuvo/settings` doesn't list Skills and MCP Servers,
 /// which a client draws in Marketplace, and what's away, on each of those computers' own page.)
-pub const SECTIONS: [Described; 22] = [
+pub const SECTIONS: [Described; 23] = [
     Described {
         id: "clock",
         title: "Clock",
@@ -208,6 +208,15 @@ pub const SECTIONS: [Described; 22] = [
         line: "Notices and caps for usage limits.",
         keywords: &["limits", "notices", "caps"],
         tab: Some("accounts"),
+    },
+    Described {
+        id: "every-account",
+        title: "Accounts",
+        group: "Models",
+        icon: "key",
+        line: "What your coding agents are signed in with, on all your computers.",
+        keywords: &["sign in", "sign out", "account", "plan", "subscription", "provider", "api key", "coding agent", "add account"],
+        tab: None,
     },
     Described {
         id: "away",

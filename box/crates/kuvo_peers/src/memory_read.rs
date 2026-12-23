@@ -61,6 +61,16 @@ pub enum Kind {
     ProjectRemoval,
     /// OAuth browser return: never written to an outbox or replay ledger.
     MarketplaceSignIn,
+    /// Something a person does to a coding agent's account on another of their computers, or
+    /// installing its agent there (`item`: which). Never kept for later.
+    AccountChange,
+}
+
+impl Kind {
+    /// It changes something: done at most once, and never after its asker stopped waiting.
+    fn changes(&self) -> bool {
+        matches!(self, Kind::ProjectRemoval | Kind::MarketplaceSignIn | Kind::AccountChange)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -221,7 +231,7 @@ impl Handle {
         getrandom::fill(&mut random).map_err(io::Error::other)?;
         let id = format!("wqa_{}", encode(&random));
         let at = self.reader.now();
-        let removing = matches!(read.kind, Kind::ProjectRemoval | Kind::MarketplaceSignIn);
+        let removing = read.kind.changes();
         let act = Act::new(id.clone(), at, read);
         if !act.valid() {
             return Err(Error::Invalid);
@@ -283,7 +293,7 @@ impl Handle {
     }
 
     /// Each service selects the operations it accepts. Only the explicitly
-    /// admitted project removal and Marketplace sign-in can reach a handler
+    /// admitted project removal, Marketplace sign-in and account changes can reach a handler
     /// with a non-GET method.
     pub fn serve<F, Fut>(&self, handler: F) -> Option<tokio::task::JoinHandle<()>>
     where
@@ -342,8 +352,12 @@ impl Handle {
             let at = self.reader.now();
             let sent = act.at;
             let read = act.into_read();
-            let signing = read.kind == Kind::MarketplaceSignIn;
-            let removing = matches!(read.kind, Kind::ProjectRemoval | Kind::MarketplaceSignIn);
+            let late = match read.kind {
+                Kind::MarketplaceSignIn => "The sign-in request arrived too late. Try again.",
+                Kind::AccountChange => "The request arrived too late. Nothing was changed; try again.",
+                _ => "The request arrived too late. The project wasn't removed; try again.",
+            };
+            let removing = read.kind.changes();
             // Status and connection polls only observe the attempt or local grant.
             // They must not consume the two-minute mutation replay ledger: the
             // client can poll them while another computer is going away.
@@ -357,7 +371,7 @@ impl Handle {
                 read.wait()
             };
             let remember = if mutating {
-                Duration::from_secs(120)
+                Duration::from_secs(120).max(wait)
             } else {
                 wait + Duration::from_secs(4)
             };
@@ -375,7 +389,7 @@ impl Handle {
                     },
                     None if expired => Answer {
                         status: 503,
-                        value: json!({"message": if signing { "The sign-in request arrived too late. Try again." } else { "The request arrived too late. The project wasn't removed; try again." }}),
+                        value: json!({"message": late}),
                     },
                     None => Answer {
                         status: if removing { 400 } else { 409 },
@@ -416,6 +430,10 @@ impl Read {
     }
 
     fn wait(&self) -> Duration {
+        if self.kind == Kind::AccountChange {
+            // (An agent's installer downloads its program.)
+            return Duration::from_secs(if self.item == "install" { 600 } else { 60 });
+        }
         if self.kind == Kind::MarketplaceSignIn {
             return Duration::from_secs(if self.item.starts_with("app-connection/remote-start/") { 60 }
                 else if self.item.starts_with("app-connection/remote-status/") || self.item.starts_with("app-connection/remote-connection/") { 5 }
@@ -439,7 +457,7 @@ impl Act {
             Kind::Record => ("GET", None, None),
             Kind::File { name } => ("GET", Some("file".to_owned()), Some(name)),
             Kind::ProjectRemoval => ("DELETE", None, None),
-            Kind::MarketplaceSignIn => ("POST", None, None),
+            Kind::MarketplaceSignIn | Kind::AccountChange => ("POST", None, None),
         };
         Self {
             id,
@@ -468,8 +486,11 @@ impl Act {
                     Some("file") => self.name.as_deref().is_some_and(short),
                     _ => false,
                 },
-                "POST" => self.area.as_deref() == Some("marketplace")
-                    && marketplace_sign_in_item(&self.item) && self.action.is_none() && self.name.is_none(),
+                "POST" => self.action.is_none() && self.name.is_none() && match self.area.as_deref() {
+                    Some("marketplace") => marketplace_sign_in_item(&self.item),
+                    Some("accounts") => matches!(self.item.as_str(), "install" | "rename" | "signOut" | "disconnect" | "remove"),
+                    _ => false,
+                },
                 "DELETE" => {
                     self.area.as_deref() == Some("projects")
                         && self.item == "remove"
@@ -483,6 +504,8 @@ impl Act {
     fn into_read(self) -> Read {
         let kind = if self.method == "DELETE" {
             Kind::ProjectRemoval
+        } else if self.method == "POST" && self.area.as_deref() == Some("accounts") {
+            Kind::AccountChange
         } else if self.method == "POST" {
             Kind::MarketplaceSignIn
         } else if self.action.as_deref() == Some("file") {

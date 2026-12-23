@@ -177,7 +177,7 @@ fn actions(row: &mut Value) -> &mut Vec<Value> {
 
 /// An agent account's own name in Accounts, without its agent, plan or plan placeholder.
 /// `Default account` stands only when no name was read at all.
-fn account_main_name(short: Option<&str>, plan: Option<&str>, line: &str, label: Option<&str>) -> String {
+pub(super) fn account_main_name(short: Option<&str>, plan: Option<&str>, line: &str, label: Option<&str>) -> String {
     if let Some(short) = short {
         let mut who = short;
         if let Some(plan) = plan {
@@ -216,7 +216,7 @@ fn key_provider(engine: bool, line: &str) -> bool {
     engine && (line == "API key" || line.starts_with("API key · ") || line.starts_with("From "))
 }
 
-fn sign_in(entry: &Value, here: bool) -> Value {
+pub(super) fn sign_in(entry: &Value, here: bool) -> Value {
     let mut row = account_row(entry, here, "agents");
     let engine = entry["side"] == "engine";
     let state = entry["state"].as_str().unwrap_or_default();
@@ -432,7 +432,7 @@ fn early_versions(own: &Value, head: &mut Value) {
 
 /// An agent whose program has versions of its own to check, also while the one here is still being
 /// read. (Cursor's comes with Kuvo.)
-fn versioned(own: &Value) -> bool {
+pub(super) fn versioned(own: &Value) -> bool {
     own["metadata"]["version"].is_string() || own["metadata"]["versionChecked"].is_boolean()
 }
 

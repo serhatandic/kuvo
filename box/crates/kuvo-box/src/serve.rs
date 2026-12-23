@@ -709,6 +709,7 @@ pub async fn run(
         kind == ComputerKind::Mac,
         vault.clone(),
         peers.reader(),
+        memory.clone(),
         engine.clone(),
         sessions.clone(),
         agent_settings_feed.clone(),
@@ -790,7 +791,10 @@ pub async fn run(
     let library_reader = library_artifacts.clone();
     let marketplace_reader = Arc::new(std::sync::OnceLock::<Arc<kuvo_services::marketplace::routes::MarketplaceService>>::new());
     let sign_ins = marketplace_reader.clone();
+    let account_dispatcher = Arc::new(std::sync::OnceLock::<kuvo_server::Dispatcher>::new());
+    let account_changes = (archives.clone(), account_dispatcher.clone());
     let memory_reads = memory.serve(move |from, read| {
+        let (settings, dispatcher) = account_changes.clone();
         let sign_ins = sign_ins.clone();
         let project_removal = project_removal.clone();
         let owner = read_owner.clone();
@@ -811,6 +815,13 @@ pub async fn run(
                             method: "POST".into(), item: read.item, body: serde_json::Value::Object(read.body.unwrap_or_default()),
                         }).await,
                         None => (503, serde_json::json!({"message":"Marketplace is starting. Try again."})),
+                    };
+                    kuvo_peers::memory_read::Answer { status, value }
+                },
+                Some("accounts") if read.kind == kuvo_peers::memory_read::Kind::AccountChange => {
+                    let (status, value) = match dispatcher.get() {
+                        Some(dispatcher) => settings.account_change(dispatcher.clone(), &read.item, serde_json::Value::Object(read.body.unwrap_or_default())).await,
+                        None => (503, serde_json::json!({"message":"This computer is starting. Try again."})),
                     };
                     kuvo_peers::memory_read::Answer { status, value }
                 },
@@ -1634,6 +1645,7 @@ pub async fn run(
     }
     let queue_waiting_source = work_queue.follow_waiting(peers.clone());
     let list_kept = sessions.clone();
+    let _ = account_dispatcher.set(dispatcher.clone());
     let (signed_in, sign_ins) = tokio::sync::watch::channel(SignIns::default());
     let sign_in_source = tokio::spawn(follow_agent_sign_ins(
         bots.engine().clone(), agent_shutdown.clone(), accounts_told, dispatcher.clone(), signed_in,

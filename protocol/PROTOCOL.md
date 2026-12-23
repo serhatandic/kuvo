@@ -222,6 +222,13 @@ check a signed document inventory (`docs.same`) and the main computer’s Work Q
 position (`workQueue.copyAt` with `check`). Older readers keep their separate exchanges.
 Client topics are unchanged.
 
+With `line.accounts`, `setupLists` also carries `accounts`: that computer's coding agents' accounts
+and OpenCode's providers as its own Accounts lists them (names, states and what's offered; never a
+key, a token or a path), and why some couldn't be read. What's done to an account from another
+computer (`signOut`, `disconnect`, `remove`, `rename`, or `install` for its agent) goes over the
+immediate lane to the computer that has it, which does only what its own Accounts offers now. It's
+never kept for later: a computer that doesn't answer keeps the account as it is.
+
 - Every row has `computer: {id, name}`; key rows by computer and row id. The answering box's rows
   have `here: true`. Another computer's have `away`, and while it's away `lastSeen` (ms). One rule
   says it, the box's (`standingOf`): a computer quiet under a minute isn't away, nor one that said
@@ -1615,7 +1622,18 @@ What a client must know that the routes don't say.
   Accounts' actions specify placement (button or menu); sign-in sheet actions carry
   `accountAction` (kind, side, account, name, label, sheetTitle), and other actions use the normal
   section action route. `busyWords` are the words while the action runs. An install may return
-  `nextAction: {row, action}` for the offered sign-in. `versionWords` is the version slot, not part of the row's line; `standing: {words, icon?}` says beside it how that version stood when a person last checked.
+  `nextAction: {row, action}` for the offered sign-in, with its own `accountAction` where no row
+  offers it. An `accountAction` may name the `computer` it signs in on (another than the one
+  answering), a `note` over its ways (whom to sign in as) and its agent's `mark`; a form's choice may
+  have one too, which its button opens instead of sending the form. A form with `behind: true`
+  closes once it's sent, and its row's `busyWords` say how it goes. A menu's action may have a
+  `heading` over it. `versionWords` is the version slot, not part of the row's line; `standing: {words, icon?}` says beside it how that version stood when a person last checked.
+  `every-account` is Accounts across all your computers, each account once. Rows with
+  `value.layout: "everyAccount"` may say `value.where` (the computers without it, or the only one
+  with it) and `value.troubles` (`words`, `detail`, and the row's `action` that puts it right there,
+  or `why` there's none). A row `pageAction` is drawn beside the page's title (`value.main`: it's
+  what to do first), a row `said` as a line on the page (`value.busy`: still being asked). The page's
+  `needs` is said beside its name while something there needs the person.
   On Accounts, a group whose first row has `value.layout` set to `program` starts a separate card even without a
   group title. Its `signIn` rows keep their own action IDs. A healthy sign-in's `title` is the
   account's name (login, label, or “Default account” when none was read); `value.glyph` is

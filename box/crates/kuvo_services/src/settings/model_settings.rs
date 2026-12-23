@@ -19,13 +19,23 @@ fn unavailable(id: &str, title: &str, words: &str) -> Value {
     )
 }
 
-pub async fn accounts(ctx: &Context) -> Value {
+/// This computer's accounts as they are now, its agents' last confirmed ones kept through a restart.
+pub(super) async fn catalog(ctx: &Context) -> Result<Value, Refusal> {
     let route = if ctx.searching {
         "kuvo/accounts/catalog?layout=rows&passive=1"
     } else {
         "kuvo/accounts/catalog?layout=rows&deferVersions=1"
     };
-    let mut catalog = match ctx.ask(Method::GET, route, None).await {
+    let mut catalog = ctx.ask(Method::GET, route, None).await?;
+    if !ctx.searching {
+        let mut last = ctx.settings.last_agents.lock().expect("last agent accounts");
+        accounts::remember_agents(&mut catalog, &mut last);
+    }
+    Ok(catalog)
+}
+
+pub async fn accounts(ctx: &Context) -> Value {
+    let catalog = match catalog(ctx).await {
         Ok(catalog) => catalog,
         Err(e) => {
             return page(
@@ -39,10 +49,6 @@ pub async fn accounts(ctx: &Context) -> Value {
             );
         }
     };
-    if !ctx.searching {
-        let mut last = ctx.settings.last_agents.lock().expect("last agent accounts");
-        accounts::remember_agents(&mut catalog, &mut last);
-    }
     stamped(accounts::page(&catalog, super::pages::from_here(ctx)))
 }
 

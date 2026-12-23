@@ -117,6 +117,7 @@ async fn browser(ctx: &Context) -> Value {
 pub async fn read(ctx: &Context, section: Section) -> Value {
     match section {
         Section::Accounts => model_settings::accounts(ctx).await,
+        Section::EveryAccount => every_account::read(ctx).await,
         Section::Models => model_settings::models(ctx).await,
         Section::Usage => model_settings::usage(ctx).await,
         Section::Clock => ctx.settings.setup.clock_page(),
@@ -260,6 +261,9 @@ pub async fn act(
     if section == Section::Accounts {
         return model_settings::act_account(ctx, row, action, _values).await;
     }
+    if section == Section::EveryAccount {
+        return every_account::act(ctx, row, action, _values).await;
+    }
     if section == Section::Vault {
         return vault::act(ctx, row, action, _values).await;
     }
@@ -343,6 +347,7 @@ pub(super) fn marks(section: Section) -> &'static [Marked] {
         Section::Skills => skills::MARKS,
         Section::Advanced => page::advanced::MARKS,
         Section::Accounts => page::accounts::MARKS,
+        Section::EveryAccount => page::every_account::MARKS,
         Section::Models => model_settings::MODEL_MARKS,
         Section::Usage => model_settings::USAGE_MARKS,
     }

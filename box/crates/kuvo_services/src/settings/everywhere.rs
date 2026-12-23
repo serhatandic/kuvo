@@ -53,7 +53,7 @@ fn shown(section: Section, id: &str, kept: &Value) -> Option<Value> {
 }
 
 /// When `at` was, in words, and when those are others by the clock.
-fn when(at: i64, now: i64, zone: &jiff::tz::TimeZone) -> (String, i64) {
+pub(super) fn when(at: i64, now: i64, zone: &jiff::tz::TimeZone) -> (String, i64) {
     if now - at < JUST_NOW {
         return ("just now".into(), at + JUST_NOW);
     }

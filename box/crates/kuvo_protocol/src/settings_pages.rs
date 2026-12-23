@@ -14,6 +14,7 @@ pub mod archived;
 pub mod browser;
 pub mod clock;
 pub mod computer;
+pub mod every_account;
 pub mod everywhere;
 pub mod git;
 pub mod instructions;

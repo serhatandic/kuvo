@@ -316,6 +316,7 @@ pub(crate) fn find_action<'a>(row: &'a Value, id: &str) -> Option<&'a Value> {
         .as_array()
         .into_iter()
         .flatten()
+        .flat_map(menu)
         .chain(row.get("add").into_iter().flat_map(menu))
         .chain(row["flow"]["actions"].as_array().into_iter().flatten())
         .chain(row["emptyActions"].as_array().into_iter().flatten().flat_map(menu))
