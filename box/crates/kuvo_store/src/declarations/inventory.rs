@@ -830,7 +830,10 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
             Location::bytes("bots/*/memory/"),
             Location::bytes("bots/*/memory-brought"),
             Location::bytes("bots/*/memory-tidied"),
-            Location::bytes("bots/*/memory-copies/"),
+            Location {
+                inventory: Some(PayloadInventory::Whole),
+                ..Location::bytes("bots/*/memory-copies/*/")
+            },
             Location::bytes("bots/*/session"),
             Location::bytes("bots/*/directory"),
             Location::bytes("bots/*/via"),

@@ -23,6 +23,9 @@ const PORTABLE: &[(&str, &[u8])] = &[
     ("bots/bot_fixture/memory-brought", b"1\n"),
     // Its memory as it was before the bot tidied it.
     ("bots/bot_fixture/memory-copies/1795046400000/MEMORY.md", b"Durable bot memory, and more."),
+    // (Whole: also what a memory's own backup leaves out.)
+    ("bots/bot_fixture/memory-copies/1795046400000/memory/.preferences.md", b"Short answers."),
+    ("bots/bot_fixture/memory-copies/1795046400000/memory/ideas.new", b"One more."),
     ("bots/bot_fixture/memory-tidied", br#"{"kuvo":1,"main":19,"notes":26}"#),
     (
         "bots/bot_fixture/groups/group.md",
@@ -49,6 +52,8 @@ const PORTABLE: &[(&str, &[u8])] = &[
     ),
 ];
 const EXCLUDED: &[&str] = &[
+    // A copy still being written.
+    "bots/bot_fixture/memory-copies/.writing/MEMORY.md",
     "vault/values.json",
     "artifacts/key",
     "browser/profile/Cookies",
