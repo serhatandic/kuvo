@@ -1191,6 +1191,10 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn completion_waits(&self, id: &str) -> bool {
+        self.store.background().completion_waits(id)
+    }
+
     fn left_running_changes(&self) -> Option<watch::Receiver<u64>> {
         Some(self.store.background().changes())
     }
