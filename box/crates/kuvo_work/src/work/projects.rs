@@ -148,6 +148,8 @@ struct CloneAgent {
     home: PathBuf,
     name: String,
     socket: PathBuf,
+    /// Whether it came in time.
+    listens: bool,
 }
 
 impl CloneAgent {
@@ -158,8 +160,8 @@ impl CloneAgent {
         let registration = kuvo_store::vault_ssh::Registration::Clone { id: hex::encode(id), process };
         let name = registration.name().ok()?;
         let socket = kuvo_store::vault_ssh::register(home, &registration).ok()?;
-        kuvo_store::vault_ssh::ready(home, &socket).await;
-        Some(Self { home: home.to_owned(), name, socket })
+        let listens = kuvo_store::vault_ssh::ready_within(home, &socket, Duration::from_secs(10)).await;
+        Some(Self { home: home.to_owned(), name, socket, listens })
     }
 }
 
@@ -219,6 +221,14 @@ fn clone_error(stderr: &str, folder: &Path) -> CloneFailure {
     }
     let reason = stderr.trim().lines().last().unwrap_or("git failed");
     CloneFailure::Remote(reason.to_owned())
+}
+
+/// Said instead of a refusal that came only because the Vault's keys weren't there to sign with:
+/// the person has no key to add.
+pub(super) const KEYS_LATE: &str = "Kuvo Code couldn’t use the SSH keys in the Vault just now. Try again in a moment.";
+
+fn refused_without_keys(stderr: &str) -> bool {
+    stderr.to_ascii_lowercase().contains("permission denied (publickey")
 }
 
 /// git clone, for as long as a big repository takes (ten minutes at most), never asking anything:
@@ -282,6 +292,9 @@ pub(super) async fn reach_remote(args: &[&str], cwd: Option<&Path>, near: &Path,
         Err(error) => return Some(CloneFailure::Remote(error)),
     };
     let said = String::from_utf8_lossy(&output.stderr);
+    if agent.is_some_and(|agent| !agent.listens) && refused_without_keys(&said) {
+        return Some(CloneFailure::Remote(KEYS_LATE.into()));
+    }
     Some(clone_error(&said, near))
 }
 
@@ -449,6 +462,15 @@ mod tests {
             super::first_commit(folder).await,
             "one with a commit has one"
         );
+    }
+
+    #[test]
+    fn a_way_in_refused_without_the_vaults_keys_is_told_from_other_failures() {
+        let refused = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.";
+        assert!(super::refused_without_keys(refused));
+        for said in ["ssh: Could not resolve hostname github.com", "error: unable to create file a: Permission denied"] {
+            assert!(!super::refused_without_keys(said), "{said}");
+        }
     }
 
     #[test]
