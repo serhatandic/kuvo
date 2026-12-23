@@ -80,7 +80,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `count_badge`: a count in a pill.
 - `status_words`: a status line where only what waits on you is coloured.
 - `words_action`: one thing to do at the end of a line of words, as words of that line (who changed a setting and what it was, then Undo).
-- `KeyCap`, `Keystrokes`: keys and shortcuts as caps.
+- `KeyCap`, `Keystrokes`: keys and shortcuts as caps. `KeyButton`: a key's cap that can be pressed too, for what the key does right here (Tab in the message box).
 - `PathLine`, `middle_cut`: a path on one line, cut in its middle; `middle_cut_to_fit` cuts a name once to the width it has (a tile's caption).
 - `EndKept`: a name said "plan · login" on one line, its first part cut before the rest (an account beside its agent's mark); `PickerItem::end_kept` for a picker's.
 - `picture`: a picture people bring (pasted, sent, an agent's, the Library's, a file's preview), never GPUI's `img`: it gives its memory back once off screen and over the budget, and shows a quiet tile while it's decoded again. `img` is only for the app's own marks and icons.

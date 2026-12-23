@@ -255,6 +255,7 @@ pub fn register(
     follow_route::<get_kuvo_peer_session_computer_session_queue_events::Spec>(registry, &follows, Resource::QueueEvents);
     follow_route::<get_kuvo_peer_session_computer_session_asks::Spec>(registry, &follows, Resource::Asks);
     follow_route::<get_kuvo_peer_session_computer_session_asks_events::Spec>(registry, &follows, Resource::AsksEvents);
+    follow_route::<get_kuvo_peer_session_computer_session_suggestion_events::Spec>(registry, &follows, Resource::SuggestionEvents);
     register_devices(registry, devices);
     register_attention(registry);
 }

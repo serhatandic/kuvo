@@ -740,7 +740,7 @@ fn run_cursor_one_off_answers() {
             if real {
                 println!("{} {:?}: {answer:?}", choice.id, choice.variant);
             }
-            assert!(answer.as_ref().is_ok_and(|text| text.to_lowercase().contains("ok")), "{choice:?}: {answer:?}");
+            assert!(answer.as_ref().is_ok_and(|answer| answer.text.to_lowercase().contains("ok")), "{choice:?}: {answer:?}");
         }
         if real {
             return;

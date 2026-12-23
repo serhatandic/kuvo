@@ -2579,6 +2579,29 @@ async fn a_typed_cap_holds_at_exactly_its_share_and_names_where_it_comes_from() 
     }
 }
 
+/// A plan is used up when one of its windows is, whatever the caps say; of two, the later one tells
+/// when it's usable again; and once that has reset it's usable.
+#[tokio::test]
+async fn a_used_up_plan_names_the_limit_that_lasts_longest() {
+    use crate::usage::readings::Source;
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let prefs = settings::Service::new(home.path().to_owned(), setup.handle());
+    let service = Service::new(home.path().to_owned(), prefs, Default::default(), "Fixture".into(), "fixture-local".into());
+    let at = now();
+    let window = |used: f64, minutes: u32| Window { id: format!("w{minutes}"), used, name: None, model: None, minutes: Some(minutes),
+        resets_at: Some(at + u64::from(minutes) * 60_000), amount: None, read: at, source: Source::Usage };
+    for (id, session, weekly, resets) in [("free", 0.99, 0.5, None), ("session", 1.0, 0.5, Some(300)), ("both", 1.0, 1.0, Some(10080))] {
+        let account = Account { provider: id.into(), service: Provider::Claude, account: Some(id.into()), label: Some(id.into()),
+            identity: Some(Account::identity_of(id)), sign_in: id.into(), login: None, notice_card: None };
+        service.observe(account, vec![window(session, 300), window(weekly, 10080)], at).unwrap();
+        let used = service.used_up_at(id, "opus", at);
+        assert_eq!(used.map(|(_, until)| until), resets.map(|minutes: u64| Some(at + minutes * 60_000)), "{id}");
+    }
+    assert!(service.used_up_at("nobody", "opus", at).is_none());
+}
+
 /// What the Activity card draws of a conversation's plan, through the settings route: the window
 /// its turns are held on, the cap in force and whose it is, and never an empty meter for a reading
 /// that isn't current.

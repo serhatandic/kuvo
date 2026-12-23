@@ -70,7 +70,8 @@ pub fn is_group(area: &str) -> bool {
 
 /// Where a binding works, in words; empty for the main window as a whole.
 fn place(context: &str) -> &'static str {
-    if context.contains("MentionList") { "Suggestions open" }
+    if context.contains("Suggestion") { "Next message suggested" }
+    else if context.contains("MentionList") { "Suggestions open" }
     else if context.contains("EditSent") { "Editing a sent message" }
     else if context.contains("Composer") { "Message box" }
     else if context.contains("QueueReferences") { "Item suggestions open" }

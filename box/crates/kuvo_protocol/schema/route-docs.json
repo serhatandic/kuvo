@@ -1457,6 +1457,10 @@
     "GET kuvo/peer-session/:computer/:session/asks/events": {
       "area": "sessions"
     },
+    "GET kuvo/peer-session/:computer/:session/suggestion/events": {
+      "area": "sessions",
+      "description": "The next prompt suggested in a session on another computer, from its owner. Following it never wakes that computer."
+    },
     "GET kuvo/peer-session/:computer/:session/queue": {
       "area": "sessions",
       "description": "A session's queue from its owning computer; queue actions go to the owner's routes."
@@ -1579,6 +1583,10 @@
     },
     "GET kuvo/sessions/:id/asks/events": {
       "area": "sessions"
+    },
+    "GET kuvo/sessions/:id/suggestion/events": {
+      "area": "sessions",
+      "description": "The next prompt suggested after the agent’s last answer, or none, as it comes and goes. One is made only while somebody follows this, by the model picked in Settings. `id` stays the same for the same suggestion."
     },
     "POST kuvo/sessions/:id/asks/:ask": {
       "area": "sessions",

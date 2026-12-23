@@ -217,8 +217,9 @@ impl Agent for Codex {
         &'a self,
         prompt: &'a str,
         model: Option<&'a crate::session::ModelRef>,
-    ) -> AdapterCall<'a, String> {
-        Box::pin(generate::answer(self.shared.clone(), prompt, model))
+    ) -> AdapterCall<'a, crate::generate::OneOff> {
+        let (shared, prompt, model) = (self.shared.clone(), prompt.to_owned(), model.cloned());
+        Box::pin(crate::generate::stoppable(move |stop| generate::answer(shared, prompt, model, stop)))
     }
 
     fn account_identity(&self) -> BoxFuture<'_, Option<String>> {

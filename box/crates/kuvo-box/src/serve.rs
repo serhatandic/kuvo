@@ -385,6 +385,8 @@ pub async fn run(
     let mut agent_turns = None;
     let mut agent_reads = None;
     let mut carrying = None;
+    let plan_book = agents::suggestions::PlanBook::new(limits.clone());
+    let mut suggestions = None;
     kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac);
     crate::box_app::register(
         &mut routes,
@@ -479,6 +481,16 @@ pub async fn run(
             runs.clone(),
         ));
         agents::asks::register(runs.clone(), sessions.clone(), &mut routes);
+        let suggested = kuvo_agents::suggestions::Suggestions::start(
+            accounts.clone(),
+            sessions.clone(),
+            runs.clone(),
+            home.to_owned(),
+            kind == ComputerKind::Mac,
+            Arc::new(plan_book.clone()),
+        );
+        agents::suggestions::register(suggested.clone(), sessions.clone(), &mut routes);
+        suggestions = Some(suggested);
         agents::asks::follow(runs.clone(), sessions.clone(), accounts.feed().clone());
         let inventory = agents::sessions::Inventory {
             store: sessions.clone(),
@@ -716,6 +728,7 @@ pub async fn run(
         engine.clone(),
         sessions.clone(),
         agent_settings_feed.clone(),
+        suggestions,
         work_queue.archive_forward(),
         worktrees.clone(),
     );
@@ -1203,6 +1216,7 @@ pub async fn run(
     .with_history(usage_settings, limits.clone())
     .with_directory(peers.reader())
     .with_cursor(standalone_plans.clone());
+    plan_book.count_in(insights.clone());
     // The accepted roster is already available. Bind the saved Insights
     // projection before requests can arrive, not after the peer follower starts.
     if let Err(error) = insights.peer_roster(usage_history_peers::scope(

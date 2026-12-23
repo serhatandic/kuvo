@@ -17,6 +17,7 @@ pub mod areas;
 pub mod at_computer;
 pub mod attachments;
 pub mod asks;
+pub mod suggestion;
 pub mod artifacts;
 pub mod background;
 pub mod bot_import;

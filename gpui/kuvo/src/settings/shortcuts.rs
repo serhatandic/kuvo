@@ -116,6 +116,8 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "model_picker::Row7" => ("Model picker", "Pick row 7"),
         "model_picker::Row8" => ("Model picker", "Pick row 8"),
         "model_picker::Row9" => ("Model picker", "Pick row 9"),
+        "composer::TakeSuggestion" => ("Writing a message", "Write what’s suggested"),
+        "composer::DismissSuggestion" => ("Writing a message", "Put away what’s suggested"),
         "composer::ListNext" => ("Writing a message", "Next suggestion"),
         "composer::ListPrevious" => ("Writing a message", "Previous suggestion"),
         "composer::ListPick" => ("Writing a message", "Choose suggestion"),

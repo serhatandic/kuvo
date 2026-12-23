@@ -1084,7 +1084,7 @@ fn framed(ix: usize, key: &str, body: AnyElement, gap: gpui::Pixels, actions: Op
 }
 
 /// The height of a message's actions row: the gap under a row, which it fills without growing.
-const ACTIONS: gpui::Pixels = space::S5;
+pub(crate) const ACTIONS: gpui::Pixels = space::S5;
 
 /// What a message's row can do under the pointer: its time, Copy and Quote, and Edit on one of
 /// yours its box can take again.
