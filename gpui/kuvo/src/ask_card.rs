@@ -257,6 +257,8 @@ pub struct AskCard {
     away: Option<String>,
     /// The ask shown though nobody waits for it any more: the person was at it as it went.
     taken_back: Option<String>,
+    /// What was saved here for a request whose agent couldn't be told: only closed, never saved again.
+    untold: Vec<Untold>,
     /// Whether the pointer is on the card, and the keyboard in it.
     pointed: bool,
     keys_in: bool,
@@ -270,6 +272,19 @@ impl Focusable for AskCard {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+struct Untold {
+    ask: String,
+    words: String,
+    closed: bool,
+}
+
+/// Whether what was typed for `held` belongs in `now`: the same ask, also where a name it would be
+/// saved under was taken or came free meanwhile.
+fn same_fields(held: &Ask, now: &Ask) -> bool {
+    held == now || matches!((held, now), (Ask::Vault(held), Ask::Vault(now))
+        if held.id == now.id && held.save_item.is_some() && held.save_item == now.save_item)
 }
 
 impl AskCard {
@@ -319,6 +334,7 @@ impl AskCard {
             computer: None,
             away: None,
             taken_back: None,
+            untold: Vec::new(),
             pointed: false,
             keys_in: false,
             among: None,
@@ -417,16 +433,22 @@ impl AskCard {
         {
             self.quiet_since = Some(cx.background_executor().now());
         }
+        if let (Some(Ask::Vault(old)), Some(fields)) = (self.asks.iter().find(|ask| Some(ask.id()) == self.place.shown()), &mut self.key)
+            && asks.asks.iter().any(|ask| matches!(ask, Ask::Vault(new) if new.id == old.id && new.save_conflict != old.save_conflict))
+        {
+            fields.forget_conflict();
+        }
         let told = asks.asks.len();
         let whole = asks.unreadable.is_none();
         let mut now: Vec<Ask> = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
+        now.retain(|ask| !self.untold.iter().any(|untold| untold.closed && untold.ask == ask.id()));
         now.splice(0..0, self.changing.clone().map(Ask::Question));
         let was = std::mem::replace(&mut self.asks, now);
         self.as_told = self.asks.len() == told && self.changing.is_none();
         self.keep_taken_back(was, whole);
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
         self.arrived(&known, cx);
-        self.held.retain(|(held, _)| self.asks.contains(held));
+        self.held.retain(|(held, _)| self.asks.iter().any(|ask| same_fields(held, ask)));
         if self.place.shown() != before.as_deref() || self.shown_prefix() != previous.as_deref() || self.key_offer() != old_offer || self.folder_asked() != old_folder.as_ref() || self.integration_request() != old_request.as_ref() {
             self.reset(cx);
         } else {
@@ -508,9 +530,12 @@ impl AskCard {
         self.presentation = self.presentation.wrapping_add(1);
         self.quiet_since = Some(cx.background_executor().now());
         self.pressed = None;
-        self.failed = None;
+        // (Why something wasn't saved stays said, also where that came while another was looked at.)
+        if !self.asks.iter().any(|ask| matches!(ask, Ask::Vault(vault) if vault.save_item.is_some() && self.failed_for.as_deref() == Some(ask.id()))) {
+            self.failed = None;
+        }
         self.proposing = self.proposing(cx);
-        let held = self.shown().and_then(|ask| self.held.iter().position(|(held, _)| held == ask)).map(|at| self.held.swap_remove(at).1).unwrap_or_else(|| Held {
+        let held = self.shown().and_then(|ask| self.held.iter().position(|(held, _)| same_fields(held, ask))).map(|at| self.held.swap_remove(at).1).unwrap_or_else(|| Held {
             key: self.key_offer().filter(|_| self.client.local_vault().is_some()).map(|offer| key::KeyFields::new(&offer, cx)),
             controls: self.integration_controls(cx),
             folder: self.folder_field(cx),
