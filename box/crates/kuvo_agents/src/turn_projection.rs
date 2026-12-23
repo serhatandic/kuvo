@@ -1380,6 +1380,23 @@ impl Projection {
             return Ok(());
         }
         match read {
+            MessageRead::ReplayStart => {
+                // The new native turn can already have saved output of its own. Reuse those
+                // step IDs, keeping everything before the message (or all rows if still queued).
+                if !self.prior.is_empty() {
+                    let open = self.store.open_turn_for(&self.session, &self.turn).await?
+                        .ok_or_else(|| io::Error::other("The turn to resume has ended."))?;
+                    for row in open.rows.iter().take_while(|row| row["id"] != id) {
+                        if let Some(step) = row["id"].as_str()
+                            && let Some(index) = self.index(step)
+                        {
+                            self.next = self.next.max(index);
+                            self.prior.remove(step);
+                        }
+                    }
+                }
+                self.record_read(vec![id.to_owned()]).await
+            }
             MessageRead::Now => self.record_read(vec![id.to_owned()]).await,
             MessageRead::AfterStep => {
                 if !self.unread.iter().any(|unread| unread.id == id) {

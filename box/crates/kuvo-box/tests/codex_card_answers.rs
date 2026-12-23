@@ -38,22 +38,27 @@ const WORDS: &str = "Continue with the second approach.";
 
 #[test]
 fn a_codex_card_answer_survives_switch_and_rollback_before_native_acceptance() {
-    scenario(true, false, false);
+    scenario(Case::Rollback);
 }
 
 #[test]
 fn a_codex_card_answer_accepted_before_restart_is_not_sent_again() {
-    scenario(false, false, false);
+    scenario(Case::Accepted);
 }
 
 #[test]
 fn a_codex_card_answer_starting_the_next_native_turn_survives_restart() {
-    scenario(false, true, false);
+    scenario(Case::CardBetweenTurns);
+}
+
+#[test]
+fn a_typed_answer_starting_the_next_native_turn_survives_restart() {
+    scenario(Case::TypedBetweenTurns);
 }
 
 #[test]
 fn a_saved_card_receipt_that_never_reached_the_holder_is_delivered_after_restart() {
-    scenario(false, false, true);
+    scenario(Case::Prewrite);
 }
 
 #[test]
@@ -105,13 +110,28 @@ fn legacy_scenario(ambiguous: bool) {
     assert_eq!(accepted, vec![json!({"clientId":null,"text":WORDS})]);
 }
 
-fn scenario(rollback: bool, between: bool, prewrite: bool) {
+enum Case {
+    Rollback,
+    Accepted,
+    Prewrite,
+    CardBetweenTurns,
+    TypedBetweenTurns,
+}
+
+fn scenario(case: Case) {
+    let rollback = matches!(case, Case::Rollback);
+    let prewrite = matches!(case, Case::Prewrite);
+    let between = matches!(case, Case::CardBetweenTurns | Case::TypedBetweenTurns);
+    let typed = matches!(case, Case::TypedBetweenTurns);
     let root = tempfile::Builder::new()
         .prefix("ka-")
         .tempdir_in("/tmp")
         .unwrap();
     if between {
         fs::write(root.path().join("between"), "").unwrap();
+    }
+    if typed {
+        fs::write(root.path().join("typed"), "").unwrap();
     }
     let _cleanup = Cleanup(root.path().to_owned());
     let original = env::current_exe().unwrap();
@@ -155,6 +175,13 @@ fn scenario(rollback: bool, between: bool, prewrite: bool) {
     // The answer may have been accepted without the outgoing resident ever
     // seeing the RPC result. Only the native client ID can settle it.
     fs::write(root.path().join("reply"), "").unwrap();
+    if between {
+        // Restart once more after the native boundary and the answer are both saved.
+        let mut recovered = launch(&original, root.path(), "recovered");
+        assert_eq!(report(&mut recovered), "delivered");
+        recovered.stop();
+        fs::write(root.path().join("continue"), "").unwrap();
+    }
     let mut next = launch(&original, root.path(), "next");
     let mut next_output = BufReader::new(next.0.stdout.take().unwrap());
     assert_eq!(read_report(&mut next_output), "delivered");
@@ -163,12 +190,11 @@ fn scenario(rollback: bool, between: bool, prewrite: bool) {
         serde_json::from_slice(&fs::read(root.path().join("accepted.json")).unwrap()).unwrap();
     assert_eq!(accepted.len(), 1);
     assert_eq!(accepted[0]["text"], WORDS);
-    assert!(
-        accepted[0]["clientId"]
-            .as_str()
-            .unwrap()
-            .starts_with("msg_ask_")
-    );
+    if typed {
+        assert_eq!(accepted[0]["clientId"], "msg_typed");
+    } else {
+        assert!(accepted[0]["clientId"].as_str().unwrap().starts_with("msg_ask_"));
+    }
 }
 
 fn until(what: &str, mut found: impl FnMut() -> bool) {
@@ -490,12 +516,17 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
             println!("CARD-REPORT legacy answered");
             return std::future::pending::<()>().await;
         }
-        runs.reply_question(
-            key,
-            Answer::Submitted(json!({"q0":WORDS}).as_object().unwrap().clone()),
-        )
-        .await
-        .unwrap();
+        if root.join("typed").exists() {
+            let input = Input::new("msg_typed".into(), WORDS.into(), vec![], Delivery::Steer);
+            runs.prompt(SESSION.into(), input, None).await.unwrap();
+        } else {
+            runs.reply_question(
+                key,
+                Answer::Submitted(json!({"q0":WORDS}).as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        }
         println!("CARD-REPORT answered");
         std::future::pending::<()>().await;
     }
@@ -526,6 +557,7 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
         println!("CARD-REPORT legacy restored");
         return;
     }
+    let between = root.join("between").exists();
     loop {
         let rows = store
             .message_page(SESSION, None, 100, MessageOrder::OldestFirst)
@@ -538,7 +570,7 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
             .filter(|row| {
                 row["id"]
                     .as_str()
-                    .is_some_and(|id| id.starts_with("msg_ask_"))
+                    .is_some_and(|id| id == "msg_typed" || id.starts_with("msg_ask_"))
             })
             .collect();
         if runs
@@ -547,9 +579,18 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
             .unwrap()
             .is_some_and(|line| line.is_empty())
             && !answers.is_empty()
+            && (!between || rows.get(3).is_some_and(|row| {
+                mode == "recovered" || row["content"][0]["text"] == "Continuing."
+            }))
         {
             assert_eq!(answers.len(), 1);
             assert_eq!(answers[0]["text"], WORDS);
+            if between {
+                assert_eq!(rows[1]["content"][0]["text"], "Continue?");
+                assert_eq!(rows[2]["id"], answers[0]["id"]);
+                assert_eq!(rows[3]["type"], "assistant");
+                assert_eq!(rows.len(), 4, "the continuation has one step");
+            }
             assert!(
                 runs.asks().pending().borrow().is_empty(),
                 "answered card was shown again"
@@ -557,6 +598,10 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if mode == "recovered" {
+        println!("CARD-REPORT delivered");
+        std::future::pending::<()>().await;
     }
     runtime.holders().stop_all().await.unwrap();
     println!("CARD-REPORT delivered");
@@ -696,6 +741,16 @@ fn card_app_server() {
                         "turn/started",
                         json!({"threadId":THREAD,"turn":{"id":"next-native-turn","status":"inProgress"}}),
                     );
+                    // Only the next resident can see these words. It must reuse the same step.
+                    let ready = root.join("continue");
+                    std::thread::spawn(move || {
+                        until("second restart", || ready.exists());
+                        notice(
+                            "item/completed",
+                            json!({"threadId":THREAD,"turnId":"next-native-turn",
+                            "item":{"type":"agentMessage","id":"more","text":"Continuing."}}),
+                        );
+                    });
                     json!({"turn":{"id":"next-native-turn","status":"inProgress"}})
                 } else {
                     json!({"turnId":NATIVE})
