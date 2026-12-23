@@ -166,17 +166,17 @@ test("a move that fails after its card was answered is told to the one who asked
   await lab.agents.finishTurn("ses_build");
 });
 
-test("a restart in the middle of its own move leaves the conversation where it is, and its agent is told", { timeout: 240000 }, async t => {
+test("a restart while its own move waits for its turn loses nothing: it goes once the turn is over", { timeout: 240000 }, async t => {
   const { studio, lab, card, answer, asksToMove, restart, logs } = await computers(t);
   await studio.agents.holdTurn("ses_full");
   await asksToMove({ computer: "Lab" }, "ses_full");
   assert.equal((await answer("ses_full", await card("ses_full"), "once")).status, 200);
   await until(() => fs.readdirSync(path.join(studio.home, "run/moves")).some(name => name.startsWith("mov_")), logs, 30000);
   await restart();
-  // (Its turn goes on after the restart, and it's told once that's over.)
+  assert.ok(kept(studio, "ses_full") && !kept(lab, "ses_full"), "It waits for the turn, which goes on after the restart.");
   await studio.agents.finishTurn("ses_full");
-  await until(() => studio.agents.prompts().some(text => text.includes("This conversation didn't move to Lab:")), () => JSON.stringify(studio.agents.prompts()) + logs(), 60000);
-  assert.ok(kept(studio, "ses_full") && !kept(lab, "ses_full"));
+  await until(() => kept(lab, "ses_full") && !kept(studio, "ses_full"), logs, 60000);
+  await until(() => !fs.readdirSync(path.join(studio.home, "run/proposals")).some(name => name.startsWith("prp_")), logs, 30000);
 });
 
 test("a session on a computer whose Kuvo is older is refused in plain words", { timeout: 180000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN." }, async t => {
