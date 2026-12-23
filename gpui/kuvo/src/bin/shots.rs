@@ -991,6 +991,24 @@ const SCREENS: &[Screen] = &[
     // A command a bot runs with vault items: one card for the command and its items (#5655).
     Screen { slug: "asking-vault-key", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-no-key", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-empty", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-filled", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-saving", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-renaming", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-taken", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-kept", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-refused", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-untold", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-sign-in", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-several", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-long", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-locked", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-older", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-taken-back", width: 1100., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-narrow", width: 760., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-narrow-taken", width: 760., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-saved", width: 1100., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-save-declined", width: 1100., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-on", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-on-narrow", width: 760., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -2266,6 +2284,10 @@ fn landed(stand_in: &StandIn, slug: &str) {
         if let Some(open) = open { card["open"] = json!(open); }
         stand_in.add_message("ses_dark", json!({ "type": "user", "id": format!("msg_{id}"), "time": { "created": NOW - 5_000. }, "text": words, "metadata": { "kuvo": { "proposal": card } } }));
     };
+    if matches!(slug, "asking-save-saved" | "asking-save-declined") {
+        record("key", "vault", "STAGING_API_KEY", if slug == "asking-save-saved" { "You saved it in your Vault." } else { "Not saved." }, None);
+        return;
+    }
     let asked = json!([{ "line": format!("Asked: {ASKED}"), "answer": "msg_ask_a" }]);
     stand_in.add_message("ses_dark", step("m1", 60_000., says("One thing first: where the limits are counted decides the rest."), asked));
     if slug.starts_with("landed-lines") {
@@ -7523,6 +7545,52 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_asks("ses_limits", vec![ask]);
             },
             "asking-other" => stand_in.set_asks("ses_limits", vec![serde_json::json!({ "id": "frm_gh", "kind": "other", "session": "ses_limits", "title": "GitHub", "message": "Which repository?", "dismiss": true })]),
+            "asking-save-saved" | "asking-save-declined" => landed(&stand_in, screen.slug),
+            _ if screen.slug.starts_with("asking-save-") => {
+                let mut ask = kuvo::stand_in::vault_ask_to_save(matches!(screen.slug, "asking-save-taken" | "asking-save-kept" | "asking-save-narrow-taken"));
+                match screen.slug {
+                    "asking-save-kept" => {
+                        ask["saveConflict"].as_object_mut().expect("what is taken").remove("replace");
+                        ask["saveConflict"]["notice"] = serde_json::json!("“STAGING_API_KEY” is taken. Keep Both saves this as “STAGING_API_KEY (2)”.");
+                    }
+                    "asking-save-refused" => stand_in.vault_refuses(Some("A value needs at least 4 characters, so Kuvo can hide it in what commands print.")),
+                    "asking-save-untold" => stand_in.vault_untold(),
+                    "asking-save-sign-in" => {
+                        ask["saveItem"]["kind"] = serde_json::json!("sign-in");
+                        ask["saveItem"]["usernameLabel"] = serde_json::json!("Username (optional)");
+                        ask["saveItem"]["form"]["placeholder"] = serde_json::json!("Password");
+                        ask["saveItem"]["form"]["name"] = serde_json::json!("Billing console");
+                        ask["saveItem"]["form"]["title"] = serde_json::json!("Save the billing console’s sign-in in your Vault?");
+                        ask["shown"]["title"] = ask["saveItem"]["form"]["title"].clone();
+                        ask["site"] = serde_json::json!("billing.example.com");
+                    }
+                    "asking-save-long" => {
+                        ask["saveItem"]["form"]["name"] = serde_json::json!("STAGING_DEPLOYMENT_API_KEY_FOR_THE_EUROPEAN_REGION_AND_ITS_NIGHTLY_EMBEDDINGS_REFRESH_WITH_READ_ONLY_ACCESS_TO_BILLING");
+                        ask["shown"]["title"] = serde_json::json!("Save the read-only API key of the staging deployment in the European region, which the nightly embeddings refresh uses, in your Vault?");
+                        ask["saveItem"]["form"]["title"] = ask["shown"]["title"].clone();
+                        ask["message"] = serde_json::json!("The release bot deploys with it from tomorrow, the nightly refresh reads its usage from it, and the billing check compares both before the invoices go out on the first of the month.");
+                    }
+                    "asking-save-locked" | "asking-save-older" => {
+                        let fields = ask.as_object_mut().expect("a card");
+                        fields.remove("saveItem");
+                        if screen.slug.ends_with("-locked") {
+                            ask["note"] = serde_json::json!("This computer’s vault is locked: unlock it to save this.");
+                            ask["shown"]["title"] = ask["title"].clone();
+                        }
+                    }
+                    _ => {}
+                }
+                let mut asks = vec![ask];
+                if screen.slug.ends_with("-several") {
+                    for (at, kind) in ["an SSH key", "a note"].iter().enumerate() {
+                        let mut more = kuvo::stand_in::vault_ask_to_save(false);
+                        more["id"] = serde_json::json!(format!("q_more_{at}"));
+                        more["title"] = serde_json::json!(format!("Scout asks you to save {kind}"));
+                        asks.push(more);
+                    }
+                }
+                stand_in.set_asks("ses_limits", asks);
+            },
             "asking-vault" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]),
             _ => if let Some(has_key) = match screen.slug { "asking-vault-key" => Some(true), "asking-vault-no-key" => Some(false), _ => None } {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(has_key)]);
@@ -8547,7 +8615,7 @@ fn main() -> anyhow::Result<()> {
                         }
                         card.update(cx, |card, cx| match screen.slug {
                             "questions-folded" | "asking-folded" | "asking-typed" => card.fold(cx),
-                            "asking-taken-back" => {
+                            "asking-taken-back" | "asking-save-taken-back" => {
                                 card.look_at(true);
                                 card.take(kuvo_box::asks::Asks::default(), cx);
                             }
@@ -8555,6 +8623,8 @@ fn main() -> anyhow::Result<()> {
                                 card.pick(0, 0, cx);
                                 card.pick(1, 1, cx);
                             }
+                            "asking-save-empty" | "asking-save-sign-in" => {}
+                            slug if slug.starts_with("asking-save-") => card.save_example(slug.trim_start_matches("asking-save-"), cx),
                             "asking-instead" => card.choose(3, window, cx),
                             "asking-failed" => card.choose(0, window, cx),
                             _ => {}

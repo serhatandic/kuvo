@@ -1,7 +1,7 @@
 //! Only the live Vault request owns these fields. None is a question draft.
 use super::*;
 use kuvo_ui::{AskFrame, TextInput};
-use kuvo_box::asks::{AddApiKey, AddItem, ItemKind, NewItem};
+use kuvo_box::asks::{AddApiKey, AddItem, ItemKind, NewItem, SaveConflict, SaveError, SaveMode, Vault};
 
 pub(super) struct KeyFields {
     value: Entity<TextField>,
@@ -9,6 +9,7 @@ pub(super) struct KeyFields {
     site: Option<Entity<TextField>>,
     username: Option<Entity<TextField>>,
     editing: bool,
+    conflict: Option<SaveConflict>,
     _changes: Vec<Subscription>,
 }
 
@@ -34,10 +35,10 @@ impl KeyFields {
             match event {
                 TextFieldEvent::Changed => cx.notify(),
                 TextFieldEvent::Cancel => card.fold(cx),
-                TextFieldEvent::Submit(_) => {}
+                TextFieldEvent::Submit(_) => card.key_entered(cx),
             }
         })).collect();
-        Self { value, name, site, username, editing: offer.name.is_empty(), _changes: changes }
+        Self { value, name, site, username, conflict: None, editing: offer.name.is_empty(), _changes: changes }
     }
 
     /// The first field there is something to write in.
@@ -50,8 +51,20 @@ impl KeyFields {
             .any(|field| field.focus_handle(cx).is_focused(window))
     }
 
+    /// What was known of a taken name, before its card says something newer.
+    pub(super) fn forget_conflict(&mut self) {
+        self.conflict = None;
+    }
+
     pub(super) fn clear(&self, cx: &mut App) {
         self.value.update(cx, |field, cx| field.set_text("", cx));
+    }
+
+    /// What else has the name it would be saved under, as far as is known.
+    pub(super) fn conflict<'a>(&'a self, vault: &'a Vault, cx: &App) -> Option<&'a SaveConflict> {
+        if self.editing { return None; }
+        let name = self.name.read(cx).text().trim();
+        self.conflict.iter().chain(&vault.save_conflict).find(|c| c.name == name)
     }
 
     fn ready(&self, cx: &App) -> bool {
@@ -98,49 +111,129 @@ impl KeyFields {
 }
 
 impl AskCard {
+    /// What's saved, typed in, and what the person does next (for pictures).
+    #[cfg(feature = "shots")]
+    pub fn save_example(&mut self, then: &str, cx: &mut Context<Self>) {
+        let Some(id) = self.place.shown().map(str::to_owned) else { return };
+        let Some(fields) = &mut self.key else { return };
+        fields.value.update(cx, |field, cx| field.set_text("example for shots", cx));
+        fields.editing = then == "renaming";
+        match then {
+            "refused" | "untold" => self.save_key(&id, None, cx),
+            "saving" => (self.pressed, self.answering) = (Some("ask-key-save".into()), Some(id)),
+            _ => {}
+        }
+    }
+
+    /// Return in one of its fields: the name is done, or it's saved. Never where that gives the
+    /// item to someone, or while a taken name is still to be decided.
+    fn key_entered(&mut self, cx: &mut Context<Self>) {
+        let (Some(fields), Some(Ask::Vault(vault))) = (&mut self.key, self.asks.iter().find(|ask| Some(ask.id()) == self.place.shown())) else { return };
+        if vault.save_item.is_none() || self.answering.is_some() { return; }
+        if fields.editing {
+            fields.editing = fields.name.read(cx).text().trim().is_empty();
+            self.refocus = !fields.editing;
+            cx.notify();
+        } else if fields.conflict(vault, cx).is_none() && self.takes_keys(cx) {
+            let id = vault.id.clone();
+            self.save_key(&id, None, cx);
+        }
+    }
+
     pub(super) fn save_buttons(&self, frame: AskFrame, fields: &KeyFields, offer: &AddApiKey, reject: &str, cx: &mut Context<Self>) -> AskFrame {
         if self.is_taken_back() { return self.closes(frame, cx); }
         let (busy, rests) = (self.answering.is_some(), self.rests());
         let rejecting = busy && self.pressed.as_deref() == Some("ask-choice-reject");
-        frame
+        let mut frame = frame
             .action(self.button("ask-choice-reject", reject.to_owned()).ghost().loading(rejecting).in_place().disabled(rests || busy && !rejecting)
                 .on_click(cx.listener(|card, _, _, cx| {
                     card.pressed = Some("ask-choice-reject".into());
                     card.answer(Answer::permission("reject", None), cx);
-                })))
-            .action(self.button("ask-key-save", offer.save.clone()).primary().loading(busy && !rejecting).in_place().disabled(rests || rejecting || !busy && !fields.ready(cx))
-                .on_click(cx.listener(|card, _, _, cx| card.save_key(cx))))
+                })));
+        let Some(Ask::Vault(vault)) = self.shown() else { return frame };
+        let ready = fields.ready(cx) && !(vault.save_item.is_some() && fields.editing);
+        let conflict = fields.conflict(vault, cx);
+        let id = vault.id.clone();
+        if let Some(taken) = conflict && let Some(stamp) = taken.replace.clone() {
+            let id = id.clone();
+            let replacing = busy && self.pressed.as_deref() == Some("ask-key-replace");
+            frame = frame.action(self.button("ask-key-replace", taken.replace_title.clone())
+                .loading(replacing).in_place().disabled(rests || busy && !replacing || !busy && !ready)
+                .on_click(cx.listener(move |card, _, _, cx| card.save_key(&id, Some(&stamp), cx))));
+        }
+        let label = conflict.map_or(&offer.save, |taken| &taken.keep_both);
+        let saving = busy && self.pressed.as_deref() == Some("ask-key-save");
+        frame.action(self.button("ask-key-save", label.clone()).primary().loading(saving).in_place().disabled(rests || busy && !saving || !busy && !ready)
+                .on_click(cx.listener(move |card, _, _, cx| card.save_key(&id, None, cx))))
     }
 
-    fn save_key(&mut self, cx: &mut Context<Self>) {
+    /// The fields of `ask`, also while another is looked at.
+    fn fields_of(&mut self, ask: &str) -> Option<&mut KeyFields> {
+        if self.place.shown() == Some(ask) { return self.key.as_mut(); }
+        self.held.iter_mut().find(|(held, _)| held.id() == ask)?.1.key.as_mut()
+    }
+
+    fn save_key(&mut self, shown: &str, replace: Option<&str>, cx: &mut Context<Self>) {
         let (Some(fields), Some(Ask::Vault(vault))) = (&self.key, self.shown()) else { return };
-        if self.still() || !fields.ready(cx) {
+        if vault.id != shown || self.still() || !fields.ready(cx) {
             return;
         }
         let Some(offer) = vault.entry() else { return };
         let id = vault.id.clone();
         let session = vault.session.clone();
         let client = self.client.clone();
-        let name = fields.name.read(cx).text().trim().to_owned();
+        let mut name = fields.name.read(cx).text().trim().to_owned();
+        let mode = if let Some(stamp) = replace {
+            // (Only the version the person was told of when they chose Replace.)
+            if vault.save_item.is_none() || fields.conflict(vault, cx).and_then(|c| c.replace.as_deref()) != Some(stamp) { return; }
+            SaveMode::Replace(stamp.to_owned())
+        } else if vault.save_item.is_none() {
+            SaveMode::GiveOnce
+        } else {
+            if let Some(conflict) = fields.conflict(vault, cx) { name.clone_from(&conflict.copy); }
+            SaveMode::Save
+        };
         let site = fields.site.as_ref().map(|field| field.read(cx).text().trim().to_owned()).or_else(|| vault.site.clone());
         let username = fields.username.as_ref().map(|field| field.read(cx).text().trim().to_owned());
-        let value = fields.value.update(cx, |field, cx| field.take_text(cx));
+        // (What's only saved stays in its field until it is: a taken name or a wrong paste is put
+        // right there.)
+        let value = if vault.save_item.is_some() { fields.value.read(cx).text().to_owned() }
+            else { fields.value.update(cx, |field, cx| field.take_text(cx)) };
+        let (tried, replaces) = (vault.save_item.is_some().then(|| name.clone()), replace.is_some());
+        self.pressed = Some(if replace.is_some() { "ask-key-replace" } else { "ask-key-save" }.into());
         self.failed = None;
         self.answering = Some(id.clone());
         self.refocus = true;
         cx.notify();
         let ask = id.clone();
         let job = cx.background_executor().spawn(async move {
-            client.save_requested_item(&session, &id, offer, NewItem { name, value, site, username })
+            client.save_requested_item(&session, &id, offer, NewItem { mode, name, value, site, username })
         });
         self.tasks.retain(|task| !task.is_ready());
         self.tasks.push(cx.spawn(async move |this, cx| {
             let result = job.await;
             this.update(cx, |card, cx| {
                 card.answering = None;
+                // (Back to the field, for the way on from what's said.)
+                card.refocus = true;
                 match result {
                     Ok(()) => card.drop_ask(&ask, cx),
-                    Err(why) => {
+                    Err(SaveError::Taken(taken)) => {
+                        if let Some(fields) = card.fields_of(&ask) {
+                            fields.name.update(cx, |field, cx| field.set_text(taken.name.clone(), cx));
+                            fields.conflict = Some(taken);
+                        }
+                    }
+                    Err(SaveError::Untold(why)) => {
+                        if let Some(fields) = card.fields_of(&ask) { fields.clear(cx); }
+                        card.untold.push(Untold { ask, words: why, closed: false });
+                    }
+                    Err(SaveError::Failed(why)) => {
+                        // (Under the name it was tried with: if it did arrive, that one's taken now.)
+                        if let (Some(tried), Some(fields)) = (tried, card.fields_of(&ask)) {
+                            fields.name.update(cx, |field, cx| field.set_text(tried, cx));
+                            if replaces { fields.conflict = None; }
+                        }
                         card.failed = Some(why.into());
                         card.failed_for = Some(ask);
                     }

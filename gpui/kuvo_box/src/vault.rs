@@ -18,6 +18,7 @@ pub const SSH_KEY_CHECK: &str = "vault.ssh-key-check";
 pub const RUN: &str = "vault.run";
 /// Inline adds never stage a proposal for later replay.
 pub const REQUEST_KEY: &str = "vault.request-key";
+pub const REQUEST_SAVE: &str = "vault.request-save";
 
 /// A pasted SSH private key as the box read it: its type, size and fingerprint (none of it secret).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -171,7 +171,7 @@ impl Resident {
         };
         match name {
             "vault_items" => self.list_tool(&caller).await,
-            "vault_ask" => self.ask_for_item(&caller, &args, cancel).await,
+            "vault_ask" | "vault_ask_to_save" => self.ask_for_item(&caller, &args, name == "vault_ask_to_save", cancel).await,
             "vault_run" => match self.run_tool(&caller, &args, cancel).await {
                 // (It asked, and its agent goes on: nothing went wrong.)
                 Err(open) if super::asks::asked_and_open(&open.message) => Ok(Answer::spoken(open.message)),
@@ -275,6 +275,7 @@ impl Resident {
         self: &Arc<Self>,
         caller: &Identity,
         args: &Map<String, Value>,
+        save: bool,
         cancel: &CancellationToken,
     ) -> Result<Answer> {
         let (need, why) = (text(args, "need").unwrap_or_default(), text(args, "why").unwrap_or_default());
@@ -283,6 +284,13 @@ impl Resident {
         }
         // (Hidden first, then trimmed and cut to length: a value cut short would no longer be found.)
         let name = text(args, "name").unwrap_or_default();
+        if save && (name.trim().is_empty() || !text(args, "kind").is_some_and(|kind| ASKED_KINDS.contains(&kind))
+            || args.keys().any(|k| !matches!(k.as_str(), "need" | "why" | "name" | "kind" | "site"))) {
+            return Ok(Answer::failure("Say what to save, its kind, the name to save it under and why, and nothing else. Never send the value."));
+        }
+        if save && caller.root.is_empty() {
+            return Ok(Answer::failure("Ask from a conversation: the answer comes there."));
+        }
         let site = text(args, "site").unwrap_or_default();
         let host = super::site_of(site).filter(|host| host.len() <= 253).unwrap_or_default();
         // The suggestion and site are kept in the same journal as the reason.
@@ -305,7 +313,8 @@ impl Resident {
         };
         let asker = caller.clone();
         self.block(move |local| local.note_agent(Action::Asked, None, &asker, &place, None, None)).await?;
-        let mut question = self.broker.question(AskKind::Item, caller).await;
+        let mut question = self.broker.question(if save { AskKind::Save } else { AskKind::Item }, caller).await;
+        question.always &= !save;
         question.need = need;
         question.want_kind = text(args, "kind").filter(|kind| ASKED_KINDS.contains(kind)).map(str::to_owned);
         question.want_name = want_name;
@@ -465,6 +474,19 @@ fn definitions() -> Vec<Value> {
               "timeout": { "type": "number", "description": "In seconds: 300 by default, 600 at most." }
             }, "required": ["command", "why"], "additionalProperties": false }
         }),
+        // (A tool of its own, not a flag on vault_ask: an older box would ignore the flag and ask
+        // for access.)
+        json!({
+            "name": "vault_ask_to_save", "title": "Ask to save something in the Vault",
+            "description": "Ask the user to save a sign-in, SSH key, API key, file or note in their Vault, without you getting to use it: for later, or for someone else. They enter it on a card, and you never see it. This returns at once: go on with other work, and a message tells you the name it was saved under, or that they chose not to. If you need to use an item yourself, use vault_ask. Withdraw it with vault_withdraw if it's no longer needed.",
+            "inputSchema": { "type": "object", "properties": {
+              "need": { "type": "string", "description": "What to save, in a few words, like “the staging server's API key”. Never the value." },
+              "kind": { "type": "string", "enum": ASKED_KINDS, "description": "What kind of item it is." },
+              "name": { "type": "string", "description": "The name to save it under, like STAGING_API_KEY. The user can change it." },
+              "why": { "type": "string", "description": "What it's for, in one sentence the user reads." },
+              "site": { "type": "string", "description": "The site or host it's for, if any." }
+            }, "required": ["need", "kind", "name", "why"], "additionalProperties": false }
+        }),
     ]
 }
 
@@ -521,7 +543,7 @@ mod tests {
         let args = args.as_object().unwrap();
         match tool {
             "vault_run" => resident.run_tool(&scout(), args, cancel).await,
-            _ => resident.ask_for_item(&scout(), args, cancel).await,
+            _ => resident.ask_for_item(&scout(), args, tool == "vault_ask_to_save", cancel).await,
         }
     }
 
@@ -539,7 +561,7 @@ mod tests {
         let mut waiting = resident.session_waiting();
         let cancel = CancellationToken::new();
         let mut asking = std::pin::pin!(call(resident, tool, &args, &cancel));
-        let posted = tool == "vault_ask";
+        let posted = matches!(tool, "vault_ask" | "vault_ask_to_save");
         if posted {
             assert!(!asking.as_mut().await.unwrap().is_error);
         } else {
@@ -570,7 +592,7 @@ mod tests {
     /// Calls `tool` as Scout and stops waiting once its request is out: the request's id, and what
     /// the call was told, without that id.
     async fn leave(resident: &Arc<Resident>, tool: &str, args: Value) -> (String, String) {
-        if tool == "vault_ask" {
+        if matches!(tool, "vault_ask" | "vault_ask_to_save") {
             let told = call(resident, tool, &args, &CancellationToken::new()).await.unwrap().text;
             let id = resident.session_waiting().borrow().iter().find(|row| told.contains(&row.id)).unwrap().id.clone();
             return (id.clone(), told.replace(&id, "<id>"));
@@ -963,6 +985,269 @@ mod tests {
         assert_eq!(leave(&locked, "vault_ask", given).await.0, id);
         assert_ne!(leave(&locked, "vault_ask", json!({"need": "a sign-in", "why": "It expired."})).await.0, id);
     }
+
+    /// Scout's requests as the app on this computer reads them.
+    async fn cards(resident: &Arc<Resident>) -> Vec<Value> {
+        use kuvo_server::{Caller, DispatchRequest, LocalOrigin, Transport};
+        let request = DispatchRequest {
+            method: http::Method::GET,
+            path: format!("kuvo/sessions/{SESSION}/asks"),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        let asks = resident.session_asks(&[SESSION.to_owned()], &request).await.ok().unwrap();
+        asks.iter().map(|ask| serde_json::to_value(&ask.card).unwrap()).collect()
+    }
+
+    fn routes(resident: &Arc<Resident>) -> kuvo_server::Dispatcher {
+        let mut registry = Registry::new();
+        resident.register(&mut registry);
+        registry.build(Default::default())
+    }
+
+    fn to_save(name: &str) -> Value {
+        json!({"kind":"api-key","name":name,"need":"the staging key","why":"For the staging server."})
+    }
+
+    fn from_card(name: &str, value: &str) -> Value {
+        json!({"kind":"key","name":name,"values":{"value":value},"who":[],"inlineKey":true})
+    }
+
+    fn reserving(name: &str, ticket: &str) -> Value {
+        json!({"answer":"reserveSave","name":name,"session":SESSION,"ticket":ticket})
+    }
+
+    fn saved_as(saved: &Value, ticket: &str) -> Value {
+        json!({"answer":"saved","ticket":ticket,"item":saved["item"]["id"],"changed":saved["item"]["changed"]})
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_save_request_never_grants_access_or_silently_replaces() {
+        use super::super::pool_load_tests::post;
+
+        for (kind, body, new) in [
+            ("api-key", json!({"kind":"key","values":{"value":TOKEN}}), json!({"values":{"value":"another-fixture"}})),
+            ("sign-in", json!({"kind":"login","sites":["example.test"],"values":{"password":PASSWORD}}), json!({"values":{"password":OTHER}})),
+            ("ssh-key", json!({"kind":"key","generate":"ed25519"}), json!({})),
+            ("file", json!({"kind":"file","fileName":"fixture","values":{"file":"YWJj"}}), json!({"values":{"file":"ZGVm"}})),
+            ("note", json!({"kind":"note","values":{"text":OTHER}}), json!({"values":{"text":PASSWORD}})),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let resident = resident(root.path());
+            resident.with(|local| local.vault.make().map(drop)).unwrap();
+            let with = |more: Value| {
+                let mut body = body.clone();
+                body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                body["name"] = json!("Existing");
+                body
+            };
+            let old = add(&resident, with(json!({})), None);
+            let value = || resident.with(|local| local.vault.values(&old.id)).unwrap().into_values().next().unwrap();
+            let before = value();
+            assert!(!resident.with(|local| local.vault.grants()).unwrap().is_empty());
+            resident.broker.allow_once(&scout(), &old);
+            let routes = routes(&resident);
+            let mut args = to_save("Existing");
+            args["kind"] = json!(kind);
+            let (id, _) = leave(&resident, "vault_ask_to_save", args).await;
+            let path = format!("kuvo/vault/asks/{id}");
+            let card = cards(&resident).await.remove(0);
+            assert_eq!(card["saveItem"]["kind"], kind);
+            assert!(card["addItem"].is_null() && card["addApiKey"].is_null());
+            assert!(card["choices"].as_array().unwrap().iter().all(|c| c["answer"] == "reject"));
+            for answer in ["reserveKey","once","always","allowKey"] {
+                assert!(post(&routes, &path, json!({"answer":answer,"item":old.id,"session":SESSION,"ticket":"test"})).await.0.is_client_error());
+            }
+            let mut reserve = reserving("Existing", "test");
+            let (status, taken) = post(&routes, &path, reserve.clone()).await;
+            assert_eq!(status, 409);
+            assert!(taken["saveConflict"] == card["saveConflict"]);
+            let replace = &taken["saveConflict"]["replace"];
+            assert!(replace.is_string());
+            reserve["replaceSaved"] = replace.clone();
+            assert_eq!(post(&routes, &path, reserve).await.0, 200);
+            let mut body = with(new);
+            body["who"] = json!([]);
+            body["inlineKey"] = json!(true);
+            assert!(post(&routes, "kuvo/vault/items", body.clone()).await.0.is_client_error());
+            assert!(value().expose() == before.expose(), "a refused add changed the old value");
+            body["replaceSaved"] = replace.clone();
+            let (status, saved) = post(&routes, "kuvo/vault/items", body.clone()).await;
+            assert_eq!(status, 200);
+            assert!(saved["item"]["id"] == old.id);
+            assert!(value().expose() != before.expose(), "the old value stayed");
+            assert_eq!(post(&routes, "kuvo/vault/items", body).await.0, 409, "stale replacement");
+            let mut finish = saved_as(&saved, "test");
+            finish["answer"] = json!("allowKey");
+            assert_eq!(post(&routes, &path, finish).await.0, 409);
+            assert_eq!(post(&routes, &path, saved_as(&saved, "test")).await.0, 200);
+            let saved = resident.with(|local| local.vault.item(&old.id)).unwrap().unwrap();
+            assert!(!resident.broker.has_once(&scout(), &saved, false));
+            assert!(resident.with(|local| local.vault.grants()).unwrap().is_empty());
+            assert!(resident.authorize(&saved, &scout(), &Where::default(), false, &CancellationToken::new()).await.unwrap().is_err());
+            assert!(resident.broker.asks.list().is_empty());
+        }
+    }
+
+    /// Replace is for the very version the person was told of, and only for what was asked for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_save_request_never_replaces_a_newer_version_or_another_kind() {
+        use super::super::pool_load_tests::post;
+        let root = tempfile::tempdir().unwrap();
+        let resident = resident(root.path());
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        let old = add(&resident, json!({"kind":"key","name":"Staging","values":{"value":TOKEN}}), None);
+        add(&resident, json!({"kind":"note","name":"Notes","values":{"text":OTHER}}), None);
+        let routes = routes(&resident);
+        let (id, _) = leave(&resident, "vault_ask_to_save", to_save("STAGING")).await;
+        let path = format!("kuvo/vault/asks/{id}");
+        let seen = cards(&resident).await[0]["saveConflict"]["replace"].clone();
+        resident.with(|local| local.vault.change(&old.id, json!({"values":{"value":"changed-meanwhile"}}).as_object().unwrap().clone(), 2)).unwrap();
+        let mut reserve = reserving("STAGING", "one");
+        reserve["replaceSaved"] = seen.clone();
+        let (status, again) = post(&routes, &path, reserve.clone()).await;
+        assert_eq!(status, 409);
+        assert!(again["saveConflict"]["replace"].is_string() && again["saveConflict"]["replace"] != seen);
+        // Changed between the choice and the save, too.
+        reserve["replaceSaved"] = again["saveConflict"]["replace"].clone();
+        assert_eq!(post(&routes, &path, reserve.clone()).await.0, 200);
+        resident.with(|local| local.vault.change(&old.id, json!({"values":{"value":"changed-again"}}).as_object().unwrap().clone(), 3)).unwrap();
+        let mut body = from_card("STAGING", "fixture-new-value");
+        body["replaceSaved"] = reserve["replaceSaved"].clone();
+        assert_eq!(post(&routes, "kuvo/vault/items", body).await.0, 409);
+        assert!(resident.with(|local| local.vault.values(&old.id)).unwrap()["value"].expose() == "changed-again");
+        assert!(!resident.with(|local| local.vault.grants()).unwrap().is_empty(), "nothing was replaced, and its access stays");
+        assert_eq!(post(&routes, &path, json!({"answer":"releaseKey","ticket":"one"})).await.0, 200);
+
+        let (status, other) = post(&routes, &path, reserving("notes", "two")).await;
+        assert_eq!(status, 409);
+        assert!(other["saveConflict"]["replace"].is_null(), "a note is never replaced with a key");
+        assert_eq!(other["saveConflict"]["copy"], "notes (2)");
+    }
+
+    /// Two requests for one name: each is the person's own decision, and the second never lands on
+    /// what the first one saved.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_save_requests_for_one_name_never_overwrite_each_other() {
+        use super::super::pool_load_tests::post;
+        let root = tempfile::tempdir().unwrap();
+        let resident = resident(root.path());
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        let routes = routes(&resident);
+        let (one, _) = leave(&resident, "vault_ask_to_save", to_save("Staging")).await;
+        assert_eq!(leave(&resident, "vault_ask_to_save", to_save("Staging")).await.0, one, "the same request, not another card");
+        let mut args = to_save("Staging");
+        args["why"] = json!("For the nightly run.");
+        let (two, _) = leave(&resident, "vault_ask_to_save", args).await;
+        assert_ne!(one, two);
+        let (one, two) = (format!("kuvo/vault/asks/{one}"), format!("kuvo/vault/asks/{two}"));
+        assert_eq!(post(&routes, &one, reserving("Staging", "one")).await.0, 200);
+        assert_eq!(post(&routes, &two, reserving("Staging", "two")).await.0, 200, "the name is still free");
+        let (status, first) = post(&routes, "kuvo/vault/items", from_card("Staging", "fixture-first")).await;
+        assert_eq!(status, 200);
+        assert_eq!(post(&routes, "kuvo/vault/items", from_card("staging", "fixture-second")).await.0, 409);
+        // One's receipt is never the other's: the second asked for a save of its own.
+        assert_eq!(post(&routes, &two, saved_as(&first, "one")).await.0, 404);
+        assert_eq!(post(&routes, &one, saved_as(&first, "one")).await.0, 200);
+        assert_eq!(post(&routes, &two, json!({"answer":"releaseKey","ticket":"two"})).await.0, 200);
+        let card = cards(&resident).await.remove(0);
+        assert_eq!(card["saveConflict"]["copy"], "Staging (2)");
+        assert_eq!(post(&routes, &two, reserving("Staging (2)", "two")).await.0, 200);
+        let (_, second) = post(&routes, "kuvo/vault/items", from_card("Staging (2)", "fixture-second")).await;
+        assert_eq!(post(&routes, &two, saved_as(&second, "two")).await.0, 200);
+        let id = first["item"]["id"].as_str().unwrap();
+        assert!(resident.with(|local| local.vault.values(id)).unwrap()["value"].expose() == "fixture-first");
+        assert!(resident.with(|local| local.vault.grants()).unwrap().is_empty());
+    }
+
+    /// The box restarts while a request to save waits, and again while it's being saved.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_save_request_is_answered_after_a_restart_and_an_interrupted_save_says_so() {
+        use super::super::pool_load_tests::post;
+        let root = tempfile::tempdir().unwrap();
+        let before = resident(root.path());
+        before.with(|local| local.vault.make().map(drop)).unwrap();
+        let (id, _) = leave(&before, "vault_ask_to_save", to_save("Staging")).await;
+        let (cut, _) = leave(&before, "vault_ask_to_save", to_save("Nightly")).await;
+        drop(before);
+
+        let here = resident(root.path());
+        assert_eq!(cards(&here).await.len(), 2);
+        let there = routes(&here);
+        let path = format!("kuvo/vault/asks/{id}");
+        assert_eq!(post(&there, &path, reserving("Release key", "one")).await.0, 200);
+        let (_, saved) = post(&there, "kuvo/vault/items", from_card("Release key", "fixture-restarted")).await;
+        assert_eq!(post(&there, &path, saved_as(&saved, "one")).await.0, 200);
+        let told = here.broker.asks.deliveries().into_iter().find(|(ask, _)| ask.id == id).unwrap().1;
+        assert!(told.contains("“Release key”") && told.contains("weren't given access") && !told.contains("fixture-restarted"), "{told}");
+
+        let path = format!("kuvo/vault/asks/{cut}");
+        assert_eq!(post(&there, &path, reserving("Nightly", "two")).await.0, 200);
+        assert_eq!(post(&there, "kuvo/vault/items", from_card("Nightly", "fixture-cut-short")).await.0, 200);
+        drop((there, here));
+        let after = resident(root.path());
+        assert!(cards(&after).await.is_empty(), "it isn't asked for twice");
+        let told = after.broker.asks.deliveries().into_iter().find(|(ask, _)| ask.id == cut).unwrap().1;
+        assert!(told.contains("couldn't confirm") && told.contains("ask the user"), "{told}");
+        assert!(after.with(|local| local.vault.grants()).unwrap().is_empty());
+        let kept = std::fs::read_to_string(root.path().join("home/run/vault-asks.json")).unwrap();
+        assert!(!kept.contains("fixture-"), "a value is in the journal");
+    }
+
+    /// It's saved, and the request's file can't be written just then: the request isn't open again,
+    /// and the same receipt counts once it can be, also a second time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_saved_request_never_opens_again_when_its_receipt_cant_be_kept() {
+        use super::super::pool_load_tests::post;
+        let root = tempfile::tempdir().unwrap();
+        let resident = resident(root.path());
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        let routes = routes(&resident);
+        let (id, _) = leave(&resident, "vault_ask_to_save", to_save("Staging")).await;
+        let path = format!("kuvo/vault/asks/{id}");
+        assert_eq!(post(&routes, &path, reserving("Staging", "one")).await.0, 200);
+        let (_, saved) = post(&routes, "kuvo/vault/items", from_card("Staging", "fixture-receipt")).await;
+        let held = kuvo_store::locks::try_file_lock(&root.path().join("home/run/vault-asks.lock")).unwrap();
+        assert!(!post(&routes, &path, saved_as(&saved, "one")).await.0.is_success());
+        drop(held);
+        assert!(!post(&routes, &path, json!({"answer":"no"})).await.0.is_success(), "it can't be declined: it's saved");
+        assert!(!post(&routes, &path, reserving("Staging 2", "two")).await.0.is_success(), "nor saved again");
+        assert!(!post(&routes, &path, saved_as(&saved, "two")).await.0.is_success());
+        for _ in 0..2 { assert_eq!(post(&routes, &path, saved_as(&saved, "one")).await.0, 200); }
+        assert!(!post(&routes, &path, saved_as(&saved, "two")).await.0.is_success(), "another's ticket");
+        let told = resident.broker.asks.deliveries().into_iter().find(|(ask, _)| ask.id == id).unwrap().1;
+        assert!(told.contains("saved it in the Vault"), "{told}");
+    }
+
+    /// The key pasted where its name goes: refused, since the agent is told the name.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_value_pasted_as_the_name_is_never_saved_or_told() {
+        use super::super::pool_load_tests::post;
+        let root = tempfile::tempdir().unwrap();
+        let resident = resident(root.path());
+        resident.with(|local| local.vault.make().map(drop)).unwrap();
+        let routes = routes(&resident);
+        let (id, _) = leave(&resident, "vault_ask_to_save", to_save("Staging")).await;
+        let path = format!("kuvo/vault/asks/{id}");
+        for name in [TOKEN.to_owned(), format!("Staging {TOKEN}")] {
+            assert_eq!(post(&routes, &path, reserving(&name, "one")).await.0, 200);
+            let mut file = from_card(&name, "");
+            file["kind"] = json!("file");
+            file["values"] = json!({"file": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TOKEN)});
+            for body in [from_card(&name, TOKEN), file] {
+                let (status, refused) = post(&routes, "kuvo/vault/items", body).await;
+                assert_eq!(status, 400);
+                assert!(!refused.to_string().contains(TOKEN));
+            }
+            assert_eq!(post(&routes, &path, json!({"answer":"releaseKey","ticket":"one"})).await.0, 200);
+        }
+        assert!(resident.with(|local| local.vault.items()).unwrap().is_empty());
+        assert!(!std::fs::read_to_string(root.path().join("home/run/vault-asks.json")).unwrap().contains(TOKEN));
+        // (A short value turns up in ordinary names.)
+        assert_eq!(post(&routes, "kuvo/vault/items", from_card("test server", "test")).await.0, 200);
+    }
+
     async fn inline_request(root: &Path) -> (Arc<Resident>, kuvo_server::Dispatcher, String) {
         let resident = resident(root);
         resident.with(|local| local.vault.make().map(drop)).unwrap();

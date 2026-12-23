@@ -900,6 +900,16 @@ saved item id, changed stamp and revision with `answer:"allowKey"` and the ticke
 425 means retry this receipt while the copy arrives. Release with `answer:"releaseKey"` and
 the ticket on a definite refusal or after giving up on the receipt. Never replay the add.
 
+For `vault_ask_to_save`, a Vault card carries `saveItem` instead: the same fields, and no item to
+give. Require local `vault.request-save`. Use the reservation and receipt above with `reserveSave`
+(and the `name` entered) and `saved`; never `reserveKey` or `allowKey`. The owner checks the exact
+copy and that nobody may use it, and tells the agent the name. A `saveConflict` on the card, or with a
+409 to the reservation, says the name is taken: `copy` is the free name for Keep Both, and `replace`,
+where it's there, is the version Replace takes the place of, sent as `replaceSaved` with both the
+reservation and the local add. A version changed meanwhile is refused. Release the reservation
+whenever the add fails, so it can be tried again; without an answer to `saved`, leave it to run out. The same
+`saved` can be sent again: it's 200 where it was taken before, and 404 once the reservation ran out.
+
 An integration's `kind: "elicitation"` carries its `server` and `message`. For `mode: "form"`,
 show `fields` by `key`, using each title, description, required flag and optional default. Mask
 only `format: "password"`. Send `{answer:"accept", answers:{…}}` with JSON strings, numbers,

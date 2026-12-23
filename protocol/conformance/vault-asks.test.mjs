@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { openLine, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
-import { providers, seedAcpSession } from "./acp.mjs";
+import { providers, seedAcpSession, seedAgyAuth, standInAcp } from "./acp.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 
 const VAULT = "kuvo/vault";
@@ -17,7 +17,7 @@ const header = { "x-kuvo-from": "app" };
 const BELL = "kuvo/setup/notices/events";
 
 /** A bot, Scout, whose own conversation asks: its folder, its bot.json and its session. */
-function scout(box) {
+function scout(box, provider = providers.grok) {
   const folder = path.join(box.home, "bots", "bot_scout");
   const directory = path.join(folder, "workspace");
   fs.mkdirSync(directory, { recursive: true });
@@ -25,7 +25,17 @@ function scout(box) {
   for (const [file, value] of [["directory", directory], ["session", "ses_scout"], ["MEMORY.md", ""]]) write(path.join(folder, file), value);
   const session = { ...sessionOf({ id: "ses_scout", title: "Scout", directory }), metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } };
   box.engine.sessions.push(session);
-  seedAcpSession(box.home, session.id, providers.grok, { title: session.title, directory });
+  seedAcpSession(box.home, session.id, provider, { title: session.title, directory });
+  return session;
+}
+
+/** A conversation that's nobody's bot. */
+function plainSession(box, provider = providers.grok) {
+  const directory = path.join(box.home, "work");
+  fs.mkdirSync(directory, { recursive: true });
+  const session = { ...sessionOf({ id: "ses_limits", title: "Check the limits", directory }), metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } };
+  box.engine.sessions.push(session);
+  seedAcpSession(box.home, session.id, provider, { title: session.title, directory });
   return session;
 }
 
@@ -330,11 +340,7 @@ test("a late Vault command permission lets the bot repeat just that invocation o
 test("a session goes on after a minute without an answer, and the late yes wakes it to repeat the command", { timeout: 90000, skip: process.platform === "win32" }, async t => {
   const { computer } = await bench(t, { agents: true });
   const box = await computer("Studio");
-  const directory = path.join(box.home, "work");
-  fs.mkdirSync(directory, { recursive: true });
-  const session = { ...sessionOf({ id: "ses_limits", title: "Check the limits", directory }), metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } };
-  box.engine.sessions.push(session);
-  seedAcpSession(box.home, session.id, providers.grok, { title: session.title, directory });
+  const session = plainSession(box);
   const ask = box.connect(await box.start(undefined, { KUVO_TEST_VAULT_PATIENCE_MS: "2000" }).ready());
   const added = await ask("POST", VAULT + "/items", { kind: "key", name: "LIMITS_KEY", values: { value: "fixture-limits-" + randomBytes(12).toString("base64url") }, who: [] }, header);
   assert.equal(added.status, 200, added.text);
@@ -374,3 +380,129 @@ test("a session goes on after a minute without an answer, and the late yes wakes
   assert.equal((await ask("DELETE", `kuvo/sessions/${session.id}`, {}, header)).status, 200);
   await until(async () => (await kept()).length === 0, "A deleted conversation's request stayed.", 10000);
 });
+
+// An agent asks for something to be saved, its turn ends, and the person answers later. The app writes
+// only to its own computer's Vault, even where the conversation, and so the request, is another's.
+for (const outcome of ["renamed after a restart", "declined", "kept beside the old one", "replaced from another computer"]) {
+  test("a request to save is answered after the turn and gives nobody access: " + outcome, { timeout: 150000 }, async t => {
+    const fixture = await bench(t, { agents: true });
+    const [renamed, declined, , replaced] = ["renamed", "declined", "kept", "replaced"].map(word => outcome.startsWith(word));
+    const taken = !renamed && !declined;
+    const box = await fixture.computer("Studio");
+    const session = renamed ? plainSession(box, providers.agy) : scout(box, declined ? providers.agy : providers.grok);
+    standInAcp(box.agents.root, ["agy"]);
+    seedAgyAuth(box.home);
+    let proc = box.start();
+    let record = await proc.ready();
+    let ask = box.connect(record);
+    const boxes = [proc];
+    const args = { kind: "api-key", name: "STAGING_API_KEY", need: "the staging server's API key", why: "The nightly deploy uses it." };
+    const old = randomBytes(18).toString("hex");
+    const existing = taken ? await addKey(ask, args.name, old) : undefined;
+    const vault = async (from = ask) => (await from("GET", VAULT, undefined, header)).json;
+    if (taken) assert.ok((await vault()).grants.some(grant => grant.item === existing.id), "Bots may use the old one.");
+    let local = ask;
+    let peer;
+    if (replaced) {
+      const setup = (await ask("GET", "kuvo/setup")).json;
+      const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+      assert.equal(invite.status, 201);
+      await until(() => fixture.leases.leaseFor(setup.setup), "No lease.", 30000);
+      const lab = await fixture.computer("Lab");
+      assert.equal((await lab.join(invite.json.code)).code, 0);
+      boxes.push(peer = lab.start());
+      local = lab.connect(await peer.ready());
+      await until(async () => (await local("GET", "kuvo/computers")).json.computers.some(c =>
+        c.key === setup.you.key && c.features?.includes("vault.request-save") && c.reach === "connected"),
+        "Main didn't advertise save support.", 30000);
+      await until(async () => (await vault(local))?.items?.some(i => i.id === existing.id), "No existing item on Lab.", 30000);
+    }
+    const desktop = replaced && hasWire()
+      ? await relayDesktop(t, fixture.relay, box, ask, Buffer.alloc(32, 53), 921, "Lab desktop", { pairOn: local })
+      : undefined;
+    const owner = (...call) => (desktop ? desktop.ask : ask)(...call);
+    const tool = "vault_ask_to_save";
+    await box.agents.holdTurn(session.id, { name: tool, args, callId: "call_save" });
+    const posted = await ask("POST", VAULT + "/tools", { session: session.id, name: tool, arguments: args });
+    assert.equal(posted.status, 200, posted.text);
+    assert.equal(posted.json.isError, false, posted.text);
+    const route = "kuvo/sessions/" + session.id + "/asks";
+    const shown = async () => (await owner("GET", route, undefined, header)).json.asks.find(c => c.kind === "vault");
+    const card = await shown();
+    assert.ok(card?.posted && posted.json.text.includes(card.id));
+    assert.equal(card.saveItem.form.name, args.name);
+    assert.equal(card.saveItem.kind, args.kind);
+    assert.ok(card.shown.title.includes(args.need));
+    assert.equal(card.shown.why, args.why);
+    assert.ok(!card.addApiKey && !card.addItem && card.choices.every(c => c.answer === "reject"));
+    assert.equal(Boolean(card.saveConflict), taken);
+    assert.ok(!(await ask("GET", VAULT + "/asks", undefined, header)).json.asks.some(a => a.id === card.id), "An older Vault page would offer to give an item for it.");
+    const noticed = await until(async () => rowFor(await bell(record), card.id), "It never reached the bell.", 20000);
+    assert.ok(noticed.row.detail.includes(args.need));
+    await box.agents.finishTurn(session.id);
+    if (renamed) {
+      await proc.stop();
+      boxes.push(proc = box.start());
+      record = await proc.ready();
+      ask = local = box.connect(record);
+      assert.deepEqual((await shown()).saveItem, card.saveItem, "The card changed with the restart.");
+    }
+    const told = words => until(() => box.agents.prompts().find(p => p.includes(card.id) && p.includes(words)), "The agent never heard: " + words, 30000);
+    const receipt = body => owner("POST", VAULT + "/asks/" + card.id, { session: session.id, ticket: "fixture", ...body }, header);
+    assert.ok((await receipt({ answer: "reserveKey" })).status >= 400);
+    if (declined) {
+      assert.equal((await ask("POST", route + "/" + card.id, { answer: "reject" }, header)).status, 200);
+      await told("chose not to save it");
+      assert.equal((await vault()).items.length, 0);
+      return;
+    }
+    const name = replaced ? args.name : taken ? card.saveConflict.copy : "Deploy key";
+    if (taken) {
+      assert.equal((await receipt({ answer: "reserveSave", name: args.name })).status, 409);
+      assert.ok((await receipt({ answer: "once", item: existing.id })).status >= 400);
+    }
+    const replaceSaved = replaced ? card.saveConflict.replace : undefined;
+    assert.equal((await receipt({ answer: "reserveSave", name, replaceSaved })).status, 200);
+    const value = randomBytes(32).toString("hex");
+    const result = await local("POST", VAULT + "/items", {
+      kind: "key", name, values: { value }, who: [], inlineKey: true, replaceSaved,
+    }, header);
+    assert.equal(result.status, 200, result.text);
+    const { item, revision } = result.json;
+    if (taken) assert.equal(item.id === existing.id, replaced);
+    const done = await until(async () => {
+      const r = await receipt({ answer: "saved", item: item.id, changed: item.changed, revision });
+      return r.status === 425 ? undefined : r;
+    }, "Waiting for the private copy.", 30000);
+    assert.equal(done.status, 200, done.text);
+    assert.ok((await told("saved it in the Vault")).includes(name));
+    for (const from of new Set([ask, local])) {
+      const listing = await vault(from);
+      assert.ok(listing.items.some(i => i.id === item.id && i.name === name));
+      assert.equal(listing.items.length, taken && !replaced ? 2 : 1);
+      assert.ok(!listing.grants.some(g => g.item === item.id), "Somebody may use it.");
+      // (What was there before and stays keeps its access.)
+      if (taken && !replaced) assert.ok(listing.grants.some(g => g.item === existing.id));
+    }
+    // Nor can the agent that asked: using it is another request.
+    const run = { command: "true", variables: { KEY: name }, why: "Try it." };
+    await box.agents.holdTurn(session.id, { name: "vault_run", args: run, callId: "call_try" });
+    const trying = ask("POST", VAULT + "/tools", { session: session.id, name: "vault_run", arguments: run });
+    trying.catch(() => {});
+    const use = await until(async () => (await ask("GET", VAULT + "/asks", undefined, header)).json?.asks?.[0], "It could use what it only asked to save.");
+    assert.equal(use.kind, "use");
+    assert.equal((await ask("POST", VAULT + "/asks/" + use.id, { answer: "no" }, header)).status, 200);
+    const tried = await trying;
+    assert.match(tried.json.text, /didn't let you use/);
+    await box.agents.finishTurn(session.id);
+    // Its answered card stays in the chat, by its name.
+    const kept = await until(async () => (await box.agents.rows(record, session.id)).map(row => row.metadata?.kuvo?.proposal).find(p => p?.kind === "vault"), "Nothing of it stayed in the chat.", 20000);
+    assert.equal(kept.title, name);
+    const files = fs.readdirSync(path.join(box.home, "run"), { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => fs.readFileSync(path.join(entry.parentPath, entry.name), "utf8"));
+    const transcript = await box.agents.rows(record, session.id);
+    for (const text of [JSON.stringify([posted.json, card, noticed, result.json, done.json, tried.json, box.agents.prompts(), transcript, await bell(record)]),
+      ...boxes.map(each => each.log()), ...files]) {
+      assert.ok(!text.includes(value) && !text.includes(old), "A value left the Vault.");
+    }
+  });
+}
