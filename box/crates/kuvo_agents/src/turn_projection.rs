@@ -10,6 +10,7 @@ use crate::{
     turn_runtime::TurnWriter,
     turn_told::{self, Block, Compaction, Tell, Told},
 };
+use kuvo_store::bot_note;
 use serde_json::{Map, Value, json};
 use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc};
 
@@ -68,6 +69,8 @@ pub(crate) struct Projection {
     summary_reason: &'static str,
     /// A subagent's turn: what it saw isn't its conversation's agent's to note.
     child: bool,
+    /// A bot's: its words are told without the mark a note of its begins with (`bot_note`).
+    bot: bool,
     /// A turn its agent began by itself (`TurnKind::AgentStarted`), handed nothing as it began.
     began_itself: bool,
     summary_started: Option<u64>,
@@ -287,6 +290,7 @@ impl Projection {
             summary: false,
             summary_reason: "manual",
             child,
+            bot: input.bot,
             began_itself: matches!(input.kind, TurnKind::AgentStarted),
             summary_started: None,
             snapshots: None,
@@ -717,7 +721,7 @@ impl Projection {
         step.finish = finish;
         step.error = error;
         let prior = self.prior.get(&step.id);
-        end_blocks(step, &mut self.told, completed, prior);
+        end_blocks(step, &mut self.told, completed, prior, self.bot);
         let row = step.render(&self.agent);
         self.told.push(Told::StepEnded {
             step: step.id.clone(),
@@ -740,7 +744,7 @@ impl Projection {
         let time = now();
         let prior = self.prior.get(&step.id);
         let index = matched.unwrap_or_else(|| {
-            end_blocks(step, &mut self.told, time, prior);
+            end_blocks(step, &mut self.told, time, prior, self.bot);
             let created = saved_text(prior, step.parts.len(), kind)
                 .and_then(|part| part["time"]["created"].as_u64())
                 .unwrap_or(time);
@@ -776,15 +780,19 @@ impl Projection {
                 change: Block::Started,
             });
         }
-        self.told.push(Told::Block {
-            step: step.id.clone(),
-            kind,
-            ordinal,
-            change: Block::Delta {
-                delta: delta.into(),
-                at: turn_told::units(text),
-            },
-        });
+        let mut told = Some((turn_told::units(text), delta.to_owned()));
+        if self.bot && kind == TextKind::Text {
+            let shown = bot_note::so_far(text).into_owned();
+            let whole = format!("{text}{delta}");
+            // (Nothing, while its start may still become the mark.)
+            told = bot_note::so_far(&whole)
+                .strip_prefix(shown.as_str())
+                .filter(|more| !more.is_empty())
+                .map(|more| (turn_told::units(&shown), more.to_owned()));
+        }
+        if let Some((at, delta)) = told {
+            self.told.push(Told::Block { step: step.id.clone(), kind, ordinal, change: Block::Delta { delta, at } });
+        }
         text.push_str(delta);
         // While replaying a saved prefix, its old time still describes those words.
         // A genuinely new delta advances it normally.
@@ -826,7 +834,7 @@ impl Projection {
         let index = self.step();
         let step = &mut self.steps[index];
         let prior = self.prior.get(&step.id);
-        end_blocks(step, &mut self.told, now(), prior);
+        end_blocks(step, &mut self.told, now(), prior, self.bot);
         self.calls.insert(id.clone(), (index, step.parts.len()));
         let prior = saved_tool(prior, &id, &name);
         let ran = prior.and_then(|part| part["time"]["ran"].as_u64());
@@ -1962,7 +1970,7 @@ enum Part {
 
 /// The words and thinking still open in `step` end, `at`: another part follows them, or the
 /// step ends.
-fn end_blocks(step: &mut Step, told: &mut Vec<Told>, at: u64, prior: Option<&Value>) {
+fn end_blocks(step: &mut Step, told: &mut Vec<Told>, at: u64, prior: Option<&Value>, bot: bool) {
     for index in 0..step.parts.len() {
         let ordinal = ordinal(&step.parts, index);
         if let Part::Text {
@@ -1980,7 +1988,12 @@ fn end_blocks(step: &mut Step, told: &mut Vec<Told>, at: u64, prior: Option<&Val
                 step: step.id.clone(),
                 kind: *kind,
                 ordinal,
-                change: Block::Ended { text: text.clone() },
+                change: Block::Ended {
+                    text: match bot_note::unmarked(text) {
+                        Some(shown) if bot && *kind == TextKind::Text => shown.into_owned(),
+                        _ => text.clone(),
+                    },
+                },
             });
         }
     }
@@ -2290,6 +2303,51 @@ mod tests {
             ("session.text.started", json!(1), none.clone(), None),
             ("session.text.delta", json!(1), json!(0), Some("Done.".into())),
         ]);
+    }
+
+    /// A bot's note is told without its mark (#6628), whole or half written, where a client that
+    /// heard only this puts it; the row keeps the bot's own words. A session's `[note]` is its words.
+    #[tokio::test]
+    async fn the_mark_of_a_bots_note_is_never_told() {
+        for (bot, told_words) in [(true, "**All** quiet."), (false, "**[note] All** quiet.")] {
+            let home = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(home.path().to_owned());
+            let input = TurnInput {
+                id: "turn_note".into(),
+                kind: TurnKind::AgentStarted,
+                model: ModelRef { provider: "codex".into(), id: "gpt-test".into(), variant: None },
+                instructions: String::new(),
+                permissions: PermissionMode::AskFirst,
+                plan: false,
+                start_cancel: Default::default(),
+                bot,
+            };
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let heard = told.clone();
+            let mut projection = Projection::start(store, "ses_note".into(), "build".into(), &input, None, None)
+                .await
+                .unwrap()
+                .telling(Arc::new(move |told| heard.lock().unwrap().push(told)));
+            for piece in ["*", "*[no", "te]", " ", "All** qu", "iet."] {
+                projection.rows(&TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: piece.into() });
+            }
+            let row = projection.rows(&TurnEvent::Tool { id: "c1".into(), name: "shell".into(), state: ToolState::Running { input: json!({"command": "ls"}) }, metadata: Map::new() });
+            projection.tell();
+            let (mut client, mut whole) = (String::new(), None);
+            for (kind, data) in told.lock().unwrap().iter().map(|told| told.words("ses_note")) {
+                match kind {
+                    "session.text.delta" => {
+                        assert_eq!(data["at"].as_u64().unwrap() as usize, turn_told::units(&client));
+                        client.push_str(data["delta"].as_str().unwrap());
+                        assert!(!bot || !client.contains('['), "{client}");
+                    }
+                    "session.text.ended" => whole = data["text"].as_str().map(str::to_owned),
+                    _ => {}
+                }
+            }
+            assert_eq!((client.as_str(), whole.as_deref()), (told_words, Some(told_words)));
+            assert_eq!(row.last().unwrap()["content"][0]["text"], "**[note] All** quiet.");
+        }
     }
 
     /// A command stopped while it ran keeps the last output it showed (#5594): when its agent says

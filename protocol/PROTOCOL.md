@@ -609,7 +609,12 @@ sent to the box that lists `to`.
   `POST kuvo/group_chats/:id/answer` answers one, from any computer. A question’s answer is also a
   message of the person, with the question as `answers`. The host tells each once as a notice
   (`question` or `permission`, `data.requestSession` the chat’s ID, no `session`), which leaves
-  every bell with the ask. `waiting` says who the chat waits for
+  every bell with the ask. In a member’s own conversation, the message that gives it a turn there
+  carries `metadata.kuvo.groupTurn` (`groupChat`, `name`, `kind`), also said on the first row of a
+  bot’s page that starts within that turn. `GET kuvo/sessions/:id/group-steps?groupChat=<id>` with
+  `sequence=<n>` or `result=<id>` reads what the member did in the turn that posted it, on the
+  computer of its conversation (`kuvo/peer-session/<computer>/<session>/group-steps` from another).
+  `waiting` says who the chat waits for
   before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
   `limit` with `until`).
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
@@ -944,6 +949,15 @@ what was read (one too long to follow, and every cut group from an older box).
 `kuvo/sessions/:session/open` says `workingTitle` for a running turn's row. (`activity` says more: “What a turn is doing”.) A client draws these;
 where a box sends none (an older one) or says `partial`, the steps between two blocks of agent
 words form one group, and a group of two or more tool steps folds to a counted line.
+
+In a bot's own chat the box decides once what each turn is (#6628), and a client draws it. A quiet
+turn's end has `metadata.kuvo.quiet: {line}`: the turn is that one line, and opens to all of it.
+`metadata.kuvo.folded` on a step names the parts of its `content` whose words go with the turn's
+steps instead of standing in the chat; live, `session.text.started` carries the ones that now do as
+`data.folded` (`{message: parts}`). A bot begins its last message with `[note]` for quiet work; the
+box takes the mark off every page, event and list, half written too, so a client never sees it. A
+turn is a message all the same where the person wrote in it, it asks something, shows a file or
+failed. An older box sends the mark as it's written, and none of these.
 
 A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
 {id, name}}`, naming the session it made and the computer it was started on (id is its computer
@@ -1484,8 +1498,9 @@ handshake; older receivers ignore it.
 - Each box tells only its own news, once, and words every notice itself. No client words a box's
   news.
 - What counts as news (`box/crates/kuvo_work/src/notices`): a reply to you; any question, permission or
-  failure; and what an agent sends on purpose (`notify_user`). Wake-ups, watches and
-  replies to another agent never count, though they still leave the conversation unread.
+  failure; and what a bot says by itself (a wake-up, a watch, another agent's message), unless it is
+  quiet work (`metadata.kuvo.quiet`), up to 3 an hour and 12 a day. A plain conversation's wake-ups,
+  watches and replies to another agent never count, though they still leave it unread.
 - Words: one short sentence, never a command line, a path or code. Bodies are cut at a word to 100
   characters; titles and box-worded lines to 60.
 - Categories: asks are `permission`, `question`, `ask` and `blocked`; news is `finished`, `failed`,

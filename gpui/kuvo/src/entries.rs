@@ -18,6 +18,7 @@ use gpui::{
 };
 use kuvo_box::messages::{Activity, Content, Message, News, Step};
 use kuvo_box::{Conversation, Parts, pictures};
+use kuvo_box::group_chats::{GroupChatSummary, MarkKind};
 use kuvo_box::parts::Pasted;
 use kuvo_box::attachments::{Carried, How};
 use kuvo_box::pictures::Picture;
@@ -27,7 +28,7 @@ use crate::dots::Dot;
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineWords, LoadingLabel, MessageActions, MessageFace, Notice, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Timed, Worker, WorkingLine,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineWords, LoadingLabel, MessageActions, MessageFace, Notice, PlaceLine, QuietLine, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Timed, Worker, WorkingLine,
     bot::Look, bot_message_inset,
     chat_list::{Opened, Reached},
     markdown::{self, Markdown, Selectable},
@@ -79,6 +80,15 @@ pub enum Entry {
     /// it's the newest, `live`; else once it went on, `past`), and the agent's own words of it,
     /// which the row opens to.
     Limit { id: String, title: String, account: Option<String>, detail: Option<String>, past: Option<String>, live: bool, words: Option<String> },
+    /// A bot's turn that's no message to you, as its box decided it: the one line it is, over its
+    /// `rows` (how many come after it), which it opens to.
+    Quiet { key: String, turn: String, line: String, at: f64, rows: usize, listed: bool },
+    /// Several of them in a row, over all of theirs: the `turns`, what the last one says, and
+    /// whether they're all there (`whole`: no earlier one is still to be read).
+    Updates { key: String, turns: Vec<String>, line: String, at: f64, rows: usize, whole: bool },
+    /// A group chat it has a part in, where that began: the one line of all its turns there, which
+    /// say nothing here. `chat`: which one, and its name then.
+    Group { key: String, chat: kuvo_box::messages::GroupTurn },
     /// What a finished turn did, at its end: how many steps, which it opens, and the files it changed.
     Count(TurnCount),
     /// A run under way, after what it has said so far.
@@ -135,7 +145,7 @@ impl PartialEq for TurnSteps {
 impl TurnCount {
     fn words(&self) -> SharedString {
         match self.steps {
-            Some(0) => "Thought".into(),
+            Some(0) => if self.did.has_notes() { "Notes".into() } else { "Thought".into() },
             steps => StepCount::words(steps),
         }
     }
@@ -153,6 +163,7 @@ impl TurnSteps {
                 }
                 Entry::Steps { items: all, .. } => {
                     let mut said = said.take();
+                    // (What it wrote among them is one of them, whole.)
                     for (step, n) in all.iter().filter(|(step, n)| listed(&step.content[*n])) {
                         items.push(Done { step: step.clone(), n: *n, said: said.take() });
                     }
@@ -163,12 +174,31 @@ impl TurnSteps {
         TurnSteps { items, whole }
     }
 
+    /// What `messages` (newest first) did, all of a turn.
+    pub fn of_messages(messages: Vec<Message>) -> TurnSteps {
+        let mut turn = Conversation::new("", kuvo_box::Where::Agents);
+        turn.catch_up(messages, None, &[], Some(false));
+        let (rows, _) = entries(turn);
+        TurnSteps { items: rows.iter().filter_map(Entry::line).flat_map(|(_, did)| did.items.clone()).collect(), whole: true }
+    }
+
+    /// What it did, each step's text by where it's drawn: from `base` on.
+    fn did_from(&self, base: u32) -> Vec<Did<'_>> {
+        let mut did = self.did();
+        for each in &mut did { each.at += base; }
+        did
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    fn has_notes(&self) -> bool {
+        self.items.iter().any(|done| matches!(done.step.content[done.n], Content::Text(_)))
     }
 
     /// Item `at`, by its step and where it is in it.
@@ -291,7 +321,7 @@ impl Entry {
             Entry::Count(count) => &count.key,
             Entry::Message(message) => message.id(),
             Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } | Entry::Proposed { id, .. } => id,
-            Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Asked { key, .. } | Entry::Changed { key, .. } => key,
+            Entry::Group { key, .. } | Entry::Quiet { key, .. } | Entry::Updates { key, .. } | Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Asked { key, .. } | Entry::Changed { key, .. } => key,
         }
     }
 
@@ -300,6 +330,8 @@ impl Entry {
         match self {
             Entry::Words { joined, .. } => (*joined, "", None),
             Entry::Steps { joined, turn, ended_on, .. } => (*joined, turn, *ended_on),
+            Entry::Quiet { listed, line, rows, .. } => (*listed, line, Some(*rows)),
+            Entry::Updates { whole, turns, line, .. } => (*whole, line, Some(turns.len())),
             _ => (false, "", None),
         }
     }
@@ -311,6 +343,16 @@ impl Entry {
             Entry::Count(count) => Some((&count.turn, &count.did)),
             Entry::Working(live) if live.steps != Some(0) || !live.did.is_empty() => live.turn.as_deref().map(|turn| (turn, &live.did)),
             _ => None,
+        }
+    }
+
+    /// Whether a quiet turn's line, or that of several, is open.
+    pub fn quiet_open(&self, open: &HashSet<Fold>) -> bool {
+        match self {
+            Entry::Quiet { turn, .. } => open.contains(&Fold::Quiet(turn.clone())),
+            // (By any of them: more join it at both ends, and one may have been open before it did.)
+            Entry::Updates { turns, .. } => turns.iter().any(|turn| open.contains(&Fold::Updates(turn.clone())) || open.contains(&Fold::Quiet(turn.clone()))),
+            _ => false,
         }
     }
 
@@ -329,6 +371,9 @@ impl Entry {
                 _ => false,
             }),
             (Entry::Message(message), Fold::Turn(opened)) => message.id() == opened.as_str(),
+            (Entry::Quiet { turn, .. }, Fold::Quiet(opened)) => turn == opened,
+            (Entry::Updates { turns, .. }, Fold::Quiet(opened) | Fold::Updates(opened)) => turns.contains(opened),
+            (_, Fold::Quiet(_) | Fold::Updates(_)) => false,
             (_, Fold::Turn(_)) => false,
             (Entry::Steps { items, .. }, Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _)) => items.iter().any(|(each, at)| each.id == *step && at == n),
             // (A bot's answer posted to a group chat is a message line, opened by its row.)
@@ -377,6 +422,12 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     let mut turn = Turn { start: rows.len(), whole: conversation.earlier.is_none(), over: false };
     // (The agent's words that only said it reached its limit: the limit's row opens to them.)
     let mut limit_words: Option<String> = None;
+    // The turns that are no messages, each with where its rows start and end; and where the turn
+    // whose rows are being made starts, whatever was said in it.
+    let mut quiet: Vec<(Range<usize>, Entry)> = Vec::new();
+    let mut began = rows.len();
+    // Whether what's read is in a group chat's turn, until it ends or you write here yourself.
+    let mut in_group = false;
     // One opened again has a later answer: only the last is its record.
     let mut answered: HashMap<String, String> = HashMap::new();
     for message in &conversation.messages {
@@ -386,6 +437,31 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     }
     for message in std::mem::take(&mut conversation.messages) {
         let revision = conversation.revision(message.id());
+        // A group chat's turn: its line, once, and nothing of what the agent is told or does there.
+        let groups = match &message {
+            Message::User(user) => user.group_turn(),
+            Message::Assistant(step) => step.group_turn(),
+            _ => None,
+        };
+        if let Some(chat) = groups {
+            group = None;
+            turn.close(!turn.over, &mut rows, &mut revisions);
+            in_group = true;
+            let key = format!("group-{}:{}", chat.group_chat.id, chat.group_chat.host);
+            if !rows.iter().any(|row| row.key() == key) {
+                rows.push(Entry::Group { key, chat });
+                revisions.push(0);
+            }
+            (began, turn.start) = (rows.len(), rows.len());
+        }
+        match &message {
+            Message::User(user) if in_group => {
+                if user.group_turn().is_some() || user.answers_group() { continue; }
+                in_group = user.is_letter() || user.is_box_note() && user.your_answer().is_none();
+            }
+            Message::Assistant(_) if in_group => continue,
+            _ => {}
+        }
         // Idle ends a reply even when neither it nor the next turn's wake draws a row.
         // Keep the boundary on the last agent row so a marker adds no space to the list.
         if matches!(message, Message::Idle { .. }) {
@@ -394,6 +470,16 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
                 *ends_turn = true;
             }
             turn.close(says_why(&message), &mut rows, &mut revisions);
+            if let Message::Idle { id, time, end: Some(end), .. } = &message && let Some(line) = &end.quiet {
+                let of = began..rows.len();
+                quiet.push((of.clone(), Entry::Quiet { key: format!("quiet-{id}"), turn: id.clone(), line: line.clone(), at: time.completed.unwrap_or(time.created), rows: of.len(), listed: false }));
+            }
+            began = rows.len();
+            // (That it failed is said here too, and that it was stopped, there.)
+            if std::mem::take(&mut in_group) && matches!(&message, Message::Idle { end, .. } if end.as_ref().is_none_or(|end| end.limit.is_none() && end.tone.as_deref() != Some("danger"))) {
+                summarizing = None;
+                continue;
+            }
         }
         if let Message::Assistant(mut step) = message {
             for n in step.limit_words() {
@@ -421,6 +507,7 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             rows.remove(near + at);
             revisions.remove(near + at);
             if turn.start > near + at { turn.start -= 1; }
+            if began > near + at { began -= 1; }
         }
         // A message someone wrote ends the turn before it, the agent done or not: what it does from
         // here on answers that. (So does a note, where the agent had said it was done.)
@@ -481,13 +568,20 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
         };
         if let Some(row) = row {
             group = None;
+            // (A command you ran before the agent did anything is no part of what it did.)
+            let yours = matches!(&row, Entry::Message(message) if matches!(&**message, Message::Shell(_))) && began == rows.len();
             rows.push(row);
             revisions.push(revision);
+            if yours { began = rows.len(); }
         }
     }
     if !conversation.running {
         turn.close(false, &mut rows, &mut revisions);
-        return (rows, revisions);
+        return with_quiet(rows, revisions, quiet);
+    }
+    // (Its group chat's line right there says what it does.)
+    if in_group && matches!(rows.last(), Some(Entry::Group { .. })) {
+        return with_quiet(rows, revisions, quiet);
     }
     let (steps, id) = turn.settle(&mut rows);
     let did = TurnSteps::of(&rows[turn.start..], turn.whole);
@@ -509,7 +603,69 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     };
     rows.push(Entry::Working(live));
     revisions.push(revision);
+    with_quiet(rows, revisions, quiet)
+}
+
+/// Puts over the rows of each `quiet` turn its line, and over several in a row the one line that
+/// counts them. (Each line changes only with what it says, never with its rows.)
+fn with_quiet(rows: Vec<Entry>, revisions: Vec<u64>, quiet: Vec<(Range<usize>, Entry)>) -> (Vec<Entry>, Vec<u64>) {
+    if quiet.is_empty() { return (rows, revisions); }
+    // (The first there is, and what's before it still to be read.)
+    let cut = matches!(rows.first(), Some(Entry::Earlier));
+    let mut runs: Vec<(usize, Vec<(Range<usize>, Entry)>)> = Vec::new();
+    for (of, line) in quiet {
+        match runs.last_mut().filter(|(_, run)| run.last().is_some_and(|(before, _)| before.end == of.start)) {
+            Some((_, run)) => run.push((of, line)),
+            None => runs.push((of.start, vec![(of, line)])),
+        }
+    }
+    let mut runs = runs.into_iter().peekable();
+    let mut of = rows.into_iter().zip(revisions).enumerate().peekable();
+    let (mut rows, mut revisions) = (Vec::new(), Vec::new());
+    let mut put = |row: Entry, revision: u64| { rows.push(row); revisions.push(revision); };
+    loop {
+        let at = of.peek().map(|(at, _)| *at);
+        if let Some((start, mut run)) = runs.next_if(|(start, _)| at.is_none_or(|at| *start <= at)) {
+            let several = run.len() > 1;
+            if let Some((_, Entry::Quiet { line, at, .. })) = run.last().filter(|_| several) {
+                let turns: Vec<String> = run.iter().filter_map(|(_, line)| match line { Entry::Quiet { turn, .. } => Some(turn.clone()), _ => None }).collect();
+                let all = run.iter().map(|(of, _)| of.len() + 1).sum();
+                put(Entry::Updates { key: format!("updates-{}", turns[0]), turns, line: line.clone(), at: *at, rows: all, whole: !(cut && start == 1) }, 0);
+            }
+            for (turn, line) in &mut run {
+                if let Entry::Quiet { listed, .. } = line { *listed = several; }
+                put(line.clone(), 0);
+                for _ in turn.clone() {
+                    if let Some((_, (row, revision))) = of.next() { put(row, revision); }
+                }
+            }
+            continue;
+        }
+        let Some((_, (row, revision))) = of.next() else { break };
+        put(row, revision);
+    }
     (rows, revisions)
+}
+
+/// Which of `rows` don't show: those of a quiet turn, or of several, until their line is `open`.
+pub fn folded_away(rows: &[Entry], open: &HashSet<Fold>) -> Vec<bool> {
+    let mut away = vec![false; rows.len()];
+    for (ix, row) in rows.iter().enumerate() {
+        if let Entry::Quiet { rows, .. } | Entry::Updates { rows, .. } = row && !row.quiet_open(open) {
+            let end = (ix + 1 + rows).min(away.len());
+            away[ix + 1..end].fill(true);
+        }
+    }
+    away
+}
+
+/// What opens to row `ix` of `rows`, where it's in a quiet turn.
+pub fn quiet_around(rows: &[Entry], ix: usize) -> Vec<Fold> {
+    rows[..=ix].iter().enumerate().filter_map(|(at, row)| match row {
+        Entry::Quiet { turn, rows, .. } if at < ix && at + rows >= ix => Some(Fold::Quiet(turn.clone())),
+        Entry::Updates { turns, rows, .. } if at < ix && at + rows >= ix => Some(Fold::Updates(turns[0].clone())),
+        _ => None,
+    }).collect()
 }
 
 /// The line as its computer says it: its words, where its worker looks, and how often it has nodded.
@@ -646,16 +802,22 @@ fn is_step(content: &Content) -> bool {
 
 /// Whether a turn's opened steps list `content`: a step, or thinking there's something to read of.
 fn listed(content: &Content) -> bool {
-    is_step(content) || thinks(content)
+    is_step(content) || thinks(content) || note(content).is_some()
+}
+
+/// What the agent wrote among its steps that goes with them. (The words of a step's group are only that.)
+fn note(content: &Content) -> Option<String> {
+    let Content::Text(text) = content else { return None };
+    Some(markdown::plain_text(text.trim())).filter(|text| !text.trim().is_empty())
 }
 
 fn under_way(content: &Content) -> bool {
     matches!(content, Content::Tool { state, .. } if call_status(state).0)
 }
 
-/// Whether there's thinking to read in `rows`.
+/// Whether there's thinking, or words among its steps, to read in `rows`.
 fn thought(rows: &[Entry]) -> bool {
-    rows.iter().any(|row| matches!(row, Entry::Steps { items, .. } if items.iter().any(|(step, n)| thinks(&step.content[*n]))))
+    rows.iter().any(|row| matches!(row, Entry::Steps { items, .. } if items.iter().any(|(step, n)| thinks(&step.content[*n]) || note(&step.content[*n]).is_some())))
 }
 
 fn thinks(content: &Content) -> bool {
@@ -694,6 +856,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
     // (Words its box marks as posted to a group chat went there whole, all its words joined: one
     // message line, after what it did.)
     let posted = step.posted().is_some();
+    let folded = step.folded();
     let mut words: Vec<usize> = Vec::new();
     let flush = |words: &mut Vec<usize>, error: bool, at: usize, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>| {
         if words.is_empty() && !error {
@@ -705,7 +868,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
     };
     for (n, content) in step.content.iter().enumerate() {
         match content {
-            Content::Text(text) if !text.trim().is_empty() => {
+            Content::Text(text) if !text.trim().is_empty() && !folded.contains(&n) => {
                 if !posted {
                     *group = None;
                 }
@@ -717,7 +880,8 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                 rows.push(Entry::Sent { key: key(n), step: step.clone(), part: n, ends_turn: false });
                 revisions.push(revision);
             }
-            Content::Reasoning { .. } | Content::Tool { .. } => {
+            Content::Text(text) if text.trim().is_empty() => {}
+            Content::Reasoning { .. } | Content::Tool { .. } | Content::Text(_) => {
                 if !posted {
                     flush(&mut words, false, n, rows, revisions);
                 }
@@ -814,6 +978,9 @@ pub enum Fold {
     Turn(String),
     Earlier(String),
     From(String, usize),
+    /// A bot's quiet turn, and several in a row (by one of them).
+    Quiet(String),
+    Updates(String),
     Group(String),
     Card(String, usize),
     /// Your message's words shown whole: what was pasted in them (its part), or long words without.
@@ -841,7 +1008,7 @@ impl Fold {
     pub fn step(&self) -> &str {
         match self {
             Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) | Fold::From(step, _) => step,
-            Fold::Turn(row) | Fold::Earlier(row) | Fold::Group(row) => row,
+            Fold::Turn(row) | Fold::Earlier(row) | Fold::Group(row) | Fold::Quiet(row) | Fold::Updates(row) => row,
         }
     }
 }
@@ -869,6 +1036,10 @@ pub struct Around {
     pub asks: Rc<HashSet<Fold>>,
     /// What's known of its answered proposals; none where they only show.
     pub records: Option<crate::proposal::Records>,
+    /// What goes on now in a group chat, by its id and its computer; none where it isn't known.
+    pub group_chat: Rc<dyn Fn(&kuvo_box::group_chats::Reference, &App) -> Option<kuvo_box::group_chats::GroupChatSummary>>,
+    /// Opens it.
+    pub open_group_chat: Rc<dyn Fn(&kuvo_box::group_chats::Reference, &mut Window, &mut App)>,
     pub start: Start,
     pub now: f64,
     /// Where the row stands, in a bot's own chat (none: a session's, or a group's).
@@ -888,7 +1059,7 @@ pub enum Start {
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, start: Start::Loading, now: time::now_ms(), bot: None }
+        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, group_chat: Rc::new(|_, _| None), open_group_chat: Rc::new(|_, _, _| {}), start: Start::Loading, now: time::now_ms(), bot: None }
     }
 }
 
@@ -933,7 +1104,6 @@ pub fn render(
             outgoing(ix, entry.key(), &shown_words(&sent), shown, state, (open, toggle), sel, own, cx)
         }
         Entry::Message(message) => match &**message {
-            message if let Some(card) = crate::group_chats::GroupChatLink::of(message) => card.into_any_element(),
             Message::User(user) if user.is_letter() => {
                 let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
                 from_agents_with(&user.id, &letters(user), None, bot.is_some(), user.time.created, open, toggle, around, &sel, looks, cx)
@@ -980,6 +1150,25 @@ pub fn render(
         Entry::TurnEnd { id, line, danger: true, .. } if bot.is_some() => Notice::inline(SharedString::from(format!("ended-{id}")), Tone::Error, line.clone()).into_any_element(),
         Entry::TurnEnd { line, danger, .. } => turn_end(line, *danger, bot.is_none(), cx),
         Entry::Limit { id, title, account, detail, words, .. } => limit_row(id, title, account.as_deref(), detail.as_deref(), words.as_deref(), open, toggle, cx),
+        Entry::Quiet { key, turn, line, at, listed, .. } => {
+            let fold = Fold::Quiet(turn.clone());
+            let row = QuietLine::new(SharedString::from(key.clone()), line.clone(), time::when(*at, around.now), entry.quiet_open(open), move |_, cx| toggle(fold.clone(), cx)).count("1 update");
+            if *listed { row.listed() } else { row.uncounted() }.into_any_element()
+        }
+        Entry::Updates { key, turns, line, at, whole, .. } => {
+            let fold = Fold::Updates(turns[0].clone());
+            let count = if *whole { format!("{} updates", turns.len()) } else { "Updates".to_owned() };
+            QuietLine::new(SharedString::from(key.clone()), line.clone(), time::when(*at, around.now), entry.quiet_open(open), move |_, cx| toggle(fold.clone(), cx)).count(count).into_any_element()
+        }
+        Entry::Group { key, chat } => {
+            let now = (around.group_chat)(&chat.group_chat, cx);
+            let asks = now.as_ref().and_then(GroupChatSummary::mark).is_some_and(|mark| mark.kind == MarkKind::NeedsYou);
+            let mark = if asks { Dot::NeedsYou.row(cx) } else { Icon::new(IconName::Bots).size(IconSize::XSmall).color(cx.theme().colors.text_faint).into_any_element() };
+            let name = now.as_ref().map_or(&chat.name, |now| &now.name).clone();
+            let says = now.map(|now| now.goes_on().to_owned().into());
+            let (open, chat) = (around.open_group_chat.clone(), chat.group_chat.clone());
+            PlaceLine::new(SharedString::from(key.clone()), mark, name, says, move |window, cx| open(&chat, window, cx)).into_any_element()
+        }
         Entry::Asked { key, line, answer } => asked_line(key, line, answer, around),
         // (Open again, it's the card over the composer: its place here is empty.)
         Entry::Proposed { record, .. } if around.records.as_ref().is_some_and(|records| records.open.contains(&record.id)) => {
@@ -1016,6 +1205,8 @@ pub fn render(
         || bot.is_some_and(|row| row.said || wordless(entry));
     let gap = match entry {
         _ if nothing => px(0.),
+        Entry::Quiet { .. } | Entry::Updates { .. } if entry.quiet_open(open) => space::S1,
+        Entry::Quiet { listed: true, .. } | Entry::Group { .. } if around.bot.is_some_and(|row| row.listed) => px(0.),
         Entry::Words { joined: true, .. } | Entry::Steps { joined: true, .. } => PARAGRAPHS,
         // (What started it stands right over what it said; opened, a little apart.)
         Entry::Message(message) if bot.is_some_and(|row| row.leads) => match open.iter().any(|fold| matches!(fold, Fold::Card(card, _) if card == message.id())) {
@@ -1239,6 +1430,8 @@ pub struct BotRow {
     pub leads: bool,
     /// What its turn did, where nothing it wrote is right above: a line of its own, always there.
     pub alone: bool,
+    /// A quiet turn's line, or a group chat's, with another right under it.
+    pub listed: bool,
     /// Its turn's end, which the message has said more of already (why its agent stopped).
     pub said: bool,
     /// The row with the message's actions; none while its turn goes on.
@@ -1332,6 +1525,18 @@ pub fn bot_rows(rows: &[Entry], open: &HashSet<Fold>, there: impl Fn(usize) -> b
                 }
             },
             Entry::Earlier => {}
+            Entry::Quiet { rows: of, .. } | Entry::Updates { rows: of, .. } => {
+                close(&mut stands, &mut message, false);
+                told = Told::Nothing;
+                stands[ix].inset = true;
+                stands[ix].listed = matches!(rows.get(ix + of + 1), Some(Entry::Quiet { listed: true, .. }));
+            }
+            Entry::Group { .. } => {
+                close(&mut stands, &mut message, false);
+                told = Told::Nothing;
+                stands[ix].inset = true;
+                stands[ix].listed = matches!(rows.get(ix + 1), Some(Entry::Group { .. }));
+            }
             Entry::Words { ends_turn, .. } | Entry::Steps { ends_turn, .. } | Entry::Sent { ends_turn, .. } => {
                 if told == Told::All {
                     close(&mut stands, &mut message, false);
@@ -1619,7 +1824,7 @@ fn did_units(turn: &str, did: &[Did], whole: bool, open: &HashSet<Fold>) -> Vec<
     if only_thought(did, whole) {
         return did.iter().filter_map(|did| match &did.step.content[did.n] {
             Content::Reasoning { text, .. } => Some(Unit::new(&[did.at, 0], text.trim(), Lead::Paragraph)),
-            _ => None,
+            content => note(content).map(|note| Unit::new(&[did.at, 0], note, Lead::Paragraph)),
         }).collect();
     }
     did[first_shown(did, turn, open)..].iter().flat_map(|did| content_units(did.step, did.n, did.at, open)).collect()
@@ -1633,6 +1838,7 @@ fn content_units(step: &Step, n: usize, at: u32, open: &HashSet<Fold>) -> Vec<Un
         Content::Reasoning { text, .. } if open.contains(&Fold::Thinking(step.id.clone(), n)) && !text.trim().is_empty() => {
             units.push(Unit::new(&[at, 0], text.trim(), Lead::Paragraph));
         }
+        content @ Content::Text(_) => units.extend(note(content).map(|note| Unit::new(&[at, 0], note, Lead::Paragraph))),
         Content::Tool { name, state, .. } if open.contains(&Fold::Step(step.id.clone(), n)) => match details(name, state) {
             Some(Details::Output { command, text }) => {
                 let shape = well_shape(&step.content[n]);
@@ -2519,8 +2725,14 @@ fn opened_steps(turn: &str, did: &[Did], whole: bool, open: &HashSet<Fold>, togg
             if let Content::Reasoning { text, .. } = &did.step.content[did.n] {
                 rows.push(thought_text(&key, text, did.at, sel, cx));
             }
+        }
+        if let Some(note) = note(&did.step.content[did.n]) {
+            let words = SelectableText::new(SharedString::from(format!("note-{key}")), note).selectable(Some(sel(&[did.at]).unit(&[0])));
+            let selector = format!("note-{key}");
+            rows.push(div().id(SharedString::from(selector.clone())).debug_selector(move || selector).role(Role::ListItem).when(!rows.is_empty(), |d| d.pt(space::S1)).text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element());
             continue;
         }
+        if thought { continue; }
         if let Some(said) = did.said.map(|said| markdown::plain_text(&cut(said, SAID))).filter(|said| !said.is_empty()) {
             let line = TextRow::truncated(SharedString::from(format!("said-{key}")), said.clone()).debug_selector(format!("said-{key}")).text_color(c.text_faint).into_div(cx);
             rows.push(line.when(!rows.is_empty(), |d| d.pt(space::S1)).role(Role::ListItem).aria_label(said).into_any_element());
@@ -2543,6 +2755,17 @@ fn opened_steps(turn: &str, did: &[Did], whole: bool, open: &HashSet<Fold>, togg
         .gap(GAP)
         .children(rows)
         .into_any_element()
+}
+
+/// The steps behind a message drawn on its own (a group chat's), as a turn's open: under its words.
+pub fn message_steps(key: &str, steps: &TurnSteps, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, selection: &SelectionState, cx: &App) -> AnyElement {
+    let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.to_owned()), base);
+    opened_steps(key, &steps.did_from(STEPS), true, open, toggle, &Around::none(), &sel, &Looks::none(), cx)
+}
+
+/// Their selectable text, after the message's own.
+pub fn message_step_units(key: &str, steps: &TurnSteps, open: &HashSet<Fold>) -> Vec<Unit> {
+    did_units(key, &steps.did_from(STEPS), true, open)
 }
 
 /// How much of what the agent wrote its one quiet line is made from: more than the widest shows.
@@ -2617,7 +2840,7 @@ fn turn_count(count: &TurnCount, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mu
 fn steps_button(count: &TurnCount, opened: bool, toggle: impl Fn(Fold, &mut App) + 'static) -> StepCount {
     let fold = Fold::Turn(count.turn.clone());
     let steps = StepCount::new(SharedString::from(format!("steps-{}", count.turn)), None, opened).on_click(move |_, _, cx| toggle(fold.clone(), cx));
-    if count.steps == Some(0) { steps.saying("Thought") } else { steps }
+    if count.steps == Some(0) { steps.saying(count.words()) } else { steps }
 }
 
 /// The files a turn changed, opening its changes; none where it changed none.
@@ -2689,10 +2912,11 @@ pub struct Letter {
 }
 
 /// What a message line's › opens: the conversation it came from or went to, or a group chat.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Opens {
     Session(String),
     Group(String),
+    GroupChat(kuvo_box::group_chats::Reference),
 }
 
 impl Letter {
@@ -2766,7 +2990,7 @@ impl Letter {
             (Kind::Started, _) => (IconName::Plus, c.text_faint),
             (Kind::Mail, _) | (Kind::News, None) => (IconName::Message, c.text_faint),
             (Kind::Wake, _) => (IconName::Alarm, c.text_faint),
-            (Kind::News, Some("finished")) => (IconName::Check, c.success),
+            (Kind::News, Some("finished" | "has its result")) => (IconName::Check, c.success),
             (Kind::News, Some("asks")) => (IconName::Question, c.text_faint),
             (Kind::News, Some("stopped" | "not summarized")) => (IconName::Warning, c.warning),
             (Kind::News, Some("stopped by you")) => (IconName::Close, c.text_faint),
@@ -2781,6 +3005,10 @@ pub fn letters(user: &kuvo_box::messages::UserMessage) -> Vec<Letter> {
     // Its sessions' news its box couldn't read: whole, from them, rather than lost.
     if let Some(text) = user.unread_news() {
         return vec![Letter { kind: Kind::News, from: "Its sessions".into(), status: None, said: text, preview: None, target: None, busy: false, error: None, note: None }];
+    }
+    // The result of a group chat it's told to tell you.
+    if let Some(chat) = user.group_result() {
+        return vec![Letter { kind: Kind::News, from: chat.name, status: Some("has its result".into()), said: String::new(), preview: None, target: Some(Opens::GroupChat(chat.group_chat)), busy: false, error: None, note: None }];
     }
     // A wake-up of its own: its summary, opening to its note.
     if let Some(wake) = user.wake() {
@@ -2913,7 +3141,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
         };
         // ›: the session, the bot or the group chat, on its own (the rest of the line opens the text).
         let opens_party = letter.target.clone().filter(|_| around.parties).map(|target| {
-            let (open_session, open_group) = (around.open_session.clone(), around.open_group.clone());
+            let (open_session, open_group, open_group_chat) = (around.open_session.clone(), around.open_group.clone(), around.open_group_chat.clone());
             let selector = format!("open-{message}-{n}");
             div()
                 .id(SharedString::from(selector.clone()))
@@ -2931,6 +3159,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
                     match &target {
                         Opens::Session(session) => open_session(session, window, cx),
                         Opens::Group(group) => open_group(group, window, cx),
+                        Opens::GroupChat(chat) => open_group_chat(chat, window, cx),
                     }
                 })
                 .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Open").build(cx))

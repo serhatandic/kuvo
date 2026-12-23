@@ -41,6 +41,32 @@ impl GroupChatSummary {
         }
         .mark()
     }
+
+    /// What goes on in it, in a few words beside its name: what it waits for, who does what, or how
+    /// it came to rest.
+    pub fn goes_on(&self) -> &str {
+        if self.freshness != Freshness::Fresh {
+            return self.notice.as_deref().unwrap_or_default();
+        }
+        if self.state == GroupChatState::AwaitingPurpose {
+            return "Waiting for your first message";
+        }
+        if self.waits_for_you.as_ref().and_then(|n| n.as_u64()).is_some_and(|n| n > 0) {
+            return "Needs your answer";
+        }
+        if let Some(attention) = self.attention.as_deref().filter(|words| !words.is_empty()) {
+            return attention;
+        }
+        match self.end {
+            _ if !self.status.is_empty() => self.status.trim_end_matches('…'),
+            Some(EndKind::Decided) => "Decided",
+            Some(EndKind::Open) => "Still open",
+            Some(EndKind::Stopped) => "Stopped by you",
+            Some(EndKind::Incomplete) => "Incomplete",
+            // (No result yet: the last thing said there.)
+            None => &self.activity,
+        }
+    }
 }
 
 pub const FEATURE: &str = "group_chats";

@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription, Task, Window, div, prelude::*,
     px,
 };
-use kuvo_box::{BoxClient, group_chats::*};
+use kuvo_box::{BoxClient, Result, group_chats::*};
 use kuvo_ui::{
     ActiveTheme, AvatarFrame, Button, ButtonSize, Card, CouldntLoad, Empty, Icon, IconName as I, IconSize, ListHeader, LoadingLabel, Notice,
     OptionCard, OptionMark, SearchField, StyledType, TextField, TextFieldEvent, Tone, TypeSize as T, option_list, bot::{Look, Shape}, theme::space::*, LineWords, Worker, WorkingLine,
@@ -14,11 +14,10 @@ use std::collections::{HashMap, HashSet};
 
 mod chat;
 mod create;
-mod link;
 mod projection;
+mod steps;
 mod transcript;
 use chat::Chat;
-pub(crate) use link::GroupChatLink;
 
 pub(crate) const NEW: &str = "new-group-chat";
 pub(crate) fn key(group_chat: &Reference) -> String {

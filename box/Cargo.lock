@@ -1746,6 +1746,7 @@ dependencies = [
  "kuvo_store",
  "kuvo_telemetry",
  "kuvo_wire",
+ "markdown",
  "percent-encoding",
  "regex",
  "reqwest",

@@ -764,6 +764,14 @@
       "area": "group_chats",
       "description": "NDJSON detail with host and optional after. Begin with a snapshot. Merge rows by message sequence, retain them on updates without a page and resnapshot on a stream sequence gap."
     },
+    "GET kuvo/sessions/:id/group-steps": {
+      "area": "group_chats",
+      "description": "What a member's conversation on this computer did in the turn that posted one of a group chat's messages (`?groupChat=<id>&sequence=<n>`, or `result=<id>`): its steps, newest first, as a page of messages has them. 404 once that turn isn't found."
+    },
+    "GET kuvo/peer-session/:computer/:session/group-steps": {
+      "area": "group_chats",
+      "description": "The same for a conversation on another computer, read through this box."
+    },
     "POST kuvo/group_chats": {
       "area": "group_chats",
       "description": "Create on the selected leader’s host with optional existing members. The group chat waits for the first user message."
