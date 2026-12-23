@@ -20,6 +20,8 @@ pub(crate) fn icon(kind: &str) -> IconName {
         "bot" => IconName::Bot,
         "skill" => IconName::Library,
         "delete" => IconName::Trash,
+        "project" => IconName::Folder,
+        "reset" => IconName::Refresh,
         _ => IconName::Pencil,
     }
 }
@@ -118,6 +120,10 @@ pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: 
             }
         }
         return card.into_any_element();
+    }
+    // Nothing to read or open: what came of it is all there is.
+    if record.changes.is_empty() && record.open.is_none() && record.line.is_none() {
+        return card.line(Some(record.words.clone())).into_any_element();
     }
     let mut card = card.line(record.line.clone());
     let bands = record.changes.iter().filter(|change| change.style == ProposedStyle::Diff).count();
