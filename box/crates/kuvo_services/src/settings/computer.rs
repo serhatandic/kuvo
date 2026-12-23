@@ -33,7 +33,7 @@ pub async fn read(ctx: &Context) -> Value {
     // (Not known whether there are others: it's kept here either way, and shown.)
     let alone = setup.as_ref().is_ok_and(|setup| setup["computers"].as_array().is_none_or(|computers| computers.len() < 2));
     let others = (!alone).then(|| approval.ok().and_then(|approval| approval["otherComputers"].as_bool()).ok_or(()));
-    stamped(computer::page(&Computer {
+    let mut page = computer::page(&Computer {
         title: &title,
         name: info["name"].as_str().unwrap_or("this computer"),
         here: from_here(ctx),
@@ -48,7 +48,12 @@ pub async fn read(ctx: &Context) -> Value {
         screen,
         opened: &opened_now(&ctx.settings.opened, asks_screen.then_some(screen)),
         idle: accounts.as_ref().and_then(computer::no_agent),
-    }))
+    });
+    // (What's beside its name or off Settings isn't on the page: an agent is told whose it is.)
+    if ctx.for_agent && let Some(groups) = page["groups"].as_array_mut() {
+        groups.push(computer::persons(kuvo_setup::leaving::rented(&ctx.settings.home)));
+    }
+    stamped(page)
 }
 
 /// The permissions whose System Settings pane was opened on this Mac's screen from another
