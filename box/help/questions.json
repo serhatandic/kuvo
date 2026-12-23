@@ -614,8 +614,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "Permissions",
-      "Always the Same, in Every Session"
+      "Permissions"
     ],
     "platforms": [
       "mac",

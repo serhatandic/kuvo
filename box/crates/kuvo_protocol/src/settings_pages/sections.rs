@@ -62,7 +62,7 @@ pub const SECTIONS: [Described; 23] = [
         group: "Agents & Tools",
         icon: "shield",
         line: "How new sessions start, and what's always asked or never allowed, on every computer.",
-        keywords: &["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "rules", "allow", "always ask", "never allow", "commands", "files", "websites"],
+        keywords: &["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "rules", "allow", "always ask", "never allow", "commands", "files", "websites", "without asking", "what agents may do"],
         tab: None,
     },
     Described {

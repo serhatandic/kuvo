@@ -107,8 +107,8 @@ mod tests {
     fn a_newer_files_counts_are_left_as_they_are() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("box")).unwrap();
-        std::fs::write(home.path().join(FILE), r#"{"kuvo":99,"days":[]}"#).unwrap();
+        std::fs::write(home.path().join(FILE), r#"{"formatVersion":99,"days":[]}"#).unwrap();
         assert!(count(home.path(), "/work", &[shell("ls *")], jiff::civil::date(2026, 12, 24)).is_err());
-        assert_eq!(std::fs::read_to_string(home.path().join(FILE)).unwrap(), r#"{"kuvo":99,"days":[]}"#);
+        assert_eq!(std::fs::read_to_string(home.path().join(FILE)).unwrap(), r#"{"formatVersion":99,"days":[]}"#);
     }
 }

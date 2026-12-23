@@ -81,7 +81,14 @@ fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>
     on_row(&["choices", "*"], "mark", r#""string""#)?;
     on_row(&[], "whole", r#""number""#)?;
     on_row(&[], "state", r#"{"oneOf":[{"literal":"going"},{"literal":"done"},{"literal":"failed"}]}"#)?;
+    on_row(&[], "icon", r#""string""#)?;
     on_row(&[], "plainIcon", r#""bool""#)?;
+    on_row(&[], "mono", r#""bool""#)?;
+    // (Its choices one under the other; a line over one, and what's asked before one counts.)
+    on_row(&[], "look", r#"{"literal":"rows"}"#)?;
+    on_row(&["choices", "*"], "divider", r#""bool""#)?;
+    on_row(&["choices", "*"], "confirm", r#"{"object":{"title":"string","body":"string","button":"string"}}"#)?;
+    on_row(&["actions", "*"], "menu", r#"{"list":{"object":{"id":"string","title":"string"}}}"#)?;
     // (What else a search finds it by.)
     on_row(&[], "keywords", r#"{"list":"string"}"#)?;
     on_row(&[], "measuring", r#""bool""#)?;
