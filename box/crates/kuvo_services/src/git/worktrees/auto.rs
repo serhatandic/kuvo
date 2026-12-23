@@ -226,7 +226,37 @@ pub(crate) struct Seen {
     pub(crate) unused: Option<Duration>,
 }
 
+/// A worktree put away that no session goes on in, as the Storage page has it.
+#[derive(Clone, Debug)]
+pub(crate) struct Alone {
+    pub(crate) root: PathBuf,
+    pub(crate) project: PathBuf,
+    pub(crate) branch: String,
+    pub(crate) bytes: Option<u64>,
+    /// How long it's still kept.
+    pub(crate) left: Duration,
+}
+
 impl Owner {
+    /// Those put away whose sessions are deleted, while they're kept. Never one the person agreed
+    /// goes with its last session, or one whose folder someone else deleted.
+    pub(crate) fn alone(&self) -> std::io::Result<Vec<Alone>> {
+        let records = read(&self.home).map_err(|_| std::io::Error::other("The worktree records can't be read."))?;
+        let now = kuvo_store::now_ms_u64();
+        let kept = records.restorable.into_iter().filter(|saved| saved.snapshot.is_some() && (saved.id.is_none() || saved.tree.named != saved.id));
+        Ok(kept
+            .filter_map(|saved| {
+                let left = (saved.alone_since? + super::KEPT_FOR_MS).checked_sub(now).filter(|left| *left > 0)?;
+                Some(Alone { root: saved.tree.root, project: saved.tree.project, branch: saved.tree.branch, bytes: saved.bytes, left: Duration::from_millis(left) })
+            })
+            .collect())
+    }
+
+    /// Puts one of them back where it was.
+    pub(crate) async fn put_back(&self, root: &Path) -> Result<(), kuvo_server::Refusal> {
+        self.restore(&serde_json::json!({"folder": root})).await.map(drop)
+    }
+
     /// The worktrees whose folders are here. `merged`: the sessions whose pull request is. Whether
     /// Git sees one's work merged is looked up behind, so the second answer says if all of it's in.
     pub(crate) async fn seen(&self, merged: &BTreeSet<String>) -> std::io::Result<(Vec<Seen>, bool)> {

@@ -545,6 +545,33 @@ test("Storage puts away the worktrees you're done with, and one comes back whole
   assert.ok(here.agents.prompts().some(prompt=>prompt.includes("node_modules")),"the agent is told what isn't there");
 });
 
+test("a worktree put away whose session was deleted comes back whole from Storage", {timeout:120000}, async t=>{
+  const {here,project,ask,page,row,make}=await roomy(t,"worktree-alone");
+  const root=await make("ses_alone");
+  write(path.join(root,"draft"),"Not committed\n");
+  write(path.join(root,".env"),"KEY=mine\n");
+  const listed=await until(async()=>row(await page(),"worktrees-in-use"),"Storage to list the worktree",30000);
+  const put=await ask("POST","kuvo/settings/storage/worktrees-in-use/put-away",{was:listed.revision,values:{trees:[listed.pick.items[0].id]}},undefined,45000);
+  assert.equal(put.status,200,put.text);
+  await until(async()=>row(await page(),"putting-away")?.state==="done"&&!fs.existsSync(root),"the worktree to be put away",30000);
+  assert.equal(row(await page(),"worktrees-alone"),undefined,"its session brings it back");
+  // Deleted where nobody was asked about what's in it: that's kept.
+  const gone=await ask("DELETE","kuvo/sessions/ses_alone",{},undefined,45000);
+  assert.equal(gone.status,200,gone.text);
+  const alone=await until(async()=>row(await page(),"worktrees-alone"),"Storage to list it without its session",30000);
+  assert.equal(alone.title,"1 worktree without a session");
+  assert.match(alone.pick.items[0].line,/goes in 7 days$/);
+  const back=await ask("POST","kuvo/settings/storage/worktrees-alone/put-back",{was:alone.revision,values:{trees:[alone.pick.items[0].id]}},undefined,45000);
+  assert.equal(back.status,200,back.text);
+  assert.equal(fs.readFileSync(path.join(root,"draft"),"utf8"),"Not committed\n");
+  assert.equal(fs.readFileSync(path.join(root,".env"),"utf8"),"KEY=mine\n");
+  assert.equal(row(back.json,"worktrees-alone"),undefined);
+  // It's a worktree here again, for another session to go on in.
+  const trees=await ask("GET","kuvo/worktrees?project="+encodeURIComponent(project));
+  assert.equal(trees.status,200,trees.text);
+  assert.ok(trees.text.includes(path.basename(root)),trees.text);
+});
+
 test("Storage deletes only the old sessions it showed, with the saved changes it said go with them", {timeout:120000}, async t=>{
   const {computer}=await bench(t,{agents:true});
   const here=await computer("storage-old-stale");

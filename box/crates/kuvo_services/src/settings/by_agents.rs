@@ -685,6 +685,7 @@ mod tests {
             (Section::Computer, "agents-update", None),
             (Section::Storage, "worktrees-folder", None),
             (Section::Storage, "worktrees-done", Some("put-away")),
+            (Section::Storage, "worktrees-alone", Some("put-back")),
             (Section::Storage, "worktrees-in-use", Some("put-away")),
             (Section::Storage, "old-sessions", Some("delete")),
             (Section::Storage, "older-copies", Some("clear")),

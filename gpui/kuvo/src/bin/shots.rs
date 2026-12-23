@@ -1381,6 +1381,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "storage-nothing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
     Screen { slug: "storage-more-kinds", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
     Screen { slug: "storage-unread", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-alone", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-alone-list", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-alone-list-picked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-alone-list-picked-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
     Screen { slug: "storage-usual-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
     Screen { slug: "storage-some-stayed-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
     Screen { slug: "storage-in-use", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
@@ -3966,6 +3970,15 @@ fn storage_opens(slug: &str, page: &kuvo_box::settings_pages::Page, view: &mut S
         let items = page.row("worktrees-in-use").and_then(|row| row.pick.clone()).expect("its list").items;
         for item in items.iter().filter(|item| item.can_be_picked()).take(3) {
             view.toggle_pick(&item.id, cx);
+    if slug.starts_with("storage-alone-list") {
+        view.act(kuvo::settings::Act::Picks("worktrees-alone".into()), cx);
+    }
+    if slug.starts_with("storage-alone-list-picked") {
+        let items = page.row("worktrees-alone").and_then(|row| row.pick.clone()).expect("its list").items;
+        for item in items.iter().take(2) {
+            view.toggle_pick(&item.id, cx);
+        }
+    }
         }
     }
     if slug.starts_with("storage-old-sessions") {
@@ -6035,6 +6048,7 @@ fn storage_state(slug: &str) -> Storage {
         ("putting-away", Storage::PuttingAway),
         ("put-away", Storage::PutAway),
         ("some-stayed", Storage::SomeStayed),
+        ("alone", Storage::Alone),
         ("nothing", Storage::NothingToClear),
         ("more-kinds", Storage::MoreKinds),
         ("unread", Storage::Unread),
@@ -7886,7 +7900,7 @@ fn main() -> anyhow::Result<()> {
                         cx.run_until_parked();
                     }
                 }
-                if screen.slug.starts_with("storage-in-use") || screen.slug.starts_with("storage-old-sessions") {
+                if screen.slug.starts_with("storage-in-use") || screen.slug.starts_with("storage-alone-list") || screen.slug.starts_with("storage-old-sessions") {
                     cx.update_window(any, |root, _, cx| {
                         let workspace = root.downcast::<Workspace>().expect("the workspace");
                         let page = workspace.read(cx).client().settings_page("storage").expect("Storage");

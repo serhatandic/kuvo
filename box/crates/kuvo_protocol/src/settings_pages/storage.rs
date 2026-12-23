@@ -59,6 +59,20 @@ pub struct Trees {
     pub trees: Vec<Tree>,
     /// Git was asked which of them are merged.
     pub ready: bool,
+    /// Those put away whose session was deleted.
+    pub alone: Vec<Alone>,
+}
+
+/// A worktree put away that no session goes on in: it's kept for a week from then.
+#[derive(Clone, Debug, Default)]
+pub struct Alone {
+    pub path: String,
+    pub branch: String,
+    pub project: String,
+    /// What it took on the disk.
+    pub bytes: Option<u64>,
+    /// How long it's still kept.
+    pub hours: u64,
 }
 
 /// What the page was asked to put away, as far as it is.
@@ -322,6 +336,31 @@ fn tree_rows(read: &Trees, measuring: bool, where_: &str) -> Vec<Value> {
     rows
 }
 
+/// The worktrees of deleted sessions that can still come back, those that go first at the top.
+fn alone_row(alone: &[Alone]) -> Value {
+    let mut sorted: Vec<&Alone> = alone.iter().collect();
+    sorted.sort_by(|one, other| one.hours.cmp(&other.hours).then_with(|| one.branch.cmp(&other.branch)));
+    let items = sorted.into_iter().map(|tree| {
+        let goes = match tree.hours {
+            0..24 => "goes within a day".to_owned(),
+            hours => format!("goes in {}", count(hours.div_ceil(24) as usize, "day")),
+        };
+        let mut item = json!({"id":tree_id(&tree.path),"title":tree.branch,"line":format!("{}, {goes}", tree.project),"can":true});
+        if let Some(bytes) = tree.bytes {
+            item["value"] = json!(bytes);
+        }
+        size(&mut item, tree.bytes, false);
+        item
+    });
+    let line = if alone.len() == 1 { "It was put away, and its session is deleted. It goes after a week." } else { "They were put away, and their sessions are deleted. Each goes after a week." };
+    json!({"id":"worktrees-alone","title":format!("{} without a session", count(alone.len(), "worktree")),"line":line,"kind":"open",
+        "actions":[{"id":"put-back","title":"Put Back"}],
+        "pick":{"title":"Worktrees of Deleted Sessions","action":"put-back",
+            "line":"One you put back has your changes again, in the folder it was in. Start a session there to go on. Installed packages and build files don’t come back.",
+            "none":"Those that go first are at the top.","some":"They took {size}.","button":"Put Back","buttonSome":"Put {n} Back",
+            "items":items.collect::<Vec<_>>()}})
+}
+
 /// What goes with the sessions besides their conversations, from the words deleting them has.
 fn goes_too(message: &str) -> String {
     let message = message.strip_prefix("Their messages and undo snapshots go too.").unwrap_or(message);
@@ -428,6 +467,12 @@ pub fn page(read: &Read) -> Value {
         groups.push(apart("make-room", vec![json!({"id":"nothing","title":"Nothing here is worth clearing","line":"What Kuvo keeps here is in use.","kind":"status","state":"done"})]));
     }
 
+    if let Some(Ok(trees)) = &read.trees
+        && !trees.alone.is_empty()
+    {
+        groups.push(titled("kept", "Kept for a Week", vec![alone_row(&trees.alone)]));
+    }
+
     if !read.yours.is_empty() {
         groups.push(titled("yours", "Only You Can Clear These", read.yours.iter().map(|yours| {
             let mut row = json!({"id":yours.id,"title":yours.title,"icon":yours.icon,"plainIcon":true,"kind":"status","aside":file_size(yours.bytes)});
@@ -460,6 +505,7 @@ pub const MARKS: &[super::marks::Marked] = &[
     super::marks::asks("worktrees-folder", None),
     super::marks::asks("worktrees-done", Some("put-away")),
     super::marks::asks("worktrees-in-use", Some("put-away")),
+    super::marks::asks("worktrees-alone", Some("put-back")),
     super::marks::asks("old-sessions", Some("delete")),
     super::marks::asks("older-copies", Some("clear")),
     super::marks::asks("browser-downloads", Some("delete")),
@@ -492,6 +538,7 @@ mod tests {
                     tree("held", Some(2 * GB), Stands::Stays("Its session is paused.".into())),
                 ],
                 ready: true,
+                alone: Vec::new(),
             })),
             old: Some(Ok(vec![
                 Old { days: 30, each: vec![json!({"id":"a","was":{}}), json!({"id":"b","was":{}})], bytes: Some(GB), message: "Their messages and undo snapshots go too. The worktree they were in is deleted too, with changes that weren’t committed. This can’t be undone.".into() },
@@ -527,10 +574,25 @@ mod tests {
     }
 
     #[test]
+    fn those_of_deleted_sessions_can_be_put_back_until_their_week_is_over() {
+        let mut read = read();
+        assert!(row(&page(&read), "worktrees-alone").is_none());
+        let alone = |branch: &str, hours| Alone { path: format!("/trees/{branch}"), branch: branch.into(), project: "app".into(), bytes: Some(GB), hours };
+        let Some(Ok(trees)) = &mut read.trees else { unreachable!() };
+        trees.alone = vec![alone("later", 150), alone("last", 3), alone("next", 24)];
+        let page = page(&read);
+        let kept = row(&page, "worktrees-alone").unwrap();
+        assert_eq!(kept["title"], "3 worktrees without a session");
+        let items = kept["pick"]["items"].as_array().unwrap();
+        assert_eq!(items.iter().map(|item| item["line"].as_str().unwrap()).collect::<Vec<_>>(), ["app, goes within a day", "app, goes in 1 day", "app, goes in 7 days"]);
+        assert_eq!(tree_path(items[0]["id"].as_str().unwrap()).as_deref(), Some("/trees/last"));
+    }
+
+    #[test]
     fn small_things_have_no_row_and_with_nothing_large_it_says_so() {
         let mut read = read();
         assert!(row(&page(&read), "older-copies").is_none() && row(&page(&read), "browser-downloads").is_none());
-        read.trees = Some(Ok(Trees { trees: vec![], ready: true }));
+        read.trees = Some(Ok(Trees { ready: true, ..Default::default() }));
         read.old = Some(Ok(vec![Old { days: 30, ..Default::default() }]));
         assert!(row(&page(&read), "nothing").is_some());
         // Not all of it read: that isn't said.
