@@ -52,8 +52,8 @@ pub const SECTIONS: [Described; 20] = [
         title: "Conversations",
         group: "Agents & Tools",
         icon: "message",
-        line: "When supported agents summarize long conversations on this computer.",
-        keywords: &["context", "tokens", "compact", "summarize"],
+        line: "When supported agents summarize long conversations on this computer, and whether they suggest bots.",
+        keywords: &["context", "tokens", "compact", "summarize", "suggest", "bots"],
         tab: Some("agents"),
     },
     Described {

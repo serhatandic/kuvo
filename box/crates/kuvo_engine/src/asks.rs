@@ -1042,6 +1042,10 @@ async fn reading(
     {
         read["unreadable"] = json!(why);
     }
+    if let Some(source) = &engine.external_asks {
+        let undos = source.takes_back(session);
+        if !undos.is_empty() { read["undos"] = json!(undos); }
+    }
     Ok(read)
 }
 
@@ -1204,10 +1208,17 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 here.external_asks.as_ref().ok_or_else(gone)?.reopen(&session, &ask)?;
                 return Ok(RouteReply::json::<200>(reply::Status200 {}));
             }
-            // (Something an agent did at once: its step offers this.)
-            if given["answer"] == "undo" {
+            // (Something an agent did at once, or offered: its step has these.)
+            let press = match given["answer"].as_str() {
+                Some("undo") => Some(crate::ProposalPress::Undo),
+                Some("restore") => Some(crate::ProposalPress::Restore),
+                Some("show") => Some(crate::ProposalPress::Show),
+                _ => None,
+            };
+            if let Some(action) = press {
                 crate::consent::live(&here, &call.request.caller, &call.cancel, [&session, &session])?;
-                here.external_asks.as_ref().ok_or_else(gone)?.undo(&session, &ask).await?;
+                let asks = here.external_asks.as_ref().ok_or_else(gone)?;
+                asks.press(&session, &ask, action).await?;
                 return Ok(RouteReply::json::<200>(reply::Status200 {}));
             }
             // (An answer in the chat, by its message: the person changes it.)

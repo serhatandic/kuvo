@@ -212,6 +212,9 @@ pub struct ConversationView {
     /// The proposal turned down that's being opened again, and why one couldn't be.
     reopening: Option<String>,
     reopen_failed: Rc<HashMap<String, String>>,
+    /// What its agents did at once that can be taken back, as its box says it.
+    undos: Rc<HashMap<String, kuvo_box::asks::TakesBack>>,
+    made_bots: Rc<HashMap<String, Option<kuvo_box::bots::First>>>,
     /// Why what it asks couldn't be read (what was shown stays meanwhile).
     asks_failed: Option<String>,
     /// Whether the card had the composer's place (and the keyboard with it) last it was drawn.
@@ -403,6 +406,8 @@ impl ConversationView {
             queue_drag_motion: 0,
             reopening: None,
             reopen_failed: Rc::default(),
+            undos: Rc::default(),
+            made_bots: Rc::default(),
             asks_failed: None,
             beside: Default::default(),
             focus: cx.focus_handle(),
@@ -694,6 +699,17 @@ impl ConversationView {
             (self.bot, self.computer_name) = (bot, computer);
             self.working_changed(cx);
         }
+    }
+
+    /// The bots that are listed now, with how the first work of those agents made goes: what the
+    /// cards they were created on say.
+    pub(crate) fn set_made_bots(&mut self, bots: HashMap<String, Option<kuvo_box::bots::First>>, cx: &mut Context<Self>) {
+        if *self.made_bots == bots { return; }
+        self.made_bots = Rc::new(bots);
+        for (ix, entry) in self.entries.iter().enumerate() {
+            if matches!(entry, Entry::Proposed { .. } | Entry::Changed { .. }) { self.list.changed(ix); }
+        }
+        cx.notify();
     }
 
     /// The computer it runs on, by its key, where that isn't the window's own.
@@ -1652,10 +1668,11 @@ impl ConversationView {
     pub fn take_asks(&mut self, asks: Asks, cx: &mut Context<Self>) {
         // (Some couldn't be read: said over the composer, with those that could still there.)
         self.asks_failed = asks.unreadable.clone();
+        self.undos = Rc::new(asks.undos.iter().map(|undo| (undo.id.clone(), undo.clone())).collect());
         self.asks.update(cx, |card, cx| card.take(asks, cx));
         // What came of a proposal gives its place to its card while that's open again.
         for (ix, entry) in self.entries.iter().enumerate() {
-            if matches!(entry, Entry::Proposed { .. }) { self.list.changed(ix); }
+            if matches!(entry, Entry::Proposed { .. } | Entry::Changed { .. }) { self.list.changed(ix); }
         }
         self.bars.update(cx, |bars, cx| bars.asks_changed(cx));
         // The step it waits on shows while it does: the newest steps drawn again.
@@ -1668,6 +1685,21 @@ impl ConversationView {
 
     /// A proposal turned down, open again: its card comes with what's asked.
     fn propose_again(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.answer_record(id, kuvo_box::asks::Answer::again(), cx);
+    }
+
+    /// Takes back what an agent did at once: its line then says how it is again.
+    fn take_back(&mut self, id: &str, restore: bool, cx: &mut Context<Self>) {
+        use kuvo_box::asks::Answer;
+        self.answer_record(id, if restore { Answer::Again { answer: "restore" } } else { Answer::undo() }, cx);
+    }
+
+    /// Puts what an agent offered on a card, over the message box.
+    fn see_offer(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.answer_record(id, kuvo_box::asks::Answer::show(), cx);
+    }
+
+    fn answer_record(&mut self, id: &str, answer: kuvo_box::asks::Answer, cx: &mut Context<Self>) {
         if self.reopening.is_some() {
             return;
         }
@@ -1678,11 +1710,13 @@ impl ConversationView {
         self.tasks.retain(|task| !task.is_ready());
         self.tasks.push(cx.spawn(async move |this, cx| {
             let (session, asked) = (session, id.clone());
-            let result = cx.background_executor().spawn(async move { client.answer_ask(&session, &asked, &kuvo_box::asks::Answer::again()) }).await;
+            let result = cx.background_executor().spawn(async move { client.answer_ask(&session, &asked, &answer) }).await;
             this.update(cx, |this, cx| {
                 this.reopening = None;
-                if let Err(error) = result {
-                    Rc::make_mut(&mut this.reopen_failed).insert(id.clone(), error.to_string());
+                match result {
+                    Err(error) => { Rc::make_mut(&mut this.reopen_failed).insert(id.clone(), error.to_string()); }
+                    // (Its box says so too, a moment later: no second press meanwhile.)
+                    Ok(_) => { Rc::make_mut(&mut this.undos).remove(&id); }
                 }
                 this.record_changed(&id);
                 cx.notify();
@@ -1706,7 +1740,7 @@ impl ConversationView {
     }
 
     fn record_changed(&mut self, id: &str) {
-        if let Some(ix) = self.entries.iter().position(|entry| matches!(entry, Entry::Proposed { record, .. } if record.id == id)) {
+        if let Some(ix) = self.entries.iter().position(|entry| matches!(entry, Entry::Proposed { record, .. } | Entry::Changed { record, .. } if record.id == id)) {
             self.list.changed(ix);
         }
     }
@@ -3042,6 +3076,15 @@ impl Render for ConversationView {
                             let view = list_view.downgrade();
                             move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.propose_again(id, cx)).ok(); }
                         }),
+                        undos: this.undos.clone(),
+                        undo: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, restore, cx: &mut App| { view.update(cx, |this, cx| this.take_back(id, restore, cx)).ok(); }
+                        }),
+                        see: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.see_offer(id, cx)).ok(); }
+                        }),
                         show: Rc::new({
                             let view = list_view.downgrade();
                             move |what: &str, _: &mut Window, cx: &mut App| {
@@ -3053,6 +3096,7 @@ impl Render for ConversationView {
                             let view = list_view.downgrade();
                             move |id: &str, window: &mut Window, cx: &mut App| { view.update(cx, |this, cx| this.change_answer(id, window, cx)).ok(); }
                         }),
+                        bots: this.made_bots.clone(),
                         reveal: Rc::new({
                             let view = list_view.downgrade();
                             move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.reveal_message(id, cx)).ok(); }

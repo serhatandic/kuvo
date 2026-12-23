@@ -273,6 +273,7 @@ impl RenderOnce for AskFrame {
                 d.child(div().flex_none().min_h(px(24.)).flex().items_center().gap(space::S1).children(waits).children(self.end))
             });
         let bands = self.parts.iter().any(|part| matches!(part, Part::Band(_)));
+        let ends = self.said.is_empty() && self.working.is_none() && self.aside.is_none() && self.actions.is_empty();
         let count = self.parts.len();
         let parts = self.parts.into_iter().enumerate().map(|(at, part)| match part {
             Part::Plain(part) => div().px(SIDE).pb(space::S3).text_ui(TypeSize::Small).text_color(c.text).child(part).into_any_element(),
@@ -297,7 +298,8 @@ impl RenderOnce for AskFrame {
                 .into_any_element(),
             Part::Band(band) => div()
                 .child(Divider::horizontal())
-                .child(div().bg(c.sunken).child(band))
+                // (Last on the card, it has the card's own corners.)
+                .child(div().bg(c.sunken).when(ends && at + 1 == count, |d| d.pb(space::S1_5).rounded_b(radius::POPOVER - px(1.))).child(band))
                 .when(at + 1 < count, |d| d.child(Divider::horizontal()))
                 .into_any_element(),
             Part::Row(row) => div().child(Divider::horizontal()).child(row).into_any_element(),
@@ -656,18 +658,39 @@ impl RenderOnce for AskOption {
     }
 }
 
+/// What a fact is about, at its start.
+pub enum FactIcon {
+    Icon(IconName),
+    /// A coding agent's mark, in its maker's colour where it has one.
+    Mark(&'static str, Option<Hsla>),
+}
+
+impl FactIcon {
+    /// The mark of the coding agent `provider` is, where Kuvo has one.
+    pub fn agent(provider: &str) -> Option<Self> {
+        let (_, path) = provider_mark(provider)?;
+        Some(Self::Mark(path, provider_mark_color(provider)))
+    }
+}
+
+impl From<IconName> for FactIcon {
+    fn from(icon: IconName) -> Self {
+        Self::Icon(icon)
+    }
+}
+
 /// One fact on a line: when a bot works, which plan it uses, where a page is.
 #[derive(IntoElement)]
 pub struct AskFact {
-    icon: IconName,
+    icon: FactIcon,
     words: AnyElement,
     changed: bool,
     end: Option<AnyElement>,
 }
 
 impl AskFact {
-    pub fn new(icon: IconName, words: impl IntoElement) -> Self {
-        Self { icon, words: words.into_any_element(), changed: false, end: None }
+    pub fn new(icon: impl Into<FactIcon>, words: impl IntoElement) -> Self {
+        Self { icon: icon.into(), words: words.into_any_element(), changed: false, end: None }
     }
 
     /// It's different from what the card said before.
@@ -694,9 +717,95 @@ impl RenderOnce for AskFact {
             .gap(space::S2)
             .text_ui(TypeSize::Small)
             .text_color(c.text)
-            .child(Icon::new(self.icon).size(IconSize::Nav).color(c.icon))
+            .child(match self.icon {
+                FactIcon::Icon(icon) => Icon::new(icon).size(IconSize::Nav).color(c.icon).into_any_element(),
+                FactIcon::Mark(path, color) => Mark::new(path).icon_size(IconSize::Nav).color(color.unwrap_or(c.icon)).into_any_element(),
+            })
             .child(div().flex_1().min_w_0().child(words))
             .children(self.end.map(|end| div().flex_none().child(end)))
+    }
+}
+
+/// The start of a text, and how to read all of it: its first lines as they wrap here, with a
+/// button that says how many there are. What fits is only the text.
+#[derive(IntoElement)]
+pub struct AskText {
+    id: SharedString,
+    text: SharedString,
+    first: usize,
+    changed: bool,
+    on_all: Press,
+    on_press: Option<Press>,
+}
+
+impl AskText {
+    pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>, first: usize, on_all: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self { id: id.into(), text: text.into(), first, changed: false, on_all: Rc::new(on_all), on_press: None }
+    }
+
+    /// It's different from what the card said before.
+    pub fn changed(mut self, changed: bool) -> Self {
+        self.changed = changed;
+        self
+    }
+
+    /// A press on the text itself: it can be written in.
+    pub fn on_press(mut self, press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_press = Some(Rc::new(press));
+        self
+    }
+}
+
+impl RenderOnce for AskText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = cx.theme().colors.clone();
+        // (How many lines it takes depends on the room, known once it was laid out.)
+        let room = window.use_keyed_state((gpui::ElementId::from(self.id.clone()), "room"), cx, |_, _| px(0.));
+        let width = *room.read(cx);
+        let size = TypeSize::Small;
+        let count = if width > px(0.) {
+            let run = gpui::TextRun { len: self.text.len(), font: window.text_style().font(), color: c.text, background_color: None, underline: None, strikethrough: None };
+            window.text_system().shape_text(self.text.clone(), size.size(), &[run], Some(width), None).map_or(0, |lines| lines.iter().map(|line| line.wrap_boundaries.len() + 1).sum())
+        } else {
+            0
+        };
+        let folds = count > self.first;
+        // (Empty lines aren't its start.)
+        let start = if folds { SharedString::from(self.text.lines().filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n")) } else { self.text.clone() };
+        let (selector, all) = (self.id.to_string(), format!("{}-all", self.id));
+        let hover = c.hover;
+        let words = div().id(self.id.clone()).debug_selector(move || selector).w_full().min_w_0().line_clamp(self.first).text_ellipsis().child(start);
+        let words = match self.on_press {
+            Some(press) => words.rounded(radius::SMALL).cursor_text().hover(move |s| s.bg(hover)).on_click(move |event, window, cx| press(event, window, cx)).into_any_element(),
+            None => words.into_any_element(),
+        };
+        let on_all = self.on_all;
+        div()
+            .relative()
+            .w_full()
+            .text_ui(size)
+            .child(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        if *room.read(cx) != bounds.size.width {
+                            room.update(cx, |room, _| *room = bounds.size.width);
+                            window.defer(cx, |window, _| window.refresh());
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .child(if self.changed { changed(words, cx) } else { words })
+            .when(folds, |d| {
+                let selector = all.clone();
+                d.child(div().pt(space::S1).flex().debug_selector(move || selector).child(
+                    crate::Button::new(SharedString::from(all), format!("Show All {count} Lines")).ghost().size(crate::ButtonSize::Small).hanging().on_click(move |event, window, cx| on_all(event, window, cx)),
+                ))
+            })
     }
 }
 
@@ -718,11 +827,13 @@ pub struct AskRow {
     picked: Option<bool>,
     on_toggle: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
     end: Option<AnyElement>,
+    came: Option<Tone>,
+    on_press: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 impl AskRow {
     pub fn new(id: impl Into<SharedString>, face: impl IntoElement, title: impl Into<SharedString>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), face: face.into_any_element(), title: title.into(), words: words.into(), small: None, picked: None, on_toggle: None, end: None }
+        Self { id: id.into(), face: face.into_any_element(), title: title.into(), words: words.into(), small: None, picked: None, on_toggle: None, end: None, came: None, on_press: None }
     }
 
     pub fn small(mut self, small: impl Into<SharedString>) -> Self {
@@ -734,6 +845,18 @@ impl AskRow {
     pub fn picked(mut self, picked: bool, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.picked = Some(picked);
         self.on_toggle = Some(Rc::new(on_toggle));
+        self
+    }
+
+    /// What came of it, where its pick was: made, or not.
+    pub fn came(mut self, tone: Tone) -> Self {
+        self.came = Some(tone);
+        self
+    }
+
+    /// Opens to all it sets, by a press on it or on the arrow at its end.
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_press = Some(Rc::new(press));
         self
     }
 
@@ -751,14 +874,28 @@ impl RenderOnce for AskRow {
         let out = self.picked == Some(false);
         let words = if out { c.text_faint } else { c.text };
         let check = self.picked.zip(self.on_toggle).map(|(picked, toggle)| Checkbox::new(SharedString::from(format!("{}-in", self.id)), picked).on_change(move |on, window, cx| toggle(on, window, cx)));
+        let mark = self.came.map(|tone| {
+            let icon = if tone == Tone::Success { IconName::Check } else { IconName::Warning };
+            Icon::new(icon).size(IconSize::Nav).color(tone.color(cx))
+        });
+        let arrow = self.on_press.clone().map(|press| {
+            crate::Button::icon_only(SharedString::from(format!("{}-open", self.id)), IconName::ChevronRight, "Open").accessible_name(format!("Open {}", self.title)).size(crate::ButtonSize::Small)
+                .on_click(move |_, window, cx| press(window, cx))
+        });
+        let hover = c.hover;
+        let id = SharedString::from(format!("{}-row", self.id));
         div()
+            .id(id)
             .debug_selector(move || selector)
+            .when_some(self.on_press, |d, press| d.cursor_pointer().hover(move |s| s.bg(hover)).on_click(move |_, window, cx| press(window, cx)))
             .px(SIDE)
             .py(px(10.))
             .flex()
             .items_center()
             .gap(space::S3)
-            .children(check.map(|check| div().flex_none().child(check)))
+            // (A press on its pick is only that.)
+            .children(check.map(|check| div().id("in").flex_none().on_click(|_, _, cx| cx.stop_propagation()).child(check)))
+            .children(mark.map(|mark| div().flex_none().child(mark)))
             .child(div().flex_none().when(out, |d| d.opacity(0.45)).child(self.face))
             .child(
                 div()
@@ -770,6 +907,7 @@ impl RenderOnce for AskRow {
                     .children(self.small.map(|small| div().text_ui(TypeSize::Caption).text_color(if out { c.text_faint } else { c.text_muted }).child(small))),
             )
             .children(self.end.map(|end| div().flex_none().child(end)))
+            .children(arrow.map(|arrow| div().flex_none().child(arrow)))
     }
 }
 

@@ -450,7 +450,7 @@ impl GroupChatView {
                     self.messages = messages.clone();
                 }
                 self.chat = chat;
-                let asks = Asks { asks: self.chat.asks.clone(), unreadable: None };
+                let asks = Asks { asks: self.chat.asks.clone(), unreadable: None, undos: Vec::new() };
                 self.split.update(cx, |card, cx| card.take(asks, cx));
                 self.composer.update(cx, |composer, cx| composer.set_running(self.chat.discussing, cx));
                 self.show_rows();

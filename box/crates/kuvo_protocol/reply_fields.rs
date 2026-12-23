@@ -159,6 +159,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 | "GET kuvo/peer-session/:computer/:session/asks/events"
         ) {
             ask_marks(answer)?;
+            // What its agents did at once that can be taken back, by the `id` their step carries; and,
+            // where one can't any more, what its line says instead (`past`). One they said no to has both.
+            add(answer, &[], "undos", r#"{"list":{"object":{"id":"string","past?":"string","undo?":"string"}}}"#)?;
         }
         match route.route.as_str() {
             "GET kuvo/groups/:id" | "GET kuvo/groups/:id/events" => {
@@ -415,11 +418,24 @@ const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","why?":"stri
 /// field), `line`, `text`, `markdown` or `diff` (the lines of `patch`); a client shows one it
 /// doesn't know as text. One that's `same` doesn't change: it's shown only with the whole text.
 /// One that's a `bot`'s is drawn with its face, `title` its name, and `small` under its words.
+/// `holds`: why there's no yes just now. A `fact` is one line `now` says whole, with what it's about
+/// for its icon; `more` shows once details are asked for; `changed` differs from what the card said
+/// before; and `first` is how many lines show until the rest is asked for.
+/// Several things proposed together are `rows`, drawn in place of `changes` (which say the same to
+/// read, for a client from before them): `picked` where the person can leave one out, and then the
+/// words of the yes for one of them, for two and so on are `accepts`. A row `made` says where it
+/// `open`s, one that `failed` why; its own `changes` are all it sets.
 const PROPOSAL: &str = r#"{"object":{"kind":"string","version":"string","line?":"string","reason?":"string",
     "look?":{"object":{"color":"string","shape":"string","face":"string"}},
-    "accept?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string",
+    "accept?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string","holds?":"string",
     "changes":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",
-        "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string"}}}}}"#;
+        "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string",
+        "fact?":"string","more?":"bool","changed?":"bool","first?":"number"}}},
+    "accepts?":{"list":"string"},"rows?":{"list":{"object":{"id":"string","title":"string","words?":"string","small?":"string",
+        "look?":{"object":{"color":"string","shape":"string","face":"string"}},"picked?":"bool","made?":"bool","failed?":"string","open?":"string",
+        "changes?":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",
+            "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string",
+            "fact?":"string","more?":"bool","changed?":"bool","first?":"number"}}}}}}}}"#;
 
 /// A queue's actions (#5616): each waiting message's, where it's drawn, and the queue's own.
 fn queue_actions(answer: &mut Shape) -> Result<(), Box<dyn Error>> {

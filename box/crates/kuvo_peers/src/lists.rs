@@ -127,6 +127,9 @@ pub struct BotActivity {
     pub session: String,
     #[serde(default, rename = "lastReply", skip_serializing_if = "Option::is_none")]
     pub last_reply: Option<String>,
+    /// How its first work goes, where an agent proposed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<FirstWork>,
     /// The name of a bot here, for the menu announcements (not sent with its activity).
     #[serde(default, skip_serializing)]
     pub name: Option<String>,
@@ -150,6 +153,17 @@ pub struct BotActivity {
     pub primary_setup: Option<String>,
     #[serde(default, rename = "primaryOnboardingDone", skip_serializing)]
     pub primary_onboarding_done: Option<bool>,
+}
+
+/// How the first work of a bot an agent proposed goes, for the card it was created on.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct FirstWork {
+    /// `working`, `done` or `stopped`; a word this version doesn't know is only passed on.
+    pub state: String,
+    pub words: String,
+    /// The start of what it said once it was through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

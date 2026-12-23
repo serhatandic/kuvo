@@ -64,7 +64,7 @@ pub use picker::{PickerItem, PickerList};
 pub use picker_line::{LineTone, PickerLine, PickerRefresh};
 pub use popover::{PopoverCard, Raised};
 pub use card::Card;
-pub use ask::{AskFact, AskFold, AskFrame, AskLead, AskOption, AskRow};
+pub use ask::{AskFact, AskFold, AskFrame, AskLead, AskOption, AskRow, AskText, FactIcon};
 pub use divider::Divider;
 pub use button::{Button, ButtonSize, ButtonStyle, Leads, ShownState};
 pub use group::{Empty, ListHeader};

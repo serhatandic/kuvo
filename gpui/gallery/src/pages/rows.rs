@@ -38,7 +38,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
 
 /// The one card for everything that asks: every part it can have, answered and folded.
 fn asks(cx: &App) -> impl IntoElement {
-    use kuvo_ui::{AskFact, AskFold, AskFrame, AskLead, AskOption, AskRow, AvatarFrame, ask::{LEAD, changed}, output::{DiffView, OutputWell, parse_patch}};
+    use kuvo_ui::{AskFact, AskFold, AskFrame, AskLead, AskOption, AskRow, AskText, FactIcon, AvatarFrame, ask::{LEAD, changed}, output::{DiffView, OutputWell, parse_patch}};
     let small = |id: &'static str, label: &'static str| Button::new(id, label).size(ButtonSize::Small);
     let fold = |id: &'static str| Button::icon_only(id, IconName::ChevronDown, "Fold").size(ButtonSize::Small);
     let face = |icon: IconName, size: Pixels| AvatarFrame::new(size).tile().child(Icon::new(icon).size(IconSize::Nav));
@@ -79,15 +79,22 @@ fn asks(cx: &App) -> impl IntoElement {
             .child(folded(AskFold::new("a-fold", IconName::Terminal, "Run this command?").detail(Some("npm install ioredis@5")).waits(true).more(2))))
         .child(column()
             .child(bot("a-bot").end(fold("a-bot-fold")).lifted()
-                .part("Read what was merged since the last summary, and sum it up in ten lines or fewer.")
-                .part(AskFact::new(IconName::Clock, "Mondays at 9:00").changed(true))
+                .part(AskText::new("a-bot-job", "Read what was merged since the last summary, and sum it up in ten lines or fewer.\nWhat changed for customers comes first.\nThen fixes, then everything else in one line.\nSay so in one line when nothing changed.", 2, |_, _, _| {}))
+                .text(div().flex().flex_col()
+                    .child(AskFact::new(IconName::Clock, "Starts now, then every Monday at 09:00").changed(true))
+                    .child(AskFact::new(FactIcon::agent("claude-code").expect("its mark"), "Uses your Claude account with Opus 5.6").end(small("a-bot-details", "Details").ghost())))
                 .said(None, "To change something, say so below.")
                 .action(small("a-bot-no", "Not Now").ghost()).action(small("a-bot-yes", "Create").primary()))
             .child(AskFrame::new("a-team", IconName::Bot, "Create these 2 bots?").line(Some("Both on this computer")).lifted()
-                .row(AskRow::new("a-row-1", face(IconName::Bot, LEAD), "Digest", "Sums up what changed").small("Mondays at 9:00").picked(true, |_, _, _| {}))
-                .row(AskRow::new("a-row-2", face(IconName::Bot, LEAD), "Review Buddy", "Reads new pull requests").small("Whenever one is opened").picked(false, |_, _, _| {}))
+                .row(AskRow::new("a-row-1", face(IconName::Bot, LEAD), "Digest", "Sums up what changed").small("Every Monday at 09:00").picked(true, |_, _, _| {}).on_press(|_, _| {}))
+                .row(AskRow::new("a-row-2", face(IconName::Bot, LEAD), "Review Buddy", "Reads new pull requests").small("Whenever one is opened").picked(false, |_, _, _| {}).on_press(|_, _| {}))
                 .action(small("a-team-no", "Not Now").ghost()).action(small("a-team-yes", "Create 1 Bot").primary()))
-            .child(bot("a-working").lifted().part(changed("Mondays at 9:00", cx)).working("Creating…"))
+            .child(AskFrame::new("a-part", IconName::Bot, "1 of 2 bots created").lifted()
+                .row(AskRow::new("a-part-1", face(IconName::Bot, LEAD), "Digest", "Sums up what changed").came(Tone::Success).end(small("a-part-open", "Open Chat").outlined()))
+                .row(AskRow::new("a-part-2", face(IconName::Bot, LEAD), "Review Buddy", "Reads new pull requests").came(Tone::Warning))
+                .said(Some(Tone::Warning), "Review Buddy couldn’t be made: studio-mini didn’t answer.")
+                .action(small("a-part-no", "Not Now").ghost()).action(small("a-part-yes", "Try Again").primary()))
+            .child(bot("a-working").lifted().part(changed("Every Monday at 09:00", cx)).working("Creating…"))
             .child(skill("p-change", "What changes")
                 .band(DiffView::new("p-diff", std::rc::Rc::new(parse_patch("@@ -1,2 +1,2 @@\n 1. Read the changelog from the last tag on.\n-2. Run the tests.\n+2. Run the tests on a clean checkout.\n"))).flush().prose())
                 .said(None, "Saves as your own copy. Updates by anthropics stop.")

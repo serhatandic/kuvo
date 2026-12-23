@@ -3,12 +3,24 @@
 //! What the person changed is kept as they write, and stays through anything that goes wrong.
 use super::*;
 use crate::proposal;
-use kuvo_box::asks::{Proposal, Proposed, ProposedStyle};
+use kuvo_box::asks::{Proposal, Proposed, ProposedRow, ProposedStyle};
+
+/// The face of the bot a card is about.
+pub(super) const FACE: gpui::Pixels = px(40.);
 
 pub(super) struct Proposing {
+    ask: String,
     fields: Vec<Text>,
+    /// Whether all of it shows, where the start of its texts and its first facts did.
+    open: bool,
+    /// The person has looked at what's different: it isn't washed any more.
+    seen: bool,
     /// Whether all of the texts show, where only what differs did first.
     whole: bool,
+    /// The row that's opened, of a card with several.
+    row: Option<String>,
+    /// The rows the person left out.
+    out: std::collections::HashSet<String>,
     /// The changes whose lines show beyond their first.
     unfolded: std::collections::HashSet<String>,
     /// Whether the answer on its way is the yes.
@@ -39,6 +51,11 @@ impl Proposing {
         self.fields.iter().any(|text| text.field.focus_handle(cx).is_focused(window))
     }
 
+    /// The rows a yes is for.
+    fn picked(&self, proposal: &Proposal) -> Vec<String> {
+        proposal.rows.iter().filter(|row| row.picked.is_some() && !self.out.contains(&row.id)).map(|row| row.id.clone()).collect()
+    }
+
     fn field(&self, key: &str) -> Option<&Entity<TextField>> {
         self.fields.iter().find(|text| text.key == key).map(|text| &text.field)
     }
@@ -52,8 +69,15 @@ pub(super) fn prefix(scope: &str, ask: &Ask) -> Option<String> {
     Some(format!("{scope}{:x}:", Sha256::digest(identity)))
 }
 
-fn editable(proposal: &Proposal) -> impl Iterator<Item = &Proposed> {
-    proposal.changes.iter().filter(|change| change.editable)
+fn editable(proposal: &Proposal) -> Vec<Proposed> {
+    proposal.texts().into_iter().filter(|change| change.editable).collect()
+}
+
+/// The words of the yes, for as many as the person left in.
+fn accept_of(proposal: &Proposal, proposing: &Proposing) -> Option<String> {
+    let accept = proposal.accept.clone()?;
+    let many = proposing.picked(proposal).len();
+    Some(proposal.accepts.get(many.max(1) - 1).cloned().unwrap_or(accept))
 }
 
 impl AskCard {
@@ -72,9 +96,15 @@ impl AskCard {
     /// The card shown's fields, with what was written in them before.
     pub(super) fn proposing(&self, cx: &mut Context<Self>) -> Option<Proposing> {
         let proposal = self.proposal()?.clone();
+        let ask = self.shown()?.id().to_owned();
+        // (Proposed again, it's the same card, as open as it was.)
+        let open = self.proposing.as_ref().is_some_and(|before| before.ask == ask && before.open);
         let kept = self.scope.as_ref().and_then(|_| self.shown_prefix()).map(str::to_owned);
         let mut whole = false;
-        let fields = editable(&proposal).map(|change| {
+        let again = self.proposing.as_ref().filter(|before| before.ask == ask);
+        let row = again.and_then(|before| before.row.clone()).filter(|id| proposal.rows.iter().any(|row| row.id == *id));
+        let out = proposal.rows.iter().filter(|row| again.map_or(row.picked == Some(false), |before| before.out.contains(&row.id))).map(|row| row.id.clone()).collect();
+        let fields = editable(&proposal).into_iter().map(|change| {
             let told = change.now.clone().unwrap_or_default();
             let written = kept.as_ref().and_then(|prefix| crate::unsent::words(&format!("{prefix}{}", change.key), cx));
             whole |= written.is_some();
@@ -99,13 +129,14 @@ impl AskCard {
             });
             Text { key: change.key.clone(), told, field, _changes: changes }
         }).collect();
-        Some(Proposing { fields, whole, unfolded: Default::default(), yes: false, refused: None, focus: None })
+        Some(Proposing { ask, fields, open, row, out, seen: false, whole, unfolded: Default::default(), yes: false, refused: None, focus: None })
     }
 
     fn text_changed(&mut self, key: &str, cx: &mut Context<Self>) {
         let kept = self.scope.as_ref().and_then(|_| self.shown_prefix()).map(str::to_owned);
         let Some(proposing) = &mut self.proposing else { return };
         let Some(text) = proposing.fields.iter().find(|text| text.key == key) else { return };
+        proposing.seen = true;
         let written = text.field.read(cx).text().to_owned();
         if let Some(prefix) = kept {
             let words = if written == text.told { "" } else { written.as_str() };
@@ -127,10 +158,11 @@ impl AskCard {
             return;
         }
         let Some(proposing) = &mut self.proposing else { return };
-        if !editable(&proposal).map(|change| &change.key).eq(proposing.fields.iter().map(|text| &text.key)) {
+        let texts = editable(&proposal);
+        if !texts.iter().map(|change| &change.key).eq(proposing.fields.iter().map(|text| &text.key)) {
             self.proposing = self.proposing(cx);
         } else {
-            for (text, change) in proposing.fields.iter_mut().zip(editable(&proposal)) {
+            for (text, change) in proposing.fields.iter_mut().zip(&texts) {
                 let now = change.now.clone().unwrap_or_default();
                 let was = std::mem::replace(&mut text.told, now.clone());
                 if was != now && text.field.read(cx).text() == was {
@@ -158,18 +190,68 @@ impl AskCard {
         cx.notify();
     }
 
+    /// All of it, or its start again. `to`: the text the person pressed, to write in.
+    pub fn open_proposal(&mut self, open: bool, to: Option<&str>, cx: &mut Context<Self>) {
+        let Some(proposing) = &mut self.proposing else { return };
+        proposing.open = open;
+        if let Some(key) = to { proposing.focus = Some(Some(key.to_owned())); }
+        cx.notify();
+    }
+
+    /// One of several, as a card of its own shows it; none: all of them again.
+    pub fn open_row(&mut self, row: Option<&str>, cx: &mut Context<Self>) {
+        let Some(proposing) = &mut self.proposing else { return };
+        proposing.row = row.map(str::to_owned);
+        proposing.open = row.is_some();
+        proposing.focus = Some(None);
+        self.scroll = gpui::ScrollHandle::new();
+        cx.notify();
+    }
+
+    /// Goes back to all of them from one, where one is open.
+    pub(super) fn row_closed(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.proposing.as_ref().is_some_and(|proposing| proposing.row.is_some());
+        if open { self.open_row(None, cx); }
+        open
+    }
+
+    /// Leaves one out of the yes, or takes it in again.
+    pub fn pick_row(&mut self, row: &str, picked: bool, cx: &mut Context<Self>) {
+        if self.answering.is_some() { return; }
+        let Some(proposing) = &mut self.proposing else { return };
+        if picked { proposing.out.remove(row); } else { proposing.out.insert(row.to_owned()); }
+        cx.notify();
+    }
+
+    /// The face of the one that's open.
+    pub(super) fn row_look(&self) -> Option<(&str, &kuvo_box::areas::Look)> {
+        let id = self.proposing.as_ref()?.row.as_deref()?;
+        let row = self.proposal()?.rows.iter().find(|row| row.id == id)?;
+        Some((&row.id, row.look.as_ref()?))
+    }
+
+    /// The person is at the card: what was different, they've seen.
+    pub(super) fn proposal_seen(&mut self, cx: &mut Context<Self>) {
+        if let Some(proposing) = self.proposing.as_mut().filter(|proposing| !proposing.seen) {
+            proposing.seen = true;
+            cx.notify();
+        }
+    }
+
     pub fn accept_proposal(&mut self, cx: &mut Context<Self>) {
         if self.still() { return; }
         let (Some(proposal), Some(proposing)) = (self.proposal().cloned(), &mut self.proposing) else { return };
-        if proposal.accept.is_none() {
+        if proposal.accept.is_none() || proposal.holds.is_some() {
             return;
         }
         let edited = proposing.edited(cx);
         if proposal.by_hand.is_some() && edited.is_empty() {
             return;
         }
+        let picked = (!proposal.rows.is_empty()).then(|| proposing.picked(&proposal));
+        if picked.as_ref().is_some_and(Vec::is_empty) { return; }
         proposing.yes = true;
-        self.answer(Answer::accept(&proposal.version, edited), cx);
+        self.answer(Answer::accept(&proposal.version, edited, picked), cx);
         self.proposal_answering(cx);
     }
 
@@ -203,13 +285,20 @@ impl AskCard {
             field.select_range(0..field.text().len(), cx);
         });
         proposing.whole = true;
+        proposing.open = true;
+        if let Some((row, _)) = key.split_once('/') { proposing.row = Some(row.to_owned()); }
         proposing.refused = Some(key.clone());
         proposing.focus = Some(Some(key));
     }
 
     pub(super) fn proposal_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let proposal = self.proposal()?.clone();
-        let says = self.says();
+        let all = self.proposal()?.clone();
+        let mut says = self.says();
+        // One of several, opened: it's drawn as a card of its own, with the answers to all of them.
+        let one = self.proposing.as_ref()?.row.as_ref().and_then(|row| all.of_row(row));
+        if one.is_some() { (says.line, says.note) = (None, None); }
+        let opened = one.is_some();
+        let proposal = one.unwrap_or_else(|| Proposal { changes: if all.rows.is_empty() { all.changes.clone() } else { Vec::new() }, ..all.clone() });
         let title = says.title.clone();
         let failed = self.failure().is_some();
         let (busy, rests) = (self.answering.is_some(), self.rests());
@@ -228,17 +317,35 @@ impl AskCard {
         }
 
         let named = |part: &str| self.named(part);
-        let field_of = |change: &Proposed| {
-            let field = proposing.field(&change.key).filter(|_| whole)?.clone();
+        let washed = |change: &Proposed| change.changed && !proposing.seen;
+        let field_of = |change: &Proposed, cx: &App| {
+            let field = proposing.field(&change.key).filter(|_| whole && (proposing.open || change.first.is_none()))?.clone();
             let selector = named(&format!("proposal-{}", change.key));
-            Some(div().w_full().debug_selector(move || selector).child(field).into_any_element())
+            let field = div().w_full().debug_selector(move || selector).child(field);
+            Some(if washed(change) { kuvo_ui::ask::changed(field.min_w(px(120.)), cx) } else { field.into_any_element() })
         };
-        let head = proposal.changes.iter().find(|change| change.style == ProposedStyle::Title).and_then(field_of).unwrap_or_else(|| div().child(title).into_any_element());
+        let head = proposal.changes.iter().find(|change| change.style == ProposedStyle::Title).and_then(|change| field_of(change, cx)).unwrap_or_else(|| div().child(title).into_any_element());
         let mut card = self.framed("proposal", head, &says, window, cx);
         let shown: Vec<&Proposed> = proposal.changes.iter().filter(|change| whole || !change.same).collect();
         let bands = shown.iter().filter(|change| change.style == ProposedStyle::Diff).count();
+        // Facts stand together, under a line; what each sets that's longer comes after them.
+        let (facts, shown): (Vec<_>, Vec<_>) = shown.into_iter().partition(|change| change.fact.is_some());
+        let mut facts = Some(facts).filter(|facts| !facts.is_empty());
+        let folds = proposal.changes.iter().any(|change| change.more);
         for change in shown {
-            if let Some(field) = field_of(change) {
+            if change.more && !proposing.open { continue; }
+            // (The job is what the facts are about: they follow it.)
+            if change.style == ProposedStyle::Text && let Some(facts) = facts.take() {
+                card = card.text(self.facts(&facts, folds, proposing, cx));
+            }
+            if let Some(first) = change.first {
+                let text = proposing.field(&change.key).map_or_else(|| change.now.clone().unwrap_or_default(), |field| field.read(cx).text().to_owned());
+                let field = field_of(change, cx);
+                let part = self.start_of(change, text, first, field, washed(change), cx);
+                card = if change.style == ProposedStyle::Text { card.labelled(change.title.clone(), part) } else { card.part(part) };
+                continue;
+            }
+            if let Some(field) = field_of(change, cx) {
                 card = match change.style {
                     ProposedStyle::Title => card,
                     ProposedStyle::Markdown => card.text(field),
@@ -275,11 +382,24 @@ impl AskCard {
             card = proposal::part(card, change, lines, cx);
         }
 
+        if let Some(facts) = facts.take() {
+            card = card.text(self.facts(&facts, folds, proposing, cx));
+        }
+
+        for row in &proposal.rows {
+            card = card.row(self.row_of(row, proposing, cx));
+        }
+        if opened {
+            card = card.aside(self.button("proposal-back", "Back").ghost().icon(IconName::ChevronLeft).on_click(cx.listener(|this, _, _, cx| this.open_row(None, cx))));
+        }
+
         // What went wrong comes first, then what has changed, then what a yes means.
         let trouble;
         (card, trouble) = self.with_trouble(card);
         if self.is_taken_back() { return Some(self.closes(card, cx).into_any_element()); }
-        if !trouble {
+        if !trouble && let Some(holds) = proposal.holds.clone() {
+            card = card.working(holds);
+        } else if !trouble {
             if let Some(note) = proposal.note.clone() {
                 card = card.said(Some(kuvo_ui::Tone::Warning), note);
             }
@@ -304,14 +424,69 @@ impl AskCard {
         if let Some(edit) = proposal.edit.clone().filter(|_| !whole) {
             card = card.action(placed("proposal-edit", button("proposal-edit", edit).outlined().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.edit_proposal(cx)))));
         }
-        if let Some(accept) = proposal.accept.clone().filter(|_| proposal.by_hand.is_none() || edited || busy) {
+        let none = !all.rows.is_empty() && proposing.picked(&all).is_empty();
+        if let Some(accept) = accept_of(&all, proposing).filter(|_| proposal.by_hand.is_none() || edited || busy) {
             let label = if failed && proposing.yes && proposing.refused.is_none() { "Try Again".to_owned() } else { accept };
             let yes = button("proposal-accept", label);
             let yes = if proposal.destructive { yes.destructive() } else { yes.primary() };
-            card = card.action(placed("proposal-accept", yes.loading(busy && proposing.yes).in_place().disabled(rests || busy && !proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
+            card = card.action(placed("proposal-accept", yes.loading(busy && proposing.yes).in_place().disabled(rests || none || proposal.holds.is_some() || busy && !proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
                 if this.presentation == presentation { this.accept_proposal(cx); }
             }))));
         }
         Some(card.into_any_element())
+    }
+
+    /// One of several, on its line: whether it's in, its face, its name and what it does.
+    fn row_of(&self, row: &ProposedRow, proposing: &Proposing, cx: &mut Context<Self>) -> kuvo_ui::AskRow {
+        let id = self.named(&format!("proposal-row-{}", row.id));
+        let face = row.look.as_ref().map_or_else(|| gpui::div().into_any_element(), |look| crate::areas::bot_face(&row.id, look, kuvo_ui::ask::LEAD));
+        // (What the person wrote on it is what they'd say yes to.)
+        let written = |key: &str| proposing.field(&format!("{}/{key}", row.id)).map(|field| field.read(cx).text().to_owned());
+        let edited = |key: &str| proposing.fields.iter().find(|text| text.key == format!("{}/{key}", row.id)).is_some_and(|text| text.field.read(cx).text() != text.told);
+        let title = written("name").filter(|name| !name.trim().is_empty()).unwrap_or_else(|| row.title.clone());
+        let words = written("job").filter(|_| edited("job")).and_then(|job| job.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned)).or_else(|| row.words.clone());
+        let mut line = kuvo_ui::AskRow::new(id, face, title, words.unwrap_or_default());
+        if let Some(small) = &row.small { line = line.small(small.clone()); }
+        let which = row.id.clone();
+        if row.made {
+            line = line.came(kuvo_ui::Tone::Success);
+        } else if row.picked.is_some() && row.failed.is_none() {
+            let (view, which) = (cx.entity().downgrade(), which.clone());
+            line = line.picked(!proposing.out.contains(&row.id), move |on, _, cx| { view.update(cx, |this, cx| this.pick_row(&which, on, cx)).ok(); });
+        } else {
+            line = line.came(kuvo_ui::Tone::Warning);
+        }
+        let view = cx.entity().downgrade();
+        line.on_press(move |_, cx| { view.update(cx, |this, cx| this.open_row(Some(&which), cx)).ok(); })
+    }
+
+    /// What's set in a word or two each, together. Those behind Details show once it's pressed.
+    fn facts(&self, facts: &[&Proposed], folds: bool, proposing: &Proposing, cx: &mut Context<Self>) -> AnyElement {
+        let shown: Vec<_> = facts.iter().filter(|fact| proposing.open || !fact.more).collect();
+        let last = shown.len().saturating_sub(1);
+        div().flex().flex_col().children(shown.into_iter().enumerate().map(|(at, fact)| {
+            let selector = self.named(&format!("proposal-{}", fact.key));
+            let words = SharedString::from(fact.now.clone().unwrap_or_default());
+            let mut line = kuvo_ui::AskFact::new(proposal::fact_icon(fact.fact.as_deref().unwrap_or_default()), words).changed(fact.changed && !proposing.seen);
+            if folds && !proposing.open && at == last {
+                line = line.end(self.button("proposal-details", "Details").ghost().on_click(cx.listener(|this, _, _, cx| this.open_proposal(true, None, cx))));
+            }
+            div().debug_selector(move || selector).child(line)
+        })).into_any_element()
+    }
+
+    /// The first lines of a longer text, and all of it once it's opened: to write in, where it can
+    /// be changed.
+    fn start_of(&self, change: &Proposed, text: String, first: usize, field: Option<AnyElement>, washed: bool, cx: &mut Context<Self>) -> AnyElement {
+        let id = self.named(&format!("proposal-{}", change.key));
+        let open = self.proposing.as_ref().is_some_and(|proposing| proposing.open);
+        if !open {
+            let start = kuvo_ui::AskText::new(id, text, first, cx.listener(|this, _, _, cx| this.open_proposal(true, None, cx))).changed(washed);
+            let key = change.key.clone();
+            return if change.editable { start.on_press(cx.listener(move |this, _, _, cx| this.open_proposal(true, Some(&key), cx))) } else { start }.into_any_element();
+        }
+        let less = self.button(&format!("proposal-{}-less", change.key), "Show Less").ghost().hanging().on_click(cx.listener(|this, _, _, cx| this.open_proposal(false, None, cx)));
+        let whole = field.unwrap_or_else(|| div().w_full().debug_selector(move || id).child(text).into_any_element());
+        div().child(whole).when(change.editable, |d| d.child(div().pt(space::S1).flex().child(less))).into_any_element()
     }
 }
