@@ -25,10 +25,9 @@ const fn tab(id: &'static str, title: &'static str, icon: IconName, sections: &'
 pub(crate) const TABS: &[Tab] = &[
     tab("overview", "Overview", IconName::Computer, &["computer"], "running restart version devices connect macos allows helper"),
     tab("accounts", "Accounts", IconName::User, &["accounts"], "sign in plan provider api key coding agents limits"),
-    tab("agents", "Agents", IconName::Bot, &["models", "new-sessions", "conversations", "agents"], "default model thinking subagents titles summarize"),
-    tab("permissions", "Permissions", IconName::Shield, &["permissions"], "mode new sessions full access ask allow"),
-    tab("projects", "Projects", IconName::Folder, &["git", "worktrees"], "branch commit pull request new projects folder"),
-    tab("browser", "Browser", IconName::Globe, &["browser"], "search engine tabs sign-ins"),
+    tab("agents", "Agents", IconName::Bot, &["conversations"], "summarize"),
+    tab("permissions", "Permissions", IconName::Shield, &["permissions"], "mode new sessions full access ask"),
+    tab("projects", "Projects", IconName::Folder, &["worktrees"], "new projects folder"),
     tab("vault", "Vault", IconName::Hand, &["vault"], "keys passwords secrets"),
     tab("storage", "Storage", IconName::Drive, &["storage"], "disk full free space make room clean up worktrees put away worktree folder older versions downloads"),
     tab("advanced", "Advanced", IconName::Sliders, &[], ""),
@@ -38,13 +37,28 @@ pub(crate) const TABS: &[Tab] = &[
 pub(crate) const FIRST_TAB: &str = "overview";
 
 /// A computer's box sections drawn on one of the topics instead: the same on all your
-/// computers (the topic, then the section).
-pub const SHARED: &[(&str, &str)] = &[("general", "clock"), ("appearance", "activity"), ("agents", "instructions")];
+/// computers (the topic, then the section), in the topic's order.
+pub const SHARED: &[(&str, &str)] = &[
+    ("general", "clock"),
+    ("general", "browser"),
+    ("appearance", "activity"),
+    ("agents", "instructions"),
+    ("agents", "models"),
+    ("agents", "new-sessions"),
+    ("agents", "git"),
+    ("agents", "agents"),
+    ("permissions", "rules"),
+];
 
 /// A computer's box sections drawn elsewhere in the app, not in Settings: archived sessions are
 /// the sessions list's filter; skills and servers are in Marketplace (the Agents tab points there).
-/// The usage switches in older Accounts pages are superseded by Notifications.
-pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp", "usage"];
+/// The usage switches in older Accounts pages are superseded by Notifications. What computers that
+/// are away keep for themselves is on each one's own Overview.
+pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp", "usage", AWAY];
+
+/// The section with what each computer that's away keeps for itself: drawn on that computer's own
+/// Overview, from the window's computer, while it can't answer for itself.
+pub(crate) const AWAY: &str = "away";
 
 /// The tab that draws `section`, one its box lists (a tab's own id is its own): the one its box
 /// names (`given`), else this table's, and Advanced for one it can't place. What only names a
@@ -67,7 +81,23 @@ pub fn drawn_in_settings(section: &str) -> bool {
 
 /// Whether `section` is drawn on one of the topics or elsewhere, rather than on a tab.
 pub(crate) fn off_tabs(section: &str) -> bool {
-    ELSEWHERE.contains(&section) || SHARED.iter().any(|(_, shared)| *shared == section)
+    ELSEWHERE.contains(&section) || shared_topic(section).is_some()
+}
+
+/// The topic `section` is drawn on, where it's the same on all your computers.
+pub(crate) fn shared_topic(section: &str) -> Option<&'static str> {
+    SHARED.iter().find(|(_, shared)| *shared == section).map(|(topic, _)| *topic)
+}
+
+/// The topic that a place on a computer by the name `place` opens instead. (One of its tabs' own
+/// name is that tab, though a shared section has it too.)
+pub fn topic_of(place: &str) -> Option<&'static str> {
+    shared_topic(place).filter(|_| tab_called(place).is_none())
+}
+
+/// The tab whose own name is `id`.
+pub fn tab_called(id: &str) -> Option<&'static Tab> {
+    TABS.iter().find(|tab| tab.id == id)
 }
 
 /// The shared sections drawn on `topic`.

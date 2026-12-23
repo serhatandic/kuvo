@@ -25,6 +25,7 @@ impl Target {
             self.kind,
             SharedKind::SetupUsageDisplay
                 | SharedKind::SetupUsageNotices
+                | SharedKind::SetupChoices
                 | SharedKind::SetupNames
                 | SharedKind::SetupTimeZone
                 | SharedKind::SetupPersonalities
@@ -533,6 +534,7 @@ fn normalize(
         SetupUsageNotices if crate::usage_notices::is_field(key) => {
             crate::usage_notices::Delivery::read(value).map(|_| value.clone())
         }
+        SetupChoices => crate::choices::accepted(key, value),
         SetupNames if fields.contains_key(key) => {
             let name = preferences::short_name(value.as_str()?, 100);
             (!name.is_empty()).then(|| json!(name))
@@ -580,6 +582,12 @@ fn project(files: &Files, link: &Link, kind: SharedKind) -> Result<Map<String, V
         }
         SetupUsageNotices => {
             fields = value.as_object().cloned().unwrap_or_default();
+        }
+        SetupChoices => {
+            fields = value.as_object().cloned().unwrap_or_default();
+            // (A computer's own go with it.)
+            let members = link.member_list()?.boxes;
+            fields.retain(|key, _| crate::choices::whose(key).is_none_or(|computer| members.iter().any(|peer| peer.key == computer)));
         }
         SetupPrimaryBotReports => {
             for peer in link.member_list()?.boxes {
@@ -662,7 +670,7 @@ fn new_value(
             };
             Ok(json!(preferences::Zone::choose(zone, before.as_ref())?))
         }
-        SetupNames | SetupUsageNotices => {
+        SetupNames | SetupUsageNotices | SetupChoices => {
             let mut fields = current.clone();
             fields.extend(changed.clone());
             Ok(json!(fields))
@@ -865,7 +873,10 @@ pub(crate) fn apply(
             let changed_since = || history.versions[index + 1..]
                 .iter()
                 .any(|version| field(&version.fields, key) != original);
-            if kind == SharedKind::SetupUsageDisplay && matches!(key.as_str(), crate::ring_pins::UNIT | "pauseCaps") && changed_since() {
+            // (Nobody is asked to pick between two of these: who made the later one is told what counts.)
+            let settles_itself = kind == SharedKind::SetupChoices
+                || kind == SharedKind::SetupUsageDisplay && matches!(key.as_str(), crate::ring_pins::UNIT | "pauseCaps");
+            if settles_itself && changed_since() {
                 return Ok((None, decision(&edit.operation, "refresh", &revision, &[])));
             }
             if &wanted == original || &wanted == accepted {

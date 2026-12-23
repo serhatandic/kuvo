@@ -928,7 +928,7 @@ fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mu
     }
 
     cx.executor().allow_parking();
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, _, cx) = open(cx, stand_in.clone());
     cx.simulate_resize(size(px(1200.), px(2000.)));
@@ -940,13 +940,13 @@ fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mu
     assert!(shown(cx, "settings-tabs") && shown(cx, "settings-computer-key_devbox"));
     wait_for_tab(cx, |_| !devbox.seen_at("GET", overview).is_empty());
     assert_eq!(stand_in.seen_at("GET", overview).len(), here, "never through this Mac");
-    click(cx, "settings-tab-browser");
-    wait_for_tab(cx, |cx| shown(cx, "row-never-staging.example"));
-    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Browser"));
+    click(cx, "settings-tab-projects");
+    wait_for_tab(cx, |cx| shown(cx, "row-folder-staging"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Projects"));
     // The Settings button, from elsewhere, opens Settings as it was left.
     click(cx, "rail-sessions");
     click(cx, "rail-settings");
-    assert!(shown(cx, "row-never-staging.example"), "devbox's Browser, as it was left");
+    assert!(shown(cx, "row-folder-staging"), "devbox's Projects, as it was left");
 }
 
 /// A failed try names the computer it's about (`retryKey`), at an address other than the one the

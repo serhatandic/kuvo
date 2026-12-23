@@ -506,17 +506,17 @@ fn month_later_folds_up_to_date_bots_and_shows_nothing_new_when_all_are_current(
     assert!(shown(cx, "import-folded-5 bots already in Kuvo"));
 }
 
-/// A computer's Agents tab in Settings has no Bring Your Bots Over (New Bot and the first run do),
+/// Agents in Settings has no Bring Your Bots Over (New Bot and the first run do),
 /// nor a pointer to Marketplace.
 #[gpui::test]
-fn settings_agents_tab_offers_no_import_nor_marketplace(cx: &mut TestAppContext) {
+fn settings_agents_offers_no_import_nor_marketplace(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.bot_import();
     let (workspace, cx) = open(cx, stand_in);
-    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("box//agents", window, cx));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/agents", window, cx));
     cx.run_until_parked();
     let place = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place())));
-    assert_eq!(place.as_deref(), Some("box//agents"), "the Agents tab is open");
+    assert_eq!(place.as_deref(), Some("yours/agents"), "Agents is open");
     assert!(!shown(cx, "row-import-bots") && !shown(cx, "row-marketplace-apps"));
 }
 

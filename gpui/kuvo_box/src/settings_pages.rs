@@ -825,6 +825,21 @@ pub fn file_size(bytes: u64) -> String {
     unit(step).display(bytes as f64)
 }
 
+/// What's said of a row's value, apart from its line.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Said {
+    pub words: String,
+    #[serde(default)]
+    pub undo: Option<Undo>,
+}
+
+/// The value a row had before, to choose again.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Undo {
+    pub title: String,
+    pub value: Value,
+}
+
 /// A row, with its kind's fields (those of other kinds are left empty).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Row {
@@ -837,6 +852,9 @@ pub struct Row {
     pub last_seen: Option<u64>,
     #[serde(default)]
     pub line: Option<String>,
+    /// Who changed what counts on every computer, or that a change waits.
+    #[serde(default)]
+    pub said: Option<Said>,
     #[serde(default)]
     pub tone: Tone,
     pub kind: Kind,

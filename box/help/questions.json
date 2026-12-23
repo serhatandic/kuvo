@@ -453,8 +453,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "{computer}",
-      "Browser",
+      "General",
       "Search engine"
     ],
     "platforms": [
@@ -468,8 +467,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "{computer}",
-      "Browser",
+      "General",
       "Offer to save sign-ins"
     ],
     "platforms": [
@@ -498,8 +496,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "{computer}",
-      "Projects",
+      "Agents",
       "Branch prefix"
     ],
     "platforms": [
@@ -513,8 +510,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "{computer}",
-      "Projects",
+      "Agents",
       "Commit instructions"
     ],
     "platforms": [
@@ -528,8 +524,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "{computer}",
-      "Projects",
+      "Agents",
       "Pull request instructions"
     ],
     "platforms": [
@@ -573,7 +568,6 @@
     "path": [
       "Sidebar",
       "Settings",
-      "{computer}",
       "Agents",
       "Agent"
     ],
@@ -588,7 +582,6 @@
     "path": [
       "Sidebar",
       "Settings",
-      "{computer}",
       "Agents",
       "Thinking"
     ],
@@ -603,9 +596,22 @@
     "path": [
       "Sidebar",
       "Settings",
-      "{computer}",
       "Agents",
       "Default model"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where do I choose what agents may do without asking?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Permissions",
+      "What Agents May Do"
     ],
     "platforms": [
       "mac",
@@ -618,7 +624,6 @@
     "path": [
       "Sidebar",
       "Settings",
-      "{computer}",
       "Agents",
       "New Agent…"
     ],

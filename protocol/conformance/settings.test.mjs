@@ -202,11 +202,11 @@ async function joined(t, options) {
   return { studio, lab, main, member };
 }
 
-test("a newly joined computer can read and change its own model defaults", { timeout: 60000 }, async t => {
+test("a model chosen on a newly joined computer counts on every computer", { timeout: 60000 }, async t => {
   const { lab, main, member } = await joined(t);
-  const tab = await member("GET", "kuvo/settings/tabs/agents");
-  assert.equal(tab.status, 200, tab.text);
-  const models = tab.json.sections.find(section => section.id === "models");
+  const answer = await member("GET", "kuvo/settings/models");
+  assert.equal(answer.status, 200, answer.text);
+  const models = answer.json;
   assert.deepEqual(models.groups.flatMap(group => group.rows.map(item => item.id)),
     ["new-model", "title-model", "subagent-model"]);
   assert.equal(row(models, "new-model").value, "automatic");
@@ -216,7 +216,7 @@ test("a newly joined computer can read and change its own model defaults", { tim
   });
   assert.equal(changed.status, 200, changed.text);
   assert.equal(row((await member("GET", "kuvo/settings/models")).json, "new-model").value, "test/example");
-  assert.equal(row((await main("GET", "kuvo/settings/models")).json, "new-model").value, "automatic");
+  await until(async () => row((await main("GET", "kuvo/settings/models")).json, "new-model").value === "test/example", "Studio never took the model chosen on Lab.", 30000);
 });
 
 test("another computer's Permissions and Accounts remain its own; subagents are shared", { timeout: 120000 }, async t => {
@@ -623,7 +623,7 @@ test("a search finds this computer's sections by their words, and the rows and l
   assert.ok(!existsSync(path.join(box.home, "run/storage-sizes.json")), "Nothing was measured.");
   // A section by its own words, first; then its rows, each with its card's title.
   const engine = await search("Search ENGINE");
-  assert.deepEqual(engine[0], { section: "browser", title: "Browser", line: "The browser's search engine, and offering to save sign-ins." });
+  assert.deepEqual(engine[0], { section: "browser", title: "Browser", line: "The browser's search engine, and offering to save sign-ins, on every computer." });
   assert.ok(engine.some(f => f.section === "browser" && f.row === "search-engine" && f.title === "Search engine"), JSON.stringify(engine));
   // Every word, in the row's own words or with its card's and page's.
   const branch = await search("branch prefix");
@@ -648,9 +648,9 @@ test("settings lists sections and keeps the conversation threshold with its own 
   const index = await ask("GET","kuvo/settings");
   assert.equal(index.status,200,index.text);
   // (Rust: the Activity Card its own section, MCP drawn in Marketplace rather than listed.)
-  assert.deepEqual(index.json.sections.map(s => s.id),["clock","instructions","activity","conversations","permissions","browser","computer","git","worktrees","storage","archived","new-sessions","agents","vault","advanced","accounts","models","usage"]);
+  assert.deepEqual(index.json.sections.map(s => s.id),["clock","instructions","activity","conversations","permissions","rules","browser","computer","git","worktrees","storage","archived","new-sessions","agents","vault","advanced","accounts","models","usage"]);
   // Each says the computer's tab it's drawn on; none for the setup's or what's drawn elsewhere.
-  assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault",advanced:"advanced",accounts:"accounts",models:"agents",usage:"accounts"});
+  assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",rules:null,browser:null,computer:"overview",git:null,worktrees:"projects",storage:"storage",archived:null,"new-sessions":null,agents:null,vault:"vault",advanced:"advanced",accounts:"accounts",models:null,usage:"accounts"});
   write(path.join(box.home, "box", "conversation-compaction.json"), '"600000"');
   const shown = await ask("GET","kuvo/settings/conversations");
   assert.equal(shown.status,200,shown.text);
@@ -859,8 +859,8 @@ test("Permissions keeps a rule without rewriting an unrelated rule, and refuses 
   assert.ok(!full.choices.some(choice=>choice.id==="fullAccess"));
   const denied = await ask("PATCH","kuvo/settings/permissions",{row:full.id,was:full.revision,value:"fullAccess"});
   assert.ok([400,403].includes(denied.status),denied.text);
-  const edit = row(shown.json,"when-edit");
-  const saved = await ask("PATCH","kuvo/settings/permissions",{row:edit.id,was:edit.revision,value:"deny"});
+  const edit = row((await ask("GET","kuvo/settings/rules")).json,"when-edit");
+  const saved = await ask("PATCH","kuvo/settings/rules",{row:edit.id,was:edit.revision,value:"deny"});
   assert.equal(saved.status,200,saved.text);
   assert.equal(row(saved.json,edit.id).value,"deny");
   assert.deepEqual((await ask("GET","kuvo/config")).json.permissions,[{action:"edit",resource:"*",effect:"deny"},prior]);
@@ -1454,17 +1454,17 @@ test("Permissions changes serialize per row, keep unrelated rows and follow the 
   write(path.join(box.home,settingsFile),JSON.stringify({permissions:[otherRule]}));
   const record=await box.start().ready();
   const ask=box.connect(record);
-  const first=(await ask("GET","kuvo/settings/permissions")).json;
-  const shell=row(first,"when-shell"), other=row(first,"default-mode");
-  const parallel=await Promise.all(["ask","deny"].map(value=>ask("PATCH","kuvo/settings/permissions",{row:shell.id,was:shell.revision,value})));
+  const first=(await ask("GET","kuvo/settings/rules")).json;
+  const shell=row(first,"when-shell"), edits=row(first,"when-edit"), other=row((await ask("GET","kuvo/settings/permissions")).json,"default-mode");
+  const parallel=await Promise.all(["ask","deny"].map(value=>ask("PATCH","kuvo/settings/rules",{row:shell.id,was:shell.revision,value})));
   assert.deepEqual(parallel.map(r=>r.status).sort(),[200,409]);
   const current=parallel.find(r=>r.status===200).json;
-  assert.equal(row(current,other.id).revision,other.revision);
+  assert.equal(row(current,edits.id).revision,edits.revision);
   const mode=await ask("PATCH","kuvo/settings/permissions",{row:other.id,was:other.revision,value:"acceptEdits"});
   assert.equal(mode.status,200,mode.text);
   assert.equal((await ask("GET","kuvo/approval")).json.default,"acceptEdits");
-  const saved=row(mode.json,shell.id);
-  const reset=await ask("PATCH","kuvo/settings/permissions",{row:saved.id,was:saved.revision,value:"allow"});
+  const saved=row(current,shell.id);
+  const reset=await ask("PATCH","kuvo/settings/rules",{row:saved.id,was:saved.revision,value:"allow"});
   assert.equal(reset.status,200,reset.text);
   assert.deepEqual((await ask("GET","kuvo/config")).json.permissions,[otherRule]);
   const stream=await openLine(record,"","kuvo/settings/permissions/events");
@@ -2604,15 +2604,15 @@ test("Vault answers what agents wait on you for from the page: once from any cli
 });
 
 // Settings › Permissions, on a computer whose engine settings hold one rule of yours.
-const permissionsBox=async(t,name)=>{
+const permissionsBox=async(t,name,section="rules")=>{
   const {computer}=await bench(t);
   const box=await computer(name);
   const file=path.join(box.home,settingsFile);
   write(file,JSON.stringify({permissions:[{action:"shell",resource:"git push *",effect:"ask"}]}));
   const record=await box.start().ready();
   const ask=box.connect(record);
-  const page=async()=>{const r=await ask("GET","kuvo/settings/permissions");assert.equal(r.status,200,r.text);return r.json;};
-  const change=(r,value,was=r.revision)=>ask("PATCH","kuvo/settings/permissions",{row:r.id,value,was});
+  const page=async()=>{const r=await ask("GET","kuvo/settings/"+section);assert.equal(r.status,200,r.text);return r.json;};
+  const change=(r,value,was=r.revision)=>ask("PATCH","kuvo/settings/"+section,{row:r.id,value,was});
   // (Atomically, as an editor saves: a reader following the page never sees a half-written file.)
   const rules=value=>{
     if(value===undefined)return JSON.parse(readFileSync(file,"utf8")).permissions;
@@ -2626,7 +2626,7 @@ const permissionsBox=async(t,name)=>{
 };
 
 test("Permissions Full Access can't be turned on here and says why; once confirmed it's a mode new sessions can start in", async t => {
-  const {ask,page,change}=await permissionsBox(t,"Full Access");
+  const {ask,page,change}=await permissionsBox(t,"Full Access","permissions");
   // (Rust: Full Access is one of the modes new sessions start in, on the first row, once it's confirmed in a conversation.)
   const off=row(await page(),"default-mode");
   assert.equal(row(await page(),"full-access"),undefined);
@@ -2670,7 +2670,7 @@ test("Permissions writes each choice as a rule for everything, keeps the others,
   assert.deepEqual(rules(),[{action:"edit",resource:"*",effect:"ask"},{action:"shell",resource:"*",effect:"ask"}]);
   rules({shell:"ask"});
   const unlistedPage=await page();
-  assert.deepEqual(unlistedPage.groups.map(group=>group.id),["approval"]);
+  assert.deepEqual(unlistedPage.groups,[]);
   assert.equal(unlistedPage.notes[0].tone,"warning");
   assert.match(unlistedPage.notes[0].words,/Couldn't read settings/);
   assert.equal((await ask("PATCH","kuvo/config",{changes:[{path:["permissions"],value:[]}]})).status,409);
@@ -2698,7 +2698,7 @@ test("Permissions picking what applies with no rule writes none, so Plan mode's 
   assert.deepEqual(rules()[0],{action:"edit",resource:"*",effect:"deny"});
   assert.equal((await change(row(await page(),"when-edit"),"allow")).status,200);
   assert.deepEqual(rules(),[{action:"shell",resource:"git push *",effect:"ask"}]);
-  const events=await openLine(record,"","kuvo/settings/permissions/events");
+  const events=await openLine(record,"","kuvo/settings/rules/events");
   try {
     const frames=events.frames();
     assert.equal(row((await frames.next()).value,"when-webfetch").value,"allow");
@@ -3561,9 +3561,9 @@ test("Models describes the choices, keeps a default and supplies the complete mo
   box.engine.providers = [{ id: "openai", name: "OpenAI" }];
   box.engine.models = [{ providerID: "openai", id: "example", name: "Example Model" }];
   const ask = box.connect(await box.start().ready());
-  const tab = await ask("GET", "kuvo/settings/tabs/agents");
+  const tab = await ask("GET", "kuvo/settings/models");
   assert.equal(tab.status, 200, tab.text);
-  const models = tab.json.sections.find(s => s.id === "models");
+  const models = tab.json;
   const model = row(models, "new-model");
   assert.ok(model, tab.text);
   assert.equal(model.kind, "choice", tab.text);
@@ -3594,9 +3594,6 @@ test("Models describes the choices, keeps a default and supplies the complete mo
   assert.equal(row(changed.json, "title-model").words, "The session’s model");
   assert.equal(row(changed.json, "subagent-model").words, "Same as the conversation");
   assert.equal((await ask("GET", "kuvo/config")).json.model, "openai/example");
-  const after = await ask("GET", "kuvo/settings/tabs/agents");
-  assert.equal(after.status, 200, after.text);
-  assert.equal(row(after.json.sections.find(s => s.id === "models"), model.id).words, "Example Model · High");
   const automatic = await ask("PATCH", "kuvo/settings/new-sessions", {
     row: thinking.id, was: (await readThinking()).revision, value: "automatic"
   });

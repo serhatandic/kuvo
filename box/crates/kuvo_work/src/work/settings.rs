@@ -49,12 +49,16 @@ impl WorkSettings {
             .unwrap_or_default()
     }
 
-    /// Your home folder here.
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
     /// Whether this computer is a Mac.
     pub fn is_mac(&self) -> bool {
         self.is_mac
     }
 
+    /// Your home folder here.
     pub fn account(&self) -> &Path {
         &self.account
     }

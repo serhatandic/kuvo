@@ -1705,6 +1705,12 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     }
     assert!(groups.iter().map(|group| group.rows.len()).sum::<usize>() < shortcuts.len());
     // Search keeps only what it finds, within its groups, by what it does, where or its keys.
+    let subs = kuvo::settings::keyboard::groups(&shortcuts, "sub-sessions");
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].title, "Sidebar & sessions");
+    for (action, key) in [("sidebar::WalkUnfold", "→"), ("sidebar::WalkFold", "←")] {
+        assert!(subs[0].rows.iter().any(|row| row.matches(&query(action)) && row.keys == Keys::One(key.into())), "{action}: {subs:?}");
+    }
     let found = kuvo::settings::keyboard::groups(&shortcuts, &query("model_picker::Row3"));
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].title, groups[3].title);

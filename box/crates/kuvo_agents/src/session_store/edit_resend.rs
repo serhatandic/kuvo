@@ -225,7 +225,7 @@ impl SessionStore {
                     None => false,
                 };
                 if !kept {
-                    return Err(io::Error::new(ErrorKind::InvalidInput, FILES_GONE));
+                    return Err(self.no_files(id, message).await);
                 }
                 let status = self.revert_status(id, message).await?;
                 if status["canRestoreFiles"] != true {

@@ -47,6 +47,14 @@ pub(crate) fn item(row: &mut Value) {
         running["line"] = json!("At its next step");
     }
     let idle = json!({ "go": action("now", "Send Now", Some("Send it now")), "menu": menu(false) });
+    // (Said by what's offered, not as a field: an older box refuses a queue with one it doesn't know.)
+    if row.as_object_mut().and_then(|row| row.remove("handedOver")) == Some(json!(true)) {
+        // Its agent has it: nothing takes it back, and it's where it'll be read.
+        running = json!({ "line": "At its next step", "menu": [] });
+        row["actions"] = json!({ "running": running, "idle": { "menu": [] } });
+        row["shownIn"] = json!("conversation");
+        return;
+    }
     row["actions"] = json!({ "running": running, "idle": idle });
     row["shownIn"] = json!(if !queued && !held { "conversation" } else { "composer" });
 }
@@ -130,6 +138,20 @@ mod tests {
         assert_eq!(on_box["actions"]["running"]["go"]["id"], "now");
         assert!(on_box["actions"]["running"]["line"].is_null());
         assert_eq!(on_box["shownIn"], "composer");
+    }
+
+    // Once the agent has it, nothing is offered that can't be done any more.
+    #[test]
+    fn a_message_its_agent_has_waits_in_the_conversation_with_nothing_to_press() {
+        for held in [false, true] {
+            let row = acted(json!({ "id": "m1", "from": null, "on": "engine", "delivery": "steer", "held": held, "handedOver": true }));
+            assert_eq!(row["shownIn"], "conversation");
+            assert!(row.get("handedOver").is_none(), "an older box knows no such field");
+            for state in ["running", "idle"] {
+                assert!(row["actions"][state]["go"].is_null() && ids(&row["actions"][state]).is_empty(), "{state}: {row}");
+            }
+            assert_eq!(row["actions"]["running"]["line"], "At its next step");
+        }
     }
 
     #[test]
