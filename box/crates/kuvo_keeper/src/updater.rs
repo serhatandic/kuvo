@@ -734,6 +734,11 @@ impl Updater {
                 eprintln!("Recording the prepared release: {error}");
             }
         }
+        // (Another release, or a choice about betas, may have come while this one was made ready.)
+        let still_counts = || read_feed(home, &self.keys).is_some_and(|newest| newest.envelope() == candidate.envelope());
+        if !still_counts() {
+            return Ok(());
+        }
         if let Ok(release) = local.target() {
             // (An updater that just started on a release it knew already: its feed is read in a moment, and
             // the updater is replaced before the box. Without a network the box doesn't wait for that.)
@@ -743,8 +748,7 @@ impl Updater {
             self.replace_itself(release).await;
         }
         if clock_now(home) >= switch_at
-            && read_feed(home, &self.keys)
-                .is_some_and(|newest| newest.envelope() == candidate.envelope())
+            && still_counts()
             && !home.root().join("backup/restoring").exists()
             && !update_status::legacy_updating(home)
         {
