@@ -128,7 +128,7 @@ impl Words {
     /// How a step with these words ended, as its call's end says (`state`: its `error` and
     /// `metadata`), and its words as they're true then.
     pub(super) fn ends(&mut self, failed: bool, state: &Value) -> End {
-        if failed && let Some(why) = tool_words::never_ran(&state["error"]) {
+        if failed && let Some(why) = tool_words::refusal_or_stop(&state["error"]) {
             return End::Not(why);
         }
         let told = || {
