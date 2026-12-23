@@ -221,6 +221,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 // The words to show for each row, beside the title and name someone gave it.
                 add(answer, &["projects", "*"], "displayName", r#""string""#)?;
                 add(answer, &["sessions", "*"], "displayTitle", r#""string""#)?;
+                // Its sub-sessions, as the merged list alone says them.
+                add(answer, &["sessions", "*"], "subSessions", r#"{"list":"string"}"#)?;
                 // Chats and Pinned in the order they show, cut as a project's list is.
                 add(answer, &[], "chats", CUT_LIST)?;
                 add(answer, &[], "pinned", CUT_LIST)?;
@@ -233,6 +235,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["sessions", "*", "facts"], "atWork", r#""bool""#)?;
                 add(answer, &["projects", "*", "facts"], "displayName", r#""string""#)?;
                 add(answer, &["sessions", "*", "facts"], "displayTitle", r#""string""#)?;
+                add(answer, &["sessions", "*", "facts"], "subSessions", r#"{"list":"string"}"#)?;
             }
             "GET kuvo/work" => {
                 for rows in ["sessions", "lastSeenSessions"] {

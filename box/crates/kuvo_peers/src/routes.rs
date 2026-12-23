@@ -37,6 +37,7 @@ pub const FEATURES: &[&str] = &[
     "line.merged-sessions",
     // (`kuvo/setup/sessions/list/events?changes=rows`: only the rows changed, #5346.)
     "line.merged-sessions.changes",
+    crate::lists::SUB_SESSIONS_FEATURE,
     "line.merged-waiting",
     "line.setup-lists",
     "line.pending-computers",
@@ -291,7 +292,11 @@ pub fn merged_project_page(
     project: &str,
     shown: usize,
     step: u32,
+    under: bool,
 ) -> Option<get_kuvo_sessions_page::Status200> {
+    if under {
+        return lists::page_under(&peers.view(), peers.now(), project, shown, step);
+    }
     let sidebar = peers.view().sidebar(peers.now())?;
     Some(lists::page(&sidebar.sessions, project, shown, step))
 }
@@ -424,7 +429,8 @@ fn follow_merged<R>(
     let peers = peers.clone();
     registry.register::<R, _, _>(Access::Any, move |call| {
         let only_changes = query(&call.request.path, "changes").as_deref() == Some("rows");
-        let mut merged = lists::MergedList::default();
+        // (Its lists with the sessions another started only under it, where a client draws them so.)
+        let mut merged = lists::MergedList::new(query(&call.request.path, "started").as_deref() == Some("under"));
         let first = line(&mut merged, &peers.view(), peers.now(), only_changes);
         let answer = if let (None, Some(message)) = (&first, refuse_initial) {
             Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, message))

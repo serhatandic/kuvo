@@ -213,6 +213,11 @@ fn sidebar(cx: &App) -> impl IntoElement {
                 .trailing(time("5m", cx))
                 .hover_trailing(more()),
         )
+        // (What folds under a row: its arrow, in the mark's place, under the pointer and unfolded.)
+        .child(NavRow::new("r-folded", "Rate limits per API key").shown(RowState::Hovered).trailing(time("20m", cx))
+            .fold(false, "Show 3 sub-sessions", "Show 3 sub-sessions", |_, _, _| {}))
+        .child(NavRow::new("r-unfolded", "Move the blog to the new CMS").trailing(time("1h", cx))
+            .fold(true, "Hide 1 sub-session", "Hide 1 sub-session", |_, _, _| {}))
         .child(NavRow::new("r-api", "API").leading(Avatar::new("API").size(px(18.))).trailing(time("1h", cx)))
         .child(NavRow::new("r-infra", "Infra").leading(Avatar::new("Infra").size(px(18.))).muted(true).trailing(time("2w", cx)))
         // A side panel's group, with how many are in it.

@@ -1048,6 +1048,20 @@ the line with `tried=1` to show `retry`. The general offline list still omits st
   targets are hidden. The first entry can be opened directly when none is shown.
   Mark All uses the same unread-turn eligibility on each owner, and also reads the
   separate Bots and group chat marks; it reports an incomplete read rather than success.
+- **A session's sub-sessions** (`sessions.sub-sessions`): in the merged list
+  (`kuvo/setup/sessions/list/events`) a session's row has `subSessions`, the ids of its
+  subagents, its side chats, and the sessions and reviews it started, on any computer: those
+  waiting on you first, then those at work, then the newest. Each has its own row in the list, with
+  its title and state. Archived ones are left out, and a row without the field has none. The box
+  that makes the merged list works them out from the rows it has; computers never send them to
+  each other, and `kuvo/sessions/list` doesn't say them. A box without the feature says only a
+  session's `subagents`.
+  A client that draws them under their session follows the list with `started=under`: a session
+  another started is then left out of its project's list, or `chats` (`shown`, `total`, `more`),
+  where that one is in the same list. It keeps its own row while it's pinned, when its starter is a
+  bot, archived, in another project or itself listed only under another, and always in `pinned`. A
+  session over one at work or waiting on you is ordered as those are. The cursors of these lists
+  give their pages the same way.
 
 ### What waits on you
 
