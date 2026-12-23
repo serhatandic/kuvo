@@ -336,6 +336,30 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A new session with `words` typed and the cursor after them, nothing sent. What was already
+    /// written there stays, over them.
+    pub fn draft_session(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_session(None, window, cx);
+        let field = self.landing.read(cx).field().clone();
+        field.update(cx, |field, cx| {
+            let had = field.text().trim_end().to_owned();
+            let text = if had.is_empty() || had == words.trim_end() { words.to_owned() } else { format!("{had}\n\n{words}") };
+            field.set_text(text, cx);
+        });
+    }
+
+    /// A chat the box began, with `words` typed and the cursor after them. Nothing is sent.
+    pub fn open_begun(&mut self, session: &str, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.started.insert(session.to_owned(), None);
+        let composer = self.composer_on(session, self.client.clone(), None, window, cx);
+        let field = composer.read(cx).field().clone();
+        // (Begun before and not sent: what's typed there stays.)
+        if field.read(cx).text().trim().is_empty() {
+            field.update(cx, |field, cx| field.set_text(words.to_owned(), cx));
+        }
+        self.open_session_now(session, window, cx);
+    }
+
     /// Marks `shown` as the composer on screen, and every other as not.
     pub(super) fn show_composer(&mut self, shown: Option<&Entity<Composer>>, cx: &mut Context<Self>) {
         let all: Vec<Entity<Composer>> = self.composers.values().map(|(composer, _)| composer.clone()).chain([self.landing.clone()]).collect();
@@ -602,18 +626,11 @@ impl Workspace {
                 self.read_startable(computer.clone(), cx);
                 cx.notify();
             }
-            // Its model's Sign In (or Install, Add Key): the accounts of the computer it runs on.
-            // (Its composer knows its computer, a bot's on another before any list has it too.)
-            ComposerEvent::Accounts { session, computer } => self.open_accounts(session, computer.as_deref(), window, cx),
+            // Its model's Sign In (or Install, Add Key): your accounts, on every computer.
+            ComposerEvent::Accounts => self.show_setting(crate::settings::ACCOUNTS, window, cx),
             // (A group chat's composer is its chat's; what's on its way, its conversation's.)
             ComposerEvent::Submitted | ComposerEvent::StopRequested | ComposerEvent::Wrote | ComposerEvent::Outgoing => {}
         }
     }
 
-    /// A model's Sign In (or Install, Add Key), from `session`'s composer or its side chat's: the
-    /// accounts of the computer it runs on (`computer`, by its key; none: as the lists say).
-    pub(super) fn open_accounts(&mut self, session: &str, computer: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let computer = computer.map(str::to_owned).or_else(|| self.listing.computer_of(session).map(|on| on.id.clone())).or_else(|| self.started_on.get(session).cloned()).unwrap_or_default();
-        self.show_setting(&crate::settings::box_key(&computer, "accounts"), window, cx);
-    }
 }

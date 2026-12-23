@@ -596,11 +596,11 @@ fn a_signed_out_account_offers_sign_in_which_opens_accounts(cx: &mut TestAppCont
     assert!(button.top() >= bounds(cx, "ledger-rows").unwrap().bottom());
     assert!(shown(cx, "ledger-claude-$20-fullest-Signed out") && shown(cx, "ledger-claude-Max-fullest-62%"), "its row says so");
     assert!(!shown(cx, "card-claude-Max-action"), "only where the box offers it");
-    // (Accounts is read whole on a thread of its own: waited for on the wall's clock.)
+    // (Accounts is read on a thread of its own: waited for on the wall's clock.)
     cx.executor().allow_parking();
     click(cx, "card-claude-$20-action");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !shown(cx, "row-account-agents-claude-code") {
+    while !shown(cx, "row-account-claude-sam@example.com-plan") {
         assert!(std::time::Instant::now() < deadline, "Accounts opens");
         std::thread::sleep(std::time::Duration::from_millis(5));
         cx.run_until_parked();

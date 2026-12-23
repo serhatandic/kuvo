@@ -144,7 +144,7 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
             .iter()
             .any(|section| section["page"] == "computers")
     );
-    // Asked how to add an MCP server with a key, it names Add Integration, and nothing only an
+    // Asked how to add an MCP server with a key, it names Add › Integration…, and nothing only an
     // older computer showed (Settings' MCP Servers, Your Servers, Add Server).
     let answer = ask(json!({"question":"How do I add an MCP server with an API key?","platform":"mac"})).await;
     let text = answer["content"][0]["text"].as_str().unwrap();

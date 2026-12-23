@@ -688,10 +688,9 @@ fn with_no_account_an_empty_ring_goes_to_sign_in(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     settings.read_with(cx, |view, _| {
-        assert_eq!(view.side(), kuvo::settings::Side::Computer);
-        assert_eq!(view.section(), "accounts");
+        assert_eq!(view.place(), kuvo::settings::ACCOUNTS);
     });
-    assert!(bounds(cx, "row-account-agents-cursor-sign-in").is_some());
+    assert!(bounds(cx, "row-add-account-add-account").is_some());
 }
 
 #[gpui::test]
@@ -854,7 +853,7 @@ fn title_bar_button_and_command_b_toggle_the_same_sidebar_as_the_rail(cx: &mut T
     assert!(bounds(cx, "area-sidebar").is_some());
 }
 
-/// The title bar's sidebar button is only on a page with a sidebar (Insights has none), and
+/// The title bar's sidebar button is only on a page with a sidebar (Insights and the Marketplace have none), and
 /// there it hides and shows that sidebar.
 #[gpui::test]
 fn the_sidebar_button_is_only_where_there_is_a_sidebar_and_toggles_it(cx: &mut TestAppContext) {
@@ -863,9 +862,9 @@ fn the_sidebar_button_is_only_where_there_is_a_sidebar_and_toggles_it(cx: &mut T
         workspace.update_in(cx, |workspace, window, cx| workspace.show_area(shown, window, cx));
         cx.run_until_parked();
         let at = area(&workspace, cx);
-        if at == Area::Insights {
-            assert!(bounds(cx, "area-sidebar").is_none(), "Insights has no sidebar");
-            assert!(bounds(cx, "toggle-sidebar").is_none(), "no sidebar button on Insights");
+        if matches!(at, Area::Insights | Area::Marketplace) {
+            assert!(bounds(cx, "area-sidebar").is_none(), "{at:?} has no sidebar");
+            assert!(bounds(cx, "toggle-sidebar").is_none(), "no sidebar button on {at:?}");
             continue;
         }
         assert!(bounds(cx, "area-sidebar").is_some(), "{at:?} has a sidebar");

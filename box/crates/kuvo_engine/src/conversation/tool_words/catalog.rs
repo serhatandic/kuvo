@@ -627,6 +627,11 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
         "Asking for a vault item",
     ),
     (
+        "vault_ask_to_save",
+        "Asked you to save a vault item",
+        "Asking you to save a vault item",
+    ),
+    (
         "vault_run",
         "Ran a command with vault values",
         "Running a command with vault values",

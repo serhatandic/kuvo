@@ -1283,6 +1283,9 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
         {"computer":"Desk","name":"Desk","state":"signed-in","label":"Desk · Signed in"},
         {"computer":"Lab","name":"Lab","state":"not-yet","label":"Lab · Not signed in yet"},
     ]));
+    // The page's own row: someone's needed, so it comes first and offers the sign-in.
+    let row = &browse["page"]["yours"][0]["rows"][0];
+    assert_eq!((&row["id"], &row["needs"], &row["line"], &row["action"]), (&json!("example"), &json!(true), &json!("Signed in on 2 of 3 computers"), &json!({"id":"sign-in","title":"Sign In"})));
     let ticks: Vec<&Value> = card["signIns"].as_array().unwrap().iter().map(|row| &row["pick"]).collect();
     assert_eq!(ticks, [&json!({"ticked":true,"enabled":false}), &json!({"ticked":true,"enabled":false}), &json!({"ticked":true,"enabled":true})]);
     assert_eq!(card["pick"]["go"], "Sign In on {count} Computers");
@@ -1341,6 +1344,8 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert_eq!(card["signedIn"]["words"], "Signed in");
     assert!(card["signedIn"].get("dots").is_none() && card["signedIn"].get("action").is_none() && card.get("pick").is_none(), "{card}");
     assert_eq!(browse["areas"][0]["filters"].as_array().unwrap().len(), 1, "Not Signed In goes once nothing's missing");
+    let row = browse["page"]["yours"][0]["rows"].as_array().unwrap().iter().find(|row| row["id"] == "example").unwrap();
+    assert_eq!((&row["state"], row.get("needs"), row.get("action")), (&json!("Connected"), None, None));
     let oauth = |vault: &VaultResident| {
         vault
             .with_vault_now(|v| {
@@ -2604,7 +2609,7 @@ async fn marketplace_large_github_update_offline_sync_and_restore() {
     assert_ne!(studio.save_skill_with_id(bad, Some(&revision)).await.0, 200);
     let mut extra = skill.clone();
     extra.name = "overflow".into();
-    extra.files.push(pack_file("over", b"x"));
+    extra.files.extend((0..2000).map(|i| pack_file(&format!("over/{i}"), b"x")));
     assert_eq!(studio.save_skill_with_id(extra, None).await.0, 422);
     assert!(std::fs::read(folder.join("shared/data")).unwrap() == raw);
 
@@ -2839,6 +2844,63 @@ async fn a_main_gets_back_the_larger_skills_it_lost_while_an_older_version_led()
         relay.stop().await;
         desk_relay.stop().await;
     }
+}
+
+/// Larger than any version before 0.8.0 takes from GitHub: it reaches the other computer whole, and
+/// that one still knows where it's from.
+#[tokio::test]
+async fn a_github_skill_over_the_earlier_limits_keeps_its_source_on_every_computer() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member, network) = paired_setups(root.path()).await;
+    let (studio, _, relay) = computer(root.path(), "Studio", network.clone(), reqwest::Client::new(), Some(main.handle())).await;
+    let mut skill = many_files("wide");
+    skill.files.extend((100..551).map(|i| kuvo_setup::marketplace_data::pack_file(&format!("shared/{i}.md"), &[b'x'; 6000])));
+    let (status, answer) = studio.save_skill_with_id(skill.clone(), None).await;
+    assert_eq!(status, 200, "{answer}");
+    let (desk, _, desk_relay) = computer(root.path(), "Desk", network, reqwest::Client::new(), Some(member.handle())).await;
+    desk.ask_main(Duration::from_secs(5)).await.unwrap();
+    desk.reconcile(None, &[]).await;
+    assert_eq!(desk.installations.read().unwrap().skills, [skill.clone()]);
+    assert_eq!(std::fs::read_dir(desk.skills.skills_dir.join("wide/shared")).unwrap().count(), 551);
+
+    // A newer commit of it, saved from the other computer.
+    let was = json!(skill_revision(&skill));
+    skill.source.as_mut().unwrap().commit = "b".repeat(40);
+    skill.files[1] = kuvo_setup::marketplace_data::pack_file(&skill.files[1].path, b"newer");
+    let (status, answer) = desk.save_skill_with_id(skill.clone(), Some(&was)).await;
+    assert_eq!(status, 200, "{answer}");
+    // (Compared before it's printed: it's 4 MB of files.)
+    assert!(studio.installations.read().unwrap().skills == [skill], "the other computer has the newer one, and where it's from");
+    relay.stop().await;
+    desk_relay.stop().await;
+}
+
+/// An older version that handed a larger skill on left out where it's from. A computer that still
+/// knows puts that back, and so does adding it from its link again; its files stay as they are.
+#[tokio::test]
+async fn a_larger_skill_that_lost_where_its_from_gets_it_back() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, _, network) = paired_setups(root.path()).await;
+    let (studio, _, relay) = computer(root.path(), "Studio", network, reqwest::Client::new(), Some(main.handle())).await;
+    let whole = many_files("large");
+    let mut lost = whole.clone();
+    (lost.origin, lost.source) = ("folder".into(), None);
+    let kept = || studio.installations.read().unwrap().skills == [whole.clone()];
+
+    assert_eq!(studio.save("adopt-skill", json!({"skill": lost}), &[]).await.0, 200);
+    assert!(!kept());
+    assert_eq!(studio.save("adopt-skill", json!({"skill": whole}), &[]).await.0, 200);
+    assert!(kept(), "given back by a computer that knows it");
+    // The one without it, given after: nothing is lost.
+    studio.save("adopt-skill", json!({"skill": lost}), &[]).await;
+    assert!(kept());
+
+    let was = json!(skill_revision(&whole));
+    assert_eq!(ask_at(&studio, http::Method::DELETE, "kuvo/marketplace/skills/large", Some(json!({"was": was}))).await.0, 200);
+    assert_eq!(studio.save("save-skill", json!({"skill": lost}), &[]).await.0, 200);
+    assert_eq!(studio.save("save-skill", json!({"skill": whole, "rejectTaken": true}), &[]).await.0, 200);
+    assert!(kept(), "added from its link again");
+    relay.stop().await;
 }
 
 async fn install_notes(svc: &MarketplaceService) -> InstalledSkill {

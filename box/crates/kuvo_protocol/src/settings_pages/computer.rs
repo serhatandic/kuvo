@@ -1,6 +1,6 @@
 //! A computer's page: what needs you there (what macOS doesn't allow), then what it keeps: how much
 //! is free, whether it stays awake while agents work, and whether your other computers may start work
-//! on it. Its version and its coding agents' updates are under them.
+//! on it.
 
 use serde_json::{Value, json};
 
@@ -19,8 +19,7 @@ pub enum AtScreen {
 }
 
 /// What the page is made from: the computer's title as the page names it ("This Mac") and its name,
-/// whether the page is asked for on it, its update (`kuvo/update`'s answer; null: not read) and
-/// whether it's the setup's main computer, whether coding agents update themselves, its disk (none:
+/// whether the page is asked for on it, its disk (none:
 /// not known) and what the worktrees you're done with take there (none: not measured, or not looked at),
 /// how it's kept awake (`kuvo/work/settings`; none: not read), whether your other computers may start
 /// work there (none: you have no other), and what macOS allows its helper (`kuvo/box/permissions`;
@@ -30,9 +29,6 @@ pub struct Computer<'a> {
     pub title: &'a str,
     pub name: &'a str,
     pub here: bool,
-    pub update: &'a Value,
-    pub main: bool,
-    pub agents_update: bool,
     pub disk: Option<Disk>,
     pub done_with: Option<u64>,
     pub work: Option<&'a Value>,
@@ -99,8 +95,6 @@ pub fn page(computer: &Computer) -> Value {
     rows.extend(awake(computer.work));
     rows.extend(computer.others.map(others));
     groups.push(apart("computer", rows));
-    groups.push(titled("updates", "Updates", vec![version(computer.update, computer.main, &where_), json!({ "id": "agents-update", "title": "Update coding agents automatically", "kind": "switch",
-        "value": computer.agents_update, "can": true, "line": "Off: each agent keeps its version until you update it in Accounts. On: agents update themselves as they run." })]));
     made("computer", computer.title, groups)
 }
 
@@ -166,31 +160,6 @@ pub fn others(may: Result<bool, ()>) -> Value {
             row["value"] = json!("Couldn’t be read");
             row["tone"] = json!("warning");
         }
-    }
-    row
-}
-
-/// Its version, and whether it's updating or can be updated now (from the main computer).
-fn version(update: &Value, main: bool, where_: &str) -> Value {
-    let title = update["version"].as_str().map_or_else(|| "Kuvo Code".to_owned(), |version| format!("Kuvo Code {version}"));
-    let mut row = json!({ "id": "version", "title": title, "kind": "status" });
-    if update.is_null() {
-        row["line"] = json!("Updates couldn’t be read just now.");
-        row["tone"] = json!("warning");
-    } else if let Some(updating) = update["updating"].as_str() {
-        let checking = updating == "checking";
-        row["line"] = json!(if checking { "Looking for a newer version." } else { "Getting the release ready." });
-        row["busy"] = json!(if checking { "Checking…" } else { "Updating…" });
-    } else if update["setUp"] != true || update["blocked"].is_string() {
-        row["line"] = json!(update["blocked"].as_str().map_or_else(|| format!("Updates aren’t set up for {where_} yet."), str::to_owned));
-    } else {
-        let failed = update["last"]["result"] == "failed";
-        row["line"] = json!(update["last"]["message"].as_str().filter(|_| failed).unwrap_or("This computer updates with your setup."));
-        row["kind"] = json!(if main { "actions" } else { "status" });
-        if let Some(version) = update.get("version") {
-            row["value"] = version.clone();
-        }
-        row["actions"] = if main { json!([{ "id": "update", "title": "Update Now" }]) } else { json!([]) };
     }
     row
 }
@@ -317,8 +286,6 @@ pub fn persons(rented: bool) -> Value {
 pub const MARKS: &[super::marks::Marked] = &[
     super::marks::does("keep-awake", None),
     super::marks::asks("other-computers", None),
-    super::marks::asks("version", Some("update")),
-    super::marks::asks("agents-update", None),
     super::marks::asks("allows-*", Some("open-*")),
     super::marks::never(STOP.row, Some(STOP.action), STOP.why),
     super::marks::never(COMPUTERS.row, None, COMPUTERS.why),

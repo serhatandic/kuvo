@@ -391,7 +391,7 @@ struct Answered {
     /// Its conversation has it. (One turned down is kept on, to open again.)
     #[serde(default)]
     delivered: bool,
-    /// Nobody answered: it ended by itself.
+    /// Its line stays, and no agent is told: nobody answered, or none had asked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     left: bool,
     #[serde(default, skip_serializing_if = "Then::is_nothing")]
@@ -549,6 +549,11 @@ impl Proposals {
     pub fn open_with(&self, session: &str, kind: &str) -> Vec<Open> {
         self.open().into_iter().filter(|record| record.session == session && record.kind == kind)
             .map(|record| Open { revision: record.revision, key: record.key, payload: record.payload }).collect()
+    }
+
+    /// The conversation where an open card about `key` only shows how things are.
+    pub fn quiet_about(&self, kind: &str, key: &str) -> Option<String> {
+        self.open().into_iter().find(|record| record.quiet && record.kind == kind && record.key == key).map(|record| record.session)
     }
 
     /// Keeps what was done at once (`run/proposals/und_<id>.json`), and says it as the agent's step
@@ -747,6 +752,8 @@ impl Proposals {
                     (change.patch, change.additions, change.deletions) = (None, None, None);
                 }
             }
+            // (Nobody proposed it: the person fixed it themselves, and no agent waits to hear.)
+            let left = record.quiet && view.by_hand;
             let base = view.base.clone();
             let keep = Keep { proposals: self.clone(), id: record.id.clone(), revision: record.revision.clone() };
             let done = kind.apply(&record.payload, Answer { session: record.session.clone(), picked, edited, base, request, keep }).await.inspect_err(|_| self.changed())?;
@@ -759,7 +766,7 @@ impl Proposals {
                 view = View { line: done.brief.or(view.line), look: view.look, rows: done.rows, ..View::default() };
             }
             let card = kept_card(&record, &view, shown);
-            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false, left: false, then: done.then }
+            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false, left, then: done.then }
         };
         record.answered = Some(answered);
         {

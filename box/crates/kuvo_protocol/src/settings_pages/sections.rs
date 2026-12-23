@@ -19,7 +19,7 @@ pub struct Described {
 
 /// Every section a box has, in its order. (`kuvo/settings` doesn't list Skills and MCP Servers,
 /// which a client draws in Marketplace, and what's away, on each of those computers' own page.)
-pub const SECTIONS: [Described; 22] = [
+pub const SECTIONS: [Described; 24] = [
     Described {
         id: "clock",
         title: "Clock",
@@ -88,8 +88,8 @@ pub const SECTIONS: [Described; 22] = [
         title: "This Computer",
         group: "System",
         icon: "computer",
-        line: "What needs you here, how much is free, whether it stays awake while agents work, and its version.",
-        keywords: &["restart", "remove", "uninstall", "rename", "version", "update", "sleep", "awake", "battery", "other computers", "start work", "kuvo helper", "screen recording", "accessibility", "full disk access", "macos"],
+        line: "What needs you here, how much is free, and whether it stays awake while agents work.",
+        keywords: &["restart", "remove", "uninstall", "rename", "sleep", "awake", "battery", "other computers", "start work", "kuvo helper", "screen recording", "accessibility", "full disk access", "macos"],
         tab: Some("overview"),
     },
     Described {
@@ -208,6 +208,24 @@ pub const SECTIONS: [Described; 22] = [
         line: "Notices and caps for usage limits.",
         keywords: &["limits", "notices", "caps"],
         tab: Some("accounts"),
+    },
+    Described {
+        id: "every-account",
+        title: "Accounts",
+        group: "Models",
+        icon: "key",
+        line: "What your coding agents are signed in with, on all your computers.",
+        keywords: &["sign in", "sign out", "account", "plan", "subscription", "provider", "api key", "coding agent", "add account"],
+        tab: None,
+    },
+    Described {
+        id: "updates",
+        title: "Updates",
+        group: "General",
+        icon: "download",
+        line: "Which Kuvo your computers have, and how new versions of Kuvo and your coding agents are installed.",
+        keywords: &["version", "beta", "release", "check for updates", "automatic updates", "coding agent", "early versions"],
+        tab: None,
     },
     Described {
         id: "away",

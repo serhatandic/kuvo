@@ -170,10 +170,8 @@ pub enum ComposerEvent {
     StopRequested,
     /// A group chat took what was written, or stopped: it's to be read again.
     Wrote,
-    /// The accounts of the computer `session` runs on, where its model's agent is signed in to
-    /// (or installed, or given a key): `computer`, by its key, where it's another of yours (none:
-    /// this window's own, or not known here).
-    Accounts { session: String, computer: Option<String> },
+    /// Your accounts, where its model's agent is signed in to (or installed, or given a key).
+    Accounts,
     /// What's on its way from here changed (`outgoing`): the conversation draws it again.
     Outgoing,
 }
@@ -3120,11 +3118,11 @@ impl Composer {
         }
     }
 
-    /// The box's action for a model that can't run here (Sign In, Install, Add Key): its account's
-    /// settings on the conversation's computer, where that's done.
+    /// The box's action for a model that can't run here (Sign In, Install, Add Key): your
+    /// accounts, where that's done for every computer.
     pub fn take_model_action(&mut self, cx: &mut Context<Self>) {
-        if let Target::Session { id, .. } = &self.target {
-            cx.emit(ComposerEvent::Accounts { session: id.clone(), computer: self.session_on.clone() });
+        if matches!(self.target, Target::Session { .. }) {
+            cx.emit(ComposerEvent::Accounts);
         }
     }
 

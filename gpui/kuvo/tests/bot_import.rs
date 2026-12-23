@@ -84,7 +84,7 @@ fn from_new_bot_on(cx: &mut TestAppContext, stand_in: StandIn) -> (StandIn, Enti
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
-    click(cx, "new-import-link");
+    click(cx, "menu-item-Bring Your Bots Over…");
     assert!(shown(cx, "bot-import"), "Bring Your Bots Over opens in Bots");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Bots);
     (stand_in, workspace, cx)
@@ -147,6 +147,7 @@ fn import_close_returns_to_new_bot_with_its_draft_and_scroll(cx: &mut TestAppCon
     let (workspace, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
     click(cx, "new-bot");
+    click(cx, "menu-item-New Bot");
     click(cx, "new-name-field");
     cx.simulate_input("Scribe");
     cx.simulate_resize(size(px(1280.), px(480.)));
@@ -430,7 +431,8 @@ fn open_goes_to_bot_chat_with_quiet_needs_line_inline_add_key_and_dismiss(cx: &m
     assert!(!shown(cx, "chat-needs-line"));
     assert_eq!(bodies(&stand_in, "POST", "kuvo/bot-import/reminders/dismiss"), vec![json!({ "bot": "bot_herald" })]);
     click(cx, "back");
-    assert!(shown(cx, "new-name-field"), "Back skips the import page that closed when the bot opened");
+    assert!(!shown(cx, "bot-import"), "Back skips the import page that closed when the bot opened");
+    assert!(workspace.read_with(cx, |workspace, _| workspace.area() == Area::Bots && workspace.bot_chat().is_none()), "to Bots, where the + was pressed");
 }
 
 #[gpui::test]
@@ -465,7 +467,7 @@ fn one_bot_only_transitions_in_place_in_the_same_card(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
-    click(cx, "new-import-link");
+    click(cx, "menu-item-Bring Your Bots Over…");
     assert!(shown(cx, "import-one-bot-before"));
 
     stand_in.bot_import_hold(Some(0));
@@ -489,7 +491,7 @@ fn month_later_folds_up_to_date_bots_and_shows_nothing_new_when_all_are_current(
     let (_workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
-    click(cx, "new-import-link");
+    click(cx, "menu-item-Bring Your Bots Over…");
     assert!(shown(cx, "import-open-claw-herald-pick-on"), "1 update is on by default");
     assert!(shown(cx, "import-folded-4 bots already in Kuvo"));
     assert!(!shown(cx, "import-folded-list"));
@@ -524,7 +526,7 @@ fn new_bot_offers_no_import_where_the_computer_cant_bring_bots_over(cx: &mut Tes
     let (_workspace, cx) = open(cx, stand_in);
     click(cx, "rail-bots");
     click(cx, "new-bot");
-    assert!(shown(cx, "new-bot-page") && !shown(cx, "new-import"));
+    assert!(shown(cx, "new-bot-page") && !shown(cx, "new-import"), "with one thing to do, the + does it");
 }
 
 #[gpui::test]

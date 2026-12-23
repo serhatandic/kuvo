@@ -2,12 +2,11 @@
 //! (nothing real is reached): the composer's one chip says the model and its effort; the picker
 //! opens with its providers, the provider's models and Reasoning side by side; a search finds
 //! across providers; ⌘2 picks the second; ☆ keeps a model in ★ through the box; Standard | Fast
-//! and the permissions sit along its bottom, set on the box; Marketplace › Add Agent opens the same
+//! and the permissions sit along its bottom, set on the box; New Bot opens the same
 //! picker; and Send stays inside the composer however narrow it gets. Clicks and keys go through
 //! the window as AppKit hands them on.
 
 use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
-use kuvo::stand_in::marketplace::Sample;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -188,29 +187,6 @@ fn the_permissions_show_the_boxs_words_and_set_the_conversations_mode(cx: &mut T
     assert!(!shown(cx, "model-permissions-popover") && shown(cx, "model-picker"), "the popover closes; the picker stays");
     click(cx, "model-permissions");
     assert!(shown(cx, "model-permission-title-Accept Edits"));
-}
-
-#[gpui::test]
-fn add_agent_picks_its_model_in_the_same_picker(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.marketplace_sample(Sample::Fresh);
-    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
-    let (_, cx) = window(cx, stand_in.clone(), 1320.);
-    cx.simulate_resize(size(px(1320.), px(1600.)));
-    cx.run_until_parked();
-    click(cx, "rail-marketplace");
-    click(cx, "market-section-agents");
-    click(cx, "market-button-garden-log");
-    click(cx, "market-model");
-    assert!(shown(cx, "model-picker") && shown(cx, "model-rail-anthropic"), "the one picker, not a list");
-    // An agent's model takes no effort here, and it has no permissions or speed.
-    assert!(!shown(cx, "model-reasoning") && !shown(cx, "model-picker-bar"));
-    click(cx, "model-rail-openai");
-    click(cx, "model-row-openai/gpt-6");
-    click(cx, "market-add-agent");
-    let sent: Vec<Value> = stand_in.seen_at("POST", "kuvo/marketplace/agents/garden-log/add").into_iter().filter_map(|seen| seen.body).collect();
-    assert_eq!(sent.len(), 1);
-    assert_eq!((sent[0]["model"]["providerID"].clone(), sent[0]["model"]["id"].clone()), (json!("openai"), json!("gpt-6")));
 }
 
 /// Send stays inside the composer at every width: the chip gives up its room first.

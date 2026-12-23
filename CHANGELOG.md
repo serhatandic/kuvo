@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Bots keep a more useful memory: what they’d get wrong without it, not a log of what was said. When a bot’s memory has grown long, Kuvo asks the bot to tidy it along with its next message, and keeps a copy of it as it was first.
+- Agents fill their context more slowly. Bots on Claude Code start with about 5,000 tokens less, all agents are told to print only what they need, and when Kuvo’s instructions change, what no longer holds is named instead of repeated.
+- An agent can ask you to save a key, sign-in, file or note in your Vault without getting to use it. Its card says what, under which name and why; you paste it there, and the agent only hears that it’s saved.
 - Adding a Vault item just after joining a setup no longer stalls while the computers exchange their lists.
 - Changing a setting here no longer briefly credits another computer or offers to undo its earlier change.
 - If adding a computer stops and you start work there, retrying now keeps that work in its own setup.
@@ -59,7 +62,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - **Storage** in Settings is one page now: how much is free, what Kuvo takes, the worktrees you’re done with and those still in use, old sessions and downloads, each with what it frees. Worktrees moved here from Projects. If one can’t be put away, it says why.
 - A worktree Kuvo put away is kept for a week after its session was deleted, unless you agreed that it goes too. Put it back from **Storage** in Settings.
 - A computer’s page in Settings shows what matters first: what macOS still blocks and how to allow it, how much is free, whether it stays awake while agents work, and whether your other computers can start work on it. Under its name it says what’s running there, and **Rename…** and **Remove…** are in the **…** menu beside it. When a computer is away, its page says since when. **Reset to Defaults**, **Restart** and **Stop Kuvo** are gone.
-- Your default model, the model for subagents, how sessions think, what agents may do, branch prefix, instructions for commits and pull requests, and the browser’s search engine and saved sign-ins now count on every computer. Change one anywhere: the others say who changed it, with **Undo**. Your main computer’s choices count at first, and a computer that had others says so once and where they’re kept. How sessions start stays each computer’s own.
+- Your default model, the model for subagents, how sessions think, what agents may do, branch prefix, instructions for commits and pull requests, and the browser’s search engine and saved sign-ins now count on every computer. Change one anywhere: the others say who changed it, with **Undo**. Your main computer’s choices count at first, and a computer that had others says so once, with what they were and a way to use them everywhere. How sessions start stays each computer’s own.
+- **Accounts** in Settings shows the accounts of all your computers on one page, each once. It says where one is signed out, with **Sign In…** right there, and where one is missing. Sign out everywhere at once, or add an account and pick which computer signs in first. A computer that isn’t answering shows its accounts as they were, and since when.
+- **Updates** in Settings is one page for all your computers. It says which have the newest Kuvo, why one couldn’t get it and when it tries next, with **Try Again**, and **Check Now** looks at once on all of them. You choose once, for every computer, whether Kuvo gets betas and whether coding agents update by themselves, with early versions too, or when you say so. If you had this set differently per computer, your main computer’s choice counts now, and the page says where that changed something.
+- Coding agents set to update **by themselves** now all do: Kuvo installs the new version of one that only updates in a terminal, like Codex. What’s running finishes on the old version. If you have to update one yourself, **Updates** in Settings says so.
 - If a computer can’t use the model you picked, Settings says so, and sessions there start with the model Kuvo picks instead of an error.
 - While a computer is away you can still change whether it stays awake for agents and whether other computers may start work on it. It counts once that computer is back.
 - On a Mac with a battery, **Keep awake while agents work** is one choice: Off, When plugged in or Always.
@@ -124,6 +130,17 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - **Join your setup** in Settings looks like the rest of Settings. The code is written in capitals and groups as you type or paste it.
 - A signed-in account with a plan has its usage circle in place from the start. It’s empty until its first reading, and the others no longer move when one arrives.
 - On Windows and Linux, Kuvo’s tray menu has **Quit Kuvo**. It closes the app and stops Kuvo on this computer until you open it again, and asks first if something would stop.
+
+- **Bring Your Bots Over** is under the **+** beside Bots, next to **New Bot**. Marketplace no longer has a page for bots, as there are no ready-made ones yet.
+- **Marketplace is one page with one field.** Paste whatever you have for a skill: a repository on GitHub, someone’s page there, a website that offers one, or a line that starts with `npx skills add`. Kuvo shows what it is and what’s inside before you add it. Where there are several, you tick the ones you want. It takes a service’s address or a command too, and words search what you have and what there is to add. A folder or a ZIP can be dropped on the page.
+- **Yours** has everything you added, and what needs you to sign in or has an update comes first. **Browse** has what you can still add.
+- When a skill’s folder is too large and its author offers a smaller ZIP, Kuvo takes the ZIP and says so.
+- In Marketplace, a skill, an integration, an update and Recently Deleted each open as a page with a way back, not as a dialog. An integration’s page shows its sign-in, its address and which computers have it, and **Connect** opens the browser at once. After you add something, **Try It** starts a session with it. Only removing still asks first, and a skill you removed comes back with **Undo**.
+- **From Your Other Agents…** in Marketplace is a page too: tick the skills you want, and each one says how it went.
+- When GitHub takes no more requests for a while, Kuvo keeps your pasted link in **Yours** and looks again by itself, also after you leave the page or quit the app. Then it tells you what it found, and you decide. **Stop** ends it.
+- **Browse** in Marketplace also lists collections of skills by others, like Anthropic’s, OpenAI’s and Vercel’s. Kuvo hasn’t checked them, and says so.
+- **New Skill** in Marketplace opens a new session with “Write a skill for” typed: finish the sentence, and you get the skill on a card to read and change before you add it. **Change…** on a skill opens a chat with the skill as it is, to fix by hand or to tell an agent what should be different. The page for writing skills is gone. What you had begun there and not saved comes along once.
+- Marketplace takes larger skills from GitHub: up to 2,000 files and 20 MB, the same as one from a folder. A computer that hasn’t updated yet keeps and uses them too.
 
 - A session its bot stopped while it waited at a usage limit stays stopped when the limit resets, and its row says it’s stopped. **Stop All** stops the sessions waiting at a limit too. A message, or Resume, starts one again. A bot’s own schedule isn’t touched.
 - An agent can move a session it started to another model, effort or account, also to another coding agent, and the session keeps its conversation, folder and queue. The conversation says who switched it.

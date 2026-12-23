@@ -3130,13 +3130,13 @@ impl Driver {
                 "{who} talks with {agent}, which isn’t installed on {place}. Install it for {place} in Settings › Accounts."
             ))),
             Ok(Ok(DestinationAccount::SignedOut { agent })) => Err(Some(format!(
-                "{who} talks with {agent}, which isn’t signed in on {place}. Sign in to it in Computers › {place} › Accounts, then move {name}."
+                "{who} talks with {agent}, which isn’t signed in on {place}. Sign in to it there in Settings › Accounts, then move {name}."
             ))),
             Ok(Ok(DestinationAccount::NeedsModelSignIn)) if side => Err(Some(format!(
-                "{who} uses a model that needs a sign-in on {place}. Sign in to it in Computers › {place} › Accounts, or choose another model in that side chat, then move {name}."
+                "{who} uses a model that needs a sign-in on {place}. Sign in to it there in Settings › Accounts, or choose another model in that side chat, then move {name}."
             ))),
             Ok(Ok(DestinationAccount::NeedsModelSignIn)) => Err(Some(format!(
-                "{name}’s model needs a sign-in on {place}. Sign in to it in Computers › {place} › Accounts, or choose another model, then move {name}."
+                "{name}’s model needs a sign-in on {place}. Sign in to it there in Settings › Accounts, or choose another model, then move {name}."
             ))),
             // The old engine's sign-in probe has always been advisory.
             _ if !lane => Ok(None),

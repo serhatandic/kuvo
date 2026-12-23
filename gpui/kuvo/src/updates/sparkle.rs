@@ -5,9 +5,9 @@
 //!
 //! Sparkle's own windows are the update prompt (what's new, the download, Install and Relaunch),
 //! COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
-//! as in 0.7. Its settings (automatic checks and downloads, when it last looked) are kept in the
-//! app's defaults, where 0.7 kept them under the same bundle ID; so is "Get beta updates"
-//! ([`super::BETAS_KEY`]), which this delegate turns into the feed's channels.
+//! as in 0.7. When it last looked is kept in the app's defaults, where 0.7 kept it under the same
+//! bundle ID; so is whether it gets betas ([`super::BETAS_KEY`]), as chosen for every computer,
+//! which this delegate turns into the feed's channels.
 
 use std::ffi::c_void;
 
@@ -19,7 +19,7 @@ use objc2_foundation::{NSBundle, NSDate, NSError, NSSet, NSString, NSUserDefault
 use super::{BETAS_KEY, Can, Facts, NOT_THIS_BUILD, Updater, version, wants_betas};
 
 /// What Sparkle says changes, watched so the page and the menu follow it.
-const WATCHED: &[&str] = &["canCheckForUpdates", "sessionInProgress", "lastUpdateCheckDate", "automaticallyChecksForUpdates", "automaticallyDownloadsUpdates"];
+const WATCHED: &[&str] = &["canCheckForUpdates", "sessionInProgress", "lastUpdateCheckDate"];
 
 pub struct Ivars {
     tell: async_channel::Sender<()>,
@@ -211,6 +211,9 @@ impl Sparkle {
         // (A feed or key it can't use is said in Sparkle's own window, as it starts.)
         unsafe {
             let _: () = msg_send![&controller, startUpdater];
+            // (It updates by itself, as Settings › Updates says: whatever 0.7's switches were.)
+            let _: () = msg_send![&updater, setAutomaticallyChecksForUpdates: true];
+            let _: () = msg_send![&updater, setAutomaticallyDownloadsUpdates: true];
         }
         Ok(Sparkle { controller, updater, delegate })
     }
@@ -218,24 +221,13 @@ impl Sparkle {
 
 impl Updater for Sparkle {
     fn facts(&self) -> Facts {
-        let (checks, downloads, allows, can_check, busy): (bool, bool, bool, bool, bool) = unsafe {
-            (
-                msg_send![&self.updater, automaticallyChecksForUpdates],
-                msg_send![&self.updater, automaticallyDownloadsUpdates],
-                msg_send![&self.updater, allowsAutomaticUpdates],
-                msg_send![&self.updater, canCheckForUpdates],
-                msg_send![&self.updater, sessionInProgress],
-            )
-        };
+        let (can_check, busy): (bool, bool) = unsafe { (msg_send![&self.updater, canCheckForUpdates], msg_send![&self.updater, sessionInProgress]) };
         let checked: Option<Retained<NSDate>> = unsafe { msg_send![&self.updater, lastUpdateCheckDate] };
         Facts {
             version: version().to_owned(),
             can: Can::Update,
             can_check,
             busy,
-            checks,
-            downloads: allows.then_some(downloads),
-            betas: gets_betas(),
             checked: checked.map(|date| date.timeIntervalSince1970() * 1000.0),
             automatic: false,
             ready: None,
@@ -256,23 +248,14 @@ impl Updater for Sparkle {
         }
     }
 
-    fn set_checks(&self, on: bool) {
-        unsafe {
-            let _: () = msg_send![&self.updater, setAutomaticallyChecksForUpdates: on];
-        }
-    }
-
-    fn set_downloads(&self, on: bool) {
-        unsafe {
-            let _: () = msg_send![&self.updater, setAutomaticallyDownloadsUpdates: on];
-        }
-    }
-
     fn set_betas(&self, on: bool) {
         let before = gets_betas();
+        if on == before {
+            return;
+        }
         NSUserDefaults::standardUserDefaults().setBool_forKey(on, &NSString::from_str(BETAS_KEY));
         // On: the newest beta now, not at the next daily check.
-        if on && !before {
+        if on {
             unsafe {
                 let _: () = msg_send![&self.updater, checkForUpdatesInBackground];
             }

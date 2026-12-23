@@ -180,10 +180,11 @@ line.setup-lists
 marketplace
 marketplace.app-snapshot
 marketplace.integrations
+marketplace.look
 marketplace.remote-sign-in
 marketplace.sign-in-all
 marketplace.skills.add-to-kuvo
-marketplace.skills.editor
+marketplace.skills.chat
 marketplace.skills.import
 marketplace.skills.remove
 marketplace.token-copies
@@ -339,6 +340,7 @@ vault.holder-conditional
 vault.import
 vault.pause-setup
 vault.request-key
+vault.request-save
 vault.run
 vault.same
 vault.ssh-agent

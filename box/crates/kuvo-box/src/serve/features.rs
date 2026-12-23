@@ -288,6 +288,7 @@ pub(super) fn advertised(
     // Agents use API keys, files and notes in commands (vault_run); Add takes `who` (#5655).
     features.push("vault.run");
     features.push("vault.request-key");
+    features.push("vault.request-save");
     features.push("vault.ssh-agent");
     // live terminal sockets (kuvo_services/terminals.rs).
     features.extend(["pty.socket"]);

@@ -73,8 +73,6 @@ pub enum BotsEvent {
     Deleted(String),
     /// The box's bots changed: its list is to be read again.
     Changed,
-    /// Marketplace › Agents, where ready-made bots are.
-    Marketplace,
     /// Back to where the window was before (New Bot's Cancel).
     Back,
     /// Import Bots, on a computer (its key; none: the window's).
@@ -87,8 +85,6 @@ pub enum Act {
     /// Whether this bot can hand it work, turned on or off.
     Source(kuvo_box::bots::PageRow),
     Chat,
-    /// Marketplace › Agents.
-    Marketplace,
     /// Read again what couldn't be read: the bots, and what the page shows.
     TryAgain,
     OpenSession(String),
@@ -1596,7 +1592,6 @@ impl BotsView {
                 self.form.error = None;
                 cx.emit(BotsEvent::Back);
             }
-            Act::Marketplace => cx.emit(BotsEvent::Marketplace),
             // (Its area reads the list and this page again.)
             Act::TryAgain => {
                 self.overview.retrying = self.page_trouble().is_some();

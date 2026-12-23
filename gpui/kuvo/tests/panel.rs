@@ -1047,9 +1047,9 @@ fn side_chat_tabs_are_named_after_their_sessions(cx: &mut TestAppContext) {
 
 /// Beside a conversation on another of your computers, a side chat's messages go through this
 /// computer's delivery to it, as a session's there do, and its model's Sign In, Install and Add
-/// Key open that computer's Accounts (#5644).
+/// Key open your Accounts (#5644).
 #[gpui::test]
-fn a_side_chat_on_another_computer_sends_through_this_computers_delivery_and_signs_in_there(cx: &mut TestAppContext) {
+fn a_side_chat_on_another_computer_sends_through_this_computers_delivery(cx: &mut TestAppContext) {
     // (Accounts reads its page on a thread of its own: what that hands on is let in from the start.)
     cx.executor().allow_parking();
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1068,7 +1068,7 @@ fn a_side_chat_on_another_computer_sends_through_this_computers_delivery_and_sig
     let composer = on_screen(cx);
     assert_eq!(composer.read_with(cx, |composer, _| composer.session_on().map(str::to_owned)).as_deref(), Some("key_devbox"));
 
-    // Its model's Sign In, Install and Add Key: devbox's accounts, never this computer's.
+    // Its model's Sign In, Install and Add Key: your accounts.
     for (action, missing, label) in [("signIn", "signIn", "Sign In"), ("install", "install", "Install"), ("addKey", "key", "Add Key")] {
         workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_releases", window, cx));
         cx.run_until_parked();
@@ -1091,7 +1091,7 @@ fn a_side_chat_on_another_computer_sends_through_this_computers_delivery_and_sig
             (area, workspace.area_view(area).and_then(|view| view.read(cx).settings().map(|settings| settings.read(cx).place())))
         });
         assert!(area == kuvo::area::Area::Settings, "{label} opened {area:?}");
-        assert_eq!(place.as_deref(), Some("box/key_devbox/accounts"), "{label}: devbox's accounts, not this computer's");
+        assert_eq!(place.as_deref(), Some(kuvo::settings::ACCOUNTS), "{label}");
     }
 
     // A message: handed to this computer's box, for devbox.

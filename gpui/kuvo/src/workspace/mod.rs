@@ -598,28 +598,15 @@ impl Workspace {
         }).detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         let marketplace = cx.new(|cx| crate::marketplace::MarketplaceView::new(client.clone(), live, window, cx));
-        use crate::marketplace::BotStart;
-        cx.subscribe_in(&marketplace, window, |this: &mut Self, _, start: &BotStart, window, cx| {
-            match start {
-                BotStart::New => {
-                    if let Some(view) = this.area_view(Area::Bots).cloned() {
-                        this.restoring.bot = None;
-                        this.in_bot_chat = false;
-                        view.update(cx, |view, cx| view.select(Some("new".into()), cx));
-                        this.show_area(Area::Bots, window, cx);
-                    }
-                }
-                BotStart::Import => this.import_bots(None, None, cx),
-            }
+        cx.observe(&marketplace, |this: &mut Self, view, cx| {
+            this.market_moved(view.read(cx).place(), cx);
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&marketplace, window, |this: &mut Self, _, event: &crate::marketplace::MarketEvent, window, cx| match event {
+            crate::marketplace::MarketEvent::Draft(words) => this.draft_session(words, window, cx),
+            crate::marketplace::MarketEvent::Chat { session, draft } => this.open_begun(session, draft, window, cx),
         }).detach();
-        // An agent added here: on to its bot's conversation, as New Bot goes.
-        cx.subscribe_in(&marketplace, window, |this: &mut Self, _, made: &crate::marketplace::BotMade, window, cx| {
-            if let Some(bots) = this.area_view(Area::Bots).cloned() {
-                bots.update(cx, |view, cx| view.read_list(cx));
-            }
-            this.open_bot_chat(&made.bot, &made.session, None, window, cx);
-        }).detach();
-        cx.observe(&marketplace, |_, _, cx| cx.notify()).detach();
         let mut area_subscriptions: Vec<Subscription> = areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &Picked, window, cx| this.area_picked(&view, window, cx))).collect();
         // (The rail's offer and the sidebar's card follow what the setup's account holds as it's read.)
         area_subscriptions.push(cx.observe(&account, |_, _, cx| cx.notify()));
@@ -674,7 +661,6 @@ impl Workspace {
                 }
                 Go::Session(session) => this.open_session_now(session, window, cx),
                 Go::Sessions => this.show_area(Area::Sessions, window, cx),
-                Go::Marketplace => this.show_marketplace(crate::marketplace::Section::Agents, window, cx),
                 Go::ImportBots(computer) => this.import_bots(computer.clone(), None, cx),
                 Go::Back => this.back_from_page(&view, window, cx),
                 Go::Integration(id, computer) => this.open_integration(id, computer.as_deref(), window, cx),
@@ -715,10 +701,9 @@ impl Workspace {
         }
         let rings = cx.new(|cx| Rings::new(client.clone(), live, cx));
         area_subscriptions.push(cx.subscribe_in(&rings, window, |this: &mut Workspace, _, target: &rail::Accounts, window, cx| {
-            let place = crate::settings::box_key(&target.computer, "accounts");
-            this.show_setting(&place, window, cx);
+            this.show_setting(crate::settings::ACCOUNTS, window, cx);
             if let Some(settings) = this.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned() {
-                settings.update(cx, |settings, cx| settings.reveal_account(&target.account, cx));
+                settings.update(cx, |settings, cx| settings.reveal_account(&target.account, &target.computer, cx));
             }
         }));
         // The app brought forward or its window focused: the box is asked for a read of the limits.
@@ -752,7 +737,7 @@ impl Workspace {
             }
             PanelEvent::OpenSession(session) => this.open_session_now(session, window, cx),
             PanelEvent::Integration { id, computer } => this.open_integration(id, Some(computer), window, cx),
-            PanelEvent::Accounts { session, computer } => this.open_accounts(session, computer.as_deref(), window, cx),
+            PanelEvent::Accounts => this.show_setting(crate::settings::ACCOUNTS, window, cx),
         }));
         let mut workspace = Workspace {
             client: client.clone(),

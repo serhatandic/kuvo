@@ -35,7 +35,7 @@ fn engine_failure(error: &Value) -> Option<String> {
         return None;
     }
     Some(if let Some(required) = reason.strip_suffix(" is required. Update OpenCode.") {
-        format!("This turn needs {required}. Update OpenCode in Accounts.")
+        format!("This turn needs {required}. Update OpenCode in Settings › Updates.")
     } else if reason.is_empty() {
         "OpenCode stopped without reporting a reason. Check its setup in Accounts.".to_owned()
     } else {

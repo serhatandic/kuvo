@@ -440,10 +440,10 @@ impl Workspace {
             && (self.area == Area::Settings || self.blocked(cx).is_none_or(|blocked| blocked.kind != "held"))
     }
 
-    /// Whether the page shown has a sidebar to show or hide (Insights has none; nor has a window
+    /// Whether the page shown has a sidebar to show or hide (Insights and the Marketplace have none; nor has a window
     /// still setting up or waiting on its computer): the title bar's toggle is only there then.
     pub fn sidebar_here(&self, cx: &App) -> bool {
-        self.area != Area::Insights && self.sidebar_available(cx)
+        !matches!(self.area, Area::Insights | Area::Marketplace) && self.sidebar_available(cx)
     }
 
     pub(super) fn panel_shown(&self, cx: &App) -> bool {

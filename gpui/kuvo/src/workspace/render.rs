@@ -12,7 +12,7 @@ impl Workspace {
             return (Some(title), beside);
         }
         if self.area == Area::Marketplace {
-            let (title, beside) = self.marketplace.read(cx).title(cx);
+            let (title, beside) = self.marketplace.read(cx).title();
             return (Some(title), beside);
         }
         // A bot's conversation, titled as Sessions titles one: the bot's name, and beside it what
@@ -240,7 +240,7 @@ impl Render for Workspace {
             _ => landing::render(self, window, cx),
         } };
         let width = layout.sidebar;
-        let sidebar_area = if compact && !in_library && !in_market { Area::Bots } else { self.area };
+        let sidebar_area = if compact && !in_library { Area::Bots } else { self.area };
         let area_view = self.area_view(sidebar_area).cloned();
         if let Some(view) = &area_view {
             let mode = match (compact, sessions) {
@@ -255,7 +255,7 @@ impl Render for Workspace {
         // The offer of a computer from Kuvo at the sidebar's foot, while nothing's rented and until
         // it's closed: not in Settings, which lists your computers and plans already.
         let closed = crate::yours::now(cx).offer_closed;
-        let offer = (!compact && sidebar_area != Area::Settings && !in_library && !in_market && crate::plans::promo::foot_offered(self.account.read(cx), &self.computers, closed))
+        let offer = (!compact && sidebar_area != Area::Settings && !in_library && crate::plans::promo::foot_offered(self.account.read(cx), &self.computers, closed))
             .then(|| self.account.read(cx).from_price())
             .flatten()
             .map(|from| {
@@ -278,7 +278,6 @@ impl Render for Workspace {
         let sidebar = width.map(|width| {
             let content = match area_view {
                 _ if in_library => library.update(cx, |view, cx| view.sidebar(cx)),
-                _ if in_market => marketplace.update(cx, |view, cx| view.sidebar(cx)),
                 Some(view) => view.into_any_element(),
                 None => sidebar::render(self, window, cx),
             };
@@ -349,9 +348,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_area(Area::Insights, window, cx)))
             .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_area(Area::Library, window, cx))))
-            .when(market_here, |d| d.on_action(cx.listener(|this, _: &ShowMarketplace, window, cx| this.show_area(Area::Marketplace, window, cx))))
+            .when(market_here, |d| d.on_action(cx.listener(|this, _: &ShowMarketplace, window, cx| this.press_marketplace(window, cx))))
             .on_action(cx.listener(|this, filter: &UsageFilter, window, cx| this.open_insights(Some(filter.clone()), window, cx)))
-            .on_action(cx.listener(|this, _: &ShowAccounts, window, cx| this.show_setting(&crate::settings::box_key("", "accounts"), window, cx)))
+            .on_action(cx.listener(|this, _: &ShowAccounts, window, cx| this.show_setting(crate::settings::ACCOUNTS, window, cx)))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.go_back(window, cx)))
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.go_forward(window, cx)))
             .on_action(cx.listener(|this, _: &OpenHelp, _, cx| {
