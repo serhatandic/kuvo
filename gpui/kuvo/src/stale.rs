@@ -14,7 +14,7 @@ use std::time::Duration;
 use gpui::{AnyElement, App, ClickEvent, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 use kuvo_ui::{CouldntLoad, IconName};
 
-pub use kuvo_box::stale::{Line, Seen};
+pub use kuvo_box::stale::{Away, Line, Seen};
 
 /// How long a read is on its way before the page says it's updating.
 pub const SLOW: Duration = Duration::from_millis(1500);

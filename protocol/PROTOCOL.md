@@ -898,6 +898,10 @@ refused by the row's revision with the page as it is now (from another computer'
 `message` says where it was updated from). A box without the route: the client keeps its older
 words.
 
+The computer's own page says it in the line's `away`, where the box gives it: `line` under its name
+("Not answering since 14:05. This is how it was then.") and `check`, one card with what to look at
+and its button. Without `check` nothing is wrong there (it's asleep).
+
 For a named sandbox, a Settings line in state `standby` allows editing the last copy.
 State `wake` asks for the missing tab when opened. Use `POST kuvo/computers/:key/connect`
 for that read or a pending edit. Show `retrying` while waiting for that computer to connect,
@@ -1484,7 +1488,7 @@ What a client must know that the routes don't say.
   again then, and a client that doesn't follow reads it again.
   Where supplied, send `action.was` unchanged.
   <!-- COMPAT (2026-12-10): older clients read individual sections and raw account, model and usage routes; keep until the tab client migration is released. -->
-  A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
+  A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages (a row also by its `keywords`, never drawn); a
   client keeps no index of them. An `open` row with `integration` opens that integration's sheet in
   Integrations (the same on every computer); a row's `logo` is a picture route of the same box,
   drawn before its title.

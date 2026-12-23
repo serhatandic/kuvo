@@ -23,10 +23,10 @@ fn text_of(parts: &[&Value]) -> String {
     parts.iter().filter_map(|part| part.as_str()).collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-/// A row found where all the words are in its own title and line, or in them with its card's
+/// A row found where all the words are in its own title, line and what else it's found by, or in them with its card's
 /// title and its page's (at least one in its own: a page's name alone finds the page, not each row).
 fn row_found(row: &Value, around: &str, words: &[String]) -> bool {
-    let own = text_of(&[&row["title"], &row["line"]]);
+    let own = text_of(&[&row["title"], &row["line"]].into_iter().chain(row["keywords"].as_array().into_iter().flatten()).collect::<Vec<_>>());
     !own.trim().is_empty() && words.iter().any(|word| own.contains(word.as_str())) && has_all(&format!("{own} {around}"), words)
 }
 
@@ -105,6 +105,7 @@ mod tests {
         assert!(!row_found(&row, "this computer power", &words("power")), "its card's word alone finds the card, not each row");
         assert!(!row_found(&row, "", &words("awake sleep")), "every word");
         assert!(!row_found(&json!({"id":"x","title":""}), "awake", &words("awake")), "nothing of its own to show");
+        assert!(row_found(&json!({"id":"keep-awake","title":"Keep awake while agents work","keywords":["sleep"]}), "", &words("sleep")), "by a word it doesn't show");
         assert!(words("   ").is_empty());
     }
 

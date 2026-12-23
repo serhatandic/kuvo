@@ -413,6 +413,13 @@ pub async fn run(
     );
     // (Swept once the box answers: it reads every conversation, seconds with thousands of them.)
     let attachments_engine = engine.clone();
+    let messages_waiting: kuvo_peers::routes::WaitingRead = {
+        let engine = engine.clone();
+        std::sync::Arc::new(move || {
+            let engine = engine.clone();
+            Box::pin(async move { engine.waiting_messages().await })
+        })
+    };
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
@@ -1388,6 +1395,7 @@ pub async fn run(
             move || limits.computer_services()
         }, computers_changes)),
         rental_read,
+        Some(messages_waiting),
     );
     peers.register_bell(&mut routes);
     peers.register_moves(&mut routes, engine.clone());

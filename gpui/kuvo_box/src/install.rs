@@ -180,6 +180,8 @@ pub enum Verb {
     Status,
     New,
     Move,
+    /// Restart Kuvo, where it runs but doesn't answer.
+    Restart,
 }
 
 impl Verb {
@@ -188,6 +190,7 @@ impl Verb {
             Verb::Status => "status",
             Verb::New => "new",
             Verb::Move => "move",
+            Verb::Restart => "restart",
         }
     }
 }

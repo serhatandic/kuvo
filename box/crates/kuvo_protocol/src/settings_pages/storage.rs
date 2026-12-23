@@ -205,13 +205,13 @@ fn within(why: &str) -> String {
 }
 
 /// A size of the whole disk's order: what's under a gigabyte says nothing beside it.
-fn about(bytes: u64) -> String {
+pub(super) fn about(bytes: u64) -> String {
     const GB: u64 = 1_000_000_000;
     file_size(if bytes >= 10 * GB { (bytes + GB / 2) / GB * GB } else { bytes })
 }
 
 /// A card of its own with no heading over it.
-fn apart(id: &str, rows: Vec<Value>) -> Value {
+pub(super) fn apart(id: &str, rows: Vec<Value>) -> Value {
     json!({"id":id,"apart":true,"rows":rows})
 }
 

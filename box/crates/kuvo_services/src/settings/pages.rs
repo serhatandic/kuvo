@@ -258,9 +258,6 @@ pub async fn act(
     if section == Section::Skills {
         return skills::act(ctx, row, action, _values).await;
     }
-    if section == Section::Advanced {
-        return advanced::act(ctx, row, action).await;
-    }
     if section == Section::Browser {
         // A site said Never to, offered again (that one alone: one said Never to meanwhile stays).
         let site = row["id"].as_str().and_then(|id| id.strip_prefix("never-"));

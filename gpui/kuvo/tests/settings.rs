@@ -169,7 +169,7 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
     assert!(shown(cx, "settings-computer-here") && shown(cx, "settings-computer-key_devbox"));
     click(cx, "settings-computer-here");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings, "a computer's settings are Settings'");
-    assert!(shown(cx, "settings-tabs") && shown(cx, "row-state"), "its Overview");
+    assert!(shown(cx, "settings-tabs") && shown(cx, "row-storage"), "its Overview");
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Overview"));
     // Only the tab on screen asks the box anything.
     assert!(stand_in.seen_at("GET", "kuvo/settings/browser").is_empty());
@@ -271,33 +271,33 @@ fn each_settings_page_opens_where_it_was_scrolled(cx: &mut TestAppContext) {
 fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Permissions");
-    let devbox_line = Some("Their bots and agents can start sessions on devbox.".to_owned());
-    let own_line = Some(format!("Their bots and agents can start sessions on {}.", kuvo::stand_in::NAME));
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-other-computers")), own_line);
+    let view = section(&workspace, cx, "Computer");
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-no-agent")), None);
+    // (There, no agent is signed in; here they are.)
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    devbox.set_computer(|computer| computer.idle = Some(kuvo_protocol::settings_pages::computer::NoAgent::SignedOut));
     pick(&workspace, cx, "devbox");
     // The same section, read from the machine's own box: its name in its words.
-    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
-    assert_eq!(devbox.seen_at("GET", "kuvo/settings/tabs/permissions").len(), 1);
+    assert_eq!(devbox.seen_at("GET", "kuvo/settings/tabs/overview").len(), 1);
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "devbox");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-other-computers")), devbox_line);
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-no-agent")).as_deref(), Some("Sign in to a coding agent there."));
     // Only Settings changed: the window still shows this Mac.
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.box_name().to_string()), "This Mac");
     // A change there goes to the machine's box, never this Mac's.
     click(cx, "row-other-computers-switch");
-    assert_eq!(bodies(&devbox, "PATCH", "kuvo/settings/permissions").len(), 1);
-    assert!(stand_in.seen_at("PATCH", "kuvo/settings/permissions").is_empty());
+    assert_eq!(bodies(&devbox, "PATCH", "kuvo/settings/computer").len(), 1);
+    assert!(stand_in.seen_at("PATCH", "kuvo/settings/computer").is_empty());
     // Its Accounts are that box's too: its whole tab, read from it, nothing of this Mac's.
     section(&workspace, cx, "Accounts");
     assert_eq!(devbox.seen_at("GET", "kuvo/settings/tabs/accounts").len(), 1, "one Accounts tab from devbox");
     assert!(stand_in.seen_at("GET", "kuvo/settings/tabs/accounts").is_empty());
     assert!(shown(cx, "row-account-agents-claude-code"));
     // Back goes to this Mac's settings again.
-    section(&workspace, cx, "Permissions");
+    section(&workspace, cx, "Computer");
     pick(&workspace, cx, "This Mac");
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "This Mac");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-other-computers")), own_line);
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-no-agent")), None);
 }
 
 #[gpui::test]
@@ -743,8 +743,9 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("full access");
     park(cx);
-    // Full Access is a choice both for new sessions under Agents and under Permissions.
-    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Agents".to_owned(), "This Mac › Permissions".to_owned()]);
+    // Full Access is a choice both for new sessions under Agents and under Permissions; what macOS
+    // allows (Full Disk Access) is said on Overview.
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Overview".to_owned(), "This Mac › Agents".to_owned(), "This Mac › Permissions".to_owned()]);
     assert!(shown(cx, "search-no-answer-key_devbox"));
     devbox.settings_readable(true);
     click(cx, "search-no-answer-key_devbox-action");
@@ -2131,30 +2132,24 @@ fn sleep_finds_keep_awake_on_this_macs_overview_and_its_switch_goes_to_the_box(c
     assert_eq!((sent[0]["row"].as_str(), sent[0]["value"].as_bool()), (Some("keep-awake"), Some(false)));
 }
 
+/// What macOS doesn't allow is on the page only once it's certain, first, and only that; its button
+/// opens the pane, and the line goes once it's allowed.
 #[gpui::test]
-fn overview_permission_notices_follow_confirmed_access(cx: &mut TestAppContext) {
+fn what_macos_doesnt_allow_is_said_first_and_goes_once_its_allowed(cx: &mut TestAppContext) {
     use kuvo::stand_in::permissions::Permissions;
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_permissions(|permissions| *permissions = Permissions {
-        known: false, full_disk_access: true, later: vec!["screenRecording".into()], ..Permissions::nothing_allowed()
+        full_disk_access: true, later: vec!["screenRecording".into()], ..Permissions::nothing_allowed()
     });
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "Computer");
-    let screen = "overview-allows-screenRecording";
-    let accessibility = "overview-allows-accessibility";
-    assert!(shown(cx, "row-allows-screenRecording"));
-    assert!(!shown(cx, screen) && !shown(cx, accessibility) && !shown(cx, "overview-permissions"));
-
-    stand_in.set_permissions(|permissions| permissions.known = true);
-    click(cx, "settings-tab-overview");
-    assert!(shown(cx, screen) && shown(cx, accessibility));
-    assert!(!shown(cx, "overview-allows-fullDiskAccess"));
-    assert!(bounds(cx, "overview-permissions").unwrap().bottom() <= bounds(cx, screen).unwrap().top());
+    let (screen, accessibility) = ("row-allows-screenRecording", "row-allows-accessibility");
+    assert!(shown(cx, screen) && shown(cx, accessibility) && !shown(cx, "row-allows-fullDiskAccess"));
     assert_eq!(bounds(cx, screen).unwrap().bottom(), bounds(cx, accessibility).unwrap().top());
-    assert!(bounds(cx, accessibility).unwrap().bottom() < bounds(cx, "running-summary").unwrap().top());
-    assert_eq!(bounds(cx, "overview-allows-screenRecording-action").unwrap().size.height, kuvo_ui::ButtonSize::Row.height());
-    click(cx, "overview-allows-screenRecording-action");
-    assert!(cx.opened_url().is_some_and(|url| url.ends_with("?Privacy_ScreenCapture")));
+    assert!(bounds(cx, accessibility).unwrap().bottom() < bounds(cx, "row-storage").unwrap().top());
+    click(cx, "row-allows-screenRecording-allow");
+    assert_eq!(stand_in.computer().opened_panes, ["screenRecording"]);
+    assert!(shown(cx, "row-allows-screenRecording-open-again"));
 
     cx.deactivate_window();
     stand_in.set_permissions(|permissions| permissions.screen_recording = true);
@@ -2163,81 +2158,63 @@ fn overview_permission_notices_follow_confirmed_access(cx: &mut TestAppContext) 
     assert!(!shown(cx, screen) && shown(cx, accessibility));
     stand_in.set_permissions(|permissions| permissions.accessibility = true);
     click(cx, "settings-tab-overview");
-    assert!(!shown(cx, screen) && !shown(cx, accessibility) && !shown(cx, "overview-permissions"));
+    assert!(!shown(cx, screen) && !shown(cx, accessibility));
 }
 
+/// How a Mac is kept awake is one row: a switch, or on a Mac with a battery a choice that says when;
+/// and whether your other computers may start work here is beside it.
 #[gpui::test]
-fn overview_permission_notices_use_only_the_selected_computers_fresh_answer(cx: &mut TestAppContext) {
-    use kuvo::stand_in::permissions::Permissions;
+fn keep_awake_is_one_row_and_other_computers_may_start_work_here(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let peer = stand_in.peer_box("key_devbox").unwrap();
-    peer.set_permissions(|permissions| *permissions = Permissions {
-        screen_recording: true, accessibility: true, ..Permissions::nothing_allowed()
-    });
+    stand_in.set_computer(|computer| computer.battery = true);
     let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Computer");
+    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-keep-awake")).as_deref(), Some("Always"));
+    assert!(!shown(cx, "row-awake-on-battery") && !shown(cx, "row-state") && !shown(cx, "row-devices"));
+    click(cx, "row-other-computers-switch");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/computer");
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("other-computers"), json!(true)));
+
+    // Your only computer has no other that could.
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_computer(|computer| computer.alone = true);
+    let (workspace, cx) = open(cx, stand_in);
     section(&workspace, cx, "Computer");
-    let files = "overview-allows-fullDiskAccess";
-    assert!(!shown(cx, files));
-    pick(&workspace, cx, "devbox");
-    assert!(shown(cx, files));
-    click(cx, "overview-allows-fullDiskAccess-action");
-    assert_eq!(peer.computer().opened_panes, ["fullDiskAccess"]);
-    assert_eq!(cx.opened_url(), None);
-
-    peer.hold_settings_tabs(true);
-    let tab = bounds(cx, "settings-tab-overview").unwrap();
-    cx.simulate_click(tab.center(), Modifiers::default());
-    cx.run_until_parked();
-    let cached_notice = shown(cx, files);
-    peer.hold_settings_tabs(false);
-    park(cx);
-    assert!(!cached_notice && shown(cx, files));
-    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.page_scrolled_to()), 0);
-    peer.set_down(true);
-    click(cx, "settings-tab-overview");
-    assert!(shown(cx, "settings-stale") && !shown(cx, files));
+    assert!(shown(cx, "row-keep-awake-switch") && !shown(cx, "row-other-computers-switch"));
 }
 
+/// Storage's row says how much is free and opens the page; almost full, it says what there is to win
+/// and its button opens it too.
 #[gpui::test]
-fn this_mac_says_how_kuvo_stands_here_and_what_macos_allows_its_helper(cx: &mut TestAppContext) {
+fn storage_says_whats_free_and_opens(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions { accessibility: true, later: vec!["screenRecording".into()], ..kuvo::stand_in::permissions::Permissions::nothing_allowed() });
+    for (section, page) in kuvo::stand_in::settings::described_pages(Storage::Usual).into_iter().filter(|(section, _)| section["id"] == "storage") {
+        stand_in.add_settings_section(section, page);
+    }
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Computer");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Overview"));
-    assert!(shown(cx, "row-state") && shown(cx, "row-version") && shown(cx, "row-devices-switch"));
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-state")).as_deref(), Some("Kuvo Helper keeps it running, and starts it at login."));
-    // What needs you is there to look up, with its way to it, though "Not Now" put the heads-up
-    // off: a permission that isn't allowed.
-    assert!(!shown(cx, "permission-heads-up"));
-    assert!(shown(cx, "row-allows-screenRecording-open-system-settings"));
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-screenRecording")).as_deref(), Some("Not allowed. Agents can’t look at the screen."));
-    // Accessibility is allowed. Files explains what may be blocked and opens its pane.
-    assert!(shown(cx, "row-allows-accessibility") && !shown(cx, "row-allows-accessibility-open-system-settings") && shown(cx, "row-allows-fullDiskAccess-open-system-settings"));
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-fullDiskAccess")).as_deref(), Some("Not allowed. Agents may be blocked from opening protected files."));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-storage")).as_deref(), Some("214 GB free"));
+    stand_in.set_computer(|computer| {
+        computer.disk = Some(kuvo_protocol::settings_pages::storage::Disk { free: 9_000_000_000, total: 494_000_000_000, almost_full: true });
+        computer.done_with = Some(31_000_000_000);
+    });
+    section(&workspace, cx, "Browser");
+    section(&workspace, cx, "Computer");
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-storage")).as_deref(), Some("Only 9 GB free. Worktrees you’re done with take 31 GB."));
+    click(cx, "row-storage-make-room");
+    assert_eq!(view.read_with(cx, |view, _| view.place()), "box//storage");
 }
 
+/// A computer where no coding agent is signed in says so, and its button opens Accounts there.
 #[gpui::test]
-fn let_my_devices_connect_is_read_only_and_restart_says_what_stops(cx: &mut TestAppContext) {
+fn a_computer_no_agent_can_work_on_says_so_and_opens_accounts(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_computer(|computer| computer.working = true);
-    let (workspace, cx) = open(cx, stand_in.clone());
+    stand_in.set_computer(|computer| computer.idle = Some(kuvo_protocol::settings_pages::computer::NoAgent::SignedOut));
+    let (workspace, cx) = open(cx, stand_in);
     let view = section(&workspace, cx, "Computer");
-    // The switch shows the saved setting. Even locally, Settings cannot change it.
-    assert!(stand_in.computer().devices);
-    assert_eq!(view.read_with(cx, |view, _| view.row_why("row-devices")), Some("You can’t change this setting here.".into()));
-    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-devices")), Some(false));
-    click(cx, "row-devices-switch");
-    assert!(view.read_with(cx, |view, _| view.confirm_words()).is_none());
-    assert!(bodies(&stand_in, "PATCH", "kuvo/settings/computer").is_empty());
-    assert!(stand_in.computer().devices);
-
-    // Restart says agents are at work before it stops them.
-    click(cx, "row-state-restart");
-    assert_eq!(view.read_with(cx, |view, _| view.confirm_words()), Some(("Restart Kuvo on this Mac?".into(), "Agents are at work on this Mac now: what they’re doing stops. Kuvo is back in a moment.".into(), "Restart".into())));
-    assert_eq!(stand_in.computer().restarted, 0);
-    click(cx, "confirm-go");
-    assert_eq!(stand_in.computer().restarted, 1);
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-no-agent")).as_deref(), Some("Sign in to a coding agent here."));
+    click(cx, "row-no-agent-sign-in");
+    assert_eq!(view.read_with(cx, |view, _| view.place()), "box//accounts");
 }
 
 #[gpui::test]
@@ -2257,35 +2234,31 @@ fn the_main_computers_version_offers_update_now_and_says_while_its_updating(cx: 
     assert!(shown(cx, "row-version-busy-label") && !shown(cx, "row-version-update-now"), "Updating…");
 }
 
-/// From another computer's app, This Mac's page reads the same under that Mac's name, and Open
-/// System Settings is asked of that Mac, which opens the pane on its own screen: nothing opens
-/// here, and the row says what's left to do there (#5772).
+/// On another Mac's page, Allow… is asked of that Mac, which opens the pane on its own screen:
+/// nothing opens here, and the row says what's left to do there (#5772).
 #[gpui::test]
-fn another_macs_open_system_settings_opens_on_that_macs_own_screen(cx: &mut TestAppContext) {
+fn another_macs_allow_opens_on_that_macs_own_screen(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);
     stand_in.set_computer_name("mini-local");
     stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions::nothing_allowed());
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Computer");
-    assert_ne!(title(&workspace, cx).as_deref(), Some("This Mac"));
-    for row in ["row-allows-screenRecording", "row-allows-accessibility", "row-allows-fullDiskAccess"] {
-        assert!(shown(cx, &format!("{row}-open-system-settings")));
-        assert_eq!(view.read_with(cx, |view, _| view.row_why(row)), None, "{row} isn't a dead end");
+    for id in ["screenRecording", "accessibility", "fullDiskAccess"] {
+        assert!(shown(cx, &format!("row-allows-{id}-allow")), "{id} isn't a dead end");
     }
-    click(cx, "row-allows-fullDiskAccess-open-system-settings");
+    click(cx, "row-allows-fullDiskAccess-allow");
     assert_eq!(stand_in.seen_at("POST", "kuvo/settings/computer/allows-fullDiskAccess/open-fullDiskAccess").len(), 1);
     assert_eq!(cx.opened_url(), None, "nothing opens on this computer");
     assert_eq!(stand_in.computer().opened_panes, ["fullDiskAccess"]);
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-fullDiskAccess")).as_deref(), Some("System Settings opened on mini-local, at Privacy & Security › Full Disk Access. Turn on Kuvo Helper there, on its screen or through Screen Sharing."));
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-screenRecording")).as_deref(), Some("Not allowed. Agents can’t look at the screen."));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-fullDiskAccess")).as_deref(), Some("Turn on Kuvo Helper in Full Disk Access. System Settings is open on mini-local’s screen."));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-screenRecording")).as_deref(), Some("Allow it if you want agents to see the screen."));
 }
 
-/// With nobody signed in on that Mac's screen, System Settings can't open there: each row only
-/// says "Not allowed", as an allowed one says "Allowed", with no warning and no button. Once
-/// someone is back at its screen, Open System Settings is offered again (#5772, Dec 12).
+/// With nobody signed in on that Mac's screen, System Settings can't open there: each row says so and
+/// where to go, with no button. Once someone is back at its screen, Allow… is offered again (#5772).
 #[gpui::test]
-fn with_nobody_at_that_macs_screen_a_row_only_says_not_allowed(cx: &mut TestAppContext) {
+fn with_nobody_at_that_macs_screen_a_row_says_where_to_go(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);
     stand_in.set_computer_name("mini-local");
@@ -2297,12 +2270,11 @@ fn with_nobody_at_that_macs_screen_a_row_only_says_not_allowed(cx: &mut TestAppC
     });
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Computer");
-    for (row, line) in [("row-allows-screenRecording", "For agents that look at the screen."), ("row-allows-fullDiskAccess", "For agents that work with your files anywhere on this Mac.")] {
-        assert_eq!(view.read_with(cx, |view, _| view.row_detail(row)).as_deref(), Some(line));
-        assert!(!shown(cx, &format!("{row}-open-system-settings")), "{row} has no button that can't open");
-        assert_eq!(view.read_with(cx, |view, _| view.row_why(row)), None);
+    for (id, pane) in [("screenRecording", "Screen Recording"), ("fullDiskAccess", "Full Disk Access")] {
+        assert_eq!(view.read_with(cx, |view, _| view.row_detail(&format!("row-allows-{id}"))), Some(format!("Nobody is signed in at mini-local. Do this there or by Screen Sharing: System Settings › Privacy & Security › {pane}.")));
+        assert!(!shown(cx, &format!("row-allows-{id}-allow")), "{id} has no button that can't open");
     }
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-accessibility")).as_deref(), Some("For agents that click and type in other apps."));
+    assert!(!shown(cx, "row-allows-accessibility"));
 
     // Back at its screen (the box forgets the earlier open once nobody was there).
     stand_in.set_computer(|computer| {
@@ -2311,8 +2283,8 @@ fn with_nobody_at_that_macs_screen_a_row_only_says_not_allowed(cx: &mut TestAppC
     });
     section(&workspace, cx, "Browser");
     section(&workspace, cx, "Computer");
-    assert!(shown(cx, "row-allows-fullDiskAccess-open-system-settings"));
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-fullDiskAccess")).as_deref(), Some("Not allowed. Agents may be blocked from opening protected files."));
+    assert!(shown(cx, "row-allows-fullDiskAccess-allow"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-allows-fullDiskAccess")).as_deref(), Some("Allow it if you want agents to open every folder."));
 }
 
 /// The form open over the page, read for what it shows.
@@ -3121,24 +3093,8 @@ fn the_model_for_new_sessions_says_its_thinking_level_beside_it(cx: &mut TestApp
     assert!(view.read_with(cx, |view, _| view.row_shown("row-title-model")).is_some_and(|shown| !shown.contains(" · ")));
 }
 
-/// Stop Kuvo Here… on This Mac's Overview says what stops and what stays before it's done, in the
-/// box's words, and asks the box only once confirmed.
-#[gpui::test]
-fn stop_kuvo_here_says_what_stops_and_what_stays_first(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "computer");
-    click(cx, "row-state-stop-kuvo-here");
-    let (title, body, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("asked first");
-    assert_eq!((title.as_str(), button.as_str()), ("Stop Kuvo on this Mac?", "Stop Kuvo"));
-    assert!(body.ends_with("Your sessions, settings and files stay."), "{body}");
-    assert!(stand_in.seen_at("POST", "kuvo/settings/computer/state/stop").is_empty());
-    click(cx, "confirm-go");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/computer/state/stop").len(), 1);
-}
-
 /// A computer's Advanced tab, as its box describes it: Diagnostics' Copy puts the box's words on
-/// the clipboard and sends nothing; Reset to Defaults asks first. A section is drawn on the tab
+/// the clipboard and sends nothing. A section is drawn on the tab
 /// its box names, over this app's own table; one naming a tab this app hasn't, on Advanced.
 #[gpui::test]
 fn advanced_copies_diagnostics_and_a_section_goes_on_the_tab_its_box_names(cx: &mut TestAppContext) {
@@ -3154,7 +3110,7 @@ fn advanced_copies_diagnostics_and_a_section_goes_on_the_tab_its_box_names(cx: &
     click(cx, "settings-tab-agents");
     assert!(!shown(cx, "row-moved-here"), "not where this app's table had it");
     click(cx, "settings-tab-advanced");
-    assert!(shown(cx, "row-from-tomorrow") && shown(cx, "row-logs-folder") && shown(cx, "row-reset"));
+    assert!(shown(cx, "row-from-tomorrow") && shown(cx, "row-logs-folder"));
     assert!(!shown(cx, "row-settings-file"), "Kuvo's settings aren't a file to edit (#5211)");
     click(cx, "row-diagnostics-copy");
     let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
@@ -3586,28 +3542,19 @@ fn added_agent_cancel(cx: &mut TestAppContext, completed: bool) {
     assert_eq!(accounts.agents.iter().any(|entry| entry.integration.id.starts_with("codex-cli@added")), completed);
 }
 
+/// What a computer runs is said as its box reports it: a Mac added over SSH is no Linux machine, and
+/// one that doesn't say isn't guessed at.
 #[gpui::test]
 fn a_mac_added_as_a_machine_shows_macos_in_settings(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    // devbox is kind: "machine", but when its box reports macOS in `system`, Settings must show
-    // "macOS", not assume "Linux".
-    stand_in.set_computer_system("key_devbox", Some("macOS 15.1"));
-    let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Permissions");
-    pick(&workspace, cx, "devbox");
-    let view = settings(&workspace, cx);
-    assert_eq!(view.read_with(cx, |view, _| view.computer_kind()), "macOS");
-    assert!(shown(cx, "settings-computer-kind"));
-
-    // A machine without a reported system omits the OS label instead of guessing Linux.
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_computer_system("key_devbox", None);
-    let (workspace, cx) = open(cx, stand_in);
-    section(&workspace, cx, "Permissions");
-    pick(&workspace, cx, "devbox");
-    let view = settings(&workspace, cx);
-    assert_eq!(view.read_with(cx, |view, _| view.computer_kind()), "");
-    assert!(!shown(cx, "settings-computer-kind"));
+    for (system, said) in [(Some("macOS 15.1"), "macOS 15.1"), (None, "")] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.set_computer_system("key_devbox", system);
+        let (workspace, cx) = open(cx, stand_in);
+        section(&workspace, cx, "Permissions");
+        pick(&workspace, cx, "devbox");
+        let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).computers_page().cloned())).expect("your computers");
+        assert_eq!(page.read_with(cx, |page, _| page.head(Some("key_devbox")).words), said);
+    }
 }
 
 /// A computer that stops answering while its settings are open (#994): its page keeps what was
@@ -3687,6 +3634,33 @@ fn a_computer_known_offline_keeps_its_page_with_its_changes_off(cx: &mut TestApp
     assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-tidies")), Some(true));
     click(cx, "row-tidies-switch");
     assert_eq!(devbox.seen_at("PATCH", "kuvo/settings/browser").len(), 1);
+}
+
+/// A computer's own page keeps its rows while it's away, and says how old they are; one that this app
+/// can't read says so where its rows would be, never only its name.
+#[gpui::test]
+fn a_computers_page_says_how_old_its_rows_are_or_why_there_are_none(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Computer");
+    pick(&workspace, cx, "devbox");
+    assert!(shown(cx, "row-storage"));
+    let view = settings(&workspace, cx);
+    stand_in.set_away("key_devbox", true);
+    devbox.set_down(true);
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    let head = view.read_with(cx, |view, cx| view.head_said(cx)).expect("its head").words;
+    assert!(head.starts_with("Not answering since ") && head.contains("This is how it was"), "{head}");
+    assert!(shown(cx, "row-storage") && shown(cx, "notice-away"));
+
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.forget_peers();
+    let (workspace, cx) = open(cx, stand_in);
+    section(&workspace, cx, "Computer");
+    pick(&workspace, cx, "devbox");
+    assert!(shown(cx, "settings-away") && !shown(cx, "row-storage"));
 }
 
 /// Try Again under way when the box says the computer went away: the reads it waited on are gone,
@@ -4457,13 +4431,13 @@ fn sleeping_sandbox_overview_keeps_its_tabs_until_an_unread_one_needs_it(cx: &mu
     let (workspace, cx) = open(cx, home.clone());
     section(&workspace, cx, "Computer");
     pick(&workspace, cx, "devbox");
-    assert!(shown(cx, "row-state"));
+    assert!(shown(cx, "row-version"));
     pick(&workspace, cx, "This Mac");
     sandbox_reach(&home, "away");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
     pick(&workspace, cx, "devbox");
-    assert!(shown(cx, "row-state") && shown(cx, "settings-tabs") && shown(cx, "settings-stale"));
+    assert!(shown(cx, "row-version") && shown(cx, "settings-tabs"));
     assert!(home.seen_at("POST", WAKE).is_empty());
     click(cx, "settings-tab-browser");
     assert!(shown(cx, "page-loading"));

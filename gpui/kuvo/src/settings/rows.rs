@@ -70,6 +70,7 @@ pub fn icon_named(name: &str) -> IconName {
         "pencil" => IconName::Pencil,
         "mic" => IconName::Mic,
         "check" => IconName::Check,
+        "hand" => IconName::Hand,
         _ => IconName::Sliders,
     }
 }
@@ -519,6 +520,14 @@ impl Row {
 
     pub fn why(mut self, why: Option<String>) -> Row {
         self.why = why;
+        self
+    }
+
+    /// The row while its Kuvo doesn't answer: what it opens couldn't be read.
+    pub fn leading_nowhere(mut self) -> Row {
+        if matches!(self.control, Control::Opens(_) | Control::Buttons(_)) {
+            self.control = Control::None;
+        }
         self
     }
 

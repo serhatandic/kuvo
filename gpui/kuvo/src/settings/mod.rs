@@ -218,7 +218,7 @@ pub struct SettingsView {
     /// pages of your own.
     computers_page: Option<Entity<crate::computers::ComputersView>>,
     /// Whether the page was last worked out while your computers couldn't be checked.
-    drawn_unchecked: bool,
+    drawn_unchecked: (bool, bool),
     _computers_page_observed: Option<Subscription>,
     /// Settings › Account (#5112), drawn from the setup's account.
     account: Option<Entity<crate::plans::account::AccountView>>,
@@ -244,7 +244,6 @@ pub struct SettingsView {
     /// The tabs read whole from the computer shown, by id: each shown as it was read, never half.
     tabs_read: std::collections::HashSet<String>,
     /// Only the current Overview read can put a permission warning above the cached page.
-    overview_confirmed: bool,
     /// The tab open that hasn't been read yet, and how its wait stands.
     tab_wait: Option<(String, Waiting)>,
     /// The tab open, followed while it's shown (where the box streams).
@@ -436,7 +435,6 @@ struct FolderPicker {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Head {
     pub name: String,
-    pub kind: String,
     pub tabs: Vec<(String, String)>,
     pub open: String,
     /// The computer isn't answering: the box's quiet line under its name, and whether Try Again is
@@ -458,14 +456,6 @@ pub(crate) enum Waiting {
 /// How long a tab waits for its answer before it offers Try Again.
 pub const UNANSWERED: Duration = Duration::from_secs(8);
 
-#[derive(Clone, Debug, PartialEq)]
-struct PermissionWarning {
-    key: String,
-    effect: &'static str,
-    fix: String,
-    button: rows::Push,
-}
-
 /// One of the page list's items.
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
@@ -474,7 +464,6 @@ enum Item {
     Row { row: Box<Row>, first: bool, last: bool },
     /// One of Keyboard's shortcuts, a row of its group's card.
     Keys { row: keyboard::KeyRow, first: bool, last: bool },
-    Permissions(Vec<PermissionWarning>),
     Note { key: String, words: String, busy: bool, warning: bool },
     /// The page of a list to pick from: its way back, its title and line, then each of them.
     PickHead { back: String, title: String, line: String },
@@ -486,11 +475,11 @@ enum Item {
     /// A tab its computer didn't answer for (or refused): what, why, and Try Again.
     Unanswered { title: String, words: String },
     Nothing(String),
-    /// A computer's own page, on its Overview (your computers' view draws it): how it stands,
-    /// its plan, Backup and Details.
+    /// What a computer's Overview says over its own rows (your computers' view draws it): what
+    /// needs you there, and its plan.
     ComputerPage,
-    /// What can be done with it, at its Overview's foot (your computers' view draws it).
-    ComputerManage,
+    /// A computer's own rows, still being asked for: their still shapes, in their places.
+    Asking,
     End,
 }
 
@@ -508,9 +497,10 @@ impl EventEmitter<ShowInComputers> for SettingsView {}
 impl EventEmitter<OpenIntegration> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
 
-/// An address a row opened (System Settings, a web page), opened already.
+/// What a row opened, opened already: an address (a web page), or the permission whose list this
+/// Mac's own Kuvo opened in System Settings.
 pub struct Opened {
-    pub address: String,
+    pub what: String,
 }
 
 impl Focusable for SettingsView {
@@ -539,7 +529,7 @@ impl SettingsView {
         });
         let mut view = SettingsView {
             computers_page: None,
-            drawn_unchecked: false,
+            drawn_unchecked: (false, false),
             _computers_page_observed: None,
             account: None,
             _subscriptions_account: None,
@@ -556,7 +546,6 @@ impl SettingsView {
             reading_sections: false,
             pages: HashMap::new(),
             tabs_read: Default::default(),
-            overview_confirmed: false,
             tab_wait: None,
             tab_follow: None,
             awaiting_tab: Vec::new(),
@@ -687,14 +676,15 @@ impl SettingsView {
         // (What it draws in this list is laid out again as it changes.)
         self._computers_page_observed = Some(cx.observe(&page, |this: &mut SettingsView, _, cx| {
             for (ix, item) in this.items.iter().enumerate() {
-                if matches!(item, Item::ComputerPage | Item::ComputerManage) {
+                if matches!(item, Item::ComputerPage) {
                     this.list.splice(ix..ix + 1, 1);
                 }
             }
-            // (Its own rows go while its box doesn't answer, and come back with it.)
-            let unchecked = this.unchecked(cx).is_some();
-            if this.drawn_unchecked != unchecked {
-                this.drawn_unchecked = unchecked;
+            // (Its own rows are only shown while its box doesn't answer; and a computer that's away is
+            // said once, on its page.)
+            let drawn = (this.unchecked(cx).is_some(), this.computers_page.as_ref().is_some_and(|page| page.read(cx).says_away()));
+            if this.drawn_unchecked != drawn {
+                this.drawn_unchecked = drawn;
                 this.rebuild(cx);
             }
             cx.notify();
@@ -920,11 +910,6 @@ impl SettingsView {
         &self.this_box
     }
 
-    /// What the computer shown runs, in a word, beside its name.
-    pub fn computer_kind(&self) -> &'static str {
-        self.shown_computer().map_or("", kuvo_box::areas::Computer::os_label)
-    }
-
     /// The box of the computer shown, where this app reaches it, and how it stands otherwise.
     fn reach(&self) -> (Option<BoxClient>, Standing) {
         if self.computer.is_none() {
@@ -947,9 +932,9 @@ impl SettingsView {
             },
             _ => match self.home.computer(computer) {
                 Some(client) => (Some(client), Standing::Reached),
-                // The desktop app reaches the window's box alone for now (as the title bar's
-                // switcher says): said plainly, never read through this Mac instead.
-                None => not(format!("{name}’s settings aren’t in the desktop app yet"), format!("The desktop app shows only {}’s settings for now.", self.this_box)),
+                // (Your computers reach it, and this app has no line to it yet: never read through
+                // this Mac instead.)
+                None => not(format!("This app can’t reach {name} yet"), format!("{} does. Its settings show here once this app reaches it too.", self.this_box)),
             },
         }
     }
@@ -1454,9 +1439,11 @@ impl SettingsView {
         let unreached = line.clone().filter(crate::stale::Line::unreached);
         // (Its Overview is its page, whatever it stands: its head is always there.)
         let embed = self.embeds_computer_page() && !searching;
-        // This computer's own page while its Kuvo doesn't answer: how that stands, and none of the rows
-        // read before.
+        // This computer's own page while its Kuvo doesn't answer: how that stands, and its rows as they
+        // were, which its head says; nothing in them can be pressed.
         let silent = embed && !self.elsewhere() && self.unchecked(cx).is_some();
+        // (Another's that's known to be away says so on its page itself, in the box's words for it.)
+        let says_away = embed && self.computers_page.as_ref().is_some_and(|page| page.read(cx).says_away());
         let wake = line.as_ref().filter(|line| self.away() && !self.open_has_data() && line.state == "wake");
         // (Its computer went away meanwhile: its page says so, and nothing can be picked there.)
         if searching || self.elsewhere() && !self.fresh.writes() {
@@ -1465,23 +1452,12 @@ impl SettingsView {
         let picks = self.picking_items();
         let head = (picks.is_none() && self.side == Side::Computer && (self.shows_page() || embed || wake.is_some()) && !searching).then(|| Head {
             name: name.clone(),
-            // (What it runs, beside its name; a computer from Kuvo says nothing more.)
-            kind: if self.shown_computer().is_some_and(|computer| computer.sandbox.is_some()) { String::new() } else { self.computer_kind().to_owned() },
             tabs: self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect(),
             open: open.clone(),
-            line: line.clone().filter(|line| !line.unreached() && (wake.is_none() || line.retry.is_some())).map(|line| (line, self.fresh.is_retrying())),
+            line: line.clone().filter(|_| !says_away).filter(|line| !line.unreached() && (wake.is_none() || line.retry.is_some())).map(|line| (line, self.fresh.is_retrying())),
         });
         if head != self.head {
             self.head = head;
-        }
-        if !searching && !silent && self.side == Side::Computer && open == OVERVIEW && self.overview_confirmed
-            && self.standing == Standing::Reached && !self.held() && line.is_none()
-            && let Some(Reading::Ready(page)) = self.pages.get("computer")
-        {
-            let warnings = described::permission_notices(page, &self.drawing("computer"));
-            if !warnings.is_empty() {
-                items.push(Item::Permissions(warnings));
-            }
         }
         if embed {
             items.push(Item::ComputerPage);
@@ -1490,12 +1466,18 @@ impl SettingsView {
             // While searching, what's found on all of them (`search.rs`).
             _ if searching => items = self.found_items(),
             _ if let Some(picks) = picks => items = picks,
-            _ if silent => {}
+            _ if silent && !matches!(self.pages.get("computer"), Some(Reading::Ready(_))) => {}
             _ if let Some(line) = wake => {
                 if line.retry.is_none() {
                     items.push(Item::Note { key: "settings-waking".into(), words: line.words.clone(), busy: true, warning: false });
                 }
             }
+            // Being reached: its rows come in the places of their shapes.
+            (Standing::Not { away: true, .. } | Standing::Reading(_), _) if embed && !self.shows_page() && self.shown_computer().is_none_or(|computer| computer.reach == "connecting") => items.push(Item::Asking),
+            // It answers its list, and this app can't read it: why, where its rows would be. (One that's
+            // away or older says so on its page itself.)
+            _ if embed && !says_away && !self.shows_page() && let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),
+            (Standing::Not { title, words, away: false }, _) if embed && self.shown_computer().is_some_and(|computer| !computer.is_older()) => items.push(Item::Aside { key: "settings-away", icon: IconName::Computer, title: title.clone(), words: words.clone() }),
             // A computer's Overview says how it stands on its page: its own rows only once read.
             (standing, _) if embed && (unreached.is_some() || *standing != Standing::Reached && !self.shows_page()) => {}
             // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
@@ -1507,6 +1489,7 @@ impl SettingsView {
             (_, Some(_)) if let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),
             // A tab read whole, not read yet: one quiet line (nothing its first moment); no answer,
             // Try Again. Never part of it.
+            (_, Some(entry)) if embed && self.tab_waiting(&entry.id) == Some(Waiting::Reading) => items.push(Item::Asking),
             (_, Some(entry)) if let Some(waiting) = self.tab_waiting(&entry.id) => match waiting {
                 Waiting::Reading => items.push(Item::Note { key: "settings-tab-reading".into(), words: "Reading…".into(), busy: true, warning: false }),
                 Waiting::Unanswered => items.push(Item::Unanswered { title: format!("{name} didn’t answer"), words: format!("Its {} settings couldn’t be read in time.", entry.title) }),
@@ -1524,7 +1507,7 @@ impl SettingsView {
                 }
                 // (Agents: your instructions first, then what sessions work from.)
                 let draft = self.computer.as_ref().filter(|_| self.elsewhere()).and_then(|key| self.drafts.get(key));
-                let writes = !self.elsewhere() || draft.is_none() && self.fresh.writes() && (self.client.is_some() || self.on_standby());
+                let writes = !silent && !self.elsewhere() || self.elsewhere() && draft.is_none() && self.fresh.writes() && (self.client.is_some() || self.on_standby());
                 let (own, shared) = (self.blocks(&entry), self.shared_blocks(&entry));
                 let blocks = if entry.id == "agents" { [shared, own] } else { [own, shared] };
                 for blocks in blocks {
@@ -1559,7 +1542,8 @@ impl SettingsView {
                                     {
                                         return draft.draw(row, line, self.fresh.is_retrying());
                                     }
-                                    row.without_changes()
+                                    let row = row.without_changes();
+                                    if silent { row.leading_nowhere() } else { row }
                                 }).collect() };
                                 // (A card's edges are its card rows': a heading, what's over the card
                                 // and a card of its own aren't in it.)
@@ -1590,9 +1574,6 @@ impl SettingsView {
                 });
             }
         }
-        if embed {
-            items.push(Item::ComputerManage);
-        }
         items.push(Item::End);
         self.sync_fields(&items, cx);
         // Only the items that changed are laid out again; the rest keep their places and the
@@ -1600,15 +1581,7 @@ impl SettingsView {
         if items != self.items {
             let start = self.items.iter().zip(&items).take_while(|(old, new)| old == new).count();
             let tail = self.items[start..].iter().rev().zip(items[start..].iter().rev()).take_while(|(old, new)| old == new).count();
-            // Inserting above the cached Overview would anchor the first row below the
-            // notices. Keep the top visible for someone who hasn't scrolled down.
-            let top = self.list.logical_scroll_top();
-            let show_first = start == 0 && matches!(items.first(), Some(Item::Permissions(_)))
-                && top.item_ix == 0 && top.offset_in_item == px(0.);
             self.list.splice(start..self.items.len() - tail, items.len() - tail - start);
-            if show_first {
-                self.list.scroll_to(top);
-            }
             self.items = items;
         }
         if !searching {
@@ -1858,6 +1831,21 @@ impl SettingsView {
     /// to say so (a box without one: its older words in place of the page).
     fn shows_page(&self) -> bool {
         self.standing == Standing::Reached || self.kept_page() && self.fresh.line().is_some()
+    }
+
+    /// What's said under the name of the computer shown. Away: how old what's shown is, only this view
+    /// knows; with nothing of it to show, none is claimed.
+    pub fn head_said(&self, cx: &App) -> Option<crate::computers::Head> {
+        let page = self.computers_page.as_ref()?.read(cx);
+        let mut head = page.head(self.computer_key());
+        if page.says_away() {
+            match self.fresh.line().and_then(|line| line.away.as_ref()) {
+                Some(away) => head.words = away.line.clone(),
+                None if !self.open_has_data() => head.words = String::new(),
+                None => {}
+            }
+        }
+        Some(head)
     }
 
     /// The open tab has something read to show.
@@ -2284,7 +2272,6 @@ impl SettingsView {
 
     pub(crate) fn hidden(&mut self) {
         self.visible = false;
-        self.overview_confirmed = false;
         // (A tab is followed only while it's on screen.)
         self.tab_follow = None;
         self.tasks.remove("tab-follow");
@@ -2374,9 +2361,6 @@ impl SettingsView {
     /// A tab not read yet is asked for: "Reading…" (quiet its first moment), then past
     /// [`UNANSWERED`], Try Again.
     fn start_waiting(&mut self, tab: &str, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.overview_confirmed) {
-            self.rebuild(cx);
-        }
         if self.tabs_read.contains(tab) || self.tab_wait.as_ref().is_some_and(|(waiting, wait)| waiting == tab && *wait == Waiting::Reading) {
             return;
         }
@@ -2402,9 +2386,6 @@ impl SettingsView {
     /// What reading a tab whole came to: every section it has, drawn at once; or what's said in
     /// place of it.
     fn take_tab(&mut self, tab: &str, read: kuvo_box::Result<kuvo_box::settings_pages::Tab>, cx: &mut Context<Self>) {
-        self.overview_confirmed = tab == OVERVIEW && read.as_ref().is_ok_and(|answer| {
-            answer.id == OVERVIEW && answer.sections.iter().any(|page| page.id == "computer" && !page.timed_out)
-        });
         self.heard(&read, cx);
         // (Rows whose change waited for it are done with, however it came out.)
         for key in std::mem::take(&mut self.awaiting_tab) {
@@ -2451,7 +2432,6 @@ impl SettingsView {
 
     /// Stops reading the tab open (another computer, another tab, or off screen).
     fn stop_tab(&mut self) {
-        self.overview_confirmed = false;
         self.tab_follow = None;
         self.tab_wait = None;
         for name in ["tab-follow", "tab-read", "tab-again", "tab-unanswered"] {
@@ -2755,6 +2735,13 @@ impl SettingsView {
                                 return;
                             }
                             this.done_at(&key, &at.section);
+                            // (System Settings is open on this Mac: said to the window, which helps
+                            // the permission along.)
+                            if !this.elsewhere() && at.section == "computer"
+                                && let (Ok(Changed::Done(_)), Some(permission)) = (&done, at.row.strip_prefix("allows-"))
+                            {
+                                cx.emit(Opened { what: permission.to_owned() });
+                            }
                             // What it leads on to, as the box says (an install's sign-in).
                             if let Ok(Changed::Done(page)) = &done
                                 && let Some(next) = &page.next_action
@@ -2944,7 +2931,7 @@ impl SettingsView {
             Act::Open(url) => {
                 kuvo_ui::links::open(&url, kuvo_ui::links::Place::Settings, cx);
                 // (Said to the window, which helps a permission along where that's what it is.)
-                cx.emit(Opened { address: url });
+                cx.emit(Opened { what: url });
             }
             Act::RemoveKuvo | Act::CancelSandbox => {
                 // (The one Remove sheet, or a sandbox's Cancel, on the computer's page in Computers.)
@@ -2972,7 +2959,7 @@ impl SettingsView {
             }
             Act::OpenSignIn(url) => {
                 kuvo_ui::links::open(&url, kuvo_ui::links::Place::SignIn, cx);
-                cx.emit(Opened { address: url });
+                cx.emit(Opened { what: url });
             }
             Act::SetAutoArchiveDays(days) => self.change_archive("auto-archive-days", move |client| client.set_auto_archive_days(days), cx),
             Act::SetAutoArchiveMerged(on) => self.change_archive("auto-archive-merged", move |client| client.set_auto_archive_merged(on), cx),

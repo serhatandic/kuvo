@@ -183,14 +183,7 @@ impl Settings {
             Section::Browser => vec!["browser/settings.json", "browser/keeps-agent-tabs"],
             Section::Worktrees => vec!["box/work.json"],
             Section::Storage => vec!["box/worktrees.json", "box/projects.json", "run/storage-sizes.json"],
-            Section::Computer => vec![
-                "run/engine.json",
-                "run/serve.json",
-                "run/stopped",
-                "run/off",
-                "run/paused",
-                "box/agents-update-themselves.json",
-            ],
+            Section::Computer => vec!["box/work.json", kuvo_store::new_sessions::APPROVALS, "box/agents-update-themselves.json", "run/permissions.json"],
             Section::Archived => vec!["run/stopped", "run/engine.json"],
             Section::Vault => vec![
                 "box/vault/items.json",
@@ -855,7 +848,7 @@ pub fn register(
             let mut peer = matches!(section, Section::Archived | Section::Computer | Section::Vault).then(|| ctx.settings.peers.clone());
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees).then(|| ctx.settings.sessions.clone());
-            let mut engine = matches!(section, Section::Agents | Section::Computer | Section::Worktrees | Section::Mcp).then(|| ctx.settings.engine.states());
+            let mut engine = matches!(section, Section::Agents | Section::Worktrees | Section::Mcp).then(|| ctx.settings.engine.states());
             let mut agent = matches!(section, Section::Accounts | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut vault = matches!(section, Section::Vault | Section::Mcp).then(|| ctx.settings.vault.changes());
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());

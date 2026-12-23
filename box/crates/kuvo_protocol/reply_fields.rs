@@ -81,6 +81,8 @@ fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>
     on_row(&[], "whole", r#""number""#)?;
     on_row(&[], "state", r#"{"oneOf":[{"literal":"going"},{"literal":"done"}]}"#)?;
     on_row(&[], "plainIcon", r#""bool""#)?;
+    // (What else a search finds it by.)
+    on_row(&[], "keywords", r#"{"list":"string"}"#)?;
     on_row(&[], "measuring", r#""bool""#)?;
     on_row(&[], "pick", PICK)?;
     on_row(&["folder"], "button", r#""string""#)?;

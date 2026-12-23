@@ -86,8 +86,6 @@ pub struct Settings {
     pub usage_groups: Vec<Value>,
     /// The activity card's switches chosen (Conversations, "Activity Card"), by section id.
     pub activity_card: BTreeMap<String, bool>,
-    /// It runs on a rented sandbox: Advanced offers Cancel Sandbox, never Remove Kuvo.
-    pub rented: bool,
     /// The anonymous usage switch, for all your computers (`kuvo/analytics`): on unless turned off.
     pub analytics_off: bool,
     pub tray_hidden: bool,
@@ -106,19 +104,22 @@ pub struct Settings {
 /// How the stand-in's computer stands, as its own settings page says it. All made up.
 #[derive(Clone, Debug)]
 pub struct Computer {
-    /// "Let my devices connect".
-    pub devices: bool,
-    /// Keep this Mac awake while agents work, and on battery too.
+    /// How much is free there, and what the worktrees you're done with take (`None`: not known).
+    pub disk: Option<kuvo_protocol::settings_pages::storage::Disk>,
+    pub done_with: Option<u64>,
+    /// It's your only computer.
+    pub alone: bool,
+    /// Why no coding agent can work there.
+    pub idle: Option<kuvo_protocol::settings_pages::computer::NoAgent>,
+    /// Keep this Mac awake while agents work, and on battery too where it has one.
     pub keeps_awake: bool,
+    pub battery: bool,
     pub awake_on_battery: bool,
     /// Whether coding agents update themselves.
     pub agents_update: bool,
     pub version: String,
     pub updating: bool,
-    /// Whether agents are at work.
-    pub working: bool,
-    /// How many times Restart and its update's button were pressed.
-    pub restarted: u32,
+    /// How many times its update's button was pressed.
     pub asked_to_update: u32,
     /// What macOS allows its helper (the stand-in's own, as `kuvo/box/permissions` says it).
     pub permissions: super::permissions::Permissions,
@@ -130,7 +131,7 @@ pub struct Computer {
 
 impl Default for Computer {
     fn default() -> Computer {
-        Computer { devices: true, keeps_awake: true, awake_on_battery: true, agents_update: false, version: "1.0.0".into(), updating: false, working: false, restarted: 0, asked_to_update: 0, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
+        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, keeps_awake: true, battery: false, awake_on_battery: true, agents_update: false, version: "1.0.0".into(), updating: false, asked_to_update: 0, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
     }
 }
 
@@ -299,7 +300,6 @@ impl Default for Settings {
             more_sections: Vec::new(),
             usage_groups: Vec::new(),
             activity_card: BTreeMap::new(),
-            rented: false,
             analytics_off: false,
             tray_hidden: false,
             analytics_unnoted: false,

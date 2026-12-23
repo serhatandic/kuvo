@@ -404,6 +404,10 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
                 // Goes when all supported peers, clients and rollback releases use the replacement.
                 _ if let Some(action) = described.actions.iter().find(|action| action.form.is_some()) => push(described, action, drawing).act.map_or(Control::None, Control::Opens),
                 // (One its computer doesn't show leads nowhere: nothing to press, whatever else the row offers.)
+                // (Where what's there is what to do next, the box names it: a button with its words.)
+                (Some(section), _) if super::layout::leads_to(section, drawing.listed) && let Some(open) = described.actions.iter().find(|action| action.id == "open") => {
+                    Control::Buttons(vec![Push::new(open.title.clone(), Act::Section(section.clone()))])
+                }
                 (Some(section), _) if super::layout::leads_to(section, drawing.listed) => Control::Opens(Act::Section(section.clone())),
                 (Some(_), _) => Control::None,
                 (None, _) if let Some(integration) = &described.integration => Control::Opens(Act::Integration { id: integration.clone(), computer: described.integration_computer.clone() }),
@@ -534,32 +538,6 @@ impl Push {
         });
         self
     }
-}
-
-/// Promote only the Mac's actionable warnings. The same action as the row opens the
-/// pane on that Mac, including when the person is looking at it from another computer.
-pub(super) fn permission_notices(page: &Page, drawing: &Drawing) -> Vec<super::PermissionWarning> {
-    page.rows().filter_map(|row| {
-        let permission = row.id.strip_prefix("allows-")?;
-        let (effect, pane) = match permission {
-            "screenRecording" => ("Agents can’t look at the screen", "Screen Recording"),
-            "accessibility" => ("Agents can’t click or type in other apps", "Accessibility"),
-            "fullDiskAccess" => ("Agents may be blocked from opening protected files", "Full Disk Access"),
-            _ => return None,
-        };
-        if row.tone != Said::Warning || row.kind != Kind::Actions {
-            return None;
-        }
-        let action = row.actions.iter().find(|action| action.id.strip_prefix("open-") == Some(permission))?;
-        let mut button = push(row, action, drawing);
-        let row_key = key(&row.id);
-        if drawing.busy.iter().any(|(busy, _)| *busy == row_key) {
-            button.act = None;
-        }
-        Some(super::PermissionWarning {
-            key: format!("overview-{}", row.id), effect, fix: format!("Turn on Kuvo Helper under {pane}."), button,
-        })
-    }).collect()
 }
 
 /// One of a row's actions as a button: it opens its address itself, or asks the box.

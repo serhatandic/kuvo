@@ -44,6 +44,11 @@ struct Dirty {
     path: String,
 }
 
+/// What the sheet asks: on the computer itself, or from another.
+fn question(name: &str, here: bool) -> String {
+    if here { format!("Remove Kuvo from this {}?", kuvo_os::platform::KIND_NAME) } else { format!("Remove {name}?") }
+}
+
 /// What the sheet says (GET kuvo/removal).
 pub(super) async fn describe(ctx: &Context) -> Value {
     let info = ctx.ask(Method::GET, "kuvo/info", None).await.unwrap_or_default();
@@ -52,11 +57,11 @@ pub(super) async fn describe(ctx: &Context) -> Value {
     let shown = crate::config::shown_root(&home);
     let mut answer = json!({
         "computer": name,
-        "title": format!("Remove Kuvo from {name}"),
+        "title": question(&name, super::advanced::from_here(ctx)),
         "line": NEVER,
         "choices": [],
         "uncommitted": [],
-        "button": format!("Remove Kuvo from {name}"),
+        "button": "Remove",
         "done": done(ctx, &name, &shown),
     });
     // (Its worker gave up while this resident still runs: it's no longer under way.)
@@ -101,7 +106,7 @@ pub(super) async fn describe(ctx: &Context) -> Value {
         Ok(dirty) => (dirty, false),
         Err(()) => (Vec::new(), true),
     };
-    let all_waits = unknown.then_some("Kuvo couldn’t check its worktrees here for work that isn’t committed, so All Data waits. Try again once the coding agents are ready.");
+    let all_waits = unknown.then_some("Kuvo couldn’t check its worktrees here for work that isn’t committed, so nothing can be deleted yet. Try again once the coding agents are ready.");
     choices(&mut answer, &places, &shown, others, all_waits, &dirty).await;
     if places.platform == kuvo_os::platform::Platform::Mac
         && super::advanced::from_here(ctx)
@@ -127,20 +132,19 @@ async fn choices(answer: &mut Value, places: &Places, shown: &str, others: bool,
     // (On Windows the app goes too, on either choice.)
     let goes = if app { "the app, its startup entries" } else { "its startup entries" };
     let keep_line = if others {
-        format!("Unlinks it from your setup, removes {goes} and the sign-ins Kuvo keeps for itself, and keeps {shown} for a reinstall.")
+        format!("Its sessions, bots and settings stay in {shown}: add it again later and they’re back. What goes is {goes} and the sign-ins Kuvo keeps for itself.")
     } else {
-        format!("Stops Kuvo here for good and removes {goes} and the sign-ins Kuvo keeps for itself. {shown} stays for a reinstall, as its own setup.")
+        format!("Your sessions, bots and settings stay in {shown}: install Kuvo again later and they’re back. What goes is {goes} and the sign-ins Kuvo keeps for itself.")
     };
-    let mut all = json!({"id": "all", "title": "Remove Kuvo & All Data",
-        "line": format!("{}rases {shown} with its sessions, bots, settings, vault and the worktrees Kuvo made, and Kuvo’s other files beside it{}.",
-            if others { "Unlinks it, then e" } else { "E" },
+    let mut all = json!({"id": "all", "title": "Delete it too",
+        "line": format!("Its sessions, bots, settings, Vault, sign-ins and the worktrees Kuvo made go for good, with Kuvo’s other files{}.",
             if places.platform == kuvo_os::platform::Platform::Mac { ", the app’s caches, logs and preferences among them" } else if app { ", and removes the app" } else { "" }),
         "size": leaving::size_words(facts.bytes)});
     if let Some(why) = all_waits {
         all["why"] = json!(why);
     }
     answer["choices"] = json!([
-        {"id": "keep", "title": "Remove Kuvo, Keep Data", "line": keep_line},
+        {"id": "keep", "title": "Keep what Kuvo has there", "line": keep_line},
         all,
     ]);
     if !dirty.is_empty() {
@@ -393,11 +397,11 @@ pub mod while_stopped {
         let shown = crate::config::shown_root(home);
         let mut answer = json!({
             "computer": name,
-            "title": format!("Remove Kuvo from {name}"),
+            "title": question(&name, true),
             "line": NEVER,
             "choices": [],
             "uncommitted": [],
-            "button": format!("Remove Kuvo from {name}"),
+            "button": "Remove",
             "done": done_here(&name, &shown),
         });
         if only_app {

@@ -188,28 +188,6 @@ impl SettingsView {
             Item::PickHead { back, title, line } => self.pick_head(back, title, line, cx),
             Item::Pick { item, on, first, last } => self.pick_row(item, on, first, last, cx),
             Item::Keys { row, first, last } => super::keyboard::line(row, first, last, cx),
-            Item::Permissions(warnings) => {
-                let count = warnings.len();
-                div().flex().flex_col()
-                    .child(ListHeader::new("overview-permissions", "Permissions").selector("overview-permissions"))
-                    .children(warnings.into_iter().enumerate().map(|(ix, warning)| {
-                        let button = warning.button;
-                        let open = Button::new(SharedString::from(format!("{}-action", warning.key)), button.label)
-                            .outlined().size(ButtonSize::Row);
-                        let open = match button.act {
-                            Some(act) => open.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))),
-                            None => open.disabled(true),
-                        };
-                        ListRow::new(SharedString::from(warning.key.clone()), warning.effect)
-                            .selector(warning.key)
-                            .wrap_title()
-                            .description(warning.fix)
-                            .status_mark(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning))
-                            .end_slot(open)
-                            .in_card(ix == 0, ix + 1 == count)
-                    }))
-                    .into_any_element()
-            }
             Item::Note { key, words, busy: true, .. } => {
                 let first = self.items.iter().find_map(|item| match item { Item::Note { key, busy: true, .. } => Some(key), _ => None });
                 if first == Some(&key) {
@@ -246,8 +224,8 @@ impl SettingsView {
                 .child(CouldntLoad::new("settings-tab-unanswered", title).selector("settings-tab-unanswered").icon(IconName::Computer).then(words).on_retry(cx.listener(|this, _, _, cx| this.try_again_tab(cx))).whole())
                 .into_any_element(),
             Item::End => div().h(space::S10).into_any_element(),
-            Item::ComputerPage => self.computers_page.clone().map_or_else(|| div().into_any_element(), |page| page.update(cx, |page, cx| page.part(crate::computers::Part::Page, cx))),
-            Item::ComputerManage => self.computers_page.clone().map_or_else(|| div().into_any_element(), |page| page.update(cx, |page, cx| page.part(crate::computers::Part::Manage, cx))),
+            Item::ComputerPage => self.computers_page.clone().map_or_else(|| div().into_any_element(), |page| page.update(cx, |page, cx| page.page(cx))),
+            Item::Asking => div().pt(space::S6).child(kuvo_ui::LoadingRows::new("computer-asking", format!("Asking {}", self.computer_name()), kuvo_ui::RowShape::new(px(0.)).one_line().in_card().end(px(28.))).count(3)).into_any_element(),
         };
         div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
     }
@@ -1105,7 +1083,8 @@ impl Render for SettingsView {
         let computer_page = renames.clone();
         let head = self.head.clone().map(|head| {
             let computer = self.computer_key().map(str::to_owned);
-            div().flex_none().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(computer_head(head, computer, renames, cx)))
+            let said = self.computers_page.clone().zip(self.head_said(cx));
+            div().flex_none().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(computer_head(head, computer, said, renames, cx)))
         });
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
@@ -1380,13 +1359,70 @@ fn sheet_keyed(content: AnyElement, id: impl Into<gpui::ElementId>, dismiss: imp
     crate::overlay::sheet("settings-sheet", card, dismiss, cx)
 }
 
+/// What a computer's head says under its name: what it runs and what's at work, or how it stands.
+fn head_line(page: gpui::Entity<crate::computers::ComputersView>, said: crate::computers::Head, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let dot = || div().text_color(c.text_faint).child("·");
+    let words = (!said.words.is_empty()).then(|| div().debug_selector(|| "computer-head-line".into()).when(said.urgent, |d| d.text_color(c.danger)).child(said.words.clone()));
+    let first = words.is_none();
+    let work = said.work.map(|(words, opens)| match opens {
+        true => div().debug_selector(|| "computer-head-work".into()).child(
+            Button::new("computer-head-work", words).ghost().hanging().regular().size(ButtonSize::Small).label_size(TypeSize::Body).label_color(c.accent_text)
+                .on_click(move |_, _, cx| page.update(cx, |page, cx| page.show_sessions(cx))),
+        ),
+        false => div().debug_selector(|| "computer-head-work".into()).child(words),
+    });
+    let asking = said.asking.map(|words| {
+        div().debug_selector(|| "computer-head-asking".into()).flex().items_center().gap(space::S2).child(spinner("computer-head-spin", IconSize::SMALL, c.text_muted)).child(words)
+    });
+    let after: Vec<gpui::Div> = work.into_iter().chain(asking).collect();
+    div()
+        .min_h(ButtonSize::Small.height())
+        .flex()
+        .items_center()
+        .gap(space::S2)
+        .text_ui(TypeSize::Body)
+        .text_color(c.text_muted)
+        .children(words)
+        .children(after.into_iter().flat_map(|part| [(!first).then(dot), Some(part)]).flatten())
+        .into_any_element()
+}
+
+/// What can be done with the computer itself, beside its name: another name, and taking it away.
+fn head_menu(page: gpui::Entity<crate::computers::ComputersView>, menu: Vec<crate::computers::HeadAction>) -> AnyElement {
+    let trigger = Button::icon_only("computer-menu", IconName::More, "Rename or remove").ghost().size(ButtonSize::Small);
+    let menu = PopoverMenu::new("computer-menu-popover", trigger, move |_, cx| {
+        let (page, menu) = (page.clone(), menu.clone());
+        cx.new(|cx| {
+            let mut drawn = Menu::new(cx).width(px(200.));
+            for (ix, action) in menu.into_iter().enumerate() {
+                if action.removes && ix > 0 {
+                    drawn = drawn.separator();
+                }
+                let page = page.clone();
+                let offered = action.offered();
+                let mut entry = MenuEntry::new(action.label).disabled(!offered);
+                if action.removes {
+                    entry = entry.destructive();
+                }
+                if let Some(why) = action.why {
+                    entry = entry.description(why);
+                }
+                drawn = drawn.entry(entry.on_select(move |_, cx| page.update(cx, |page, cx| page.press_menu(action.id, cx))));
+            }
+            drawn
+        })
+    });
+    div().debug_selector(|| "computer-menu".into()).flex_none().child(menu.align_right()).into_any_element()
+}
+
 /// A computer's page head: its name and what it is, then its tabs along the top.
-fn computer_head(head: super::Head, computer: Option<String>, renames: Option<gpui::Entity<crate::computers::ComputersView>>, cx: &mut Context<SettingsView>) -> AnyElement {
+fn computer_head(head: super::Head, computer: Option<String>, said: Option<(gpui::Entity<crate::computers::ComputersView>, crate::computers::Head)>, renames: Option<gpui::Entity<crate::computers::ComputersView>>, cx: &mut Context<SettingsView>) -> AnyElement {
     let c = cx.theme().colors.clone();
-    let super::Head { name, kind, tabs, open, line } = head;
-    // (On its page, its name is renamed in place, as its box offers.)
+    let super::Head { name, tabs, open, line } = head;
+    // (On its page, its name is changed in place.)
     let renaming = renames.as_ref().and_then(|page| page.read(cx).renaming_field());
-    let rename = renames.as_ref().and_then(|page| page.read(cx).rename_offered().map(|key| (page.clone(), key)));
+    let menu = renames.as_ref().filter(|_| renaming.is_none()).map(|page| (page.clone(), page.read(cx).head_menu())).filter(|(_, menu)| !menu.is_empty());
     let name: AnyElement = match (renaming, renames.clone()) {
         (Some((field, busy)), Some(page)) => {
             let (save, cancel) = (page.clone(), page);
@@ -1400,17 +1436,7 @@ fn computer_head(head: super::Head, computer: Option<String>, renames: Option<gp
                 .child(div().debug_selector(|| "rename-cancel".into()).child(Button::new("rename-cancel", "Cancel").size(ButtonSize::Small).disabled(busy).on_click(move |_, _, cx| cancel.update(cx, |page, cx| page.cancel_rename(cx)))))
                 .into_any_element()
         }
-        _ => div()
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .child(div().debug_selector(|| "computer-head-name".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(name))
-            .children(rename.map(|(page, key)| {
-                div().debug_selector(|| "action-rename".into()).child(
-                    Button::icon_only("action-rename-button", IconName::Pencil, "Rename").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| page.update(cx, |page, cx| page.start_rename(&key, cx))),
-                )
-            }))
-            .into_any_element(),
+        _ => div().debug_selector(|| "computer-head-name".into()).min_w_0().truncate().text_ui(TypeSize::Title).medium().text_color(c.text).child(name).into_any_element(),
     };
     // (Under its name: the quiet line while it isn't answering, #994.)
     let line = line.map(|(line, retrying)| crate::stale::bar("settings-stale", &line, retrying, cx.listener(|this, _, _, cx| this.try_again(cx)), cx));
@@ -1427,9 +1453,11 @@ fn computer_head(head: super::Head, computer: Option<String>, renames: Option<gp
         .flex_col()
         .gap(space::S4)
         .child(
-            div().flex().items_center().gap(space::S2)
-                .child(name)
-                .when(!kind.is_empty(), |d| d.child(div().debug_selector(|| "settings-computer-kind".into()).text_ui(TypeSize::Body).text_color(c.text_faint).child(format!("· {kind}")))),
+            div().flex().flex_col().gap(space::S1)
+                .child(div().min_h(ButtonSize::Medium.height()).flex().items_center().gap(space::S2)
+                    .child(div().flex_1().min_w_0().flex().items_center().child(name))
+                    .children(menu.map(|(page, menu)| head_menu(page, menu))))
+                .children(said.map(|(page, said)| head_line(page, said, cx))),
         )
         .children(line)
         .child(kuvo_ui::UnderlineTabs::new("settings-tabs").tabs(tabs))

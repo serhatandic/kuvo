@@ -123,9 +123,7 @@ test("a change on what's been read before, or one its control wouldn't take, cha
 test("what's never an agent's is refused with where the person does it, in full access too", { timeout: 60000 }, async t => {
   const { box, ask, call } = await lab(t);
   const never = [
-    ["computer", "state", "stop", /Only the person stops Kuvo/], ["computer", "devices", undefined, /in Computers/],
-    ["advanced", "remove-kuvo", "remove-kuvo", /Settings › Advanced › Remove Kuvo/], ["advanced", "logs-folder", "show", /Show Logs/],
-    ["advanced", "cancel-sandbox", "cancel-sandbox", /pay/], ["accounts", "account-agents-grok-cli", "signIn", /Only the person signs in/],
+    ["advanced", "logs-folder", "show", /Show Logs/], ["accounts", "account-agents-grok-cli", "signIn", /Only the person signs in/],
     ["accounts", "account-agents-grok-cli", "addAnother", /Only the person signs in/], ["mcp", "server-notes", "sign-in", /MCP Servers/],
     ["vault", "items", "add", /Settings › Vault/], ["vault", "pause", undefined, /Settings › Vault/],
   ];

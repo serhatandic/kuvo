@@ -678,8 +678,8 @@ impl Workspace {
                 Go::AddAt(address) => cx.emit(Switch::ShowComputer { key: String::new(), add_at: Some(address.clone().unwrap_or_default()) }),
                 // System Settings opened from Settings › This Mac: a permission added by hand
                 // gets the tile beside it, as from the heads-up.
-                Go::Opened(address) => {
-                    this.permissions.update(cx, |permissions, cx| permissions.opened(address, cx));
+                Go::Opened(what) => {
+                    this.permissions.update(cx, |permissions, cx| permissions.opened(what, cx));
                 }
                 Go::Setting(place) => this.show_setting(place, window, cx),
                 Go::Computers(key) => this.show_in_computers(key, window, cx),

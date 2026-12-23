@@ -647,7 +647,6 @@ mod tests {
             "browser/tidies",
             "browser/offers",
             "computer/keep-awake",
-            "computer/awake-on-battery",
             "git/branch-prefix",
             "storage/deleted-downloads/undo",
             "archived/session-*/unarchive",
@@ -667,11 +666,10 @@ mod tests {
         for (section, row, action) in [
             (Section::Instructions, "instructions", None),
             (Section::Permissions, "default-mode", None),
-            (Section::Permissions, "other-computers", None),
+            (Section::Computer, "other-computers", None),
             (Section::Permissions, "when-shell", None),
             (Section::Usage, "cap-default-weekly", None),
             (Section::Usage, "cap-account-claude:session", None),
-            (Section::Computer, "state", Some("restart")),
             (Section::Computer, "version", Some("update")),
             (Section::Computer, "agents-update", None),
             (Section::Storage, "worktrees-folder", None),
@@ -687,15 +685,10 @@ mod tests {
             (Section::Skills, "install", Some("install")),
             (Section::Accounts, "agents-updates", Some("updateAll")),
             (Section::Accounts, "account-agents-codex-cli", Some("signOut")),
-            (Section::Advanced, "reset", Some("reset")),
         ] {
             assert_eq!(judged(section, row, action, None), Mark::Asks, "{}/{row}/{action:?}", section.id());
         }
         for (section, row, action) in [
-            (Section::Computer, "state", Some("stop")),
-            (Section::Computer, "devices", None),
-            (Section::Advanced, "remove-kuvo", Some("remove-kuvo")),
-            (Section::Advanced, "cancel-sandbox", Some("cancel-sandbox")),
             (Section::Advanced, "logs-folder", Some("show")),
             (Section::Accounts, "account-agents-codex-cli", Some("signIn")),
             (Section::Accounts, "account-agents-codex-cli", Some("signInAgain")),

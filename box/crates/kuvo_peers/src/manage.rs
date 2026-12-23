@@ -193,10 +193,10 @@ impl<'a> Manage<'a> {
                     action["removal"] = json!({"choices":choices});
                     if row.away && !row.here {
                         action["removal"]["away"] = json!({
-                            "title": format!("Remove Kuvo from {name}"),
-                            "line": format!("{name} is offline, so Kuvo can’t be removed from it now. It can leave your setup now: your computers stop trusting it at once, and its files stay as they are."),
-                            "note": format!("Once {name} is back online, remove Kuvo from it here to delete its files."),
-                            "button": format!("Unlink {name} Now"),
+                            "title": format!("Remove {name}?"),
+                            "line": "Your other computers stop trusting it at once. Its files stay as they are.",
+                            "note": "Not while it can’t be reached. Once it’s back, remove Kuvo on it to delete them.",
+                            "button": "Remove",
                         });
                     }
                     if next.is_some() {

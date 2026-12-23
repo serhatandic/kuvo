@@ -5,7 +5,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use gpui::{AppContext as _, Context, Focusable as _, HeadlessAppContext, Window, px, size};
+use gpui::{AppContext as _, Context, Focusable as _, HeadlessAppContext, Window, point, px, size};
 use kuvo::activity_sections::Section;
 use kuvo::area::Area;
 use kuvo::panel::Kind;
@@ -1030,7 +1030,7 @@ const SCREENS: &[Screen] = &[
     // Move to Project (#5204).
     Screen { slug: "tooltip-rail-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "tooltip-bot-mark", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
-    Screen { slug: "tooltip-computer-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "tooltip-computer-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "queue-sub-items-nested", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
     // #5493: the pill row, narrow, with the last status chosen from elsewhere: its pill scrolls into view.
     Screen { slug: "queue-active-pill", width: 640., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
@@ -1209,30 +1209,29 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "wq1128-rows-progress", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_progress) },
     // Computers (`kuvo/src/computers.rs`): all of them, only this Mac, a long list, a computer's
     // page (this one, one at work, one away, one older, one shared), Add a Machine, a narrow window.
-    Screen { slug: "computers", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "computers", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     // #5368 (2A) and #5112 (1B): Computers as one quiet list with sandboxes among them, a computer's
     // pages (this Mac, away, behind, a sandbox), Plans, the wait, signing in, Account, the card.
     Screen { slug: "c2a-computers", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_all) },
     Screen { slug: "c2a-mac", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "c2a-away", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "c2a-behind", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
-    Screen { slug: "c2a-behind-all", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_all) },
     Screen { slug: "c2a-sandbox", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(c2a_sandbox) },
     Screen { slug: "c2a-add", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_add) },
     // #5065: a rented sandbox as its box says it: on standby (available), waking where it was
     // opened, its plan ended (the days to export, the banner, the export), and a granted plan.
-    Screen { slug: "r5065-standby", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-standby", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-renewal-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-standby-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-waking-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "r5065-ended", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-waking-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "r5065-ended", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-ended-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-exporting", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-exporting-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-exporting-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-verifying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-saved", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-export-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-deletes", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "r5065-deletes", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-deletes-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-granted", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-waking", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_waking) },
@@ -1271,15 +1270,13 @@ const SCREENS: &[Screen] = &[
     // A grant's size on sale beside two not on sale yet, the licence not on sale either.
     Screen { slug: "p1-paused-plans-granted", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-card-none", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(p1_card) },
-    Screen { slug: "computers-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "small1128-joining-started", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "small1128-joining-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "small1128-joining-trying", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "computers-versions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "computers-many", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "computers-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "small1128-joining-started", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "small1128-joining-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "small1128-joining-trying", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "computers-many", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "computer-this", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     // A computer from before backups to another computer were retired, still saying its backup row: not drawn.
-    Screen { slug: "computer-backups-retired", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "computer-page", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
     Screen { slug: "computer-away", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "computer-older", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_older) },
@@ -1310,10 +1307,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_narrow) },
     // Managing them (Computers A): who leads your setup, renaming in place, changing the main
     // computer, removing one (unlinked or wiped, one that's away), the last one, and after.
-    Screen { slug: "computers-roles", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
-    Screen { slug: "computer-roles", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers) },
     Screen { slug: "computer-rename", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_rename) },
-    Screen { slug: "computers-handover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_handover) },
     Screen { slug: "computer-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_remove) },
     Screen { slug: "computer-remove-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_remove_away) },
     Screen { slug: "computer-remove-last", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_remove_last) },
@@ -1327,10 +1321,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "remove-kuvo-removing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_removing) },
     Screen { slug: "remove-kuvo-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_done) },
     Screen { slug: "remove-kuvo-done-devbox", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_done_devbox) },
-    Screen { slug: "remove-kuvo-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_advanced) },
     // A rented sandbox is cancelled, never removed: its page and its box's Advanced tab.
     Screen { slug: "remove-kuvo-sandbox-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "remove-kuvo-sandbox-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_kuvo_advanced) },
     Screen { slug: "computers-removed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_removed) },
     // Settings (`kuvo/src/settings`): each section, the search, a section not in this app yet, and
     // each step of signing in.
@@ -1398,7 +1390,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "stale994-refreshing", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_devbox) },
     Screen { slug: "stale994-tried", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_devbox) },
     Screen { slug: "stale994-never", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(stale994_never) },
-    Screen { slug: "stale994-computers", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "stale994-computers", width: 1280., height: 760., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "stale994-computer", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_away) },
     Screen { slug: "settings1130-agent-menu", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "settings1130-bell", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_bell) },
@@ -1760,8 +1752,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-this-mac", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     Screen { slug: "settings-this-mac-allowed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     Screen { slug: "settings-this-mac-attention", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
-    Screen { slug: "settings-this-mac-restart", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_restart) },
-    Screen { slug: "settings-this-mac-devices-off", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac_devices) },
     Screen { slug: "settings-this-mac-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     // #5772: a Mac with no Kuvo window, seen from another computer: Open System Settings opens on its screen.
     Screen { slug: "settings5772-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
@@ -2876,9 +2866,6 @@ fn computers(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
     pick(workspace, Area::Settings, "computer:key_devbox", window, cx);
 }
 
-fn computers_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.show_in_computers("this", window, cx);
-}
 fn computer_this(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Settings, "this", window, cx);
 }
@@ -2897,7 +2884,7 @@ fn account_read(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
 }
 fn c2a_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
-    computers_all(workspace, window, cx);
+    computer_this(workspace, window, cx);
 }
 /// #5065: the account of the shots of rented sandboxes: "Sandbox" as its box says it in each, and
 /// "Sandbox 2" beside it, ready.
@@ -2985,13 +2972,10 @@ fn r5065_terminal_wake_failed(workspace: &mut Workspace, _: &mut Window, cx: &mu
 fn r5065_ended_conversation(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     r5065_conversation(workspace, None, cx);
 }
-/// A rented sandbox's page, its Details open.
+/// A rented sandbox's page.
 fn c2a_sandbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
     pick(workspace, Area::Settings, "computer:key_sb_ci-runner", window, cx);
-    if let Some(page) = computers_page(workspace, cx) {
-        page.update(cx, |page, cx| page.open_details(cx));
-    }
 }
 fn plans_view(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::plans::page::PlansView>> {
     computers_page(workspace, cx).and_then(|page| page.read(cx).plans().cloned())
@@ -3119,12 +3103,6 @@ fn computer_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
         page.update(cx, |page, cx| page.show_rename("key_devbox", cx));
     }
 }
-fn computers_handover(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    computers_all(workspace, window, cx);
-    if let Some(page) = computers_page(workspace, cx) {
-        page.update(cx, |page, cx| page.show_lead(None, cx));
-    }
-}
 fn computer_remove(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computers(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
@@ -3204,10 +3182,6 @@ fn remove_kuvo_done_devbox(workspace: &mut Workspace, window: &mut Window, cx: &
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| page.removal_finished(cx));
     }
-}
-/// This Mac's Advanced tab, with Remove Kuvo from this Mac….
-fn remove_kuvo_advanced(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    settings(w, "box//advanced", window, cx);
 }
 /// devbox removed and wiped: what the box said, over all your computers.
 fn computers_removed(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3951,12 +3925,6 @@ fn this_mac_asks(w: &mut Workspace, row: &str, window: &mut Window, cx: &mut Con
 /// Files' Open System Settings, pressed on another computer's page.
 fn this_mac_open_files(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     this_mac_asks(w, "allows-fullDiskAccess", window, cx);
-}
-fn this_mac_restart(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    this_mac_asks(w, "state", window, cx);
-}
-fn this_mac_devices(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    this_mac_asks(w, "devices", window, cx);
 }
 fn clock(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     settings(w, "Clock", window, cx);
@@ -6833,8 +6801,7 @@ fn main() -> anyhow::Result<()> {
             },
             // Computers: only this Mac, and a long list.
             "computers-alone" => stand_in.computers_alone(),
-            "computer-backups-retired" => stand_in.set_backup_sample(Some(kuvo::stand_in::areas::BackupSample::Failed)),
-            "computers-roles" | "computer-roles" | "computer-rename" | "computers-handover" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed" => stand_in.setup_roles(),
+            "computer-rename" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed" => stand_in.setup_roles(),
             "computer-remove-last" => stand_in.computers_alone(),
             // Remove Kuvo (#5111): this Mac, the main computer, and devbox, as each one's box says.
             _ if screen.slug.starts_with("remove-kuvo") => {
@@ -6847,9 +6814,6 @@ fn main() -> anyhow::Result<()> {
                 }
                 if screen.slug == "remove-kuvo-sandbox-page" {
                     stand_in.cloud(r5065_cloud("r5065-standby-page"));
-                }
-                if screen.slug == "remove-kuvo-sandbox-advanced" {
-                    stand_in.rented_sandbox();
                 }
             },
             "computer-remove-away" => stand_in.more_computers(3),
@@ -6954,9 +6918,7 @@ fn main() -> anyhow::Result<()> {
                         stand_in.set_permissions(|permissions| *permissions = Permissions { accessibility: true, later, ..Permissions::nothing_allowed() });
                         stand_in.set_computer(|computer| computer.updating = true);
                     }
-                    "settings-this-mac-restart" => stand_in.set_computer(|computer| computer.working = true),
                     "settings-this-mac" => stand_in.set_permissions(|permissions| *permissions = Permissions { later, ..Permissions::nothing_allowed() }),
-                    "settings-this-mac-devices-off" => {}
                     _ => stand_in.set_permissions(|permissions| *permissions = Permissions { screen_recording: true, accessibility: true, full_disk_access: true, ..Permissions::nothing_allowed() }),
                 }
             },
@@ -8551,6 +8513,7 @@ fn main() -> anyhow::Result<()> {
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
+    computer_page_shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
@@ -8891,7 +8854,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // older or out of reach, as the window shows it.)
     for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
         "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep", "state-long-name", "state-settings-behind", "state-settings-updating", "state-settings-prepared", "state-settings-older", "state-settings-page",
-        "state-stopped", "state-starting", "state-couldnt-start", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
+        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -9123,6 +9086,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                             let stands = match state.trim_start_matches("settings-") {
                                 "stopped" => Some(Stands::Stopped),
                                 "starting" => Some(Stands::Starting),
+                                "silent" => Some(Stands::Silent),
                                 "couldnt-start" => Some(Stands::Failed { why: "This Mac’s disk is full.".into(), download: None }),
                                 _ => None,
                             };
@@ -9178,6 +9142,181 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             if restarts || slug == "quit-note" || slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || state.is_some() || slug.starts_with("usage-note") {
                 // (The notifier's card, its entry motion run to its end.)
                 cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+                cx.run_until_parked();
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
+            let image = cx.capture_screenshot(any)?;
+            let name = format!("screens-{slug}-{}.png", appearance.slug());
+            image.save(out.join(&name))?;
+            println!("{name}: {}x{}", image.width(), image.height());
+            cx.update_window(any, |_, window, _| window.remove_window())?;
+            cx.run_until_parked();
+        }
+    }
+    Ok(())
+}
+
+/// Every state of a computer's page in Settings: this Mac's own and another's, how it can be blocked,
+/// away, behind or stopped, and what its menu opens.
+fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    use kuvo::stand_in::{areas::removal_sheet, permissions::Permissions};
+    use kuvo_protocol::settings_pages::{computer::NoAgent, storage::Disk};
+    const THIS: &str = "";
+    let slugs: [(&str, &str); 27] = [
+        ("well", THIS), ("alone", THIS), ("full", THIS), ("battery", THIS), ("blocked", THIS), ("pressed", THIS), ("signed-out", THIS), ("not-installed", THIS),
+        ("stopped", THIS), ("silent", THIS), ("starting", THIS), ("couldnt-start", THIS), ("remove-this", THIS), ("remove-last", THIS),
+        ("other", "key_devbox"), ("asking", "key_devbox"), ("nobody", "key_devbox"), ("menu", "key_devbox"), ("rename", "key_devbox"), ("remove", "key_devbox"), ("remove-dirty", "key_devbox"),
+        ("away", "key_devbox"), ("away-never-read", "key_studio"), ("asleep", "key_devbox"), ("remove-away", "key_studio"),
+        ("older", "key_devbox"), ("couldnt-update", "key_devbox"),
+    ];
+    for (state, key) in slugs {
+        let slug = format!("mach-{state}");
+        if !only.is_empty() && !only.contains(&slug) {
+            continue;
+        }
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            cx.update(|cx| Theme::set_appearance(appearance, cx));
+            let mac = StandIn::at(Replies::Never, NOW);
+            let devbox = mac.peer_box("key_devbox").expect("devbox");
+            let later = vec!["screenRecording".to_owned(), "accessibility".to_owned(), "fullDiskAccess".to_owned()];
+            let blocked = |permissions: &mut Permissions| *permissions = Permissions { later: later.clone(), ..Permissions::nothing_allowed() };
+            for each in [&mac, &devbox] {
+                each.set_permissions(|permissions| *permissions = Permissions { screen_recording: true, accessibility: true, full_disk_access: true, ..Permissions::nothing_allowed() });
+            }
+            let (current, before) = ("0.8.0", "0.7.4");
+            let at = |version: &str| serde_json::json!({ "current": version, "target": version, "state": "up-to-date", "canRetry": false, "line": { "words": "Up to date", "brief": "Up to date", "tone": "done", "phase": "done" } });
+            mac.fleet_update(
+                serde_json::json!({ "target": current, "stage": "finished", "phase": "done", "done": 4, "updating": 0, "behind": 0, "failed": 0, "dismissed": false, "failures": [], "shown": false }),
+                vec![("key_stand_in", at(current)), ("key_devbox", at(current)), ("key_studio", at(current)), ("key_old", at(current))],
+            );
+            mac.set_computer(|computer| computer.version = current.into());
+            devbox.set_computer(|computer| computer.version = current.into());
+            mac.share_setup_lists();
+            mac.setup_roles();
+            for each in [&mac, &devbox] {
+                for (section, page) in kuvo::stand_in::settings::described_pages(kuvo::stand_in::settings::Storage::Usual).into_iter().filter(|(section, _)| section["id"] == "storage") {
+                    each.add_settings_section(section, page);
+                }
+            }
+            mac.removes_kuvo(removal_sheet("Stand-in Mac", (state != "remove-last").then_some("devbox"), false, true), removal_sheet("devbox", None, state == "remove-dirty", false));
+            match state {
+                "alone" | "remove-last" => {
+                    mac.computers_alone();
+                    mac.set_computer(|computer| computer.alone = true);
+                }
+                "full" => mac.set_computer(|computer| {
+                    computer.disk = Some(Disk { free: 9_000_000_000, total: 494_000_000_000, almost_full: true });
+                    computer.done_with = Some(31_000_000_000);
+                }),
+                "battery" => mac.set_computer(|computer| computer.battery = true),
+                "blocked" => mac.set_permissions(blocked),
+                "pressed" => {
+                    mac.set_permissions(blocked);
+                    mac.set_computer(|computer| computer.opened_panes = vec!["screenRecording".into()]);
+                }
+                "signed-out" => mac.set_computer(|computer| computer.idle = Some(NoAgent::SignedOut)),
+                "not-installed" => mac.set_computer(|computer| computer.idle = Some(NoAgent::NotInstalled)),
+                "nobody" => {
+                    mac.set_computer_system("key_devbox", Some("macOS 15.1"));
+                    devbox.set_permissions(blocked);
+                    devbox.set_computer(|computer| computer.nobody_at_screen = true);
+                }
+                "asking" => devbox.hold_settings_tabs(true),
+                "away-never-read" | "remove-away" => {
+                    mac.messages_wait(if state == "away-never-read" { 3 } else { 0 });
+                    // (As a box offers it for one that's away.)
+                    let away = serde_json::json!({
+                        "title": "Remove studio-mini?", "line": "Your other computers stop trusting it at once. Its files stay as they are.",
+                        "note": "Not while it can’t be reached. Once it’s back, remove Kuvo on it to delete them.", "button": "Remove",
+                    });
+                    mac.row_says("key_studio", serde_json::json!({ "actions": [{ "id": "rename", "label": "Rename" }, { "id": "connect", "label": "Connect" }, { "id": "remove", "label": "Remove", "removal": { "choices": ["unlink"], "away": away } }] }));
+                }
+                "older" => {
+                    mac.row_says("key_devbox", serde_json::json!({ "compatibility": { "state": "behind", "missing": ["usage.insights"] } }));
+                    mac.setup_update(serde_json::json!({ "state": "ready", "version": current, "away": [], "behind": [{ "key": "key_devbox", "name": "devbox" }], "behindReasons": {} }));
+                }
+                "couldnt-update" => {
+                    let why = "There isn’t enough room there for the new version. It needs 1.2 GB.";
+                    mac.fleet_update(
+                        serde_json::json!({ "target": current, "stage": "failed", "phase": "done", "done": 3, "updating": 0, "behind": 1, "failed": 1, "dismissed": false, "failures": [], "shown": false }),
+                        vec![("key_stand_in", at(current)), ("key_devbox", serde_json::json!({ "current": before, "target": current, "state": "failed", "canRetry": true, "reason": why, "rolledBackTo": null, "nextRetryAt": null, "failedAt": (NOW - 600_000.) as u64, "line": { "words": why, "brief": "Couldn’t update", "tone": "warning" } }))],
+                    );
+                    devbox.set_computer(|computer| computer.version = before.into());
+                    mac.row_says("key_devbox", serde_json::json!({ "compatibility": { "state": "behind", "missing": ["usage.insights"] } }));
+                    mac.setup_update(serde_json::json!({ "state": "ready", "version": current, "away": [], "behind": [{ "key": "key_devbox", "name": "devbox" }], "behindReasons": { "key_devbox": why } }));
+                }
+                _ => {}
+            }
+            // (Only a window with its own Kuvo's standing says that it stopped; only one over the
+            // stand-in alone reaches the other computers.)
+            let stands = match state {
+                "stopped" => Some(kuvo::this_kuvo::Stands::Stopped),
+                "silent" => Some(kuvo::this_kuvo::Stands::Silent),
+                "starting" => Some(kuvo::this_kuvo::Stands::Starting),
+                "couldnt-start" => Some(kuvo::this_kuvo::Stands::Failed { why: "This Mac’s disk is full.".into(), download: None }),
+                _ => None,
+            };
+            let homed = stands.is_some();
+            let any: gpui::AnyWindowHandle = if homed {
+                let boxes = kuvo::home::stand_in_boxes(mac.clone());
+                let first = boxes.nearest().expect("the stand-in is the nearest box");
+                cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| kuvo::Home::new(boxes, first, false, window, cx)))?.into()
+            } else {
+                let client = BoxClient::new(mac.clone());
+                cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?.into()
+            };
+            let mut with = |cx: &mut HeadlessAppContext, does: &mut dyn FnMut(&mut Workspace, &mut Window, &mut Context<Workspace>)| -> anyhow::Result<()> {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = if homed { root.downcast::<kuvo::Home>().expect("the home").read(cx).workspace().clone() } else { root.downcast::<Workspace>().expect("the workspace") };
+                    workspace.update(cx, |workspace, cx| does(workspace, window, cx));
+                })?;
+                cx.run_until_parked();
+                Ok(())
+            };
+            with(cx, &mut |workspace, window, cx| {
+                workspace.set_now(NOW, cx);
+                workspace.read_at_once(cx);
+                workspace.show_computer(key, None, window, cx);
+            })?;
+            // What happens while its page is open.
+            if matches!(state, "away" | "asleep") {
+                mac.set_away("key_devbox", true);
+                devbox.set_down(true);
+                mac.away_asleep(state == "asleep");
+                mac.messages_wait(if state == "away" { 1 } else { 0 });
+                with(cx, &mut |workspace, _, cx| workspace.read_at_once(cx))?;
+            }
+            if let Some(stands) = stands {
+                mac.set_stopped(true);
+                cx.update_window(any, |root, _, cx| root.downcast::<kuvo::Home>().expect("the home").update(cx, |home, cx| {
+                    let this_kuvo = kuvo::this_kuvo::ThisKuvo::standing(stands.clone(), cx);
+                    home.set_this_kuvo(this_kuvo, cx);
+                }))?;
+                cx.run_until_parked();
+            }
+            with(cx, &mut |workspace, _, cx| {
+                let Some(page) = computers_page(workspace, cx) else { return };
+                page.update(cx, |page, cx| match state {
+                    "rename" => page.show_rename(key, cx),
+                    "remove-this" => page.show_removal("key_stand_in", false, cx),
+                    "remove-last" => page.show_removal("key_stand_in", true, cx),
+                    "remove" | "remove-dirty" => page.show_removal(key, false, cx),
+                    "remove-away" => page.show_removal(key, true, cx),
+                    _ => {}
+                });
+            })?;
+            if state == "menu" {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                cx.update_window(any, |_, window, cx| {
+                    let position = point(px(1142.), px(94.));
+                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
+                })?;
+                cx.run_until_parked();
+            }
+            for _ in 0..2 {
+                cx.advance_clock(std::time::Duration::from_secs(1));
                 cx.run_until_parked();
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
