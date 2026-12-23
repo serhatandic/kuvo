@@ -194,12 +194,12 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
     assert!(shown(cx, "settings-tabs") && shown(cx, "row-storage"), "its Overview");
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Overview"));
     // Only the tab on screen asks the box anything.
-    assert!(stand_in.seen_at("GET", "kuvo/settings/tabs/storage").is_empty());
-    for (tab, row) in [("advanced", "row-logs-folder"), ("storage", "row-worktree-folder")] {
+    assert!(stand_in.seen_at("GET", "kuvo/settings/tabs/projects").is_empty());
+    for (tab, row) in [("advanced", "row-logs-folder"), ("projects", "row-starts-from")] {
         click(cx, &format!("settings-tab-{tab}"));
         assert!(shown(cx, row), "{tab} shows {row}");
     }
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Storage"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Projects"));
     // Archived sessions are the sessions list's filter, skills Marketplace's; the browser's
     // choices are General's, its accounts are with every other computer's, and what agents may do
     // is one page for all of them.
@@ -742,12 +742,12 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     park(cx);
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()).first().map(String::as_str), Some("Appearance"));
     assert!(shown(cx, "found-row-theme"));
-    // Full Access is a choice under Permissions alone, found once; what macOS allows (Full Disk
-    // Access) is said on Overview.
+    // Full Access is a choice under Permissions alone, found once; what each system allows (Full
+    // Disk Access) is said on its computer's Overview.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("full access");
     park(cx);
-    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["Permissions".to_owned(), "This Mac › Overview".to_owned()]);
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["Permissions".to_owned(), "This Mac › Overview".to_owned(), "devbox › Overview".to_owned()]);
     // A computer that couldn't answer says so; the others still show what they found.
     devbox.settings_readable(false);
     cx.simulate_keystrokes("cmd-a backspace");
