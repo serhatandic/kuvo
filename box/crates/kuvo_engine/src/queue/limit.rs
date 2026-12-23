@@ -113,7 +113,7 @@ pub(crate) async fn automatic_resume(engine: &Engine, session: &str, error: &Val
 pub(crate) async fn goes_on_still(engine: &Engine, session: &str, ended: u64) -> bool {
     engine.queues.get(session).await.is_ok_and(|queue| match &queue.limit_stop {
         Some(stop) => stop.releasing || stop.goes_on().is_some(),
-        None => queue.resumed.is_some_and(|resumed| resumed >= ended),
+        None => !queue.is_paused() && queue.resumed.is_some_and(|resumed| resumed >= ended),
     })
 }
 

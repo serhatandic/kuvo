@@ -259,6 +259,11 @@ impl BotEngine {
         queue.limit_until()
     }
 
+    /// Told as any conversation's queue changes.
+    pub fn queue_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.engine.queues.changes()
+    }
+
     /// Told as any conversation stops at a limit or goes on.
     pub fn limit_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.engine.queues.limit_changes()

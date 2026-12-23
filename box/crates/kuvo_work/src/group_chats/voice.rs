@@ -163,12 +163,12 @@ pub(super) async fn turn_end(engine: &Engine, session: &str, prompt: &str, share
                 Some("idle") if row["outcome"] == "failed" && kuvo_protocol::usage_limit::scope(&row["error"]).is_some() => {
                     let limited = row["id"].as_str().unwrap_or_default();
                     let bots = engine.work_engine();
-                    let mut limits = bots.limit_changes();
+                    let mut queues = bots.queue_changes();
                     let ended = row["time"]["created"].as_u64().unwrap_or_default();
                     let mut waited = false;
                     loop {
                         changed.borrow_and_update();
-                        limits.borrow_and_update();
+                        queues.borrow_and_update();
                         // What came after it says whether it went on.
                         let next = source.after(session, limited, 128).await?;
                         if next.iter().any(|row| row["type"] == "user") {
@@ -196,7 +196,7 @@ pub(super) async fn turn_end(engine: &Engine, session: &str, prompt: &str, share
                         }
                         waited = true;
                         tokio::select! {
-                            told = limits.changed() => told.map_err(unavailable)?,
+                            told = queues.changed() => told.map_err(unavailable)?,
                             told = changed.changed() => told.map_err(unavailable)?,
                         }
                     }
@@ -763,7 +763,7 @@ mod tests {
         for (stop, deleted) in [(&limit, false), (&cap, false), (&limit, true)] {
             let (root, _peers, work, _agent, store) = setup().await;
             let engine = work.group_chat_voice().engine;
-            std::fs::write(root.path().join("run/queues.json"), json!({"ses_existing":{"formatVersion":1,"heldBy":"limit","limitStop":stop}}).to_string()).unwrap();
+            std::fs::write(root.path().join("run/queues.json"), json!({"ses_existing":{"formatVersion":1,"paused":true,"heldBy":"limit","limitStop":stop}}).to_string()).unwrap();
             store.write_messages("ses_existing", vec![
                 json!({"type":"user","id":"msg_task","text":"Build it","time":{"created":at - 1}}),
                 json!({"type":"idle","id":"idl_limit","outcome":"failed","time":{"created":at},"error":{"type":"provider.usage-limit","message":"Limit reached"}}),
@@ -775,7 +775,7 @@ mod tests {
                 assert!(store.delete("ses_existing").await.unwrap());
             }
             assert!(engine.pause_for_user("ses_existing", false).await.is_ok());
-            let ended = tokio::time::timeout(std::time::Duration::from_secs(5), end).await.unwrap().unwrap();
+            let ended = tokio::time::timeout(std::time::Duration::from_secs(5), end).await.unwrap_or_else(|_| panic!("{stop} {deleted}")).unwrap();
             assert_eq!(ended, if deleted { Settlement::Unavailable } else { Settlement::Failed }, "{stop}");
         }
     }
