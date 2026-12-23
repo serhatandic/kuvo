@@ -689,6 +689,10 @@ every client, and with no client connected.
   `message`. A box before #5616 says none of these: a client offers Steer while the run goes on,
   Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
   while nothing runs.
+- **Given to the turn under way**: a message the agent has, or is being given, waits in the
+  conversation (`shownIn`) until the agent reads it, and its `actions` offer nothing: no `go`, an
+  empty `menu`. Its row comes where the agent read it, so what the agent was still writing stays above it.
+  A box from before this puts the row in as it gives the message.
 - **Before the box can answer**, a client draws what `kuvo/info` said when it was last read, and
   asks nothing more: `sendingOffer` (`{actions, shownIn}`, as a listed message's) on a message of
   yours on its way, until a list has it and its row's own take their place; and `answerFailed`,

@@ -672,6 +672,32 @@ impl SessionStore {
         .await?
     }
 
+    /// The rows of a turn (their IDs begin with `prefix`) that a message stands right after: the
+    /// agent read it once that step was over.
+    pub(crate) async fn read_after(&self, id: &str, prefix: String) -> io::Result<std::collections::BTreeSet<String>> {
+        self.prepare(id).await;
+        let folder = self.folder(id).ok_or(ErrorKind::InvalidInput)?;
+        tokio::task::spawn_blocking(move || {
+            let file = folder.join(TRANSCRIPT);
+            if !file.try_exists()? {
+                return Ok(std::collections::BTreeSet::new());
+            }
+            let db = sqlite::open_agent_index(&file, Duration::from_secs(1))
+                .map_err(io::Error::other)?;
+            let mut statement = db.prepare(
+                "SELECT step.id FROM message AS step
+                 JOIN message AS next ON next.position = (SELECT MIN(position) FROM message WHERE position > step.position)
+                 WHERE substr(step.id, 1, length(?1)) = ?1 AND substr(next.id, 1, length(?1)) <> ?1
+                   AND json_extract(next.body, '$.type') IN ('user', 'synthetic')",
+            ).map_err(io::Error::other)?;
+            let rows = statement
+                .query_map([prefix], |row| row.get::<_, String>(0))
+                .map_err(io::Error::other)?;
+            rows.collect::<Result<_, _>>().map_err(io::Error::other)
+        })
+        .await?
+    }
+
     pub(crate) async fn turn_messages(&self, id: &str, prefix: String) -> io::Result<Vec<Value>> {
         self.prepare(id).await;
         let folder = self.folder(id).ok_or(ErrorKind::InvalidInput)?;

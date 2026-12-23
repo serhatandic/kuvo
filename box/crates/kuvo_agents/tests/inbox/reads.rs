@@ -1,0 +1,358 @@
+//! Where a message sent during a turn stands: where its agent read it, whatever the agent was
+//! still writing as it got it, and once, whatever becomes of the turn.
+
+use super::*;
+use kuvo_agents::{
+    inbox::{Synthetic, SavedReceipt},
+    session::{Delivery as Said, ToolOutput, ToolState},
+};
+
+fn text(delta: &str) -> TurnEvent {
+    TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: delta.into() }
+}
+
+fn thinks(delta: &str) -> TurnEvent {
+    TurnEvent::TextDelta { kind: TextKind::Reasoning, block: None, delta: delta.into() }
+}
+
+fn step() -> TurnEvent {
+    TurnEvent::StepStarted { model: None }
+}
+
+fn tool(id: &str, done: bool) -> TurnEvent {
+    let input = json!({"command": id});
+    TurnEvent::Tool {
+        id: id.into(),
+        name: "shell".into(),
+        state: if done {
+            ToolState::Completed { input, content: vec![ToolOutput::Text("ok".into())] }
+        } else {
+            ToolState::Running { input }
+        },
+        metadata: Default::default(),
+    }
+}
+
+fn read(id: &str, read: MessageRead) -> TurnEvent {
+    TurnEvent::Message { id: id.into(), read }
+}
+
+/// What a conversation shows, a line a row: a message by its words, a step by its text and tools.
+fn shape(rows: &[Value]) -> Vec<String> {
+    rows.iter()
+        .filter_map(|row| match row["type"].as_str()? {
+            "user" | "synthetic" => Some(format!("> {}", row["text"].as_str().unwrap_or(""))),
+            "assistant" => {
+                let parts: Vec<_> = row["content"].as_array()?.iter()
+                    .filter_map(|part| part["text"].as_str().map(str::to_owned).or_else(|| part["name"].as_str().map(|name| format!("[{name}]"))))
+                    .collect();
+                Some(parts.join(" "))
+            }
+            "idle" => Some(row["outcome"].as_str().unwrap_or("").to_owned()),
+            _ => None,
+        })
+        .filter(|row| !row.is_empty())
+        .collect()
+}
+
+impl Case {
+    /// The turn under way says `events`, in order.
+    pub(super) async fn says(&self, events: impl IntoIterator<Item = TurnEvent>) {
+        let sink = self.with(|script| script.sink.as_ref().and_then(std::sync::Weak::upgrade)).expect("a turn under way");
+        for event in events {
+            sink.event(EventEnvelope { position: None, delivery: Said::Live, event }).await.unwrap();
+        }
+    }
+
+    /// A turn under way that has said "working", its agent taking what it's sent and saying
+    /// `reads` as it does.
+    pub(super) async fn under_way(&mut self, id: &str, reads: Option<MessageRead>) -> String {
+        let id = self.create(id);
+        self.with(|script| {
+            script.mode = Mode::Works;
+            script.steering = Steering::Takes;
+            script.reads = reads;
+            script.continuity = true;
+        });
+        self.send(&id, "first", Delivery::Steer).await;
+        let mut tries = 0;
+        while !shape(&self.rows(&id).await).contains(&"working".to_owned()) {
+            tries += 1;
+            assert!(tries < 500, "the turn never spoke");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        id
+    }
+
+    /// Sends one into the turn, which takes it.
+    async fn taken(&mut self, id: &str, words: &str) -> String {
+        let sent = self.send(id, words, Delivery::Steer).await;
+        self.is_taken(id, &sent).await;
+        sent
+    }
+
+    async fn is_taken(&self, id: &str, sent: &str) {
+        line_until(self, id, "the turn has it", |line| {
+            line.iter().any(|input| input.id == sent && input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken))
+        }).await;
+    }
+
+    pub(super) async fn shape(&self, id: &str) -> Vec<String> {
+        shape(&self.rows(id).await)
+    }
+
+    /// Whether the agent's next turn is told `words`, sent before it.
+    async fn told_next(&mut self, id: &str, words: &str) -> bool {
+        let before = self.runs().len();
+        self.with(|script| {
+            script.mode = Mode::Replies;
+            script.missed.clear();
+        });
+        self.send(id, "next", Delivery::Steer).await;
+        until("the next turn", || self.runs().len() > before).await;
+        let turns = self.runs();
+        let told: Vec<_> = turns[before..].iter().filter(|turn| turn.contains(words)).collect();
+        assert!(told.len() <= 1, "told twice: {turns:?}");
+        told.len() == 1
+    }
+}
+
+// The agent had already begun its next words when it got the message: they stay above it, and
+// only what it says once it read it comes below.
+#[tokio::test]
+async fn what_it_was_writing_stays_above_the_message_and_the_answer_comes_below() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_stretch", None).await;
+    case.says([tool("make", false), tool("make", true), step(), text("Almost")]).await;
+    let sent = case.taken(&id, "also this").await;
+    // (Not in the conversation yet, and nothing takes it back or changes it any more.)
+    assert_eq!(case.shape(&id).await[0], "> first");
+    assert!(!case.shape(&id).await.contains(&"> also this".to_owned()));
+    let listed = case.inbox(&id).await[0].listed(&id);
+    assert_eq!((&listed["handedOver"], &listed["taken"], &listed["unconfirmed"]), (&json!(true), &json!(true), &Value::Null));
+    assert_eq!(case.runs.cancel_input(id.clone(), sent.clone(), true).await.unwrap(), Cancelled::Busy);
+
+    case.says([text(" done with the build."), read(&sent, MessageRead::Now), step(), text("On it.")]).await;
+    line_until(&case, &id, "it's read", |line| line.is_empty()).await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(
+        case.shape(&id).await,
+        ["> first", "working [shell]", "Almost done with the build.", "> also this", "On it.", "succeeded"]
+    );
+    assert!(!case.told_next(&id, "also this").await, "its agent was told what it had read");
+}
+
+// An agent that takes a message and doesn't say when it reads it: after the step under way and its
+// tools, never inside a sentence.
+#[tokio::test]
+async fn one_that_never_says_so_has_read_it_once_the_step_under_way_and_its_tools_ended() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_step", Some(MessageRead::AfterStep)).await;
+    case.says([text(" on one")]).await;
+    case.taken(&id, "also this").await;
+    case.says([text(" sentence."), tool("make", false), tool("make", true), text("Now yours.")]).await;
+    // Its tools had ended as it got this one: the next words were asked for without it.
+    case.says([tool("test", false), tool("test", true)]).await;
+    case.taken(&id, "and that").await;
+    case.says([text("Tests pass."), tool("lint", false), tool("lint", true), thinks("That too."), text("Both done.")]).await;
+    // And one with no tool after it: thinking anew is another step.
+    case.taken(&id, "last").await;
+    case.says([text(" Really."), thinks("The last one."), text("Yes.")]).await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(
+        case.shape(&id).await,
+        [
+            "> first", "working on one sentence. [shell]", "> also this",
+            "Now yours. [shell] Tests pass. [shell]", "> and that", "That too. Both done. Really.", "> last", "The last one. Yes.", "succeeded",
+        ]
+    );
+    assert!(case.inbox(&id).await.is_empty());
+}
+
+// It never says it read it, and its turn ends: however it ends, the message stands once after what
+// the agent did, and the agent is told it with the next one.
+#[tokio::test]
+async fn one_never_read_stands_at_the_end_once_and_the_next_turn_is_told_it() {
+    let failed = |kind: &str| Outcome::Failed(TurnError { kind: kind.into(), message: "It broke.".into(), status: None, limit: None });
+    for (n, (says, end)) in [
+        (None, Some(failed("connection"))),
+        (None, Some(failed("limit"))),
+        (None, Some(Outcome::Succeeded)),
+        (Some(MessageRead::AfterStep), Some(failed("engine"))),
+        (None, None),
+        (Some(MessageRead::AfterStep), None),
+    ].into_iter().enumerate() {
+        let mut case = Case::new().await;
+        let id = case.under_way(&format!("ses_never{n}"), says).await;
+        case.taken(&id, "also this").await;
+        match end.clone() {
+            Some(end) => case.release(end),
+            // (You stop it.)
+            None => { case.runs.interrupt(id.clone()).await.unwrap(); }
+        }
+        case.settled(&id, 1).await;
+        let shape = case.shape(&id).await;
+        assert_eq!(shape[..3], ["> first", "working", "> also this"], "{n}: {shape:?}");
+        assert!(case.inbox(&id).await.is_empty(), "{n}: it's still in line");
+        assert!(case.told_next(&id, "also this").await, "{n}: its agent never heard it ({end:?})");
+        assert_eq!(case.shape(&id).await.iter().filter(|row| *row == "> also this").count(), 1, "{n}");
+    }
+}
+
+// An agent that said it took it and ended its turn well has read it: it isn't told again.
+#[tokio::test]
+async fn one_taken_by_a_turn_that_ended_well_isnt_told_again() {
+    for says in [MessageRead::AfterStep, MessageRead::NextTurn] {
+        let mut case = Case::new().await;
+        let id = case.under_way("ses_well", Some(says)).await;
+        case.taken(&id, "also this").await;
+        case.release(Outcome::Succeeded);
+        case.settled(&id, 1).await;
+        assert_eq!(case.shape(&id).await, ["> first", "working", "> also this", "succeeded"], "{says:?}");
+        assert!(!case.told_next(&id, "also this").await, "told twice ({says:?})");
+    }
+}
+
+// Its process goes with the message unread and is started again: the message is in the
+// conversation once, and it's told it.
+#[tokio::test]
+async fn one_unread_as_its_process_goes_reaches_the_process_started_again() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_exits", None).await;
+    let sent = case.taken(&id, "also this").await;
+    case.release(Outcome::AgentExited(None));
+    until("the next attempt", || case.runs().len() == 2).await;
+    assert!(case.runs()[1].contains("also this"), "{:?}", case.runs());
+    case.says([read(&sent, MessageRead::Now)]).await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.shape(&id).await.iter().filter(|row| *row == "> also this").count(), 1);
+    assert!(case.inbox(&id).await.is_empty());
+}
+
+// Two at once, read together or one by one, each said twice: each once, in the order they were read.
+#[tokio::test]
+async fn two_at_once_stand_where_each_was_read_and_once() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_together", None).await;
+    let (one, two) = (case.taken(&id, "one").await, case.taken(&id, "two").await);
+    case.says([
+        read(&one, MessageRead::Now), read(&two, MessageRead::Now), read(&one, MessageRead::Now),
+        step(), text("Both."), read(&two, MessageRead::AfterStep), tool("make", false), tool("make", true),
+    ]).await;
+    let (three, four) = (case.taken(&id, "three").await, case.taken(&id, "four").await);
+    case.says([read(&three, MessageRead::Now), step(), text("Third."), read(&four, MessageRead::Now), step(), text("Fourth.")]).await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(
+        case.shape(&id).await,
+        ["> first", "working", "> one", "> two", "Both. [shell]", "> three", "Third.", "> four", "Fourth.", "succeeded"]
+    );
+}
+
+// Another agent's message, a wake-up, a command's result and one for a subagent by way of the agent
+// that started it come the way yours does.
+#[tokio::test]
+async fn a_letter_a_wake_up_and_a_commands_result_stand_where_they_were_read_too() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_kinds", None).await;
+    let kinds = [
+        json!({"parts": {"words": "letter", "mail": {"name": "Mira", "session": "ses_mira"}}}),
+        json!({"note": {"sessions": ["ses_worker"]}}),
+        json!({"wake": {"occurrence": "background-command:build", "summary": "The build ended."}}),
+        json!({"relayedTo": "ses_child"}),
+    ];
+    for (n, kuvo) in kinds.into_iter().enumerate() {
+        let sent = format!("msg_kind{n}");
+        let mut input = Input::new(sent.clone(), format!("kind {n}"), vec![], Delivery::Steer);
+        let metadata = json!({"kuvo": kuvo}).as_object().cloned();
+        if n == 3 {
+            input.synthetic = Some(Synthetic { description: None, metadata });
+        } else {
+            input.metadata = metadata;
+        }
+        case.runs.prompt(id.clone(), input, None).await.unwrap();
+        case.is_taken(&id, &sent).await;
+        case.says([text(&format!(" {n}.")), read(&sent, MessageRead::Now), step(), text(&format!("Read {n},"))]).await;
+        line_until(&case, &id, "it's read", |line| line.is_empty()).await;
+    }
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(
+        case.shape(&id).await,
+        ["> first", "working 0.", "> kind 0", "Read 0, 1.", "> kind 1", "Read 1, 2.", "> kind 2", "Read 2, 3.", "> kind 3", "Read 3,", "succeeded"]
+    );
+}
+
+// Kuvo goes while the agent has a message it hasn't read, and the turn goes with it: the next one
+// finds it in the conversation once, out of the line, for the agent to be told.
+#[tokio::test]
+async fn one_unread_as_kuvo_restarts_is_settled_and_told() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_restarts", None).await;
+    case.taken(&id, "also this").await;
+    case.restart().await;
+    line_until(&case, &id, "it's settled", |line| line.is_empty()).await;
+    assert_eq!(case.shape(&id).await.iter().filter(|row| *row == "> also this").count(), 1);
+    assert!(case.told_next(&id, "also this").await);
+}
+
+// The same where its agent keeps receipts, but can't say any more whether it read it.
+#[tokio::test]
+async fn one_its_agent_cant_say_it_read_is_settled_and_told() {
+    let mut case = Case::new().await;
+    case.with(|script| script.receipts = true);
+    let id = case.under_way("ses_cant_say", None).await;
+    case.taken(&id, "also this").await;
+    case.restart().await;
+    line_until(&case, &id, "it's settled", |line| line.is_empty()).await;
+    assert_eq!(case.shape(&id).await.iter().filter(|row| *row == "> also this").count(), 1);
+    assert!(case.told_next(&id, "also this").await);
+}
+
+// Kuvo goes just as the unread message's row is written, before it's out of the line: being in the
+// conversation doesn't mean its agent read it.
+#[tokio::test]
+async fn one_written_but_not_out_of_the_line_as_kuvo_goes_is_told() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_between", None).await;
+    let sent = case.taken(&id, "also this").await;
+    let row = json!({"type": "user", "id": sent, "text": "also this", "time": {"created": 1}});
+    assert!(case.store.write_messages(&id, vec![row]).await.unwrap());
+    case.restart().await;
+    line_until(&case, &id, "it's settled", |line| line.is_empty()).await;
+    assert_eq!(case.shape(&id).await.iter().filter(|row| *row == "> also this").count(), 1);
+    assert!(case.told_next(&id, "also this").await);
+}
+
+// Making way for another version: what an agent has and nobody could ask it about is in the
+// conversation already, so the next one, also an older one, has nothing left it can't settle.
+#[tokio::test]
+async fn one_nobody_could_ask_about_is_settled_before_kuvo_makes_way() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_makes_way", None).await;
+    case.taken(&id, "also this").await;
+    case.hands_over().await;
+    assert!(case.store.line(&id).await.unwrap().unwrap_or_default().is_empty());
+    assert_eq!(case.shape(&id).await.iter().filter(|row| *row == "> also this").count(), 1);
+}
+
+// One left in the line that nobody can settle any more is yours to take out.
+#[tokio::test]
+async fn one_left_unconfirmed_can_be_removed() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_left");
+    let mut left = Input::new("msg_left".into(), "maybe".into(), vec![], Delivery::Steer);
+    left.steer_receipt = Some(serde_json::from_value::<SavedReceipt>(json!({
+        "provider": "codex-cli", "unconfirmed": true,
+        "receipt": {"thread": "", "turn": "", "message": "msg_left"},
+    })).unwrap());
+    let file = case.root.join("agents/sessions").join(&id).join("agent.json");
+    std::fs::write(file, json!({"inbox": [left]}).to_string()).unwrap();
+    case.restart().await;
+    line_until(&case, &id, "it's listed", |line| line.first().is_some_and(|input| input.listed(&id)["unconfirmed"] == true)).await;
+    assert_eq!(case.runs.cancel_input(id.clone(), "msg_left".into(), true).await.unwrap(), Cancelled::Removed);
+    assert!(case.inbox(&id).await.is_empty() && case.runs().is_empty());
+}

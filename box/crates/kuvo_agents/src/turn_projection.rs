@@ -3,7 +3,7 @@
 use crate::{
     runtime::AdapterCall,
     session::{
-        EventEnvelope, ModelRef, Outcome, PlanLimitReading, Prompt, TextKind, ToolOutput,
+        EventEnvelope, MessageRead, ModelRef, Outcome, PlanLimitReading, Prompt, TextKind, ToolOutput,
         ToolState, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, Usage,
     },
     session_store::{SessionStore, close_rows},
@@ -11,7 +11,7 @@ use crate::{
     turn_told::{self, Block, Compaction, Tell, Told},
 };
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, io, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc};
 
 /// Where the plan limits a turn heard go: the limits ring (5.4). `account`:
 /// the agent account the turn runs on.
@@ -24,6 +24,14 @@ pub trait PlanLimits: Send + Sync {
 pub struct Unheard;
 
 impl PlanLimits for Unheard {}
+
+/// A message its agent took and doesn't say when it reads.
+struct Unread {
+    id: String,
+    /// The model was asked for the step after the last one already, so without this message:
+    /// it's read after that one.
+    next_under_way: bool,
+}
 
 type AcceptedStart = Arc<dyn Fn() -> AdapterCall<'static, ()> + Send + Sync>;
 
@@ -70,7 +78,7 @@ pub(crate) struct Projection {
     retried: bool,
     /// Rows streamed but not saved yet, by id, and since when: saved at most every `SAVE_EVERY`,
     /// and before anything else is written (told at once all the same).
-    unsaved: BTreeMap<String, Value>,
+    unsaved: Vec<Value>,
     progress: kuvo_store::sqlite::WalBatch,
     unsaved_since: Option<tokio::time::Instant>,
     /// Since when its saves have found its database held by another.
@@ -79,6 +87,17 @@ pub(crate) struct Projection {
     /// then (and for a turn that never runs) each save is tried once.
     waits: Option<Waits>,
     accepted_start: Option<AcceptedStart>,
+    /// What its agent took and won't say when it reads, in the order it took it.
+    unread: Vec<Unread>,
+    /// What its agent said it read.
+    read: BTreeSet<String>,
+    /// What its agent keeps past this turn's end (`MessageRead::NextTurn`).
+    kept: Vec<String>,
+    /// Rows of messages read, not out of the line yet: ID, row, and whether its agent has it.
+    recorded: Vec<(String, Value, bool)>,
+    /// The steps of `prior` a message stands right after: its replay breaks there too, so each
+    /// row it writes again is the one it was.
+    breaks: BTreeSet<String>,
 }
 
 /// What ends an own turn's wait for its database: Stop, or its resident making way for the next.
@@ -238,6 +257,11 @@ impl Projection {
                 restarts += u32::from(row["metadata"]["kuvo"]["nativeAttempt"] == true);
             }
         }
+        let breaks = if prior.is_empty() {
+            BTreeSet::new()
+        } else {
+            store.read_after(&session, prefix.clone()).await?
+        };
         let projection = Self {
             store,
             session,
@@ -265,12 +289,17 @@ impl Projection {
             tell: None,
             told: Vec::new(),
             retried: false,
-            unsaved: BTreeMap::new(),
+            unsaved: Vec::new(),
             progress: Default::default(),
             unsaved_since: None,
             held_since: None,
             waits: None,
             accepted_start: None,
+            unread: Vec::new(),
+            read: BTreeSet::new(),
+            kept: Vec::new(),
+            recorded: Vec::new(),
+            breaks,
         };
         let mut projection = projection;
         projection.summary = match &input.kind {
@@ -367,6 +396,7 @@ impl Projection {
     /// A maker lost its process. Keep its partial steps and what it saw, but not an idle row,
     /// a second user row, or a second repository snapshot. The next maker continues this writer.
     pub(crate) async fn finish_attempt(&mut self, result: &TurnResult) -> io::Result<()> {
+        let result = &self.record_unread(result).await?;
         // A process can die even while replaying a held turn. Preserve the
         // rows already shown by the previous resident before starting afresh.
         let mut preserved = Vec::new();
@@ -425,7 +455,9 @@ impl Projection {
 
     /// What streamed since the last save, saved now.
     pub(crate) async fn save(&mut self) -> io::Result<()> {
-        self.write(Vec::new()).await
+        self.write(Vec::new()).await?;
+        self.leave_recorded().await;
+        Ok(())
     }
 
     /// `save`, for a writer about to leave its turn to the next resident: tried once, now. What
@@ -433,6 +465,7 @@ impl Projection {
     pub(crate) async fn save_last(&mut self) -> io::Result<()> {
         self.unsaved_since = None;
         self.write(Vec::new()).await?;
+        self.leave_recorded().await;
         if self.unsaved.is_empty() {
             Ok(())
         } else {
@@ -492,19 +525,11 @@ impl Projection {
             self.tell();
             return Ok(false);
         }
-        // (What streamed first, unless written anew now.)
+        // (With what streamed, in the turn's order: a new row takes its place in the conversation
+        // as it's saved, and several may be new by now.)
         self.unsaved_since = None;
-        let mut rows = rows;
-        let unsaved = std::mem::take(&mut self.unsaved);
-        let fresh: std::collections::BTreeSet<String> =
-            rows.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
-        let earlier: Vec<Value> = unsaved.into_iter().filter(|(id, _)| !fresh.contains(id)).map(|(_, row)| row).collect();
-        rows.splice(0..0, earlier);
-        if self.held_since.is_some() {
-            // (In the turn's order: a new row takes its place in the conversation as it's saved,
-            // and several may be new by now.)
-            rows.sort_by_key(|row| row["id"].as_str().and_then(|id| self.index(id)));
-        }
+        self.keep_unsaved(rows);
+        let mut rows = std::mem::take(&mut self.unsaved);
         let mut saved = true;
         // (Once its wait has ended, a save its turn waits for is tried for `WRITE_TRY` more.)
         let mut last: Option<tokio::time::Instant> = None;
@@ -571,8 +596,9 @@ impl Projection {
 
     fn keep_unsaved(&mut self, rows: Vec<Value>) {
         for row in rows {
-            if let Some(id) = row["id"].as_str() {
-                self.unsaved.insert(id.to_owned(), row);
+            match self.unsaved.iter_mut().find(|kept| kept["id"] == row["id"]) {
+                Some(kept) => *kept = row,
+                None => self.unsaved.push(row),
             }
         }
     }
@@ -992,7 +1018,8 @@ impl Projection {
                     .into_iter()
                     .collect()
             }
-            TurnEvent::StepBoundary => Vec::new(),
+            // (A message's row is written apart: `apply`.)
+            TurnEvent::StepBoundary | TurnEvent::Message { .. } => Vec::new(),
             TurnEvent::PlanLimit(reading) => {
                 self.limits.heard(&self.model.provider, reading);
                 Vec::new()
@@ -1227,15 +1254,29 @@ impl TurnWriter for Projection {
     fn apply<'a>(&'a mut self, event: &'a EventEnvelope) -> AdapterCall<'a, ()> {
         Box::pin(async move {
             let finished = matches!(event.event, TurnEvent::Finished(_));
+            if let TurnEvent::Message { id, read } = &event.event {
+                return self.message(id, *read).await;
+            }
+            if self.breaks_again(&event.event) {
+                let rows = self.finish_step(None, None, None).into_iter().collect();
+                self.write(rows).await?;
+            }
+            if self.opens_output(&event.event) {
+                self.read_by_now().await?;
+            }
             let accepted = match &event.event {
                 TurnEvent::TextDelta { delta, .. } => !delta.is_empty(),
                 TurnEvent::Tool { .. } | TurnEvent::PromptStarted => true,
                 TurnEvent::Finished(result) => result.took_prompt,
                 _ => false,
             };
-            if finished {
+            let mut ended = None;
+            if let TurnEvent::Finished(result) = &event.event {
                 self.drop_unreplayed().await?;
+                let result = self.record_unread(result).await?;
+                ended = Some(EventEnvelope { event: TurnEvent::Finished(result), ..event.clone() });
             }
+            let event = ended.as_ref().unwrap_or(event);
             let rows = self.rows(&event.event);
             if matches!(
                 &event.event,
@@ -1277,6 +1318,7 @@ impl TurnWriter for Projection {
             if accepted && saved {
                 self.settle_start().await;
             }
+            self.leave_recorded().await;
             // Shown ended now; what the turn changed is kept for Undo (Git, as slow as it is)
             // before the conversation takes its next message or an Undo, which wait for this.
             if finished
@@ -1311,6 +1353,171 @@ impl TurnWriter for Projection {
             .await
         })
     }
+}
+
+/// The messages its agent takes while the turn goes on. Each one's row is written here and nowhere
+/// else while it does, in the order of what the agent says: where it read the message, so what it
+/// had begun before stays above.
+impl Projection {
+    async fn message(&mut self, id: &str, read: MessageRead) -> io::Result<()> {
+        // (The turn's own message is in the conversation as it starts.)
+        if id == self.turn || self.read.contains(id) {
+            return Ok(());
+        }
+        match read {
+            MessageRead::Now => self.record_read(vec![id.to_owned()]).await,
+            MessageRead::AfterStep => {
+                if !self.unread.iter().any(|unread| unread.id == id) {
+                    let next_under_way = self.current.is_none_or(|step| self.ends_in_tools(step))
+                        && !self.steps.last().is_some_and(runs_a_tool);
+                    self.unread.push(Unread { id: id.to_owned(), next_under_way });
+                }
+                Ok(())
+            }
+            MessageRead::NextTurn => {
+                self.kept.push(id.to_owned());
+                Ok(())
+            }
+        }
+    }
+
+    /// Its last part is a tool, and none of its tools runs: the model has what they said, and
+    /// what comes next is another step, said to be one or not.
+    fn ends_in_tools(&self, step: usize) -> bool {
+        let step = &self.steps[step];
+        matches!(step.parts.last(), Some(Part::Tool { .. })) && !runs_a_tool(step)
+    }
+
+    /// Whether `event` begins a part of its own, rather than going on with one.
+    fn opens_part(&self, event: &TurnEvent) -> bool {
+        match event {
+            TurnEvent::TextDelta { kind, block, delta } => {
+                let parts = self.current.map_or(&[][..], |step| &self.steps[step].parts);
+                let goes_on = |part: &Part| matches!(part, Part::Text { kind: other, block: key, .. } if kind == other && key == block);
+                !delta.is_empty()
+                    && !match block {
+                        Some(_) => parts.iter().any(goes_on),
+                        None => parts.last().is_some_and(goes_on),
+                    }
+            }
+            TurnEvent::Tool { id, .. } => !self.calls.contains_key(id),
+            _ => false,
+        }
+    }
+
+    /// Whether `event` is the first of another step: it says so, or it comes after the last one's
+    /// tools, or thinks anew after what it said.
+    fn opens_output(&self, event: &TurnEvent) -> bool {
+        let thinks = matches!(event, TurnEvent::TextDelta { kind: TextKind::Reasoning, .. });
+        matches!(event, TurnEvent::StepStarted { .. })
+            || self.opens_part(event) && self.current.is_none_or(|step| {
+                self.ends_in_tools(step)
+                    || thinks && matches!(self.steps[step].parts.last(), Some(Part::Text { kind: TextKind::Text, .. }))
+            })
+    }
+
+    /// Whether a replay comes to where a message was read, its step as whole as it was then.
+    fn breaks_again(&self, event: &TurnEvent) -> bool {
+        self.current.is_some_and(|step| {
+            let step = &self.steps[step];
+            self.breaks.contains(&step.id)
+                && self.opens_part(event)
+                && self.prior.get(&step.id)
+                    .and_then(|row| row["content"].as_array())
+                    .is_some_and(|content| step.parts.len() >= content.len())
+        })
+    }
+
+    /// The step after the one a message was taken in begins: it was read before it.
+    async fn read_by_now(&mut self) -> io::Result<()> {
+        let mut read = Vec::new();
+        self.unread.retain_mut(|unread| {
+            if std::mem::take(&mut unread.next_under_way) {
+                return true;
+            }
+            read.push(unread.id.clone());
+            false
+        });
+        if read.is_empty() {
+            return Ok(());
+        }
+        self.record_read(read).await
+    }
+
+    /// The step before is over, and what was read stands after it. One no longer in the line is
+    /// in the conversation already (said twice, or a replay).
+    async fn record_read(&mut self, ids: Vec<String>) -> io::Result<()> {
+        self.unread.retain(|unread| !ids.contains(&unread.id));
+        self.read.extend(ids.iter().cloned());
+        let mut rows: Vec<Value> = self.finish_step(None, None, None).into_iter().collect();
+        for input in self.handed_over(|input| ids.contains(&input.id)).await? {
+            let row = input.row();
+            self.recorded.push((input.id, row.clone(), true));
+            rows.push(row);
+        }
+        self.last_notice = None;
+        self.write_checkpointed(rows, Held::Settling).await?;
+        self.leave_recorded().await;
+        Ok(())
+    }
+
+    async fn handed_over(&self, wanted: impl Fn(&crate::inbox::Input) -> bool) -> io::Result<Vec<crate::inbox::Input>> {
+        let line = self.store.line(&self.session).await?.unwrap_or_default();
+        Ok(line.into_iter()
+            .filter(|input| input.steer_receipt.is_some() && wanted(input)
+                && !self.recorded.iter().any(|(id, ..)| *id == input.id))
+            .collect())
+    }
+
+    /// Its agent is done, or gone, with messages it never read: they stand at the end of what it
+    /// did, and its next turn is told them, unless it keeps them itself.
+    async fn record_unread(&mut self, result: &TurnResult) -> io::Result<TurnResult> {
+        let mut result = result.clone();
+        let unread: Vec<_> = std::mem::take(&mut self.unread).into_iter().map(|unread| unread.id).collect();
+        let left = self.handed_over(|input| {
+            input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken)
+                || unread.contains(&input.id) || result.missed.contains(&input.id)
+        }).await?;
+        if !left.is_empty() {
+            let mut rows = Vec::new();
+            for input in left {
+                let row = input.row();
+                // (One it took and ended its turn well with is one it read, or it would have said.)
+                let missed = result.missed.contains(&input.id);
+                let kept = !missed && (self.kept.contains(&input.id)
+                    || matches!(result.outcome, Outcome::Succeeded) && unread.contains(&input.id));
+                if !kept && !missed {
+                    result.missed.push(input.id.clone());
+                }
+                self.recorded.push((input.id, row.clone(), kept));
+                rows.push(row);
+            }
+            // (On disk before the cursor of what the agent saw looks for them.)
+            self.write_saved(rows).await?;
+            self.leave_recorded().await;
+        }
+        self.kept.clear();
+        Ok(result)
+    }
+
+    /// What was read leaves the line once its row is on disk. (A stop between the two leaves it
+    /// in both, and the next resident takes it out of the line by its row.)
+    async fn leave_recorded(&mut self) {
+        if !self.unsaved.is_empty() && self.recorded.iter().any(|(id, ..)| self.unsaved.iter().any(|row| row["id"] == id.as_str())) {
+            return;
+        }
+        for (id, row, has_it) in std::mem::take(&mut self.recorded) {
+            let agent = has_it.then(|| self.model.provider.clone());
+            if let Err(error) = self.store.leave_read(&self.session, &id, row, agent).await {
+                eprintln!("Kuvo could not take a read message out of the line in {}: {error}", self.session);
+            }
+        }
+    }
+}
+
+fn runs_a_tool(step: &Step) -> bool {
+    step.parts.iter().any(|part| matches!(part,
+        Part::Tool { body } if matches!(body["state"]["status"].as_str(), Some("running" | "streaming"))))
 }
 
 impl Projection {
@@ -2190,6 +2397,88 @@ mod tests {
             .map(|row| row["content"][0]["text"].as_str().unwrap()).collect();
         assert_eq!(text, ["Before the crash", "Started again and finished"]);
         assert_eq!(rows.last().unwrap()["outcome"], "succeeded");
+    }
+
+    /// A turn taken up by the next resident is told again from its start: each message stands where
+    /// it stood, once, and every row is the one it was, wherever the first resident went. Also
+    /// where only Kuvo knew when the agent read it, which nothing says again.
+    #[tokio::test]
+    async fn a_turn_told_again_keeps_each_message_where_it_was_read() {
+        let text = |delta: &str| TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: delta.into() };
+        let tool = |id: &str, done: bool| TurnEvent::Tool {
+            id: id.into(), name: "shell".into(), metadata: Map::new(),
+            state: if done { ToolState::Completed { input: json!({}), content: vec![ToolOutput::Text("ok".into())] } } else { ToolState::Running { input: json!({}) } },
+        };
+        let read = |read| TurnEvent::Message { id: "msg_sent".into(), read };
+        for says in [MessageRead::Now, MessageRead::AfterStep] {
+            let mut events = vec![text("Working."), tool("one", false), tool("one", true), text("Almost"), text(" done.")];
+            match says {
+                MessageRead::Now => events.push(read(says)),
+                // (It got it in its last words, and reads it once this tool is done.)
+                _ => events.extend([read(says), tool("two", false), tool("two", true)]),
+            }
+            let first_after = events.len() + 1;
+            events.extend([text("On it."), tool("three", false), tool("three", true), text("Done.")]);
+            let mut whole: Option<Vec<Value>> = None;
+            for cut in std::iter::once(events.len()).chain(0..events.len()) {
+                if says == MessageRead::AfterStep && cut < first_after {
+                    continue;
+                }
+                let home = tempfile::tempdir().unwrap();
+                let store = SessionStore::new(home.path().to_owned());
+                let session = "ses_again";
+                let mut input = input("msg_turn");
+                store.create(json!({
+                    "id": session, "location": {"directory": home.path()},
+                    "model": {"providerID": input.model.provider, "id": input.model.id},
+                    "time": {"created": 1, "updated": 1}
+                }).as_object().unwrap().clone()).await.unwrap();
+                store.write_messages(session, vec![json!({"type":"user","id":input.id,"text":"Go","time":{"created":1}})]).await.unwrap();
+                let mut sent = crate::inbox::Input::new("msg_sent".into(), "And this".into(), vec![], crate::inbox::Delivery::Steer);
+                sent.steer_receipt = serde_json::from_value(json!({
+                    "provider": input.model.provider, "underWay": true, "taken": true,
+                    "receipt": {"thread": "native", "turn": "turn", "message": "msg_sent"},
+                })).unwrap();
+                store.edit_line(session, move |line| { line.inputs.push(sent); ((), true) }).await.unwrap().unwrap();
+                let say = |event: &TurnEvent, delivery| EventEnvelope { position: None, delivery, event: event.clone() };
+                let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None).await.unwrap();
+                for event in &events[..cut] {
+                    projection.apply(&say(event, crate::session::Delivery::Live)).await.unwrap();
+                }
+                if cut < events.len() {
+                    drop(projection);
+                    input.kind = TurnKind::Recover { note: crate::hold::TurnNote {
+                        session: session.into(), from: 0, turn: Some(input.id.clone()),
+                        request: None, earlier: Vec::new(), sent_at: None, state: None, replay_gap: false,
+                    }};
+                    projection = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None).await.unwrap();
+                    for event in &events[..cut] {
+                        if !matches!(event, TurnEvent::Message { read: MessageRead::AfterStep, .. }) {
+                            projection.apply(&say(event, crate::session::Delivery::Replay)).await.unwrap();
+                        }
+                    }
+                    projection.apply(&say(&TurnEvent::ReplayCaughtUp, crate::session::Delivery::Replay)).await.unwrap();
+                    for event in &events[cut..] {
+                        projection.apply(&say(event, crate::session::Delivery::Live)).await.unwrap();
+                    }
+                }
+                projection.finish(TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] }).await.unwrap();
+                assert!(store.line(session).await.unwrap().unwrap_or_default().is_empty());
+                let page = store.message_page(session, None, 100, crate::session_store::MessageOrder::OldestFirst).await.unwrap().unwrap();
+                let rows: Vec<Value> = page.messages.iter().map(|row| json!([
+                    row["id"], row["text"], row["content"].as_array().map(|content| content.iter().map(|part| part.get("text").or(part.get("id")).cloned()).collect::<Vec<_>>()),
+                ])).collect();
+                match &whole {
+                    None => {
+                        let at = rows.iter().position(|row| row[0] == "msg_sent").unwrap();
+                        assert_eq!(rows.len(), 5, "{rows:?}");
+                        assert_eq!(rows[at + 1][2][0], "On it.", "{rows:?}");
+                        whole = Some(rows);
+                    }
+                    Some(whole) => assert_eq!(&rows, whole, "{says:?}, told again after {cut}"),
+                }
+            }
+        }
     }
 
     /// A steer the agent never got to is told on the next conversation, whichever comes first: the

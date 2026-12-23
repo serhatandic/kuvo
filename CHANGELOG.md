@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A message you send while an agent works now stands where the agent read it. What it was still writing stays above your message, and the answer comes below it. Your message used to land in the middle, with the end of the earlier work under it as if that were the answer.
+- Your message also starts a new part of the chat: what the agent did before it folds into its own steps line, and what it does after goes into the next.
+- A message sent to Cursor during a long step is no longer sent twice.
 - On a computer with many sessions, Kuvo no longer reads all of them again and again for Usage Insights. That kept one to two cores busy all day and slowed the whole computer. Each session is now read once after it changes. After this update, many of them are read one more time.
 - Kuvo connects sooner after it starts on a Mac whose disk is busy. It used to wait for macOS to start watching each of its folders, 20 seconds and more at times.
 - The steps of a reply, like “12 steps”, now open right above the line you press, and that line stays where it is. They used to open further up, between the paragraphs, and push the line out of view. A quiet line says what the agent wrote before each run of steps. A long turn shows its latest 20 steps first, with **Show 39 earlier steps** above them. You can open them with the keyboard too.

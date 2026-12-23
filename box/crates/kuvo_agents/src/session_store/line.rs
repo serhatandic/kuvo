@@ -160,6 +160,24 @@ impl SessionStore {
             .unwrap_or(false))
     }
 
+    /// A message its agent has read leaves the line, its row in the conversation by now.
+    pub(crate) async fn leave_read(&self, session: &str, id: &str, row: Value, agent: Option<String>) -> io::Result<()> {
+        let reads = self.reads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        if let Some(reads) = reads {
+            return reads(session.to_owned(), id.to_owned(), row, agent).await;
+        }
+        let id = id.to_owned();
+        self.edit_line(session, move |line| {
+            let left = line.take(&id).is_some();
+            if let Some(agent) = agent.filter(|_| left) {
+                line.note_seen_steer(&agent, &id);
+            }
+            ((), left)
+        })
+        .await
+        .map(drop)
+    }
+
     /// Each saved change to a conversation's line, as it's on disk.
     pub fn line_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.lines.subscribe()

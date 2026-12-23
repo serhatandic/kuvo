@@ -738,7 +738,12 @@ describe("Codex, more of what it does", () => {
     const [ask] = await until(async () => { const asks = await sessionAsks(box.codex.listener, id); return asks.length && asks; }, "No question.");
     const { key } = ask.questions[0];
     assert.equal((await answer(ask.id, { answers: { [key]: "Redis" } })).status, 200);
-    await until(async () => yours(await box.codex.rows(id)).length === 1, "The answer isn't in the chat.");
+    // Until the agent reads it, it waits in the chat in the words given.
+    await until(async () => {
+      const queue = await request(box.codex.listener, "GET", `kuvo/sessions/${id}/queue?items=1`, undefined, headers);
+      const [item] = queue.json?.items ?? [];
+      return item?.words === "Redis" && item.from === null && item.shownIn === "conversation";
+    }, "The answer isn't in the chat.");
     box.codex.go("cache-answered");
     let rows = await box.codex.idles(id);
     const [first] = yours(rows);

@@ -1714,7 +1714,14 @@ impl Service {
         })
     }
 
-    async fn run(self, mut commands: mpsc::Receiver<Command>, update: Update) {
+    async fn run(self, commands: mpsc::Receiver<Command>, update: Update) {
+        self.store.set_reads(Some(self.reads()));
+        let store = self.store.clone();
+        self.run_until_closed(commands, update).await;
+        store.set_reads(None);
+    }
+
+    async fn run_until_closed(self, mut commands: mpsc::Receiver<Command>, update: Update) {
         let mut state = State {
             conversations: BTreeMap::new(),
             idle: BTreeSet::new(),
@@ -2450,6 +2457,8 @@ impl Service {
                     }
                 };
                 let conversation = state.conversation(&session);
+                // (What the turn under way has, it records as it's stopped.)
+                let stops = conversation.doing.live().is_some();
                 if conversation.checking
                     || !conversation.handing.is_empty()
                     || !conversation.child_inputs.is_empty()
@@ -2459,7 +2468,8 @@ impl Service {
                         .await
                         .ok()
                         .flatten()
-                        .is_some_and(|line| line.iter().any(|item| item.steer_receipt.is_some()))
+                        .is_some_and(|line| line.iter().filter_map(|item| item.steer_receipt.as_ref())
+                            .any(|receipt| !(stops && receipt.taken)))
                 {
                     let _ = reply.send(Err(io::Error::new(
                         ErrorKind::WouldBlock,

@@ -64,22 +64,6 @@ fn stopped_answer(input: &Input) -> bool {
     input.card_answer.is_some() && input.other.get(STOPPED_ANSWER) == Some(&Value::Bool(true))
 }
 
-/// The message's row written before its agent is asked to steer it. It holds its place in the
-/// conversation until the handoff is accepted (the normal row then replaces it in place) or
-/// refused (it's taken out again). `has_message` ignores it, so a crash before acceptance can't
-/// be taken for delivery.
-fn pending_steer_row(input: &Input) -> Value {
-    let mut row = input.row();
-    if !row["metadata"].is_object() {
-        row["metadata"] = serde_json::json!({});
-    }
-    if !row["metadata"]["kuvo"].is_object() {
-        row["metadata"]["kuvo"] = serde_json::json!({});
-    }
-    row["metadata"]["kuvo"]["steerPending"] = Value::Bool(true);
-    row
-}
-
 pub(super) enum Request {
     ArchiveIdle {
         session: String,
@@ -291,6 +275,8 @@ pub(super) struct Steered {
     /// The receipt saved before the handoff, if the agent gave one.
     receipt: Option<SavedReceipt>,
     answer: Steer,
+    /// The native attempt it was handed to (`Controls::replay_from`).
+    attempt: u64,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -426,6 +412,11 @@ impl Service {
                                 // isn't replaced by this one.)
                                 let heard = match accepted.await.map_err(|_| ErrorKind::BrokenPipe)?? {
                                     ChildTook::No => return Err(io::Error::other("The subagent didn't take the answer. Try again.")),
+                                    ChildTook::Later => {
+                                        crate::subagent::forget_sent_answer(&service.store, &session, &id).await;
+                                        service.with_child(&session, &id).await;
+                                        return Ok(());
+                                    }
                                     ChildTook::Now => None,
                                     ChildTook::Before(words) => {
                                         // The receipt proves the old words, not the sender of
@@ -447,12 +438,17 @@ impl Service {
                                 };
                                 let row = service.record(&session, heard.as_ref().unwrap_or(&input)).await?;
                                 crate::subagent::forget_sent_answer(&service.store, &session, &id).await;
-                                service.delivered(&session, &id, row).await;
+                                if !service.leave_line(&session, &id, row.clone(), None).await? {
+                                    service.delivered(&session, &id, row).await;
+                                }
                                 match heard {
                                     Some(_) => Err(io::Error::new(ErrorKind::AlreadyExists, "The subagent already had your earlier answer, so this one wasn't sent.")),
                                     None => Ok(()),
                                 }
                             }.await;
+                            if result.is_err() {
+                                service.not_with_child(&session, &id).await;
+                            }
                             if let Some(commands) = service.commands.upgrade() {
                                 let _ = commands.send(Command::ChildInputFinished { parent, id }).await;
                             }
@@ -1189,7 +1185,10 @@ impl Service {
             }
             Messages::Direct | Messages::Parent => {}
         }
-        if self.store.has_message(session, &input.id).await? {
+        if self.store.has_message(session, &input.id).await?
+            || input.card_answer.is_none()
+                && self.store.line(session).await?.unwrap_or_default().iter().any(|waiting| waiting.id == input.id)
+        {
             return Ok(None);
         }
         let provider = fields["model"]["providerID"].as_str().ok_or_else(|| {
@@ -1222,16 +1221,26 @@ impl Service {
                 if in_flight.contains(&input.id) {
                     return Err(io::Error::new(ErrorKind::AlreadyExists, "That answer is being sent."));
                 }
-                let accepted = send(input.prompt(), resume).await?;
+                // (In its line before it's sent, for the turn that reads it. Its card stands until
+                // the agent takes it, and a restart before then leaves only that.)
+                self.hold_for_child(session, &input, provider, false).await?;
+                let accepted = match send(input.prompt(), resume).await {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        self.not_with_child(session, &input.id).await;
+                        return Err(error);
+                    }
+                };
                 in_flight.insert(input.id.clone());
                 return Ok(Some(PassOn::ChildAnswer { parent: parent.into(), input, accepted }));
             }
+            // In its line until its agent reads it. (Noted as taken before it's sent: one the agent
+            // may have is in the conversation in the end, with a note where it turned it down.)
+            self.hold_for_child(session, &input, provider, true).await?;
             let _ = self.events.send(InboxEvent::Enqueued {
                 session: session.into(),
                 input: Box::new(input.clone()),
             });
-            let row = self.record(session, &input).await?;
-            self.delivered(session, &input.id, row).await;
             let name = name.to_owned();
             let answer = send(input.prompt(), resume.clone()).await;
             state
@@ -1241,14 +1250,17 @@ impl Service {
             let id = input.id;
             let commands = self.commands.clone();
             let parent = parent.to_owned();
+            let (service, child) = (self.clone(), session.to_owned());
             tokio::spawn(async move {
-                let taken = match answer {
-                    Ok(answer) => matches!(
-                        answer.await,
-                        Ok(Ok(crate::subagent::ChildTook::Now | crate::subagent::ChildTook::Before(_)))
-                    ),
-                    Err(_) => false,
+                use crate::subagent::ChildTook;
+                let took = match answer {
+                    Ok(answer) => answer.await.ok().and_then(Result::ok),
+                    Err(_) => None,
                 };
+                if took != Some(ChildTook::Later) && !service.record_taken(&child, &id, None).await {
+                    eprintln!("Kuvo could not keep a subagent's message in {child}.");
+                }
+                let taken = took.is_some_and(|took| took != ChildTook::No);
                 if let Some(commands) = commands.upgrade() {
                     let _ = commands
                         .send(Command::ChildInputFinished { parent, id })
@@ -1429,6 +1441,8 @@ impl Service {
                         .into(),
                     unconfirmed,
                     order: None,
+                    under_way: true,
+                    taken: false,
                 };
                 let id = input.id.clone();
                 let keep = saved.clone();
@@ -1457,15 +1471,6 @@ impl Service {
                     .flatten()
                     .unwrap_or(false);
                 receipt = handed.then_some(saved);
-                if handed {
-                    // Its row goes in before its agent is asked: the answer may stream back before
-                    // this task's receipt of acceptance writes it, and must follow its message.
-                    let row = pending_steer_row(&input);
-                    if let Err(error) = store.write_messages(&session, vec![row]).await {
-                        eprintln!("Kuvo could not keep the steered message in {session}: {error}");
-                        handed = false;
-                    }
-                }
             }
             let answer = if handed {
                 let result = match mode {
@@ -1499,6 +1504,7 @@ impl Service {
                         provider: control.model.provider.clone(),
                         receipt,
                         answer,
+                        attempt: control.replay_from,
                         cancelled,
                     })))
                     .await;
@@ -1514,6 +1520,7 @@ impl Service {
             provider,
             receipt,
             answer,
+            attempt,
             cancelled,
         } = steered;
         let conversation = state.conversation(&session);
@@ -1525,26 +1532,31 @@ impl Service {
         let Ok(Some(line)) = self.store.line(&session).await else {
             return;
         };
-        // Gone: the conversation is being deleted.
+        // Gone: its agent has read it already, or the conversation is being deleted.
         if !line.iter().any(|waiting| waiting.id == id) {
             return;
         }
         let taken = match answer {
             Steer::Accepted => true,
-            Steer::Declined => {
-                let _ = self.store.remove_messages(&session, vec![id.clone()]).await;
-                false
-            }
+            Steer::Declined => false,
             Steer::InDoubt(native) => {
-                if receipt.is_none() || receipt.as_ref().is_some_and(|saved| saved.unconfirmed)
-                    && !native.thread.is_empty() && !native.turn.is_empty()
-                {
-                    let saved = SavedReceipt {
+                let better = receipt.is_none() || receipt.as_ref().is_some_and(|saved| saved.unconfirmed)
+                    && !native.thread.is_empty() && !native.turn.is_empty();
+                // (The one saved before the handoff, no longer its turn's: it's settled from here.)
+                let kept = receipt.map(|saved| SavedReceipt { under_way: false, ..saved });
+                let saved = if better {
+                    Some(SavedReceipt {
                         provider,
                         receipt: native.into(),
                         unconfirmed: false,
                         order: None,
-                    };
+                        under_way: false,
+                        taken: false,
+                    })
+                } else {
+                    kept
+                };
+                if let Some(saved) = saved {
                     let id = id.clone();
                     let _ = self
                         .store
@@ -1662,15 +1674,18 @@ impl Service {
             }
             return;
         }
-        // In the conversation first: a crash before it leaves the line can't
-        // send it again (what's in the transcript doesn't go).
-        let Ok(row) = self.record(&session, &input).await else {
-            self.check_steers_soon(state, &session);
-            return;
-        };
-        let _ = self
-            .leave_line(&session, &id, row, receipt.map(|saved| saved.provider))
-            .await;
+        // Its agent has it, and says in its turn when it reads it: the turn writes it there
+        // (`Projection`). Until then it's in line, its row not in the conversation.
+        let live = state.conversation(&session).doing.live().filter(|live| live.id == turn).cloned();
+        let marked = live.is_some() && self.mark_taken(&session, &id).await;
+        // (Looked at after it's marked: a turn that goes on finds the mark as it ends.)
+        if !marked || !live.is_some_and(|live| live.turn.goes_on(attempt)) {
+            let has_it = receipt.map(|saved| saved.provider);
+            if !self.record_taken(&session, &id, has_it).await {
+                self.check_steers_soon(state, &session);
+                return;
+            }
+        }
         if continue_after_exit {
             self.advance(state, &session, None).await;
         }
@@ -1715,6 +1730,106 @@ impl Service {
             self.delivered(session, id, row).await;
         }
         Ok(left)
+    }
+
+    /// A message for a subagent, in its own line until its agent reads it. `taken`: whether it
+    /// counts as taken already.
+    async fn hold_for_child(&self, child: &str, input: &Input, provider: &str, taken: bool) -> io::Result<()> {
+        let mut input = input.clone();
+        input.steer_receipt = Some(SavedReceipt {
+            provider: provider.to_owned(),
+            receipt: crate::session::SteerReceipt {
+                thread: String::new(),
+                turn: String::new(),
+                message: input.id.clone(),
+                holder: None,
+            }.into(),
+            unconfirmed: true,
+            order: None,
+            under_way: true,
+            taken,
+        });
+        self.store.edit_line(child, move |line| {
+            line.take(&input.id);
+            line.inputs.push(input);
+            ((), true)
+        }).await?.ok_or_else(|| missing(child))
+    }
+
+    /// The subagent's turn took it: read where that turn says so.
+    async fn with_child(&self, child: &str, id: &str) {
+        if !self.mark_taken(child, id).await {
+            return;
+        }
+        // (Looked at a moment after: a turn that ended meanwhile didn't find the mark.)
+        tokio::time::sleep(CHECK_STEERS).await;
+        if !self.store.background().has_child(child) {
+            self.record_taken(child, id, None).await;
+        }
+    }
+
+    /// It never went to the subagent, or nobody can say: its question's card still stands.
+    async fn not_with_child(&self, child: &str, id: &str) {
+        let wanted = id.to_owned();
+        let left = self.store.edit_line(child, move |line| {
+            let left = line.take(&wanted).is_some();
+            (left, left)
+        }).await;
+        if matches!(left, Ok(Some(true))) {
+            let _ = self.events.send(InboxEvent::Cancelled { session: child.to_owned(), id: id.to_owned() });
+        }
+    }
+
+    /// What an earlier resident left in a subagent's line: with its turn while that goes on, in
+    /// the conversation once it's over. An answer nobody took goes, its card still open. Whether
+    /// any is left.
+    async fn settle_child_line(&self, child: &str, line: Vec<Input>) -> bool {
+        if self.store.background().has_child(child) {
+            return true;
+        }
+        for input in line {
+            match input.steer_receipt {
+                Some(receipt) if receipt.taken => { self.record_taken(child, &input.id, None).await; }
+                Some(_) => self.not_with_child(child, &input.id).await,
+                None => {}
+            }
+        }
+        false
+    }
+
+    /// Notes that the turn under way has the message, read once it says so. False where it isn't
+    /// in line any more (read already), or that couldn't be saved.
+    async fn mark_taken(&self, session: &str, id: &str) -> bool {
+        let id = id.to_owned();
+        let marked = self.store.edit_line(session, move |line| {
+            let receipt = line.find_mut(&id).and_then(|input| input.steer_receipt.as_mut());
+            let found = receipt.is_some();
+            if let Some(receipt) = receipt {
+                receipt.under_way = true;
+                receipt.taken = true;
+            }
+            (found, found)
+        }).await;
+        matches!(marked, Ok(Some(true)))
+    }
+
+    /// A message its agent took, in a turn that's over: its row is written now, unless the turn's
+    /// writer did, and it leaves the line. The row first: what's in the conversation is never sent
+    /// again. False where it couldn't be saved.
+    pub(super) async fn record_taken(&self, session: &str, id: &str, agent: Option<String>) -> bool {
+        let Ok(Some(line)) = self.store.line(session).await else { return false };
+        let Some(input) = line.into_iter().find(|input| input.id == id) else { return true };
+        let Ok(row) = self.record(session, &input).await else { return false };
+        self.leave_line(session, id, row, agent).await.is_ok()
+    }
+
+    /// Takes a message out of the line once its agent has read it, for the turn that wrote its row.
+    pub(super) fn reads(&self) -> crate::session_store::ReadMessages {
+        let service = self.clone();
+        Arc::new(move |session, id, row, agent| {
+            let service = service.clone();
+            Box::pin(async move { service.leave_line(&session, &id, row, agent).await.map(drop) })
+        })
     }
 
     /// The message's row written in its conversation, before it leaves the line (a crash between
@@ -1788,6 +1903,7 @@ impl Service {
             return;
         }
         conversation.checking = true;
+        let live = conversation.doing.live().cloned();
         let service = self.clone();
         let session = session.to_owned();
         tokio::spawn(async move {
@@ -1796,7 +1912,7 @@ impl Service {
             let Some(commands) = service.commands.upgrade() else {
                 return;
             };
-            let (retry, remaining) = service.reconcile_steers(&session).await;
+            let (retry, remaining) = service.reconcile_steers(&session, live.as_ref()).await;
             let _ = commands
                 .send(Command::Reconciled {
                     session,
@@ -1821,7 +1937,10 @@ impl Service {
     /// Settle uncertain handoffs from the agent's own conversation, never by
     /// sending them again. Answers whether one is to go again, and whether
     /// any is still uncertain.
-    async fn reconcile_steers(&self, session: &str) -> (bool, bool) {
+    /// `live`: the turn under way as this was asked, which settles what it took itself.
+    async fn reconcile_steers(&self, session: &str, live: Option<&Live>) -> (bool, bool) {
+        let goes_on = || live.is_some_and(|live| live.turn.goes_on(live.turn.control().replay_from));
+        let with_turn = |input: &Input| input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken) && goes_on();
         let line = match self.store.line(session).await {
             Ok(Some(line)) => line,
             Ok(None) => return (false, false),
@@ -1830,6 +1949,11 @@ impl Service {
                 return (false, true);
             }
         };
+        if line.iter().any(|input| input.steer_receipt.is_some())
+            && self.store.read(session).await.is_ok_and(|header| header.is_some_and(|header| header.parent().is_some()))
+        {
+            return (false, self.settle_child_line(session, line).await);
+        }
         let mut retry = false;
         // Stop may have been committed just before the resident disappeared,
         // before a native receipt was saved. Such an answer was never handed
@@ -1878,6 +2002,9 @@ impl Service {
                     continue;
                 }
             };
+            if !recorded && with_turn(&input) {
+                continue;
+            }
             let delivered = if recorded {
                 Some(true)
             } else if saved.receipt.thread.is_empty() {
@@ -1895,8 +2022,16 @@ impl Service {
             // Positive-only receipts cannot establish a refusal, hence can never
             // automatically release a message for another attempt.
             let Some(delivered) = delivered.filter(|taken| *taken || !saved.unconfirmed) else {
+                // Its turn is over, its agent had the message, and nothing says if it read it:
+                // it's in the conversation, and the agent's next turn is told it.
+                if saved.taken && !goes_on() && !self.record_taken(session, &input.id, None).await {
+                    eprintln!("Kuvo could not keep the settled message in {session}.");
+                }
                 continue;
             };
+            if delivered && !recorded && goes_on() && self.mark_taken(session, &input.id).await && goes_on() {
+                continue;
+            }
             if delivered {
                 // (Written now, or before a crash cut it short: it leaves the line either way.)
                 let row = if recorded {
@@ -1905,8 +2040,10 @@ impl Service {
                     self.record(session, &input).await
                 };
                 let changed = match row {
+                    // (Its row there doesn't say its agent read it: a turn cut short between the two
+                    // may not have, and the next is told it.)
                     Ok(row) => self
-                        .leave_line(session, &input.id, row, Some(saved.provider.clone()))
+                        .leave_line(session, &input.id, row, (!(recorded && saved.taken)).then(|| saved.provider.clone()))
                         .await
                         .map(|_| ()),
                     Err(error) => Err(error),
@@ -1916,6 +2053,8 @@ impl Service {
                 }
                 continue;
             }
+            // COMPAT(2027-03-11): An older version put a row in before the agent took the message.
+            // Goes when all supported upgrades and rollbacks come from one that doesn't.
             let _ = self.store.remove_messages(session, vec![input.id.clone()]).await;
             let id = input.id.clone();
             let observed = input.steer_receipt.clone();
@@ -1952,7 +2091,8 @@ impl Service {
         }
         let remaining = match self.store.line(session).await {
             Ok(line) => line.is_some_and(|line| {
-                line.iter().any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing) || stopped_answer(input))
+                line.iter().filter(|input| !with_turn(input))
+                    .any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing) || stopped_answer(input))
             }),
             Err(error) => {
                 eprintln!("Kuvo could not read what waits in {session}: {error}");
@@ -2097,7 +2237,7 @@ impl Service {
                     }
                 }
                 if input.steer_receipt.is_some() {
-                    if retry && input.steer_receipt.as_ref().is_some_and(|receipt| receipt.unconfirmed) {
+                    if retry && input.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed) {
                         input.steer_receipt = None;
                     } else {
                         return (Err(ErrorKind::InvalidInput), false);
@@ -2122,7 +2262,7 @@ impl Service {
             .ok_or_else(|| missing(session))?;
         let (changed, input) = changed.map_err(|kind| match kind {
             ErrorKind::NotFound => io::Error::new(kind, "That message was sent already."),
-            _ => io::Error::new(kind, "Kuvo is checking whether Codex took this message."),
+            _ => io::Error::new(kind, "The agent may have that message already."),
         })?;
         if changed {
             let _ = self.events.send(InboxEvent::DeliveryChanged {
@@ -2208,7 +2348,8 @@ impl Service {
                 None => (Cancelled::Missing, false),
                 Some(input)
                     if input.id.starts_with("msg_ask_")
-                        || input.steer_receipt.is_some()
+                        // (One nobody can settle any more is the person's to take out.)
+                        || input.steer_receipt.as_ref().is_some_and(|receipt| !receipt.left_unconfirmed())
                         || input.start_state.is_some() =>
                 {
                     (Cancelled::Busy, false)
@@ -3199,6 +3340,19 @@ impl Service {
                     .await
                 {
                     eprintln!("Kuvo could not release the edited message in {session}: {error}");
+                }
+            }
+            // Nobody hands these over any more: each is settled by its receipt, or with the turn
+            // that took it where that goes on here.
+            if line.iter().any(|input| input.steer_receipt.as_ref().is_some_and(|receipt| receipt.under_way && !receipt.taken)) {
+                let settling = self.store.edit_line(&session, |line| {
+                    for receipt in line.inputs.iter_mut().filter_map(|input| input.steer_receipt.as_mut()) {
+                        receipt.under_way = receipt.taken;
+                    }
+                    ((), true)
+                }).await;
+                if let Err(error) = settling {
+                    eprintln!("Kuvo could not settle what was being handed over in {session}: {error}");
                 }
             }
             for input in &line {

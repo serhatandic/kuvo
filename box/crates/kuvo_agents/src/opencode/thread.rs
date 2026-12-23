@@ -23,7 +23,7 @@ use crate::{
     runtime::AdapterCall,
     session::{
         ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind,
-        FormOption, ModelRef, Outcome, PermissionAsk, PermissionReply, Preflight, Prompt,
+        FormOption, MessageRead, ModelRef, Outcome, PermissionAsk, PermissionReply, Preflight, Prompt,
         QuestionAsk, Steer, SteerReceipt, Thread, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
@@ -1380,6 +1380,9 @@ impl Listener {
             if self.delivered.insert(id.to_owned()) {
                 // A new input was taken: its own terminal event will follow.
                 self.pending_success = false;
+                if self.sent.contains(id) && id != self.first && !self.background_reports.contains(id) {
+                    self.sink.event(envelope(super::events::read(id))).await?;
+                }
             }
             return Ok(None);
         }
@@ -1834,8 +1837,11 @@ impl Listener {
         let mut rows = read["data"].as_array().cloned().unwrap_or_default();
         rows.reverse();
         for row in &rows {
-            if let Some(id) = row["id"].as_str() && self.sent.contains(id) {
-                self.delivered.insert(id.to_owned());
+            if let Some(id) = row["id"].as_str() && self.sent.contains(id)
+                && self.delivered.insert(id.to_owned())
+                && id != self.first && row["type"] == "user"
+            {
+                self.sink.event(envelope(super::events::read(id))).await?;
             }
         }
         self.restore_background(&rows).await?;
@@ -2013,6 +2019,11 @@ impl Listener {
         }
         self.asks.abort_all();
         let _ = self.sink.cancel_asks().await;
+        // (What it hasn't taken up waits in its own inbox, and begins its next run.)
+        for id in self.sent.iter().filter(|id| **id != self.first && !self.delivered.contains(*id)) {
+            let keeps = TurnEvent::Message { id: id.clone(), read: MessageRead::NextTurn };
+            let _ = self.sink.event(envelope(keeps)).await;
+        }
         let took_prompt = self.delivered.contains(&self.first);
         let ran = matches!(outcome, Outcome::Succeeded);
         self._used.release().await;

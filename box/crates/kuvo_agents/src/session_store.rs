@@ -115,6 +115,13 @@ impl SessionHeader {
     }
 }
 
+/// Takes a message its agent has read out of a conversation's line, its row in the conversation by
+/// now, and says it was delivered: the session, the message, that row, and the agent that has it
+/// (none where its next turn is to be told of it).
+pub(crate) type ReadMessages = std::sync::Arc<
+    dyn Fn(String, String, Value, Option<String>) -> crate::runtime::AdapterCall<'static, ()> + Send + Sync,
+>;
+
 #[derive(Clone)]
 pub struct SessionStore {
     root: PathBuf,
@@ -125,6 +132,8 @@ pub struct SessionStore {
     background: crate::background::Background,
     /// Where agents offer turns they began on its own, given to each thread.
     own_turns: crate::session::OwnTurns,
+    /// How the resident takes a message its agent read out of the line, while there is one.
+    reads: std::sync::Arc<std::sync::Mutex<Option<ReadMessages>>>,
     /// The conversations an earlier resident may have left mid-turn, each repaired as its
     /// messages are first needed (`repair_when_needed`), not before.
     unrepaired: std::sync::Arc<
@@ -161,6 +170,7 @@ impl SessionStore {
             snapshots: crate::snapshots::Snapshots::new(snapshot_root),
             background: crate::background::Background::default(),
             own_turns: crate::session::OwnTurns::deferred(),
+            reads: Default::default(),
             unrepaired: Default::default(),
             listed: Default::default(),
             lines: tokio::sync::watch::channel(0).0,
@@ -281,6 +291,11 @@ impl SessionStore {
         // Contexts restored before the resident started share this endpoint.
         self.own_turns.connect(sender, routines);
         self
+    }
+
+    /// None as the resident stops.
+    pub(crate) fn set_reads(&self, reads: Option<ReadMessages>) {
+        *self.reads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = reads;
     }
 
     pub(crate) fn mark_own_handover(&self) {

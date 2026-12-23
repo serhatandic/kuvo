@@ -2062,7 +2062,15 @@ fn sent_while_the_agent_works_it_waits_for_its_next_step_and_can_be_taken_back(c
     assert!(bounds(cx, &format!("queued-{id}")).is_none(), "not in the queue too");
     assert!(bounds(cx, "queue").is_none());
     assert_eq!(view.read_with(cx, |view, _| view.entries().iter().position(|entry| entry.key() == id)), Some(at_once), "where it was");
-    // Handed to the agent: the box's queue no longer lists it, and the conversation doesn't have
+    // The agent has it and hasn't read it: it still waits there, and nothing takes it back.
+    assert!(bounds(cx, &format!("remove-waiting-{id}")).is_some());
+    view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "items": [{ "id": id, "words": "Also check the oven", "files": [], "from": null, "on": "engine", "delivery": "steer", "shownIn": "conversation", "held": false, "actions": { "running": { "line": "At its next step", "menu": [] }, "idle": { "menu": [] } } }] })).unwrap(), cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "reaches-after-step").is_some());
+    for action in ["now", "edit", "remove"] {
+        assert!(bounds(cx, &format!("{action}-waiting-{id}")).is_none(), "{action} can't be done any more");
+    }
+    // It reads it: the box's queue no longer lists it, and the conversation doesn't have
     // it yet. It stays, as it was, until its copy comes.
     view.update(cx, |view, cx| view.take_queue(serde_json::from_value(json!({ "paused": false, "bar": { "idle": {}, "running": {} }, "items": [] })).unwrap(), cx));
     cx.run_until_parked();

@@ -586,7 +586,13 @@ pub struct ResumeChild {
     pub(crate) thread: Arc<dyn crate::session::Thread>,
 }
 impl ResumeChild {
+    /// A turn that begins with the message `turn`, in the subagent's line until now.
     pub(crate) async fn start(&self, turn: String) -> io::Result<ChildTurn> {
+        if let Some(input) = self.store.line(&self.id).await?.unwrap_or_default().into_iter().find(|input| input.id == turn) {
+            let row = input.row();
+            self.store.write_messages(&self.id, vec![row.clone()]).await?;
+            self.store.leave_read(&self.id, &turn, row, None).await?;
+        }
         let child = Self::start_for(
             self.store.clone(),
             Some(self.feed.clone()),
@@ -699,8 +705,10 @@ impl ResumeChild {
 /// What a subagent did with a message passed to it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChildTook {
-    /// It took it now.
+    /// It took it now, and works on it from here.
     Now,
+    /// It took it into the turn it's in, which says when it reads it (`TurnEvent::Message`).
+    Later,
     /// It had an answer under this ID already, in these words: one it wasn't seen to take before,
     /// never sent again.
     Before(String),

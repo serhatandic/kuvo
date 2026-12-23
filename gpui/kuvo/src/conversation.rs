@@ -1337,6 +1337,12 @@ impl ConversationView {
                 id: item.id.clone(), words: item.words.clone(), pasted: Vec::new(), files, pictures,
                 failed: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(),
             }, if running { u64::MAX - 2 } else { u64::MAX })));
+        // (Its agent has it: drawn again, without what was offered on it.)
+        for (entry, revision) in &mut drawn {
+            if let Entry::Outgoing { id, .. } = entry && listed.get(id.as_str()).is_some_and(|item| item.handed_over()) {
+                *revision = u64::MAX - 4;
+            }
+        }
         // (The one the composer holds to change says so where it's drawn.)
         if let Some(editing) = self.composer.read(cx).editing_id() {
             for (entry, revision) in &mut drawn {
@@ -2594,6 +2600,10 @@ impl ConversationView {
     /// Under one of yours waiting for the agent's next step (its box holds it): Edit takes it back to
     /// the composer, Remove takes it back for good, as the queue offers them.
     fn waiting_actions(&self, id: &str, view: &Entity<ConversationView>) -> AnyElement {
+        // (The agent has it: nothing takes it back any more.)
+        if self.queued().iter().any(|item| item.id == id && item.handed_over()) {
+            return div().into_any_element();
+        }
         let (now, edit, remove) = (view.clone(), view.clone(), view.clone());
         let (now_id, edit_id, remove_id) = (id.to_owned(), id.to_owned(), id.to_owned());
         let (now_selector, edit_selector, remove_selector) = (format!("now-waiting-{id}"), format!("edit-waiting-{id}"), format!("remove-waiting-{id}"));
