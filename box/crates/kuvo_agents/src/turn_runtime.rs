@@ -350,6 +350,12 @@ impl RunningTurn {
         result
     }
 
+    /// Whether the native attempt `number` still goes on. Once it doesn't, the turn's writer has
+    /// looked for the messages it left unread, or is about to.
+    pub(crate) fn goes_on(&self, number: u64) -> bool {
+        matches!(&*self.state.borrow(), State::Starting(control) | State::Active(control, _) if control.replay_from == number)
+    }
+
     pub(crate) fn is_finishing(&self) -> bool {
         matches!(&*self.state.borrow(), State::Finishing(_) | State::Done(..))
     }

@@ -1,7 +1,7 @@
 ---
 title: Integrations
 description: Connect apps, add MCP servers and skills, and let agents browse in each computer's own browser.
-updated: 2026-12-08
+updated: 2026-12-23
 ---
 
 ## Apps
@@ -34,4 +34,4 @@ When a page needs you to sign in, the agent asks you in the conversation. Type t
 
 Kuvo can save what you type for next time, in the computer's **Vault**. Sign-ins and keys in the vault are used by agents without their ever seeing them.
 
-**Settings › Browser** sets the browser's search engine, whether Kuvo offers to save sign-ins, and the sites you told it never to offer for. **Settings › Vault** lists what's saved.
+**Settings › General** sets the browser's search engine, whether Kuvo offers to save sign-ins, and the sites you told it never to offer for. **Settings › Vault** lists what's saved.

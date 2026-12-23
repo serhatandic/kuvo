@@ -1051,7 +1051,8 @@ impl Inner {
                     let location = if kuvo_os::mac_box::mac_home(&root) {
                         crate::permissions::ConfigLocation::Desktop
                     } else { crate::permissions::ConfigLocation::Machine };
-                    crate::custom_subagents::opencode_layer(&crate::custom_subagents::Source::new(root.clone(), location).settings()?).get("agents").cloned()
+                    let source = crate::custom_subagents::Source::new(root.clone(), location);
+                    crate::custom_subagents::opencode_layer(&source.settings()?, source.opencode_providers().as_ref()).get("agents").cloned()
                 };
                 kuvo_store::settings::project_opencode(&root)?;
                 Ok::<_, io::Error>(projected)

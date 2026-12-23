@@ -1,4 +1,4 @@
-//! Draw the computer's existing choices together. Changes still go to each
+//! Draw the choices sessions start with together. Changes still go to each
 //! row with its own revision, including when the picker stays open.
 use super::{Reading, SettingsView, rows::{Act, At, Block, Control}};
 use crate::model_picker::{ChipWords, ModelPicker, SessionDefaults};
@@ -6,22 +6,7 @@ use gpui::{Context, Entity};
 use kuvo_box::settings_pages::{Can, Row};
 use std::rc::Rc;
 
-pub(super) fn combine(blocks: &mut Vec<Block>, saving: bool, fresh: bool) {
-    // COMPAT(2027-03-11): Older computers send a failed read as the whole Defaults
-    // card. Draw it as the same retryable notice as current computers until they update.
-    for block in blocks.iter_mut() {
-        if let Block::Group(_, _, rows) = block
-            && let [row] = rows.as_slice()
-            && row.key == "row-defaults-unavailable"
-        {
-            let words = if row.title == "This machine's settings still come from your Mac. Connect it from Kuvo Code on your Mac once." {
-                "Can’t read model defaults. Try again after Kuvo updates on this computer.".into()
-            } else {
-                row.title.clone()
-            };
-            *block = Block::Note { key: "note-models-0".into(), words, busy: false, warning: true };
-        }
-    }
+pub(super) fn combine(blocks: &mut Vec<Block>, saving: bool) {
     let Some(models) = blocks.iter().position(|block| matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key == "row-new-model" && matches!(row.control, Control::ModelChoice { .. })))) else { return };
     let Some(sessions) = blocks.iter().position(|block| matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key == "row-agent") && rows.iter().any(|row| row.key == "row-thinking"))) else { return };
     let Block::Group(title, _, rows) = &mut blocks[models] else { return };
@@ -29,15 +14,10 @@ pub(super) fn combine(blocks: &mut Vec<Block>, saving: bool, fresh: bool) {
     *title = "Session Titles and Subagents".into();
     let Block::Group(_, note, rows) = &mut blocks[sessions] else { return };
     model.title = "Default model".into();
-    model.detail.clear();
-    if !fresh {
-        *note = "Can’t confirm which model will start until this computer responds.".into();
-    } else if saving {
+    if saving {
         *note = "Checking which model will start…".into();
-    } else if !rows.iter().any(|row| row.key == "row-default-mode") && note.contains("in Models") {
-        *note = "If you don’t pick a model, Kuvo tries the selected account’s first available model, then the default model.".into();
     }
-    rows.retain(|row| !matches!(row.key.as_str(), "row-agent" | "row-thinking" | "row-default-mode"));
+    rows.retain(|row| !matches!(row.key.as_str(), "row-agent" | "row-thinking"));
     rows.insert(0, model);
     let words = std::mem::take(note);
     let group = blocks.remove(sessions);
@@ -45,6 +25,16 @@ pub(super) fn combine(blocks: &mut Vec<Block>, saving: bool, fresh: bool) {
     blocks.insert(at, group);
     if !words.is_empty() {
         blocks.insert(at + 1, Block::Note { key: "session-start".into(), words, busy: false, warning: false });
+    }
+}
+
+/// The section drawn with `section` in the same words: how the model for new sessions thinks is said
+/// beside it, and which model starts is New Sessions' to say.
+pub(super) fn said_with(section: &str) -> Option<&'static str> {
+    match section {
+        "models" => Some("new-sessions"),
+        "new-sessions" => Some("models"),
+        _ => None,
     }
 }
 

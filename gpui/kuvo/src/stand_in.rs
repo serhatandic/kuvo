@@ -666,6 +666,23 @@ impl StandIn {
         self.state().settings.add_section(section, page);
     }
 
+    /// A tab with a computer's own rows, on this computer and devbox: Projects, with a switch, a
+    /// choice and a list of folders whose items say which computer it is (`staging` on devbox,
+    /// `bank` here), for what every tab does whatever it holds.
+    pub fn with_projects(self) -> StandIn {
+        let devbox = self.peer_box("key_devbox");
+        for (each, folder) in [(Some(&self), "bank"), (devbox.as_ref(), "staging")] {
+            let (section, page) = settings::projects(folder);
+            each.into_iter().for_each(|each| each.add_settings_section(section.clone(), page.clone()));
+        }
+        self
+    }
+
+    /// A row of a section a test added has another value, as from another client meanwhile.
+    pub fn set_added_row(&self, section: &str, row: &str, value: Value) {
+        self.state().settings.set_added(section, row, &value);
+    }
+
     /// Groups drawn after Settings › Usage's Notices, as the box sends its caps there.
     pub fn set_usage_groups(&self, groups: Vec<Value>) {
         self.state().settings.usage_groups = groups;
@@ -692,9 +709,9 @@ impl StandIn {
         state.settings.plan_pending = pending;
     }
 
-    /// A browser setting changes, as from another client meanwhile.
-    pub fn set_browser_setting(&self, key: &str, value: Value) {
-        self.state().settings.set_browser(key, value);
+    /// What its pages say of the choices it shares with your other computers.
+    pub fn set_everywhere(&self, change: impl FnOnce(&mut settings::Everywhere)) {
+        change(&mut self.state().settings.everywhere);
     }
 
     /// An empty box: no projects, no sessions.
@@ -5043,7 +5060,7 @@ impl StandIn {
                     kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR, kuvo_box::marketplace::SKILL_IMPORT,
                     "agents.send-result",
                 ]);
-                if !state.before_room { features.push("settings.room"); }
+                if !state.before_room { features.extend(["settings.room", "settings.away"]); }
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);
                 }

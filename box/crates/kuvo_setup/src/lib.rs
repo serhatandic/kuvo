@@ -5,6 +5,7 @@ pub mod activity_card;
 pub mod pause_caps;
 pub mod ring_pins;
 pub mod usage_notices;
+pub mod choices;
 pub mod auto_archive;
 pub mod bot_suggestions;
 mod actor;

@@ -116,6 +116,13 @@ impl ChildTurn {
     pub fn id(&self) -> &str {
         &self.id
     }
+    /// What its turns took and never read, but for what its native turn `turn` was given again.
+    pub(crate) async fn unread(&self, turn: &str) -> io::Result<Vec<crate::inbox::Input>> {
+        self.store.unread_by_child(&self.id, turn).await
+    }
+    pub(crate) async fn given_again(&self, message: &str, turn: &str) -> io::Result<()> {
+        self.store.give_child_again(&self.id, message, turn).await
+    }
     pub(crate) fn running_turn(&self) -> Option<&str> {
         self.writes
             .as_ref()
@@ -586,7 +593,13 @@ pub struct ResumeChild {
     pub(crate) thread: Arc<dyn crate::session::Thread>,
 }
 impl ResumeChild {
+    /// A turn that begins with the message `turn`, in the subagent's line until now.
     pub(crate) async fn start(&self, turn: String) -> io::Result<ChildTurn> {
+        if let Some(input) = self.store.line(&self.id).await?.unwrap_or_default().into_iter().find(|input| input.id == turn) {
+            let row = input.row();
+            self.store.write_messages(&self.id, vec![row.clone()]).await?;
+            self.store.leave_line(&self.id, &turn, row, crate::inbox::Left::Began).await?;
+        }
         let child = Self::start_for(
             self.store.clone(),
             Some(self.feed.clone()),
@@ -699,8 +712,10 @@ impl ResumeChild {
 /// What a subagent did with a message passed to it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChildTook {
-    /// It took it now.
+    /// It took it now, and works on it from here.
     Now,
+    /// It took it into the turn it's in, which says when it reads it (`TurnEvent::Message`).
+    Later,
     /// It had an answer under this ID already, in these words: one it wasn't seen to take before,
     /// never sent again.
     Before(String),

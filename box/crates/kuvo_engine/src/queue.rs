@@ -243,6 +243,12 @@ pub(crate) struct Inbox {
     preparing: bool,
     #[serde(default)]
     pub(crate) unconfirmed: bool,
+    /// Given to the turn under way: it can't be taken back or changed any more.
+    #[serde(default, rename = "handedOver")]
+    pub(crate) handed_over: bool,
+    /// Its agent has it, and hasn't read it yet.
+    #[serde(default)]
+    pub(crate) taken: bool,
     #[serde(rename = "sendNow", default)]
     send_now: bool,
     #[serde(default, rename = "editHold")]
@@ -280,7 +286,7 @@ impl Inbox {
     // As on the agent's line, an explicit Send Now or an already staged
     // handoff has left the gathering window, even if it still has a deadline.
     fn is_routine(&self) -> bool {
-        !self.send_now && !self.preparing && !self.unconfirmed
+        !self.send_now && !self.preparing && !self.unconfirmed && !self.handed_over
             && self.metadata().and_then(|m| m.pointer("/kuvo/routineAt")).is_some_and(Value::is_u64)
     }
 
@@ -311,6 +317,15 @@ impl Inbox {
             && let (Some(from), Some(line)) = (note["from"].as_str(), note["line"].as_str())
         {
             return (line.to_owned(), Some(from.to_owned()));
+        }
+        // (An answer to a question, in the words you gave, as it shows once it's read.)
+        if let Some([field]) = self.metadata()
+            .and_then(|data| data.pointer("/kuvo/questionAnswer/fields"))
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            && let Some(answer) = field["answer"].as_str()
+        {
+            return (answer.to_owned(), None);
         }
         if let Some(parts) = self.metadata().and_then(|data| data.pointer("/kuvo/parts"))
             && let Some(words) = parts["words"].as_str()
@@ -993,7 +1008,7 @@ impl Queue {
                 // handover's ranked messages to queued delivery.
                 && inbox.iter().any(|row| {
                     row.id == id && row.delivery == Delivery::Steer
-                        && (row.send_now || row.preparing || row.unconfirmed
+                        && (row.send_now || row.preparing || row.unconfirmed || row.handed_over
                             || !self.order.iter().any(|ranked| ranked == id))
                 })
         };
@@ -1226,6 +1241,9 @@ async fn with_items(
                 row["held"] = json!(true);
                 row["deliveryLine"] = json!("Delivery not confirmed. Send Now to retry.");
                 shown["deliveryLine"] = json!("A message's delivery is not confirmed. Send Now to retry it.");
+            }
+            if item.handed_over {
+                row["handedOver"] = json!(true);
             }
             actions::item(&mut row);
             // A queued start stays over the composer through preparation
@@ -1705,7 +1723,7 @@ async fn advance_batch(
     if item.unconfirmed && how != Advance::RetryNow {
         return Ok(false);
     }
-    if item.edit_hold {
+    if item.edit_hold || item.handed_over {
         return Ok(false);
     }
     // Releasing routine news lets the agent's timer or next prompt take it.
