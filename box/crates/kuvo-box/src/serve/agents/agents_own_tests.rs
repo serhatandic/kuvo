@@ -10,7 +10,7 @@ use kuvo_engine::{BotEngine, Engine, LocalSessions};
 use kuvo_server::Registry;
 use kuvo_services::git::ProjectNames;
 use kuvo_store::home::Home;
-use kuvo_work::notices::news::News;
+use kuvo_work::notices::{Notices, news::{Heard, News}, notify::HOUR_MOST};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -82,7 +82,11 @@ impl Setup {
     }
 
     /// A whole turn that `message` began, and where it ended.
-    async fn turn(&mut self, id: &str, mut message: Value) -> u64 {
+    async fn turn(&mut self, id: &str, message: Value) -> u64 {
+        self.turn_saying(id, message, "Done.").await
+    }
+
+    async fn turn_saying(&mut self, id: &str, mut message: Value, said: &str) -> u64 {
         self.at += 100;
         let at = self.at;
         message["type"] = json!("user");
@@ -93,7 +97,7 @@ impl Setup {
                 .write_messages(id, vec![
                     message,
                     json!({"type":"assistant","id":format!("msg_{at}_said"),"time":{"created":at - 1},
-                        "content":[{"type":"text","text":"Done."}]}),
+                        "content":[{"type":"text","text":said}]}),
                     json!({"type":"idle","id":format!("msg_{at}_end"),"outcome":"succeeded","time":{"created":at}}),
                 ])
                 .await
@@ -107,10 +111,13 @@ impl Setup {
     }
 
     async fn notified(&self, id: &str, event: &str) -> bool {
+        self.heard(id, event).await.is_some()
+    }
+
+    async fn heard(&self, id: &str, event: &str) -> Option<Heard> {
         News { engine: &self.engine, home: &self.home, names: &self.names }
             .notice_for(event, &json!({"sessionID": id, "error": {"message": "It broke."}}), &Value::Null)
             .await
-            .is_some()
     }
 
     /// Whether the turn that just ended gave a dot, and whether a notification.
@@ -187,4 +194,39 @@ async fn another_agents_conversation_draws_you_only_when_it_answers_you() {
     assert_eq!(setup.drew("ses_mine").await, (Some(ended), true));
     let ended = setup.turn("ses_mine", letter()).await;
     assert_eq!(setup.drew("ses_mine").await, (Some(ended), false));
+}
+
+/// A bot's own chat (#6628): what it says by itself notifies you unless it's a note, up to its
+/// limits, and what you wrote is always answered. The notification never says the mark.
+#[tokio::test]
+async fn a_bots_messages_notify_and_its_notes_dont() {
+    let scratch = tempfile::tempdir().unwrap();
+    let header = json!({"time": {"created": 1, "updated": 1}, "metadata": {"kuvo": {"bot": "bot_ada"}}});
+    let mut setup = Setup::start(scratch.path().canonicalize().unwrap(), &[("ses_bot", "/scratch/app", header)]).await;
+    let wake = || json!({"text": "[Wake-up] Check the build", "metadata": {"kuvo": {"person": false, "wake": {"summary": "Check the build"}}}});
+    let done = "session.execution.succeeded";
+
+    setup.turn_saying("ses_bot", wake(), "**[note]** The build is green.").await;
+    assert!(!setup.notified("ses_bot", done).await, "a note");
+    setup.turn_saying("ses_bot", letter(), "[note] Told Lead.").await;
+    assert!(!setup.notified("ses_bot", done).await, "a note to another agent");
+    setup.turn_saying("ses_bot", wake(), "The build is **red**: the relay test fails.").await;
+    let heard = setup.heard("ses_bot", done).await.expect("a message");
+    assert_eq!((heard.notice.body.as_deref(), heard.notice.category.as_str(), heard.unasked), (Some("The build is red: the relay test fails."), "report", true));
+    setup.turn_saying("ses_bot", typed(), "[note] Only the timer.").await;
+    let heard = setup.heard("ses_bot", done).await.expect("an answer to you");
+    assert_eq!((heard.notice.body.as_deref(), heard.unasked), (Some("Only the timer."), false));
+
+    // Past its limit it keeps quiet, except where you asked.
+    let notices = Notices::new(&setup.home);
+    let mut told = Vec::new();
+    for _ in 0..=HOUR_MOST {
+        setup.turn_saying("ses_bot", wake(), "The build is red.").await;
+        told.push(notices.hear(setup.heard("ses_bot", done).await.unwrap()));
+    }
+    assert_eq!(told, [true, true, true, false]);
+    assert!(!notices.hear(setup.heard("ses_bot", "session.execution.failed").await.unwrap()), "its own failure");
+    setup.turn("ses_bot", typed()).await;
+    assert!(notices.hear(setup.heard("ses_bot", done).await.unwrap()));
+    assert!(notices.hear(setup.heard("ses_bot", "session.execution.failed").await.unwrap()), "your turn's failure");
 }

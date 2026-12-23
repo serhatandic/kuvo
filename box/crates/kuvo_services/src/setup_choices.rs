@@ -3,9 +3,11 @@
 //! or by hand, goes to the setup; one the setup accepted from elsewhere is written here.
 use std::{collections::BTreeMap, io, path::{Path, PathBuf}, sync::Arc, time::Duration};
 
+use kuvo_agents::{program_updates::notices, removed::EARLY};
 use kuvo_os::watch::{FileSet, WatchHub};
+use kuvo_protocol::settings_pages::updates::AgentUpdates;
 use kuvo_setup::{SetupHandle, choices::{self, SetupChoices}};
-use kuvo_store::{files, format::ObjectFormat, new_sessions};
+use kuvo_store::{files, format::ObjectFormat, kuvo_updates, new_sessions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -116,6 +118,48 @@ pub fn said(home: &Path, now: i64) -> Said {
         changed: common.changed.into_iter().filter(|(_, changed)| now - changed.at < SAID_MS).collect(),
         waiting: common.sent.into_iter().map(|(key, sent)| (key, Waiting { value: sent.value, updates: sent.held })).collect(),
         before: common.before,
+    }
+}
+
+/// What was chosen here before the first day, for each of `named` that can still be read.
+pub fn before_of(home: &Path, named: &[String]) -> Map<String, Value> {
+    let Ok(Some(kept)) = BEFORE_FORMAT.read(&home.join(BEFORE)) else { return Map::new() };
+    named.iter().filter_map(|key| Some((key.clone(), choices::checked(key, kept.fields.get("choices")?.get(key)?)?))).collect()
+}
+
+/// Chooses what was here before the first day again: written where it's kept here, it goes to every
+/// computer as any choice made here does. The pages no longer name it.
+pub fn use_before(paths: &ConfigPaths, named: &[String]) -> Result<(), String> {
+    let words = |error: io::Error| error.to_string();
+    let had = before_of(&paths.home, named);
+    if had.len() != named.len() {
+        return Err("what was chosen here before can’t be read any more".into());
+    }
+    let kept = Kept { paths: paths.clone(), own: Arc::new(Nothing), key: String::new() };
+    let now = kept.read();
+    kept.write(&had, &now)?;
+    // (One changed at that very moment stays as it was changed.)
+    let now = kept.read();
+    if had.iter().any(|(key, value)| now.get(key) != Some(value)) {
+        return Err("it was changed just now. Try again".into());
+    }
+    before_seen(&paths.home, named).map_err(words)?;
+    look();
+    Ok(())
+}
+
+/// No choice of the computer's own.
+struct Nothing;
+
+impl Own for Nothing {
+    fn read(&self) -> Map<String, Value> {
+        Map::new()
+    }
+    fn write(&self, _: &str, _: &Value) -> Result<(), String> {
+        Ok(())
+    }
+    fn files(&self) -> Vec<PathBuf> {
+        Vec::new()
     }
 }
 
@@ -279,6 +323,10 @@ impl Kept {
                 own.extend(choices::checked(key, &value).map(|value| (key.to_owned(), value)));
             }
         }
+        if let Ok(betas) = kuvo_updates::betas_for_change(&self.paths.home) {
+            own.insert(choices::BETAS.into(), json!(betas));
+        }
+        own.insert(choices::AGENT_UPDATES.into(), json!(notices::agent_updates(&self.paths.home).id()));
         for (name, value) in self.own.read() {
             let key = choices::of_computer(&name, &self.key);
             own.extend(choices::checked(&key, &value).map(|value| (key, value)));
@@ -313,6 +361,18 @@ impl Kept {
         }) {
             failed = Some(error.to_string());
         }
+        let same = |key: &str, now: Value| was.get(key).unwrap_or(&Value::Null) == &now;
+        if let Some(betas) = taken.get(choices::BETAS) {
+            let done = kuvo_updates::betas_for_change(&self.paths.home)
+                .and_then(|now| if same(choices::BETAS, json!(now)) { kuvo_updates::choose_betas(&self.paths.home, betas.as_bool()) } else { Ok(()) });
+            failed = done.err().map(|error| error.to_string()).or(failed);
+        }
+        if let Some(chosen) = taken.get(choices::AGENT_UPDATES).and_then(Value::as_str).and_then(AgentUpdates::parse)
+            && same(choices::AGENT_UPDATES, json!(notices::agent_updates(&self.paths.home).id()))
+            && let Err(error) = notices::choose_agent_updates(&self.paths.home, chosen)
+        {
+            failed = Some(error.to_string());
+        }
         for (key, value) in taken.iter().filter(|(key, _)| choices::whose(key) == Some(&self.key)) {
             if let Err(error) = self.own.write(key.split(':').next().unwrap_or_default(), value) {
                 failed = Some(error);
@@ -323,7 +383,7 @@ impl Kept {
 
     fn files(&self) -> Vec<PathBuf> {
         let home = &self.paths.home;
-        let mut files = vec![self.paths.config_file.clone(), home.join("browser/settings.json"), home.join(new_sessions::FILE), home.join(FILE)];
+        let mut files = vec![self.paths.config_file.clone(), home.join("browser/settings.json"), home.join(new_sessions::FILE), home.join(FILE), home.join(kuvo_updates::FILE), home.join(notices::THEMSELVES), home.join(EARLY)];
         files.extend(self.own.files());
         files
     }
@@ -659,6 +719,7 @@ mod tests {
         change(home.path(), |common| common.before = vec!["model".into(), "agent".into()]).unwrap();
         before_seen(home.path(), &["model".into()]).unwrap();
         assert_eq!(said(home.path(), 0).before, ["agent"]);
+        assert_eq!(before_of(home.path(), &["model".into(), "thinking".into()]), map(json!({ "model": "a" })), "one that was never here isn't made up");
     }
 
     #[test]

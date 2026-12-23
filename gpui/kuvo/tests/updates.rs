@@ -1,5 +1,5 @@
-//! Settings › Updates as someone uses it: the app's version, Check Now, checking and downloading
-//! by itself, betas, and where Kuvo on this Mac's own version is. The app's updater (Sparkle in a
+//! Settings › Updates as someone uses it: which computers have the newest Kuvo, what's in the way on
+//! one that doesn't, the two choices for all of them, and the app's own row. The app's updater (Sparkle in a
 //! bundle) is outside the app, so it's stood in for (`updates::stand_in`); it says when it changed
 //! by itself through the same channel Sparkle's delegate does. Clicks go through the window.
 
@@ -8,11 +8,13 @@ use std::rc::Rc;
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::settings::SettingsView;
+use kuvo::stand_in::settings::updates::{HERE, Its, agent};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::updates::Updates;
 use kuvo::updates::stand_in::StandIn as Updater;
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_protocol::settings_pages::updates::{AgentUpdates, Trouble};
 use kuvo_ui::{Appearance, Theme};
 
 const NOW: f64 = 1_794_650_000_000.0;
@@ -81,129 +83,129 @@ fn updater(version: &str) -> (Rc<Updater>, async_channel::Sender<()>, async_chan
     (Rc::new(Updater::new(version, Some(NOW - HOUR))), tell, changes)
 }
 
-#[gpui::test]
-fn updates_says_the_version_and_checks_now(cx: &mut TestAppContext) {
-    let (updater, tell, changes) = updater("0.8.0");
-    let mut opened = open(cx, Some((updater.clone(), changes)));
-    // Under your own settings: the app's, on this device.
-    assert!(shown(opened.cx, "settings-yours-title"));
-    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Last checked 1h ago."));
-    assert!(!shown(opened.cx, "row-version-badge"), "a release has no Beta mark");
-    // Check Now: the updater looks (its own window shows what it finds).
-    click(opened.cx, "row-version-check-now");
-    assert_eq!(*updater.asked.borrow(), ["check"]);
-    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("An update is under way."));
-    // Pressed again meanwhile, it's asked again: Sparkle brings its window forward (one lost
-    // behind others is found again from here or the menu).
-    click(opened.cx, "row-version-check-now");
-    assert_eq!(updater.asked.borrow().len(), 2);
-    // It ends by itself, and says so as Sparkle does: the page follows.
-    updater.checked(NOW);
-    tell.try_send(()).unwrap();
-    opened.cx.run_until_parked();
-    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Last checked just now."));
+/// This Mac on the newest Kuvo, devbox that couldn't get it, and studio-mini, which is away.
+fn three() -> StandIn {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.settings(|settings| {
+        let mut devbox = Its::new("key_devbox", "devbox", "0.8.0-beta.102");
+        devbox.kuvo.trouble = Some(Trouble::Failed("The disk was full"));
+        let mut studio = Its::new("key_studio", "studio-mini", "0.8.0-beta.102");
+        studio.away = true;
+        settings.updates.computers = vec![Its::new(HERE, "This Mac", "0.8.0-beta.103"), devbox, studio];
+    });
+    stand_in
 }
 
+fn asked(stand_in: &StandIn) -> Vec<String> {
+    let mut asked = Vec::new();
+    stand_in.settings(|settings| asked = settings.updates.asked.clone());
+    asked
+}
+
+/// One line for the computers that are well, one for each that isn't, and what helps is on it.
 #[gpui::test]
-fn an_updater_that_couldnt_start_says_so_and_checks_nothing(cx: &mut TestAppContext) {
+fn only_computers_that_differ_have_a_row_and_can_be_told_to_try_again(cx: &mut TestAppContext) {
+    let stand_in = three();
+    let mut opened = open_on(cx, None, stand_in.clone());
+    assert!(shown(opened.cx, "settings-yours-title"), "for all of them, not on one computer's page");
+    assert_eq!(detail(&mut opened, "row-kuvo").as_deref(), Some("0.8.0-beta.103"));
+    assert_eq!(detail(&mut opened, "row-computer-key_devbox").as_deref(), Some("The disk was full. It tries again by itself in a minute."));
+    assert_eq!(detail(&mut opened, "row-away").as_deref(), Some("It has 0.8.0-beta.102."));
+    assert!(shown(opened.cx, "row-kuvo-done") && shown(opened.cx, "row-computer-key_devbox-failed"));
+    click(opened.cx, "row-computer-key_devbox-try-again");
+    click(opened.cx, "row-kuvo-check-now");
+    assert_eq!(asked(&stand_in), ["again key_devbox", "look"]);
+}
+
+/// Betas and how agents update are one choice each, for every computer. The app that updates
+/// itself goes by the same choice.
+#[gpui::test]
+fn the_two_choices_are_for_every_computer_and_the_app_follows(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.settings(|settings| settings.updates.computers = vec![Its::new(HERE, "This Mac", "0.8.0")]);
     let (updater, _tell, changes) = updater("0.8.0");
-    // (Sparkle said why once, in its own window; it can't check from then on.)
-    updater.facts.borrow_mut().can_check = false;
-    let mut opened = open(cx, Some((updater.clone(), changes)));
-    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Kuvo can’t check for updates now."));
-    click(opened.cx, "row-version-check-now");
-    assert!(updater.asked.borrow().is_empty());
+    let opened = open_on(cx, Some((updater.clone(), changes)), stand_in.clone());
+    click(opened.cx, "row-kuvo-versions-menu");
+    click(opened.cx, "menu-item-By itself, betas too");
+    click(opened.cx, "row-agent-versions-menu");
+    click(opened.cx, "menu-item-When I say so");
+    stand_in.settings(|settings| {
+        assert_eq!(settings.updates.chosen.betas, Some(true));
+        assert_eq!(settings.updates.chosen.agents, AgentUpdates::Asks);
+    });
+    assert_eq!(*updater.asked.borrow(), ["betas on"]);
+    // Check Now looks for the app too.
+    click(opened.cx, "row-kuvo-check-now");
+    assert_eq!(updater.asked.borrow().last().map(String::as_str), Some("check quietly"));
 }
 
+/// Chosen on another computer, while this app's Settings were closed.
 #[gpui::test]
-fn checking_downloading_and_betas_are_switched_here(cx: &mut TestAppContext) {
-    let (updater, _tell, changes) = updater("0.8.0");
-    let mut opened = open(cx, Some((updater.clone(), changes)));
-    // Downloading by itself, then off again.
-    click(opened.cx, "row-update-downloads-switch");
-    click(opened.cx, "row-update-downloads-switch");
-    // Betas on: a release gets none until you say.
-    click(opened.cx, "row-update-betas-switch");
-    // Checking off: downloading by itself goes with it, and says why it can't be switched.
-    click(opened.cx, "row-update-checks-switch");
-    assert_eq!(*updater.asked.borrow(), ["downloads on", "downloads off", "betas on", "checks off"]);
-    let view = settings(&mut opened);
-    assert_eq!(view.read_with(opened.cx, |view, _| view.row_why("row-update-downloads")).as_deref(), Some("Turn on automatic checks first."));
-    click(opened.cx, "row-update-downloads-switch");
-    assert_eq!(updater.asked.borrow().len(), 4, "a switch that can't be switched sends nothing");
-    click(opened.cx, "row-update-checks-switch");
-    assert_eq!(updater.asked.borrow().last().map(String::as_str), Some("checks on"));
-}
-
-#[gpui::test]
-fn a_beta_is_marked_and_gets_betas(cx: &mut TestAppContext) {
-    let (updater, _tell, changes) = updater("0.8.0-beta.2");
-    let opened = open(cx, Some((updater.clone(), changes)));
-    assert!(shown(opened.cx, "row-version-badge"));
-    // On already, unless you chose otherwise: turning it off is what's sent.
-    click(opened.cx, "row-update-betas-switch");
+fn the_app_asks_whether_betas_are_wanted_as_it_opens(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.settings(|settings| {
+        settings.updates.computers = vec![Its::new(HERE, "This Mac", "0.8.0-beta.103")];
+        settings.updates.chosen.betas = Some(false);
+    });
+    let updater = Rc::new(Updater::new("0.8.0-beta.103", None));
+    let held = cx.update(|cx| Updates::install(updater.clone(), None, cx));
+    held.update(cx, |updates, cx| updates.opened(BoxClient::new(stand_in), cx));
+    cx.run_until_parked();
     assert_eq!(*updater.asked.borrow(), ["betas off"]);
 }
 
+/// Where agents are updated by hand, one that's behind has a row, once for all computers.
 #[gpui::test]
-fn a_build_that_doesnt_update_itself_says_so_and_offers_nothing(cx: &mut TestAppContext) {
-    let mut opened = open(cx, None);
-    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("This build doesn’t update itself."));
-    for control in ["row-version-check-now", "row-update-checks-switch", "row-update-downloads-switch", "row-update-betas-switch"] {
-        assert!(!shown(opened.cx, control), "{control}");
-    }
+fn an_agent_updated_by_hand_is_updated_everywhere_at_once(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.settings(|settings| {
+        settings.updates.chosen.agents = AgentUpdates::Asks;
+        settings.updates.computers = ["0.179.0", "0.178.0"].iter().zip([(HERE, "This Mac"), ("key_devbox", "devbox")]).map(|(version, (key, name))| {
+            Its { agents: vec![agent("codex", "Codex", version, Some("0.180.0"))], ..Its::new(key, name, "0.8.0") }
+        }).collect();
+    });
+    let mut opened = open_on(cx, None, stand_in.clone());
+    assert_eq!(detail(&mut opened, "row-agent-codex").as_deref(), Some("You have 0.179.0 on this Mac and 0.178.0 on devbox."));
+    click(opened.cx, "row-agent-codex-update");
+    assert_eq!(asked(&stand_in), ["update codex"]);
 }
 
-/// On Windows and Linux the app's updates come with its computer's Kuvo: what's there to see is the
-/// version, when it looked, Check Now, and what came of it. Nothing is chosen.
+/// The app has a row of its own only where it isn't as the computers' updates would have it.
 #[gpui::test]
-fn an_installed_apps_updates_come_by_themselves(cx: &mut TestAppContext) {
+fn the_app_says_only_what_keeps_it_from_the_newest(cx: &mut TestAppContext) {
     let (tell, changes) = async_channel::unbounded();
     let updater = Rc::new(Updater::installed("0.8.0-beta.62", Some(NOW - HOUR)));
     let mut opened = open(cx, Some((updater.clone(), changes)));
-    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Last checked 1h ago."));
-    assert!(shown(opened.cx, "row-version-badge"));
-    for control in ["row-update-checks", "row-update-downloads", "row-update-betas", "row-version-restart"] {
-        assert!(!shown(opened.cx, control), "{control}");
-    }
-    // (The page asks how it stands as it's opened; only Check Now looks for an update.)
-    click(opened.cx, "row-version-check-now");
-    assert_eq!(*updater.asked.borrow(), ["check quietly", "check"]);
-    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("An update is under way."));
+    assert!(shown(opened.cx, "row-kuvo") && !shown(opened.cx, "row-app-version"));
     // It was switched: the new one opens once the app restarts, which it can at once from here.
-    updater.checked(NOW);
     updater.facts.borrow_mut().ready = Some("0.8.0-beta.63".into());
     tell.try_send(()).unwrap();
     opened.cx.run_until_parked();
-    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Kuvo 0.8.0-beta.63 is ready. It opens once Kuvo restarts."));
-    assert!(shown(opened.cx, "row-version-restart") && !shown(opened.cx, "row-version-check-now"));
+    assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("It opens once Kuvo restarts."));
+    assert!(shown(opened.cx, "row-app-version-restart"));
     // It didn't open, and the one before went on: why, in a sentence.
     updater.facts.borrow_mut().ready = None;
     updater.facts.borrow_mut().notice = Some("Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62.".into());
     tell.try_send(()).unwrap();
     opened.cx.run_until_parked();
-    assert_eq!(detail(&mut opened, "row-version").as_deref(), Some("Last checked just now."));
-    assert!(shown(opened.cx, "row-version-notice"));
-    assert!(shown(opened.cx, "row-version-check-now"));
+    assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62."));
+    assert!(!shown(opened.cx, "row-app-version-restart"));
 }
 
-/// One version and one Check Now: Kuvo on your computers updates with the app, so there's no second
-/// row for it (#5210).
 #[gpui::test]
-fn updates_has_one_version_and_one_check_now(cx: &mut TestAppContext) {
+fn an_app_that_cant_update_itself_says_so(cx: &mut TestAppContext) {
     let (updater, _tell, changes) = updater("0.8.0");
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let opened = open_on(cx, Some((updater, changes)), stand_in.clone());
-    assert!(shown(opened.cx, "row-version") && shown(opened.cx, "row-version-check-now"));
-    assert!(!shown(opened.cx, "row-update-computer") && !shown(opened.cx, "row-update-computer-check-for-updates"));
-    assert!(stand_in.seen_at("POST", "kuvo/update").is_empty());
+    // (Sparkle said why once, in its own window; it can't check from then on.)
+    updater.facts.borrow_mut().can_check = false;
+    let mut opened = open(cx, Some((updater, changes)));
+    assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("It can’t look for updates now."));
 }
 
 #[gpui::test]
 fn the_search_finds_updates_from_the_computers_side(cx: &mut TestAppContext) {
     let (updater, _tell, changes) = updater("0.8.0");
     let mut opened = open(cx, Some((updater, changes)));
-    // On a computer's page, "beta" finds Updates' row among the topics, and goes there.
+    // On a computer's page, "beta" finds Updates among the topics, and goes there.
     click(opened.cx, "settings-computer-here");
     click(opened.cx, "settings-search");
     opened.cx.simulate_input("beta");
@@ -212,7 +214,7 @@ fn the_search_finds_updates_from_the_computers_side(cx: &mut TestAppContext) {
     click(opened.cx, "found-topic-updates");
     let view = settings(&mut opened);
     assert_eq!(view.read_with(opened.cx, |view, _| view.place()), "yours/updates");
-    assert!(shown(opened.cx, "row-update-betas"));
+    assert!(shown(opened.cx, "row-kuvo-versions"));
 }
 
 /// `kuvo --updater-status` outside an app bundle (as `cargo run` has it): no feed, no Sparkle, and

@@ -52,7 +52,7 @@ fn this_computer(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> E
     click(cx, "settings-computer-here");
     let view = settings(workspace, cx);
     cx.run_until_parked();
-    assert!(rows(&view, cx).iter().any(|row| row == "row-version"), "its Overview");
+    assert!(rows(&view, cx).iter().any(|row| row == "row-other-computers"), "its Overview");
     view
 }
 
@@ -64,7 +64,7 @@ fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) 
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = this_computer(&workspace, cx);
     stand_in.hold_settings_tabs(true);
-    click(cx, "settings-tab-accounts");
+    click(cx, "settings-tab-permissions");
     // Asked: one quiet line in place of all of it, and none of its parts.
     assert!(rows(&view, cx).is_empty(), "nothing of it yet: {:?}", rows(&view, cx));
     assert_eq!(view.read_with(cx, |view, _| view.page_words()).trim(), "Reading…");
@@ -78,15 +78,11 @@ fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) 
     stand_in.hold_settings_tabs(false);
     cx.run_until_parked();
     assert!(!rows(&view, cx).is_empty(), "the whole tab");
-    let cards: Vec<String> = view.read_with(cx, |view, _| view.page_cards()).into_iter().map(|(heading, _)| heading).collect();
-    assert!(cards.iter().any(|heading| heading == "Coding Agents") && !cards.iter().any(|heading| heading == "Notices"), "{cards:?}");
-    assert!(rows(&view, cx).iter().any(|row| row == "row-account-agents-claude-code") && !rows(&view, cx).iter().any(|row| row == "row-underTenPercent"));
+    assert!(rows(&view, cx).iter().any(|row| row == "row-default-mode"));
     assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Reading…"));
-    // One answer for the tab: no section, and none of Accounts' own routes, asked one by one.
-    assert_eq!(stand_in.seen_at("GET", "kuvo/settings/tabs/accounts").len(), 1);
-    for one in ["kuvo/settings/accounts", "kuvo/settings/usage", "kuvo/accounts/catalog", "kuvo/agents/api/kuvo/usage/settings"] {
-        assert!(stand_in.seen_at("GET", one).is_empty(), "{one} wasn't asked by itself");
-    }
+    // One answer for the tab: its section isn't asked for by itself.
+    assert_eq!(stand_in.seen_at("GET", "kuvo/settings/tabs/permissions").len(), 1);
+    assert!(stand_in.seen_at("GET", "kuvo/settings/permissions").is_empty());
 }
 
 /// A computer that hasn't answered keeps the original request even on Try Again.
@@ -213,7 +209,7 @@ fn a_slow_refresh_keeps_every_open_page_and_joins_the_read(cx: &mut TestAppConte
     stand_in.with_vault(|v| v.topic("slow"));
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = this_computer(&workspace, cx);
-    for tab in ["overview", "accounts", "agents", "permissions", "projects", "storage", "advanced", "vault"] {
+    for tab in ["overview", "agents", "permissions", "projects", "storage", "advanced", "vault"] {
         view.update(cx, |view, cx| view.set_place(&format!("box//{tab}"), cx));
         cx.run_until_parked();
         assert!(view.read_with(cx, |view, _| view.section() == tab), "selected {tab}");

@@ -109,8 +109,7 @@ impl BoxClient {
         self.get("kuvo/models/look")
     }
 
-    /// `provider`'s early versions there: `on` or `off`, its newest one this once (`get`), or
-    /// `back` to the normal one.
+    /// `provider`'s newest early version there (`get`), or `back` to the normal one.
     pub fn early_versions(&self, provider: &str, what: &str) -> Result<()> {
         self.done(&Request::post("kuvo/agents/early-versions", json!({ "provider": provider, "do": what })))
     }

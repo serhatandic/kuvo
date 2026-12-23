@@ -1123,7 +1123,6 @@ test("an old seat is refused messages, sessions, wake-ups and notices at one gat
     ["start_session",{task:"Hi."},talk],
     ["schedule_wake_up",{when:"in 1 hour",note:"Check."},meet],
     ["list_wake_ups",{},meet],
-    ["notify_user",{text:"Look at this."},"In a group chat, say it in the chat: the user reads it there."],
   ]) {
     const refused=await tool(name,args);
     assert.equal(refused.status,200,refused.text);

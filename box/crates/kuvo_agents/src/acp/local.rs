@@ -41,7 +41,7 @@ pub(super) fn program(name: &str, places: &[&str], env: &Environment) -> Option<
     which(OsStr::new(name), env, &folders)
 }
 
-/// Whether the user lets agents update themselves (Settings › Computer).
+/// Whether the user lets agents update themselves (Settings › Updates).
 pub(super) fn agents_update_themselves(home: &Home) -> bool {
     fs::read(home.settings().join("agents-update-themselves.json"))
         .is_ok_and(|bytes| matches!(serde_json::from_slice::<bool>(&bytes), Ok(true)))

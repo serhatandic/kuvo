@@ -922,7 +922,7 @@ fn accounts_place(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> 
 
 /// A bot's model on a computer where its agent isn't signed in (#5533): the chip names it and says
 /// so where its effort was, never as if it runs; the picker says why over the models that do run,
-/// with Sign In, which opens that computer's accounts; and a message on it stays, saying why,
+/// with Sign In, which opens your accounts; and a message on it stays, saying why,
 /// never sent nor put on another model.
 #[gpui::test]
 fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut TestAppContext) {
@@ -957,12 +957,12 @@ fn a_model_that_cant_run_here_says_so_on_its_chip_and_in_the_picker(cx: &mut Tes
     assert!(!shown(cx, "model-signed-out"), "a search lists every provider's");
     cx.simulate_keystrokes("backspace backspace backspace backspace");
     cx.run_until_parked();
-    // Opening Accounts reads its tab on a worker thread.
+    // Opening Accounts reads it on a worker thread.
     cx.executor().allow_parking();
     click(cx, "model-signed-out-action");
     assert!(!shown(cx, "model-picker"), "Sign In closes it");
     let place = accounts_place(&workspace, cx);
-    assert!(place.as_deref().is_some_and(|place| place.starts_with("box/") && place.ends_with("/accounts")), "its computer's accounts: {place:?}");
+    assert_eq!(place.as_deref(), Some(kuvo::settings::ACCOUNTS));
     // Sent on it: kept, saying why; nothing sent, no other model put on it.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
     cx.run_until_parked();
@@ -998,17 +998,17 @@ fn a_model_whose_agent_was_removed_offers_adding_it_back(cx: &mut TestAppContext
     let words = composer.read_with(cx, |composer, _| composer.chip_words(composer.chip_label().unwrap()));
     assert_eq!(words.unavailable, Some(("removed here".to_owned(), refusal.into())));
     assert!(shown(cx, "model-chip-effort-removed here"));
-    // The box's offer, over the models that run: Add Back, to that computer's Accounts.
+    // The box's offer, over the models that run: Add Back, to your Accounts.
     click(cx, "model-chip");
     assert_eq!(composer.read_with(cx, |composer, cx| composer.open_picker_unavailable(cx)).as_deref(), Some(refusal));
     assert!(shown(cx, "model-unavailable-action"));
     let action = composer.read_with(cx, |composer, _| composer.unavailable().and_then(|unavailable| unavailable.action));
     assert_eq!(action.map(|action| action.label).as_deref(), Some("Add Back"));
-    // Opening Accounts reads its tab on a worker thread.
+    // Opening Accounts reads it on a worker thread.
     cx.executor().allow_parking();
     click(cx, "model-unavailable-action");
     let place = accounts_place(&workspace, cx);
-    assert!(place.as_deref().is_some_and(|place| place.ends_with("/accounts")), "its computer's accounts: {place:?}");
+    assert_eq!(place.as_deref(), Some(kuvo::settings::ACCOUNTS));
     // A message on it is kept, saying why: nothing sent.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
     cx.run_until_parked();
@@ -1023,10 +1023,10 @@ fn a_model_whose_agent_was_removed_offers_adding_it_back(cx: &mut TestAppContext
 }
 
 /// Sign In for a bot on another of your computers, before the session list says where its
-/// conversation is (#5545): it opens that computer's accounts, never this one's; and the chip
-/// names that computer instead of saying "here".
+/// conversation is (#5545): it opens your accounts, which say which computer each is on; and the
+/// chip names that computer instead of saying "here".
 #[gpui::test]
-fn sign_in_for_a_bot_on_another_computer_opens_that_computers_accounts(cx: &mut TestAppContext) {
+fn sign_in_for_a_bot_on_another_computer_names_it_and_opens_your_accounts(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let refusal = "opus needs a sign-in to Claude Code: sign in, or choose another model.";
     let state = json!({
@@ -1054,7 +1054,7 @@ fn sign_in_for_a_bot_on_another_computer_opens_that_computers_accounts(cx: &mut 
     composer.update(cx, |composer, cx| composer.take_model_action(cx));
     cx.run_until_parked();
     let place = accounts_place(&workspace, cx);
-    assert_eq!(place.as_deref(), Some("box/key_devbox/accounts"), "devbox's accounts, not this computer's");
+    assert_eq!(place.as_deref(), Some(kuvo::settings::ACCOUNTS));
 }
 
 fn choose_gpt(cx: &mut VisualTestContext) {

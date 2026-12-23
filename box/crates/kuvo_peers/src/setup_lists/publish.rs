@@ -150,7 +150,7 @@ impl Publisher {
                                 && refresh.peers.is_empty() && refresh.reach.is_empty()
                             {
                                 if let Some(lists) = view.local_lists.as_ref().filter(|lists| view.local.knows_its_own() && lists.bots.is_some()) {
-                                    let mut without_primary_facts = None;
+                                    let mut projected = OlderLists::new();
                                     for key in acknowledged {
                                         if view.away(&key) { continue; }
                                         let Some(known) = view.announced.get(&encode(&key))
@@ -159,7 +159,7 @@ impl Publisher {
                                         if let Some(host) = view.roster.member(&key).and_then(|peer| peer.host())
                                             && let Some(state) = deltas.get_mut(&key)
                                         {
-                                            let current = lists_for(known, lists, &mut without_primary_facts);
+                                            let current = lists_for(known, lists, &mut projected);
                                             state.publish(&relay, &host, current, now, false, known).await;
                                         }
                                     }
@@ -233,21 +233,31 @@ impl Publisher {
 
 // ACKs can release a queued edit outside a publication round. Both paths
 // must compare the same projection against the recipient's baseline.
-fn lists_for(known: &Announcement, lists: &Arc<Lists>, without_primary_facts: &mut Option<Arc<Lists>>) -> Arc<Lists> {
-    if known.supports("bots.primary") {
+pub(super) fn lists_for(known: &Announcement, lists: &Arc<Lists>, older: &mut OlderLists) -> Arc<Lists> {
+    let (primary, accounts) = (known.supports("bots.primary"), known.supports(lists::accounts::FEATURE));
+    if primary && accounts {
         return lists.clone();
     }
-    without_primary_facts.get_or_insert_with(|| {
+    older.entry((primary, accounts)).or_insert_with(|| {
         let mut copy = lists.as_ref().clone();
-        copy.agent_signed_in = None;
-        for row in copy.sessions.iter_mut().filter(|row| row.has_run.is_some() || row.agent.is_some()) {
-            let row = Arc::make_mut(row);
-            row.has_run = None;
-            row.agent = None;
+        if !accounts {
+            copy.accounts = None;
+        }
+        if !primary {
+            copy.agent_signed_in = None;
+            for row in copy.sessions.iter_mut().filter(|row| row.has_run.is_some() || row.agent.is_some()) {
+                let row = Arc::make_mut(row);
+                row.has_run = None;
+                row.agent = None;
+            }
         }
         Arc::new(copy)
     }).clone()
 }
+
+/// The lists as computers from before some of what they say get them, made once a round: by whether
+/// they read a primary bot's facts, and accounts.
+pub(super) type OlderLists = BTreeMap<(bool, bool), Arc<Lists>>;
 
 async fn publish_round(
     relay: &relay::Sender,
@@ -267,7 +277,7 @@ async fn publish_round(
     let mut older_lists = None;
     // COMPAT(2027-03-11): The frozen reference validates the entire old shape, including each session row.
     // Goes when all supported peers, clients and rollback releases use the replacement.
-    let mut without_primary_facts = None;
+    let mut projected = OlderLists::new();
     previous.copies.retain(|(key, _), _| view.roster.member(key).is_some());
     previous.activity.retain(|key, _| view.roster.member(key).is_some());
     let activity = activity::local(&view.local);
@@ -506,7 +516,7 @@ async fn publish_round(
             // (Not before this box has read its bots: one that takes them keeps the copy it has.)
             && (lists.bots.is_some() || !known.supports(lists::BOT_FEATURE))
         {
-            let lists = lists_for(known, lists, &mut without_primary_facts);
+            let lists = lists_for(known, lists, &mut projected);
             let state = deltas.entry(peer.key).or_default();
             if known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE) && lists.bots.is_some() {
                 lists_at = state.publish(relay, &host, lists, now, forced || refresh.disconnected, known).await;

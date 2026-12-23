@@ -365,7 +365,8 @@ async fn text_of(engine: &Engine, place: Place<'_>, session: &Value) -> Option<K
     {
         return Some(kept);
     }
-    let messages = place.messages(engine, id).await?;
+    let mut messages = place.messages(engine, id).await?;
+    engine.read_notes(id, &mut messages).await;
     let text = search_text(&messages, session);
     let kept = Kept {
         version: 3,

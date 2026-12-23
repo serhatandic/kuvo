@@ -627,13 +627,22 @@ impl Vault {
             if !current.is_empty() { return Err(Error::refused(409, TAMPERED)); }
             Some(self.plan(File::Paused, Pause::default())?)
         } else { None };
-        let mut item = Item::new(&given, &current, now)?;
+        let replacing = given.contains_key("replaceSaved");
+        if replacing && !who.is_some_and(<[Choice]>::is_empty) {
+            return Err(Error::refused(400, "A replacement cannot grant access."));
+        }
+        let mut item = Item::from_card(&given, &current, now)?;
         let mut values = Values::new();
         if given.contains_key("generate") && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
         items::merge(&mut values, items::changes(given.remove("values"), false)?);
         item.finish_values(&mut values, &given)?;
         let chosen = if by.is_some() { Grant::chosen_for(&item, who, now, None) } else { Vec::new() };
-        let grants = if chosen.is_empty() { None } else {
+        let grants = if replacing {
+            current.retain(|old| old.id != item.id);
+            let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
+            grants.retain(|grant| grant.item != item.id);
+            Some(self.plan(File::Grants, grants)?)
+        } else if chosen.is_empty() { None } else {
             let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
             grants.extend(chosen);
             Some(self.plan(File::Grants, grants)?)
@@ -641,7 +650,7 @@ impl Vault {
         current.push(item.clone());
         let transaction = Transaction { items: Some(self.plan(File::Items, current)?), pause, grants,
             values: Some(ValueChange::Put { id: item.id.clone(), values }),
-            activity: client_activity(Action::Added, &item, by, now)?, ..Default::default() };
+            activity: client_activity(if replacing { Action::Changed } else { Action::Added }, &item, by, now)?, ..Default::default() };
         self.start_transaction(&transaction)?;
         Ok(item)
     }

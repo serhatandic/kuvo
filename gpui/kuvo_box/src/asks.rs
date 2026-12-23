@@ -574,6 +574,10 @@ pub struct Vault {
     pub add_api_key: Option<AddApiKey>,
     #[serde(rename = "addItem")]
     pub add_item: Option<AddItem>,
+    #[serde(rename = "saveItem")]
+    pub save_item: Option<AddItem>,
+    #[serde(rename = "saveConflict")]
+    pub save_conflict: Option<SaveConflict>,
     pub choices: Vec<Choice>,
     /// The command it would run with them (`vault_run`), whole.
     #[serde(default)]
@@ -604,14 +608,47 @@ pub struct AddItem {
 
 impl Vault {
     pub fn entry(&self) -> Option<AddItem> {
-        self.add_item.clone().or_else(|| self.add_api_key.clone().map(|form| AddItem {
+        self.save_item.clone().or_else(|| self.add_item.clone()).or_else(|| self.add_api_key.clone().map(|form| AddItem {
             form, kind: ItemKind::ApiKey, site_label: None, username_label: None,
         }))
     }
 }
 
+/// A name something else in the Vault has, and what can be done about it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveConflict {
+    pub name: String,
+    pub notice: String,
+    /// The free name Keep Both saves it under.
+    pub copy: String,
+    pub keep_both: String,
+    /// The version Replace takes the place of, where it can be replaced.
+    pub replace: Option<String>,
+    pub replace_title: String,
+}
+
+pub enum SaveError {
+    /// It isn't saved, or that couldn't be confirmed.
+    Failed(String),
+    /// It's saved, but whoever asked couldn't be told.
+    Untold(String),
+    /// Nothing's saved: the name is something else's.
+    Taken(SaveConflict),
+}
+
+pub enum SaveMode {
+    /// Saved, and given to the one that asked, once.
+    GiveOnce,
+    /// Saved, and given to nobody.
+    Save,
+    /// The same, in place of this version of an item.
+    Replace(String),
+}
+
 /// Input from the open card. Never part of an ask reply or a draft.
 pub struct NewItem {
+    pub mode: SaveMode,
     pub name: String,
     pub value: String,
     pub site: Option<String>,
@@ -824,27 +861,51 @@ impl BoxClient {
 
     /// Reserve the request at its owner before handing the item to this computer.
     /// The owner sees only a ticket and the saved item's identity, never the value.
-    pub fn save_requested_item(&self, session: &str, ask: &str, entry: AddItem, input: NewItem) -> std::result::Result<(), String> {
+    pub fn save_requested_item(&self, session: &str, ask: &str, entry: AddItem, input: NewItem) -> std::result::Result<(), SaveError> {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         let offer = entry.form;
-        let NewItem { name, value, site, username } = input;
+        let NewItem { name, value, site, username, mode } = input;
+        let save = !matches!(mode, SaveMode::GiveOnce);
+        let feature = if save { crate::vault::REQUEST_SAVE } else { crate::vault::REQUEST_KEY };
         #[derive(Deserialize)]
         struct Saved { item: Item, revision: Option<String> }
         #[derive(Deserialize)]
         struct Item { id: String, changed: u64 }
 
-        let Some(local) = self.local_vault().filter(|local| local.has_feature(crate::vault::REQUEST_KEY).unwrap_or(false)) else {
-            return Err(offer.save_failed);
-        };
+        let Some(local) = self.local_vault() else { return Err(SaveError::Failed(offer.save_failed)) };
+        match local.has_feature(feature) {
+            Ok(true) => {}
+            Ok(false) if save => return Err(SaveError::Failed("Nothing was saved: Kuvo on this computer has to finish updating first.".into())),
+            _ => return Err(SaveError::Failed(offer.save_failed)),
+        }
+        // (A refusal says why, like what's wrong with a pasted key, and never repeats the value.)
+        let refused = |refusal: Refusal, unsaid: &str| SaveError::Failed(if refusal.has_words() { refusal.message } else { unsaid.to_owned() });
         let path = format!("kuvo/vault/asks/{}", paths::segment(ask));
         let ticket = Self::new_id();
         let action = |answer: &str| json!({"answer":answer, "ticket":ticket, "session":session});
-        let reserve = Request::post(&path, action("reserveKey"));
-        if !self.send(&reserve).is_ok_and(|reply| reply.is_success()) {
-            return Err(offer.save_failed);
-        }
         let release = || { let _ = self.send(&Request::post(&path, action("releaseKey"))); };
+        let mut reserve = action(if save { "reserveSave" } else { "reserveKey" });
+        if save { reserve["name"] = json!(name); }
+        if let SaveMode::Replace(stamp) = &mode { reserve["replaceSaved"] = json!(stamp); }
+        match self.send(&Request::post(&path, reserve)) {
+            Ok(reply) if reply.is_success() => {}
+            Ok(reply) => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Taken { save_conflict: SaveConflict }
+                return Err(match serde_json::from_slice::<Taken>(&reply.body) {
+                    Ok(taken) if save => SaveError::Taken(taken.save_conflict),
+                    _ => refused(Refusal::from_answer(reply.status, &reply.body), &offer.save_failed),
+                });
+            }
+            // (Nothing was sent to be saved: it's open again, also where only the reply was lost.)
+            Err(_) => {
+                release();
+                return Err(SaveError::Failed(offer.save_failed));
+            }
+        }
         let mut body = json!({"name":name, "who":[], "onlyHere":offer.only_here, "inlineKey":true, "values":{}});
+        if let SaveMode::Replace(stamp) = mode { body["replaceSaved"] = json!(stamp); }
         let (kind, field, value) = match entry.kind {
             ItemKind::ApiKey => ("key", "value", value),
             ItemKind::SshKey => ("key", "private_key", value),
@@ -866,28 +927,39 @@ impl BoxClient {
             Err(error) => {
                 // Only a definite refusal can undo the reservation. A missing
                 // acknowledgement doesn't tell us whether the main committed.
-                if matches!(error, Error::Refused(ref refusal) if (400..500).contains(&refusal.status)) {
-                    release();
-                }
-                return Err(offer.save_failed);
+                // (What's only saved can be tried again all the same: nobody's given anything, and
+                // one that did arrive has its name taken.)
+                let definite = matches!(&error, Error::Refused(refusal) if (400..500).contains(&refusal.status));
+                if definite || save { release(); }
+                return Err(match error {
+                    Error::Refused(refusal) if definite => refused(refusal, &offer.save_failed),
+                    _ => SaveError::Failed(offer.save_failed),
+                });
             }
         };
-        let mut finish = action("allowKey");
+        let mut finish = action(if save { "saved" } else { "allowKey" });
         finish["item"] = json!(saved.item.id);
         finish["changed"] = json!(saved.item.changed);
         finish["revision"] = json!(saved.revision);
         let request = Request::post(path.clone(), finish);
         // Retry only the receipt, never the add. A slow peer can still be
-        // answered from the saved items after this bounded wait.
-        for attempt in 0..=10 {
+        // answered from the saved items after this bounded wait. What's only saved has no such
+        // second way, so its owner gets longer.
+        let tries = if save { 60 } else { 10 };
+        for attempt in 0..=tries {
             match self.send(&request) {
                 Ok(reply) if reply.is_success() => return Ok(()),
-                Ok(reply) if reply.status == 425 && attempt < 10 => std::thread::sleep(std::time::Duration::from_millis(500)),
+                Ok(reply) if reply.status == 425 || save && reply.status >= 500 => {}
+                Err(_) if save => {}
                 _ => break,
             }
+            if attempt < tries { std::thread::sleep(std::time::Duration::from_millis(500)); }
         }
+        // (A request to save isn't opened again, which would have it saved twice: its reservation
+        // runs out, and whoever asked hears that it couldn't be confirmed.)
+        if save { return Err(SaveError::Untold(offer.answer_failed)); }
         release();
-        Err(offer.answer_failed)
+        Err(SaveError::Failed(offer.answer_failed))
     }
 
     /// Answers `ask` in `session`. A refusal says why (an answer that didn't fit, or one already

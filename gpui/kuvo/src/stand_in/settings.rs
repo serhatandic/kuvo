@@ -10,9 +10,11 @@
 use std::collections::BTreeMap;
 
 pub mod agents;
+pub mod every_account;
 mod pages;
 pub mod storage;
 pub mod tabs;
+pub mod updates;
 pub use pages::DIAGNOSTICS;
 pub use storage::Storage;
 pub mod vault;
@@ -100,6 +102,10 @@ pub struct Settings {
     pub agent_settings: agents::Agents,
     /// Its Vault (`kuvo/settings/vault`), listed once it's on.
     pub vault: vault::Vault,
+    /// Accounts on all your computers (`kuvo/settings/every-account`), listed once a test told of
+    /// them: your other computers, and what each last said.
+    every_account: Option<Vec<every_account::Theirs>>,
+    pub updates: updates::Updates,
 }
 
 /// What a computer's pages say of the choices it shares with the others
@@ -114,8 +120,8 @@ pub struct Everywhere {
     pub cant: BTreeMap<String, String>,
     /// Computers on an older Kuvo, that keep their own.
     pub older: Vec<String>,
-    /// What this computer had different before, in words, until it's seen.
-    pub before: Vec<String>,
+    /// What this computer had different before, until it's seen.
+    pub before: Vec<kuvo_protocol::settings_pages::everywhere::Had>,
     /// What the computers that are away keep for themselves.
     pub aways: Vec<Away>,
 }
@@ -145,12 +151,6 @@ pub struct Computer {
     pub keeps_awake: bool,
     pub battery: bool,
     pub awake_on_battery: bool,
-    /// Whether coding agents update themselves.
-    pub agents_update: bool,
-    pub version: String,
-    pub updating: bool,
-    /// How many times its update's button was pressed.
-    pub asked_to_update: u32,
     /// What macOS allows its helper (the stand-in's own, as `kuvo/box/permissions` says it).
     pub permissions: super::permissions::Permissions,
     /// Nobody is signed in on its screen, so nothing opens there.
@@ -161,7 +161,7 @@ pub struct Computer {
 
 impl Default for Computer {
     fn default() -> Computer {
-        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, keeps_awake: true, battery: false, awake_on_battery: true, agents_update: false, version: "1.0.0".into(), updating: false, asked_to_update: 0, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
+        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, keeps_awake: true, battery: false, awake_on_battery: true, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
     }
 }
 
@@ -349,6 +349,8 @@ impl Default for Settings {
             computer: Computer::default(),
             agent_settings: agents::Agents::default(),
             vault: vault::Vault::default(),
+            every_account: Some(Vec::new()),
+            updates: updates::Updates::default(),
         }
     }
 }
@@ -664,33 +666,13 @@ impl Settings {
                 _ => {}
             }
         }
-        // Update All: each program with a newer version. A check: each one's newest is asked for.
-        if (method, segments.as_slice()) == ("POST", ["kuvo", "agents", "check-updates"].as_slice()) {
-            let wanted = body["provider"].as_str();
-            for account in self.agents.iter_mut().filter(|each| each["metadata"]["version"].is_string() && wanted.is_none_or(|id| each["id"] == id)) {
-                account["metadata"]["updateCheck"] = json!({ "state": "checking", "at": 1 });
-            }
-            return Some((200, json!({})));
-        }
-        // An agent's early versions turned on or off, or its program moved to one, or back.
+        // An agent's program moved to an early version, or back.
         if (method, segments.as_slice()) == ("POST", ["kuvo", "agents", "early-versions"].as_slice()) {
             let Some(account) = self.agents.iter_mut().find(|each| each["id"] == body["provider"] && each["metadata"]["earlyVersions"].is_boolean()) else {
                 return Some((404, json!({ "message": "It has no early versions here." })));
             };
-            match body["do"].as_str() {
-                Some(on @ ("on" | "off")) => account["metadata"]["earlyVersions"] = json!(on == "on"),
-                _ => account["metadata"]["programUpdate"] = json!({ "state": "updating", "at": 1 }),
-            }
+            account["metadata"]["programUpdate"] = json!({ "state": "updating", "at": 1 });
             return Some((200, json!({})));
-        }
-        if agents_side && method == "POST" && api.as_slice() == ["kuvo", "updates"] {
-            let mut started = Vec::new();
-            for account in self.agents.iter_mut().filter(|each| each["metadata"]["updateAll"] == true) {
-                account["metadata"]["programUpdate"] = json!({ "state": "updating", "at": 1 });
-                account["metadata"]["updateAll"] = json!(false);
-                started.push(account["id"].clone());
-            }
-            return Some((200, json!({ "data": { "updating": started } })));
         }
         if agents_side && api.len() == 3 && api[0..2] == ["kuvo", "accounts"] && method == "DELETE" {
             let account = path_part(api[2]);
@@ -1334,7 +1316,11 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
             } else {
                 format!("{name} is signed out in Kuvo Code on {computer}, and its models leave the model picker. {stays}; sign in again to use it. Outside Kuvo Code, {name} stays as it is.")
             };
-            actions.push(json!({ "id": "signOut", "label": "Sign Out", "confirm": { "title": format!("Sign out of {name}?"), "message": message, "label": "Sign Out" } }));
+            let mut out = json!({ "id": "signOut", "label": "Sign Out", "confirm": { "title": format!("Sign out of {name}?"), "message": message, "label": "Sign Out" } });
+            if meta["signOutShared"] == true {
+                out["shared"] = json!(true);
+            }
+            actions.push(out);
         }
         // The agent taken out of Kuvo Code here, in the box's words: its program and its own
         // sign-in stay. One not installed here offers Install only.

@@ -93,11 +93,19 @@ maker's installer. Antigravity is Google's `agy` CLI, run as `agy acp --gemini-d
 
 ## Updates and notices
 
-**"Update coding agents automatically"** is a box setting, **off by default**.
-- **Off:** Kuvo starts each agent with its own updater turned off where it can. Settings shows the
+**Settings › Updates › Coding agents** is one choice for every computer (`kuvo_setup::choices`,
+`agentUpdates`), kept on each as `box/agents-update-themselves.json` and `all` in
+`agents/early-versions.json`. **When I say so** is the default.
+- **When I say so:** Kuvo starts each agent with its own updater turned off where it can. Settings shows the
   installed and newest version, with **Update**. When a newer version is out, the box raises
   "Codex 0.x is available" with an Update action.
-- **On:** agents update themselves; afterwards the box says "Codex updated to 0.x".
+- **By itself:** the box updates each agent its installer can update once a newer version is out (a
+  running turn finishes on the old one), and those with an updater of their own may be first.
+  Afterwards the box says "Codex updated to 0.x". One that's the person's to update (a version
+  manager's, a project's) says so on the page.
+- **By itself, early versions too:** the agents that have early versions (Claude Code, Codex) get
+  those as well, which the box downloads into its own store (`program_updates::Early`). One taken
+  back to its normal version is `except`: it stays there until an early one is asked for again.
 - One notice per version, kept until updated or dismissed. The box checks each installed agent's
   newest version as accounts are read and daily, words the notices and keeps them in
   `<agents home>/update-notices.json` (PROTOCOL.md "Notifications"). The bell follows

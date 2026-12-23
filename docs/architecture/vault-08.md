@@ -129,6 +129,18 @@ elsewhere.
 - One A–Z list of every kind. A bot's `vault_ask` may name the `kind` and `name` it wants; its Give… is
   that kind's add sheet with the name filled in and only that bot chosen. Give… on a conversation's ask,
   or for a bot the page doesn't list, gives it once to the one that asked and chooses nobody more.
+- `vault_ask_to_save` asks the person to save something, and gives nobody the use of it. It has the
+  same card and late delivery as `vault_ask`, but its request can only be saved or declined: every way
+  to give an item (`once`, `always`, `allowKey`) is refused for it. The item is added with no grants,
+  and the agent hears the name it was saved under, never the value. A save whose name is, or
+  contains, the value is refused, as the agent is told the name. Where the name is taken, the person
+  chooses: Keep Both saves under a numbered name, Replace takes the place of that exact version, of the
+  same kind, and clears its grants in the same transaction. A version changed meanwhile, an item kept
+  on one computer or an integration's token is never replaced. A save cut short (a restart, a receipt that
+  never came) isn't opened again: the agent hears that it couldn't be confirmed. The Vault page
+  doesn't list these requests, since an older app would offer Give… there; an older app's card
+  says so and has only Don’t Save. It's a tool of its own because an older box would ignore a flag on
+  `vault_ask` and ask for access.
 - A conversation's card for a `vault_ask` that names a `kind` offers only items of that kind (an API
   key is a key without an SSH private key). An authenticated client with an unlocked Vault also
   gets an inline form for a new item of that kind. The requested name is a suggestion, numbered

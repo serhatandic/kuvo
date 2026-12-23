@@ -80,7 +80,7 @@ fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>
     let mut on_row = |more: &[&str], name: &'static str, kind: &str| within(&[&row[..], more].concat(), name, kind);
     on_row(&["choices", "*"], "mark", r#""string""#)?;
     on_row(&[], "whole", r#""number""#)?;
-    on_row(&[], "state", r#"{"oneOf":[{"literal":"going"},{"literal":"done"}]}"#)?;
+    on_row(&[], "state", r#"{"oneOf":[{"literal":"going"},{"literal":"done"},{"literal":"failed"}]}"#)?;
     on_row(&[], "plainIcon", r#""bool""#)?;
     // (What else a search finds it by.)
     on_row(&[], "keywords", r#"{"list":"string"}"#)?;

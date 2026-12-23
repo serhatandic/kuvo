@@ -1,5 +1,5 @@
 //! What this box told you lately (PROTOCOL.md, "kuvo/notices"): each notice it made (a run's news,
-//! a question, a permission, an agent's notify_user), kept a little while in
+//! a question, a permission, a bot's message), kept a little while in
 //! `run/notices/told.json` for its clients to show as their own notifications, so the box alone
 //! decides what's news, how it's said and whether it belongs in the bell.
 
@@ -59,8 +59,8 @@ impl Notice {
     }
 }
 
-/// A notice told: its id, when (ms since 1970), the notice, and `by: "agent"` for one an agent
-/// sent on purpose (notify_user).
+/// A notice told: its id, when (ms since 1970), the notice, and `by: "agent"` for what a bot said
+/// of its own accord.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Told {
     pub id: String,
@@ -70,7 +70,7 @@ pub struct Told {
     pub by: Option<String>,
 }
 
-// How long each is kept: news for clients that follow now; what agents sent, a day, for their limit.
+// How long each is kept: news for clients that follow now; what bots said by themselves, a day, for their limit.
 const NEWS_KEPT: i64 = 10 * 60_000;
 const SENT_KEPT: i64 = 24 * 60 * 60_000;
 const MOST: usize = 300;
@@ -235,6 +235,17 @@ impl Notices {
         {
             told();
         }
+    }
+
+    /// News of an event kept, unless a bot says it of its own accord past its limits
+    /// (`notify::past_limit`); whether it was.
+    pub fn hear(&self, heard: news::Heard) -> bool {
+        let news::Heard { notice, unasked } = heard;
+        let session = notice.thread.clone().unwrap_or_default();
+        let past = |kept: &[Told]| {
+            (unasked && notify::past_limit(kept, &session, now())).then(|| "It said enough by itself for now.".to_owned())
+        };
+        matches!(self.keep(notice, unasked, past), Some(Ok(_)))
     }
 
     /// `notice` kept as news; whether it was.

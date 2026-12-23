@@ -96,9 +96,8 @@ pub enum PanelEvent {
     Close,
     /// Open this session's conversation in the window (a subagent's, to talk to it).
     OpenSession(String),
-    /// A side chat's model's Sign In (or Install, Add Key): the accounts of the computer it runs on
-    /// (`computer`, by its key; none: this one).
-    Accounts { session: String, computer: Option<String> },
+    /// A side chat's model's Sign In (or Install, Add Key): your accounts.
+    Accounts,
     Integration { id: String, computer: String },
 }
 
@@ -969,7 +968,7 @@ impl SidePanel {
                         cx.notify();
                     }
                     side_chat::SideChatEvent::Integration { id, computer } => cx.emit(PanelEvent::Integration { id: id.clone(), computer: computer.clone() }),
-                    side_chat::SideChatEvent::Accounts { session, computer } => cx.emit(PanelEvent::Accounts { session: session.clone(), computer: computer.clone() }),
+                    side_chat::SideChatEvent::Accounts => cx.emit(PanelEvent::Accounts),
                 }));
                 conversation.subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
                 conversation.views.insert(tab.id, View::SideChat(view));

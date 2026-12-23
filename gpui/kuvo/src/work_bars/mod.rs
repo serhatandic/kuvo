@@ -18,6 +18,7 @@ use kuvo_box::artifacts::{Artifact, Outputs, Version};
 use kuvo_box::background::{Activity, ActivitySession, Background, FINISHED_FIRST, PAGES};
 use kuvo_box::bots::{WorkSession, WorkState};
 use kuvo_box::follow::Followed;
+use kuvo_box::group_chats::{GroupChatSummary, Reference};
 use kuvo_box::session_context::{ContextSize, SessionContext, Summarize, short_tokens};
 use kuvo_box::side_chats::SideChats;
 use kuvo_box::subagents::Subagents;
@@ -34,6 +35,7 @@ use kuvo_ui::{
 
 use crate::activity_sections::{Section, Sections};
 use crate::dots::Dot;
+use crate::group_chats::GroupChats;
 use crate::older::Older;
 use held::Standing;
 
@@ -52,6 +54,7 @@ use outputs::{append_outputs, is_picture, output_icon, read_preview, read_thumbn
 pub type Opener = Rc<dyn Fn(&str, Option<&str>, &mut Window, &mut App)>;
 /// Opens a group chat by its id (the workspace's, handed in).
 pub type GroupOpener = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+type GroupChatOpener = Rc<dyn Fn(&Reference, &mut Window, &mut App)>;
 /// Opens what the side panel shows for this conversation: a process's output, its subagents, a side
 /// chat (the workspace's, handed in).
 pub type PanelOpener = Rc<dyn Fn(crate::panel::Arrival, &mut Window, &mut App)>;
@@ -97,6 +100,9 @@ pub struct WorkBars {
     background_reads: u64,
     opener: Option<Opener>,
     group_opener: Option<GroupOpener>,
+    /// The group chats as they are now, and how one opens.
+    group_chats: Option<(Entity<GroupChats>, GroupChatOpener)>,
+    _group_chats: Option<Subscription>,
     panel: Option<PanelOpener>,
     bot_look: Option<BotLook>,
     _background_follow: Option<Follow<Followed<Background>>>,
@@ -154,6 +160,8 @@ impl WorkBars {
             background_reads: 0,
             opener: None,
             group_opener: None,
+            group_chats: None,
+            _group_chats: None,
             panel: None,
             bot_look: None,
             _background_follow: None,
@@ -227,6 +235,26 @@ impl WorkBars {
 
     pub fn set_group_opener(&mut self, opener: GroupOpener) {
         self.group_opener = Some(opener);
+    }
+
+    pub(crate) fn set_group_chats(&mut self, chats: Entity<GroupChats>, opener: GroupChatOpener, cx: &mut Context<Self>) {
+        self._group_chats = Some(cx.observe(&chats, |_, _, cx| cx.notify()));
+        self.group_chats = Some((chats, opener));
+        cx.notify();
+    }
+
+    /// What goes on now in a group chat; none where that isn't known, or may no longer be so.
+    pub(crate) fn group_chat(&self, chat: &Reference, cx: &App) -> Option<GroupChatSummary> {
+        let chats = self.group_chats.as_ref()?.0.read(cx);
+        let list = chats.list.as_ref().filter(|_| chats.problem.is_none())?;
+        list.group_chats.iter().find(|each| each.group_chat == *chat).cloned()
+    }
+
+    pub(crate) fn open_group_chat(&self, chat: &Reference, window: &mut Window, cx: &mut App) {
+        if let Some((_, opener)) = self.group_chats.clone() {
+            let chat = chat.clone();
+            window.defer(cx, move |window, cx| opener(&chat, window, cx));
+        }
     }
 
     /// Opens group chat `group` (from a bot's answer posted there).

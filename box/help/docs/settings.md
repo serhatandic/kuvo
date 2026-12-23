@@ -13,7 +13,9 @@ Open **Settings** with ⌘, or the button at the foot of the rail. Its sidebar l
 This app's own, on this Mac, with what's the same on all your computers:
 
 - **Kuvo Account**, **General** (with **Clock**, the time zone wake-ups go by, and **Browser**, its search engine and whether Kuvo offers to save sign-ins), **Appearance** (light, dark or automatic, and text size) and **Notifications** (including plan usage notices).
-- **Keyboard**, **Privacy** and **Updates**.
+- **Keyboard** and **Privacy**.
+- **Updates**: which computers have the newest Kuvo, and how new versions of Kuvo and of your coding agents are installed on all of them.
+- **Accounts**: your sign-ins to the coding agents and their providers, each listed once. It says where one is missing or signed out.
 - **Agents**: instructions for every session, the model and agent new ones start with, the model that suggests what to write next, branch names, commit and pull request instructions, and your subagents.
 - **Permissions**: what agents may do without asking.
 - **Vault**: the sign-ins, keys, files and notes your bots can use.
@@ -24,8 +26,7 @@ A choice changed on one computer counts on all of them. For a day, its row says 
 
 Each computer keeps these for itself. Pick the computer in the sidebar, then a tab:
 
-- **Overview**: the computer, the version of Kuvo it runs, whether it stays awake while agents work, and whether your other computers can start work there. The last two can be changed while it's away: they count once it's back.
-- **Accounts**: the coding agents' sign-ins.
+- **Overview**: how much is free, whether it stays awake while agents work, and whether your other computers can start work there. The last two can be changed while it's away: they count once it's back.
 - **Agents**: **Conversations** (when long ones are summarized, and whether agents suggest bots).
 - **Permissions**: how much new sessions ask.
 - **Projects**: **New Projects** (where projects your bots make go).

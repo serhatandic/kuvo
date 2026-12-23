@@ -265,10 +265,14 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
                         Some(row) => crate::parts::mark_files(&engine.home, row).await,
                         None => {}
                     }
+                    if let (Some((session, _, _, _)), Some(Value::Array(rows))) = (session_tail, page.get_mut("data")) {
+                        engine.read_notes(session, rows).await;
+                    }
                     engine.tool_words.fill_page(&engine, session_tail.map(|(session, _, _, _)| session), &mut page).await;
                     crate::conversation::turn_words::fill(&mut page);
                     if let Some((session, _, _, _)) = session_tail {
                         engine.limit_words(session, &mut page).await;
+                        engine.bot_turns(session, &mut page).await;
                     }
                 }
                 let mut reply = Reply::json(status, page);

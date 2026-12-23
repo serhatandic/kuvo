@@ -223,7 +223,7 @@
    ]
   },
   {
-   "name": "notify_user tells you once, in a sentence: the same again is refused, and a conversation that isn't here can't",
+   "name": "A bot that still calls notify_user learns to write its message instead",
    "only": "mac",
    "why": "A machine tells from its bridge, which the reference starts only with its agents.",
    "steps": [
@@ -240,71 +240,15 @@
      "body": {
       "name": "notify_user",
       "arguments": {
-       "text": "I need your **OK** on the deploy. It's ready otherwise."
+       "text": "I need your OK."
       },
       "session": "ses_mine"
      },
      "expect": {
       "status": 200,
       "json": {
-       "text": "Sent to the user: “I need your OK on the deploy.”",
-       "isError": false
-      }
-     }
-    },
-    {
-     "send": "POST kuvo/agent-tools",
-     "body": {
-      "name": "notify_user",
-      "arguments": {
-       "text": "I need your OK on the deploy."
-      },
-      "session": "ses_mine"
-     },
-     "expect": {
-      "status": 200,
-      "json": {
-       "text": "You already sent the user that today. They'll see it; don't send it again.",
+       "text": "Kuvo has no notify_user anymore: write it as your message, which notifies the user by itself.",
        "isError": true
-      }
-     }
-    },
-    {
-     "send": "POST kuvo/agent-tools",
-     "body": {
-      "name": "notify_user",
-      "arguments": {
-       "text": " "
-      },
-      "session": "ses_mine"
-     },
-     "expect": {
-      "status": 200,
-      "json": {
-       "text": "Give the text: one sentence saying what you need from the user.",
-       "isError": true
-      }
-     }
-    },
-    {
-     "send": "GET kuvo/notices",
-     "expect": {
-      "status": 200,
-      "json": {
-       "notices": [
-        {
-         "by": "agent",
-         "notice": {
-          "title": "Fix login",
-          "body": "I need your OK on the deploy.",
-          "category": "finished",
-          "thread": "ses_mine",
-          "data": {
-           "session": "ses_mine"
-          }
-         }
-        }
-       ]
       }
      }
     }

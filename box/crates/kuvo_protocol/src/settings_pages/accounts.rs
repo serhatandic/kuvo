@@ -177,7 +177,7 @@ fn actions(row: &mut Value) -> &mut Vec<Value> {
 
 /// An agent account's own name in Accounts, without its agent, plan or plan placeholder.
 /// `Default account` stands only when no name was read at all.
-fn account_main_name(short: Option<&str>, plan: Option<&str>, line: &str, label: Option<&str>) -> String {
+pub(super) fn account_main_name(short: Option<&str>, plan: Option<&str>, line: &str, label: Option<&str>) -> String {
     if let Some(short) = short {
         let mut who = short;
         if let Some(plan) = plan {
@@ -207,7 +207,7 @@ fn account_main_name(short: Option<&str>, plan: Option<&str>, line: &str, label:
 }
 
 /// The quiet chip an account's plan has: `Free plan`, `Max plan`; none while the plan isn't known.
-fn plan_chip(plan: Option<&str>) -> Option<String> {
+pub(super) fn plan_chip(plan: Option<&str>) -> Option<String> {
     plan.map(str::trim).filter(|plan| !plan.is_empty()).map(|plan| format!("{plan} plan"))
 }
 
@@ -216,7 +216,7 @@ fn key_provider(engine: bool, line: &str) -> bool {
     engine && (line == "API key" || line.starts_with("API key · ") || line.starts_with("From "))
 }
 
-fn sign_in(entry: &Value, here: bool) -> Value {
+pub(super) fn sign_in(entry: &Value, here: bool) -> Value {
     let mut row = account_row(entry, here, "agents");
     let engine = entry["side"] == "engine";
     let state = entry["state"].as_str().unwrap_or_default();
@@ -403,36 +403,29 @@ fn agent_card(own: &Value, children: &[&Value], here: bool, engine_down: &Value)
     json!({"id":format!("agent-{id}"), "rows":rows})
 }
 
-/// An agent that has early versions (`metadata.earlyVersions`: on or off) turns them on in its
-/// menu; on one of them, its card says so and its menu has the way back.
+/// An agent on an early version says so on its card, and its menu has the way back.
 fn early_versions(own: &Value, head: &mut Value) {
     let meta = &own["metadata"];
-    if meta["early"] == true {
-        head["value"]["chip"] = json!("Early");
+    if meta["early"] != true {
+        return;
     }
+    head["value"]["chip"] = json!("Early");
     if meta["programUpdate"]["state"] == "updating" {
         return;
     }
-    let mut entries = Vec::new();
-    if let Some(on) = meta["earlyVersions"].as_bool() {
-        entries.push(json!({"id":if on {"earlyOff"} else {"earlyOn"},"title":"Early Versions","detail":"New models sooner. Can have bugs.",
-            "checked":on,"placement":"menu","style":"default","busyWords":"Saving…"}));
-    }
-    if meta["early"] == true {
-        // (The installed one may not have said its version.)
-        let title = meta["goBack"].as_str().map_or_else(|| "Go Back".into(), |normal| format!("Go Back to {normal}"));
-        entries.push(json!({"id":"goBack","title":title,"placement":"menu","style":"default","busyWords":"Going back…"}));
-    }
+    // (The installed one may not have said its version.)
+    let title = meta["goBack"].as_str().map_or_else(|| "Go Back".into(), |normal| format!("Go Back to {normal}"));
+    let back = json!({"id":"goBack","title":title,"placement":"menu","style":"default","busyWords":"Going back…"});
     // (After Check for Updates, before what takes the agent away.)
     let actions = actions(head);
     let at = actions.iter().rposition(|action| action["placement"] == "menu" && action["id"] != "remove")
         .map_or_else(|| actions.iter().position(|action| action["placement"] == "menu").unwrap_or(actions.len()), |at| at + 1);
-    actions.splice(at..at, entries);
+    actions.insert(at, back);
 }
 
 /// An agent whose program has versions of its own to check, also while the one here is still being
 /// read. (Grok Build's comes with Kuvo.)
-fn versioned(own: &Value) -> bool {
+pub(super) fn versioned(own: &Value) -> bool {
     own["metadata"]["version"].is_string() || own["metadata"]["versionChecked"].is_boolean()
 }
 
@@ -700,8 +693,6 @@ pub const MARKS: &[super::marks::Marked] = &[
     super::marks::asks("*", Some("install")),
     super::marks::asks("*", Some("update")),
     super::marks::asks("*", Some("updateAll")),
-    super::marks::asks("*", Some("earlyOn")),
-    super::marks::asks("*", Some("earlyOff")),
     super::marks::asks("*", Some("goBack")),
     super::marks::asks("*", Some("disconnect")),
     super::marks::asks("*", Some("signOut")),
