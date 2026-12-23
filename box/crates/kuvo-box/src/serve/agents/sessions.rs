@@ -1074,6 +1074,29 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn keep_line<'a>(&'a self, id: &'a str, message: &'a str, text: String, metadata: Value) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.taken(id).await?;
+            if self.store.has_message(id, message).await? {
+                return Ok(true);
+            }
+            let at = u64::try_from(kuvo_store::now_ms()).unwrap_or_default();
+            let row = serde_json::json!({ "type": "synthetic", "id": message, "time": { "created": at }, "text": text, "metadata": metadata });
+            if !self.store.write_messages(id, vec![row]).await? {
+                return Ok(false);
+            }
+            if let Some(feed) = self.feed() {
+                let directory = self.store.read(id).await?.and_then(|header| header.directory().map(str::to_owned));
+                feed.emit_from(
+                    "session.synthetic",
+                    serde_json::json!({ "sessionID": id, "text": text, "metadata": metadata }),
+                    directory,
+                );
+            }
+            Ok(true)
+        })
+    }
+
     fn mark_row<'a>(
         &'a self,
         id: &'a str,

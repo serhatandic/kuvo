@@ -49,7 +49,7 @@ impl Work {
                 let reason = args.get("reason").and_then(Value::as_str).map(str::to_owned);
                 match proposals.propose(asker, wanted.draft(reason)).await {
                     Ok(made) => said(format!(
-                        "{title} is for the user to decide: asked them, on a card in this conversation{}. Nothing is changed yet. You get their answer as a message, so go on or end your turn; don't wait, and don't change it another way.",
+                        "{title} is for the user to decide: asked them, on a card in this conversation{}. Nothing is changed yet. You get their answer as a message, so go on or end your turn; don't wait, and don't change it another way. If they leave it for three days it ends, and no message comes.",
                         if made.replaced { ", in place of the one you asked before" } else { "" }
                     )),
                     Err(why) => refused(why),

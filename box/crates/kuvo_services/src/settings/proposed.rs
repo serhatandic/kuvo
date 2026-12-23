@@ -111,6 +111,7 @@ impl AgentSettings {
                 view.warning = below["confirm"]["body"].as_str().map(str::to_owned);
                 view.destructive = true;
             }
+            view.notice = Some(format!("Change {}?", wanted.title));
             return Ok(view);
         };
         let title = action["title"].as_str().unwrap_or_default().trim_end_matches('…');

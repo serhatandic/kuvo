@@ -708,6 +708,18 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Keeps a line of Kuvo Code's own in the conversation without a turn for it, so its agent isn't
+    /// woken. Told again under the same `message`, it's kept once. False when it isn't here.
+    fn keep_line<'a>(
+        &'a self,
+        _id: &'a str,
+        _message: &'a str,
+        _text: String,
+        _metadata: Value,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// One of Kuvo Code's marks on a row of the conversation (`metadata.kuvo.<key>`), told to its
     /// clients. False when it has no such row.
     fn mark_row<'a>(

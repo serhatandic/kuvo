@@ -18,6 +18,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - If a session your agent started waits on you for a minute, its question also shows in the chat that started it, with where it comes from and a way there.
 - In a group chat, how the work is split is asked on the card over the message box too. **Start** hands it out, and the split stays in the chat with how each part goes.
 - After an answer, the next card takes no click for a moment, so a double click can’t answer both.
+- **Needs You** and the yellow mark are now only for chats where work depends on your answer. A skill or a setting an agent suggests shows in its chat and in the bell, and its notification makes no sound.
+- A suggestion you leave ends after three days with a line in the chat, and **Show Again** brings it back. It doesn’t wake the agent.
+- Deleting a chat or a bot now also takes away the cards it left open.
 - A new skill’s card shows its text with headings and lists, the first lines at first. **Edit Text** lets you change it.
 - An agent’s questions show together on one card instead of one page at a time. A question with one answer to pick is answered with one press. What you picked is kept until you answer, also after a restart.
 

@@ -35,7 +35,7 @@ impl Work {
         };
         match proposals.propose(asker, draft).await {
             Ok(made) => said(format!(
-                "Asked the user, on a card in this conversation{}. Nothing is saved yet: they can change the text, then add it or not. You get their answer as a message, so go on or end your turn; don't wait or write the skill's files yourself. If they don't see the card, they need to open this conversation in an up-to-date Kuvo.",
+                "Asked the user, on a card in this conversation{}. Nothing is saved yet: they can change the text, then add it or not. You get their answer as a message, so go on or end your turn; don't wait or write the skill's files yourself. If they leave it for three days it ends, and no message comes. If they don't see the card, they need to open this conversation in an up-to-date Kuvo.",
                 if made.replaced { ", in place of the one you proposed before" } else { "" }
             )),
             Err(why) => refused(why),

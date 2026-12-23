@@ -1133,7 +1133,7 @@ mod send_result_tests {
                 step("call_2", "mcp__kuvo__make_project", "Made Tidepool at ~/Projects/tidepool."),
                 step("call_3", "kuvo_use_limit_reset", "Asked the user to use one of Codex's resets."),
                 step("call_4", "kuvo_vault_run", "Asked the user, who hasn't answered yet: nothing was done."),
-                step("call_5", "browser_sign_in", "Asked the user, who hasn't answered yet: nothing was done."),
+                step("call_5", "kuvo_browser_sign_in", "Asked the user, who hasn't answered yet: nothing was done."),
             ]
         })]).await;
         let titles: Vec<_> = rows[0]["content"].as_array().unwrap().iter().map(|step| step["title"].as_str().unwrap()).collect();
