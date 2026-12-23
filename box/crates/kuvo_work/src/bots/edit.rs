@@ -235,6 +235,15 @@ pub(super) fn job_changed(here: &BotHere) -> Option<i64> {
     Some(last_edited(&times, "jobDetails")).filter(|at| *at > 0)
 }
 
+/// Which bot last changed a bot's job, by the name it had then: none for the person, or where that
+/// isn't known.
+fn job_by(here: &BotHere) -> Option<String> {
+    let by = here.described.get("jobEditedBy")?;
+    let times = times_of(&here.folder, &here.described).ok()?;
+    // (A computer from before this keeps what was said here, and changes only the time.)
+    (by["at"].as_i64() == Some(last_edited(&times, "jobDetails"))).then(|| Some(by["name"].as_str()?.to_owned()))?
+}
+
 pub(super) fn project_edited(here: &BotHere) -> io::Result<()> {
     if !here.described.contains_key("edited") { return Ok(()) }
     let mut projection = None;
@@ -303,7 +312,33 @@ impl Bots {
         };
         // (One at a time with what else tells it or writes in its folder: a retell as the engine starts.)
         let _one = self.one_at_a_time(&session).await;
-        self.change_locked(id, given, as_of).await
+        self.change_locked(id, given, as_of, None).await
+    }
+
+    /// The same for a job a person wrote from `jobBase`: what else changed in it since is kept too.
+    /// Where both changed the same lines nothing is saved, and the answer (409) has both.
+    pub(crate) async fn change_job(&self, id: &str, mut given: Value) -> Result<Value, (u16, Value)> {
+        let said = |(status, message): (u16, String)| (status, json!({ "message": message }));
+        let gone = || said((404, BOT_GONE.to_owned()));
+        let (Some(base), Some(mine)) = (given["jobBase"].as_str(), given["jobDetails"].as_str()) else {
+            return Err(said((400, "Say what the job was, and what it is now.".to_owned())));
+        };
+        let session = BotHere::read(&self.inner.bots, id).ok_or_else(gone)?.session;
+        let _one = self.one_at_a_time(&session).await;
+        let here = BotHere::read(&self.inner.bots, id).ok_or_else(gone)?;
+        let now = job_checked(&here).map_err(|error| said((503, format!("The bot's job couldn't be read: {error}"))))?.details;
+        let text = kuvo_protocol::bot_memory::over_job(base, mine, &now).map_err(|(theirs, yours)| {
+            let by = job_by(&here);
+            let mut changed = json!({ "message": format!("{} changed this job while you were editing.", by.as_deref().unwrap_or("Someone")),
+                "text": now, "theirs": theirs, "yours": yours });
+            if let Some(by) = by {
+                changed["by"] = json!(by);
+            }
+            (409, changed)
+        })?;
+        given["jobDetails"] = json!(text);
+        given["jobBase"] = json!(now);
+        self.change_locked(id, given, None, None).await.map_err(said)
     }
 
     /// The bot under the same admission claim as deletion and a move's pause publication: held
@@ -343,8 +378,8 @@ impl Bots {
         .map_err(|error| said((503, error.to_string())))?
     }
 
-    /// Edit under the bot's existing one-at-a-time guard.
-    pub(super) async fn change_locked(&self, id: &str, given: Value, as_of: Option<AsOf<'_>>) -> Answer {
+    /// Edit under the bot's existing one-at-a-time guard. `by`: the bot that changes it, by name.
+    pub(super) async fn change_locked(&self, id: &str, given: Value, as_of: Option<AsOf<'_>>, by: Option<&str>) -> Answer {
         let authorize = as_of.and_then(|as_of| as_of.authorize);
         let allowed = || authorize.is_none_or(|authorize| authorize());
         let (mut here, _ownership) = self.claimed(id)?;
@@ -521,6 +556,10 @@ impl Bots {
         let job_snapshot = if job.is_some() || job_line.is_some() || job_details.is_some() {
             Some(super::job::committed_job(&here).map_err(|error| (503, format!("The bot's job couldn't be read: {error}")))?)
         } else { None };
+        // (An agent wrote its file directly since it was compared.)
+        if let (Some(base), Some(snapshot)) = (given.get("jobBase").and_then(Value::as_str), &job_snapshot) && snapshot.details != base {
+            return no(409, "The job just changed. Save again.");
+        }
         let saved_here = here.clone();
         let folder = here.folder.clone();
         let fields: Vec<&str> = EDITED_FIELDS.iter().copied().filter(|field| given.contains_key(*field)).collect();
@@ -549,6 +588,12 @@ impl Bots {
                     }
                     note_edited(&mut times, &fields, as_of.map(|as_of| as_of.times));
                     let mut next = keep_allowed(onto(now.clone(), &described, changed), now.as_ref(), names_allowed);
+                    if fields.iter().any(|field| matches!(*field, "job" | "jobDetails")) {
+                        match by {
+                            Some(name) => next.insert("jobEditedBy".into(), json!({ "name": name, "at": last_edited(&times, "jobDetails") })),
+                            None => next.remove("jobEditedBy"),
+                        };
+                    }
                     next.insert("edited".into(), Value::Object(times));
                     saved = Some(next.clone());
                     Ok(Some(next))

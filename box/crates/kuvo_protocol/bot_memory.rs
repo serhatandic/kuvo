@@ -1,4 +1,4 @@
-//! A bot's notes, read and saved apart from its page.
+//! A bot's notes, read and saved apart from its page, and its job saved as they are.
 use super::{Answers, Route};
 use serde_json::json;
 use std::error::Error;
@@ -24,6 +24,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     removes.insert("409".into(), saves["409"].clone());
     let mut restores = refused(&["400", "403", "404", "409", "503"]);
     restores.insert("200".into(), saves["200"].clone());
+    // (A job is saved as a note is: 409 has both versions where it changed meanwhile.)
+    let edit = answers.routes.iter_mut().find(|route| route.route == "PATCH kuvo/bots/:id").ok_or("The bots' edit route is gone")?;
+    edit.answers.insert(409, serde_json::from_value(json!({"object":{"message":"string","reason?":"string",
+        "by?":"string","text?":"string","theirs?":"string","yours?":"string"}}))?);
     for contract in [
         json!({"route":"GET kuvo/bots/:id/memory","feature":"bots.memory","answers":reads}),
         json!({"route":"PUT kuvo/bots/:id/memory","feature":"bots.memory","body":save,"answers":saves}),

@@ -511,6 +511,14 @@ pub fn merge(base: &Words, mine: &Words, theirs: &Words) -> Option<Words> {
     Some(Words { text, summary })
 }
 
+/// The job a person wrote from `base`, over the bot's job as it is `now`: theirs, or both changes in
+/// one. `Err`, where they touch: what differs, in the one that's there now and in theirs.
+pub fn over_job(base: &str, mine: &str, now: &str) -> Result<String, (String, String)> {
+    let words = |text: &str| Words { text: text.replace("\r\n", "\n").trim().to_owned(), summary: None };
+    let (base, mine, now) = (words(base), words(mine), words(now));
+    merge(&base, &mine, &now).map(|both| both.text).ok_or_else(|| differing(&now, &mine))
+}
+
 /// Where two texts differ, from the first line that isn't the same to the last.
 struct Apart {
     old: std::ops::Range<usize>,
@@ -816,6 +824,17 @@ mod tests {
         assert_eq!(NOTES.change(&edit("", "mine", None), None, None), Outcome::Create("mine".into()));
         // It came back meanwhile: that one isn't written over.
         assert!(matches!(NOTES.change(&edit("", "mine", None), Some(&there), None), Outcome::Ask(_)));
+    }
+
+    #[test]
+    fn a_job_changed_meanwhile_keeps_both_changes_or_says_what_differs() {
+        let base = "Ship on Friday.\n\nAsk first.\n\nTell Sam.";
+        assert_eq!(over_job(base, "Ship on Monday.", &format!("{base}\r\n")), Ok("Ship on Monday.".into()), "nobody else changed it");
+        let theirs = "Ship on Friday.\n\nAsk first.\n\nTell Lena.";
+        assert_eq!(over_job(base, "Ship on Monday.\n\nAsk first.\n\nTell Sam.", theirs), Ok("Ship on Monday.\n\nAsk first.\n\nTell Lena.".into()));
+        assert_eq!(over_job(base, "Ship on Friday.\n\nAsk first.\n\nTell Kim.", theirs), Err(("Tell Lena.".into(), "Tell Kim.".into())));
+        assert_eq!(over_job(base, theirs, theirs), Ok(theirs.into()), "saved again, its answer lost");
+        assert_eq!(over_job(base, "", theirs), Err(("Ship on Friday.".into(), String::new())), "cleared");
     }
 
     #[test]

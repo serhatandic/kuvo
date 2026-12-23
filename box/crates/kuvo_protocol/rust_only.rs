@@ -13,6 +13,7 @@ pub(super) const ADDITIONS: &[(&str, Option<u16>)] = &[
     ("POST kuvo/group_chats/:id/viewed", None),
     ("POST kuvo/group_chats/:id/start-work", None),
     ("GET kuvo/bots/describe", None),
+    ("PATCH kuvo/bots/:id", Some(409)),
     ("GET kuvo/bots/:id/memory", None),
     ("PUT kuvo/bots/:id/memory", None),
     ("DELETE kuvo/bots/:id/memory", None),

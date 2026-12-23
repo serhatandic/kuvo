@@ -647,6 +647,8 @@ With `bots.memory`, a client reads the page with `memory=apart` and the notes fr
 409 has both versions; a client asks which to keep and never saves over the other by itself.
 With `bots.memory.remove`, `DELETE kuvo/bots/:id/memory` puts a note in its computer's trash and
 `POST …/memory/restore` puts it back, by an ID the client chose when it removed it.
+With `bots.job-base`, a job is saved the same way: `PATCH kuvo/bots/:id` takes `jobBase`, the job
+`jobDetails` was written from, and its 409 has both versions and who changed it.
 With `work=short` the page carries only the work it shows, and the older sessions are read a page at
 a time.
 

@@ -72,6 +72,39 @@ test("a job edit commits both fields and held edit timestamps together",opts,asy
   assert.deepEqual([page.jobChanged,page.jobBy],[saved.edited.jobDetails,undefined]);
 });
 
+test("a job's save keeps what else changed in it meanwhile, and asks where the same lines did",opts,async t=>{
+  const {here,id,folder}=await bot(t,"job-between");
+  const base="Ship on Friday.\n\nAsk first.\n\nTell Sam.";
+  write(path.join(folder,"job.json"),JSON.stringify({line:"Ships",details:base}));
+  const record=await here.start().ready();
+  const save=body=>request(record,"PATCH",`kuvo/bots/${id}`,body,headers), job=()=>readJSON(path.join(folder,"bot.json")).offlineJob;
+  const list=async()=>(await request(record,"GET","kuvo/bots",undefined,headers)).json.bots.find(each=>each.id===id);
+  // Changed elsewhere in it while it was open here: both are kept.
+  const theirs="Ship on Friday.\n\nAsk first.\n\nTell Lena.";
+  assert.equal((await save({jobDetails:theirs})).status,200);
+  const both="Ship on Monday.\n\nAsk first.\n\nTell Lena.", mine={jobDetails:"Ship on Monday.\n\nAsk first.\n\nTell Sam.",jobBase:base};
+  const kept=await save(mine);
+  assert.deepEqual([kept.status,kept.json.bot?.jobDetails],[200,both],kept.text);
+  assert.deepEqual(job(),{line:"Ships",details:both});
+  // Sent again, its answer lost: it's there already.
+  assert.equal((await save(mine)).status,200);
+  assert.equal(job().details,both);
+  // The same lines: nothing is saved, and the answer has both.
+  const asked=await save({jobDetails:"Ship on Friday.\n\nAsk first.\n\nTell Kim.",jobBase:base});
+  assert.equal(asked.status,409,asked.text);
+  assert.deepEqual([asked.json.text,asked.json.by],[both,undefined],asked.text);
+  assert.ok(asked.json.theirs.includes("Tell Lena.") && asked.json.yours.includes("Tell Kim."),asked.text);
+  assert.equal(offShape("PATCH kuvo/bots/:id",409,asked.json),undefined);
+  assert.equal((await list()).jobDetails,both);
+  // Over that one, once it's been seen. Written in the bot's own file since: asked again.
+  write(path.join(folder,"job.json"),JSON.stringify({line:"Ships",details:"Rest."}));
+  const over={jobDetails:"Tell Kim.",jobBase:both};
+  assert.equal((await save(over)).status,409);
+  assert.equal((await save({...over,jobBase:"Rest."})).status,200);
+  assert.equal(job().details,"Tell Kim.");
+  assert.equal((await save({jobBase:"Rest."})).status,400);
+});
+
 test("a deletion interrupted after moving the folder still removes the bot conversation",opts,async t=>{
   const {here,id,session,folder}=await bot(t,"delete-retired");
   const trash="20261203-010001-123";

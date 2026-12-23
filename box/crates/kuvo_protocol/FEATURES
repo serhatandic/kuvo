@@ -44,6 +44,7 @@ bots.held
 bots.import
 bots.import.reminders
 bots.job
+bots.job-base
 bots.job-fields
 bots.make
 bots.make.job

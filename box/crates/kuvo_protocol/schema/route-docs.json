@@ -208,7 +208,7 @@
     },
     "PATCH kuvo/bots/:id": {
       "area": "bots",
-      "description": "Changes a bot, for the person’s app or a paired device; an agent uses bot_change, which keeps an Undo. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409."
+      "description": "Changes a bot, for the person’s app or a paired device; an agent uses bot_change, which keeps an Undo. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409. With `bots.job-base`, jobDetails may come with jobBase, the job it was written from: what else changed in it since is kept too, and where both changed the same lines nothing is saved and 409 has the job as it is (text), what differs (theirs, yours) and the bot that changed it (by), where one did. Such an edit is never held for another computer."
     },
     "DELETE kuvo/bots/:id": {
       "area": "bots",
