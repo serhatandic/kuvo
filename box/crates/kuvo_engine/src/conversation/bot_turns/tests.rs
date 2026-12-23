@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Map, Value, json};
 
 use super::{Says, asked_for, last_words, says};
-use crate::{AgentCall, AgentSessionRead, AgentSessionSource, Engine};
+use crate::{GroupPost, AgentCall, AgentSessionRead, AgentSessionSource, Engine};
 
 struct Rows {
     bot: bool,
@@ -212,6 +212,27 @@ async fn a_page_cut_in_a_group_chats_turn_names_it() {
     assert_eq!(named(&chat.page(20, 24).await[0]), turn, "while it runs");
     assert_eq!(named(&chat.page(all - 3, all).await[0]), Value::Null);
     assert_eq!(named(&chat.page(1, all).await[1]), Value::Null, "what began it is there");
+}
+
+/// The steps behind one of its messages in a group chat are those of the turn that posted it.
+#[tokio::test]
+async fn a_message_in_a_group_chat_has_the_steps_of_its_turn() {
+    let turn = |sequence: u64| json!({ "type": "user", "text": "[Group Chat] Answer", "metadata": { "kuvo": {
+        "groupTurn": { "groupChat": { "host": "k", "id": "group_chat_1" }, "name": "Launch", "kind": "speak" }, "person": false,
+        "groupChatPosted": [{ "groupChat": { "host": "k", "id": "group_chat_1" }, "sequence": sequence }, { "groupChat": { "host": "k", "id": "group_chat_1" }, "result": format!("result_{sequence}") }] } } });
+    let mut rows = vec![turn(4), wrote(&[shell()]), wrote(&[text("I answered.")]), ended("succeeded")];
+    rows.extend((0..260).flat_map(|_| [wake(), wrote(&[text("[note] Nothing new.")]), ended("succeeded")]));
+    rows.extend([turn(9), wrote(&[shell()]), you("What's this?"), wrote(&[text("The launch.")]), ended("succeeded")]);
+    let chat = chat(true, rows);
+    let ids = async |group: &str, sequence: u64| {
+        let steps = chat.engine.group_steps(CHAT, group, &GroupPost::Message(sequence)).await.unwrap()?;
+        Some(steps.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>())
+    };
+    assert_eq!(ids("group_chat_1", 4).await.unwrap(), ["m002", "m001"], "far back");
+    assert_eq!(ids("group_chat_1", 9).await.unwrap(), ["m785"], "until the person wrote");
+    assert_eq!(chat.engine.group_steps(CHAT, "group_chat_1", &GroupPost::Result("result_9".into())).await.unwrap().unwrap().len(), 1);
+    assert_eq!(ids("group_chat_1", 5).await, None);
+    assert_eq!(ids("group_chat_2", 4).await, None);
 }
 
 /// What it says along the way goes with its steps, unless it's long or built of more than a

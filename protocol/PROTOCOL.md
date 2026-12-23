@@ -611,7 +611,9 @@ sent to the box that lists `to`.
   (`question` or `permission`, `data.requestSession` the chat’s ID, no `session`), which leaves
   every bell with the ask. In a member’s own conversation, the message that gives it a turn there
   carries `metadata.kuvo.groupTurn` (`groupChat`, `name`, `kind`), also said on the first row of a
-  bot’s page that starts within that turn.
+  bot’s page that starts within that turn. `GET kuvo/sessions/:id/group-steps?groupChat=<id>` with
+  `sequence=<n>` or `result=<id>` reads what the member did in the turn that posted it, on the
+  computer of its conversation (`kuvo/peer-session/<computer>/<session>/group-steps` from another).
   `waiting` says who the chat waits for
   before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
   `limit` with `until`).
