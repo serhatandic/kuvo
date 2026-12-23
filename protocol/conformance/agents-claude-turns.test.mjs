@@ -624,6 +624,29 @@ describe("summarizing on its own, as the conversation fills up", () => {
   });
 });
 
+test("a bot isn't shown Claude Code's tools that aren't for bots, and every other conversation keeps them", async t => {
+  const claude = await scriptedClaude();
+  t.after(() => claude.close());
+  const bot = "ses_toolsBot", plain = "ses_toolsPlain";
+  const directory = path.join(claude.home, "bots", "bot_mira");
+  write(path.join(directory, "session"), bot);
+  claude.seed(bot, { directory, model: "default", metadata: { kuvo: { bot: "bot_mira" } } });
+  claude.seed(plain, { model: "default" });
+  await claude.start();
+  for (const id of [bot, plain]) {
+    claude.script(`tools ${id}`, [result(["$UUID"])]);
+    await claude.prompt(id, `tools ${id}`);
+    await claude.idles(id, 1);
+  }
+  const hidden = id => {
+    const heard = claude.heard();
+    const { pid } = heard.find(line => JSON.stringify(line).includes(`tools ${id}`));
+    return heard.find(line => line.argv && line.pid === pid).argv.filter(arg => arg.startsWith("--disallowedTools"));
+  };
+  assert.deepEqual(hidden(bot), ["--disallowedTools=ScheduleWakeup,ListAgents,Workflow,ReportFindings"]);
+  assert.deepEqual(hidden(plain), []);
+});
+
 test("a bot and a chat take their own summary limits, and following Settings again clears an override", async t => {
   const claude = await scriptedClaude();
   t.after(() => claude.close());
