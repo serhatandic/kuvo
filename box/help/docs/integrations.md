@@ -1,7 +1,7 @@
 ---
 title: Integrations
 description: Connect apps, add MCP servers and skills, and let agents browse in each computer's own browser.
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 ## Apps
@@ -10,11 +10,15 @@ Open **Marketplace › Browse** (⌃8) to connect the services you use, like you
 
 Click an integration to see its sign-in, its address and which computers have it. **Remove…** is in the **…** menu there.
 
+You can also ask any agent: “Connect Linear” or “Remove Notion”. It shows you a card in the chat, and nothing is added or removed before you say yes. **Connect** and **Sign In** on that card open Marketplace, where you sign in. The agent never sees your sign-in or key.
+
 <!-- picture: Marketplace › Yours with a few integrations and skills -->
 
 ## MCP servers
 
 An MCP server is a program or a web service that gives agents more tools. To add one yourself, open **Marketplace**, paste its link or the command that starts it into the field at the top, and add what Kuvo finds. A link is added on all your computers; a command runs on the computer you pick.
+
+Or give an agent the server's link or its instructions and ask it to add the server. Its card shows the whole command or address before you choose **Add**. An agent can turn a server off for you at once, with **Undo** in the chat. Turning one on and removing it wait for your answer.
 
 For a server that takes a key, open **Advanced** as you add it: a link gets **Headers**, a command **Environment Variables**. An Authorization header names an environment variable rather than holding the key, like `Bearer {env:NAME}`.
 
@@ -23,6 +27,8 @@ For a server that takes a key, open **Advanced** as you add it: a link gets **He
 A skill is a set of instructions, and sometimes scripts, that an agent loads when a task calls for it. To add one, copy the link you have and paste it into the field at the top of **Marketplace**: a repository on GitHub, a person's page there, a website that offers a skill, or a line that starts with `npx skills add`. Kuvo shows what it is and what's inside before anything is added. Where there are several, you choose. A folder or a ZIP works too: drop it on the page, or use **Marketplace › Add › Folder or ZIP…**. The skills of your other coding agents are under **Marketplace › Add › From Your Other Agents…**.
 
 To write one yourself, use **Marketplace › Add › New Skill**. A new session opens with “Write a skill for” typed: finish the sentence, and the agent shows you the skill before you add it. To change one, open it and use **Change…**. A chat opens with the skill as it is, for you to edit and save, or to tell an agent what should be different.
+
+An agent does all of this too when you ask: “Add the skills from this repository”, “Turn off the release skill here” or “Update my skills”. New skills and updates come on a card with their text and scripts, for you to add or not. Turning a skill off or on, removing and restoring happen at once, with **Undo** in the chat.
 
 Turn a skill off or open it in **Marketplace › Yours**. Its page shows its files and where it came from, with **Check for Update** and **Remove…** in the **…** menu. A skill you removed stays under **Recently Deleted**, at the foot of **Yours**, for 30 days. Kuvo's own are in **Marketplace › Browse**, and under them collections by others, which Kuvo hasn't checked.
 
