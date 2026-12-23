@@ -3,7 +3,7 @@
 //! not read the resident's setup or depend on its event loop.
 use std::{fs, io, path::Path, time::Duration};
 
-use kuvo_store::{files, home::Home};
+use kuvo_store::{files, home::Home, kuvo_updates};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::Instant;
@@ -17,13 +17,16 @@ use crate::{
 /// Kuvo's releases on GitHub, where every public channel's signed feed is.
 pub const RELEASES: &str = "https://github.com/serhatandic/kuvo/releases";
 
-/// The public channels, by the version a computer runs: the mark in its version and the folder its
-/// feed is in under [`RELEASES`]. The first that matches wins; a version with none is stable.
+/// The folder a public channel's feed is in, under [`RELEASES`]. A computer gets betas or only full
+/// releases as a person chose (`kuvo_store::kuvo_updates`); where nobody did, by the version it runs.
 ///
-/// | Version        | Channel | Folder              |
-/// |----------------|---------|---------------------|
-/// | `0.8.0-beta.N` | Beta    | `download/beta/`    |
-/// | `0.8.0`        | Stable  | `latest/download/`  |
+/// | Chosen, else its version | Channel | Folder              |
+/// |--------------------------|---------|---------------------|
+/// | betas, `0.8.0-beta.N`    | Beta    | `download/beta/`    |
+/// | releases, `0.8.0`        | Stable  | `latest/download/`  |
+///
+/// A computer on a beta that's to get only full releases stays on it until one that's newer is out:
+/// no feed ever takes a computer back.
 ///
 /// GitHub's `latest` skips prereleases, so a prerelease channel's feed is on a fixed tag (named
 /// after the channel) that each of its releases refreshes, as a stable release refreshes it too.
@@ -31,16 +34,13 @@ pub const RELEASES: &str = "https://github.com/serhatandic/kuvo/releases";
 /// 0.8.0's once 0.8.0 is out, so every older version gets 0.8.0 and nothing newer. Past it, it
 /// reads `boxes-current.json` (`crate::stone`). (The Mac app's Sparkle feed follows the same rule:
 /// scripts/build-desktop-app.sh.)
-const CHANNELS: &[(&str, &str)] = &[("-beta.", "download/beta")];
+const BETA: &str = "download/beta";
 const STABLE: &str = "latest/download";
 
-/// The signed feed for a computer running `version`, under `releases` (GitHub's, or a test's), as
-/// it's `past` 0.8.0 or not.
-fn public_feed(releases: &str, version: Option<&str>, past: bool) -> String {
-    let folder = CHANNELS
-        .iter()
-        .find(|(mark, _)| version.is_some_and(|version| version.contains(mark)))
-        .map_or(STABLE, |(_, folder)| folder);
+/// The signed feed for a computer that gets `betas` or not, under `releases` (GitHub's, or a
+/// test's), as it's `past` 0.8.0 or not.
+fn public_feed(releases: &str, betas: bool, past: bool) -> String {
+    let folder = if betas { BETA } else { STABLE };
     format!(
         "{}/{folder}/{}",
         releases.trim_end_matches('/'),
@@ -63,6 +63,9 @@ const FEED: &str = "keeper-feed.json";
 const FEED_FAILURE: &str = "keeper-feed-failure.json";
 const UNREACHABLE_MS: i64 = 10 * 60_000;
 const CHECK_NOW: &str = "keeper-check-now";
+/// Why it couldn't get a release ready, and when: tried again a minute later.
+const FAILED: &str = "fleet-cannot.json";
+const AGAIN_MS: i64 = 60_000;
 const PEER_CHECK: &str = "keeper-check-peer";
 const PEER_INTERVAL: Duration = Duration::from_secs(60);
 /// The updater that last read and verified the feed by itself.
@@ -171,6 +174,14 @@ fn read_feed(home: &Home, keys: &[String]) -> Option<Candidate> {
 
 pub fn request_check(home: &Home) -> io::Result<()> {
     files::write_secret(&home.run().join(CHECK_NOW), b"")
+}
+
+/// A person wants a failed update tried now, as they may just have put right what stopped it: what
+/// keeps the updater from its next try for a minute is let go of, and it looks for a release at once.
+/// (One that didn't start here stays refused until a later one is out.)
+pub fn try_again(home: &Home) -> io::Result<()> {
+    files::remove_file_synced(&home.run().join(FAILED))?;
+    request_check(home)
 }
 
 /// One empty marker for all peers. Older keepers ignore it. A hint supplies
@@ -448,7 +459,10 @@ fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
         .and_then(|envelope| Candidate::verify(envelope, keys).ok())
         .and_then(|candidate| candidate.private_feed(past));
     Some(Channel {
-        url: private.unwrap_or_else(|| public_feed(&releases, version.as_deref(), past)),
+        url: private.unwrap_or_else(|| {
+            let betas = kuvo_updates::gets_betas(kuvo_updates::betas(home.root()), version.as_deref().unwrap_or_default());
+            public_feed(&releases, betas, past)
+        }),
     })
 }
 
@@ -652,13 +666,13 @@ impl Updater {
             recover_due_locks(home);
         }
         if !candidate.is_prepared(home)? {
-            let failure_path = home.run().join("fleet-cannot.json");
+            let failure_path = home.run().join(FAILED);
             // Download and staging retries belong to the keeper alone.
             let failed = files::read_state::<serde_json::Value>(&failure_path)?;
             if failed.is_some_and(|failed| {
                 failed["version"] == local.version
                     && failed["sha256"] == local.sha256
-                    && now.saturating_sub(failed["at"].as_i64().unwrap_or(0)) < 60_000
+                    && now.saturating_sub(failed["at"].as_i64().unwrap_or(0)) < AGAIN_MS
             }) {
                 return Ok(());
             }
@@ -1150,6 +1164,7 @@ impl Updater {
             home.run().join("paused"),
             home.run().join("stopped"),
             home.run().join("previous"),
+            home.root().join(kuvo_updates::FILE),
             home.root().join(crate::SELECTOR),
             home.root().join(kuvo_store::layout::FILE),
             home.bin(),
@@ -1248,7 +1263,7 @@ impl Updater {
             home.run().join(FEED),
             home.run().join("test-keeper-clock.json"),
             home.run().join("previous"),
-            home.run().join("fleet-cannot.json"),
+            home.run().join(FAILED),
             home.run().join("off"),
             home.run().join("paused"),
             home.run().join("stopped"),
@@ -1361,6 +1376,22 @@ mod tests {
     }
 
     #[test]
+    fn trying_again_lets_go_of_a_failure_but_not_of_a_refused_release() {
+        use super::{CHECK_NOW, FAILED, Home, try_again};
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path().to_owned()).unwrap();
+        std::fs::create_dir_all(home.run()).unwrap();
+        for each in [FAILED, "update-cannot"] {
+            std::fs::write(home.run().join(each), "kept").unwrap();
+        }
+        try_again(&home).unwrap();
+        assert!(!home.run().join(FAILED).exists());
+        assert!(home.run().join("update-cannot").exists());
+        assert!(home.run().join(CHECK_NOW).exists());
+        try_again(&home).expect("nothing failed is no error");
+    }
+
+    #[test]
     fn it_is_switching_while_a_release_is_put_in_place_or_on_trial() {
         use super::{Home, Step, fleet, step, switching};
         let dir = tempfile::tempdir().unwrap();
@@ -1389,27 +1420,26 @@ mod tests {
 
     #[test]
     fn a_beta_reads_the_beta_tag_and_a_release_reads_the_latest() {
-        let feed = |version| public_feed(RELEASES, version, false);
+        let feed = |betas| public_feed(RELEASES, betas, false);
         let beta = "https://github.com/serhatandic/kuvo/releases/download/beta/boxes.json";
         let stable = "https://github.com/serhatandic/kuvo/releases/latest/download/boxes.json";
-        assert_eq!(feed(Some("0.8.0-beta.57")), beta);
-        assert_eq!(feed(Some("0.8.0")), stable);
-        assert_eq!(feed(None), stable);
+        assert_eq!(feed(true), beta);
+        assert_eq!(feed(false), stable);
         assert_eq!(
-            public_feed("http://127.0.0.1:9/releases/", Some("0.8.0-beta.1"), false),
+            public_feed("http://127.0.0.1:9/releases/", true, false),
             "http://127.0.0.1:9/releases/download/beta/boxes.json"
         );
     }
 
     #[test]
     fn past_0_8_0_a_computer_reads_the_live_feeds() {
-        let feed = |version| public_feed(RELEASES, Some(version), true);
+        let feed = |betas| public_feed(RELEASES, betas, true);
         assert_eq!(
-            feed("0.8.0"),
+            feed(false),
             "https://github.com/serhatandic/kuvo/releases/latest/download/boxes-current.json"
         );
         assert_eq!(
-            feed("0.8.1-beta.2"),
+            feed(true),
             "https://github.com/serhatandic/kuvo/releases/download/beta/boxes-current.json"
         );
     }

@@ -25,6 +25,7 @@ pub use kuvo_protocol::release_version;
 pub mod sqlite;
 pub mod session_seed;
 pub mod time_labels;
+pub mod kuvo_updates;
 pub mod new_sessions;
 pub mod your_instructions;
 pub mod own_tools;

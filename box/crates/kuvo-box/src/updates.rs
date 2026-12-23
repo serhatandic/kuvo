@@ -235,6 +235,8 @@ pub async fn start(
             home.root().join(kuvo_keeper::SELECTOR),
             home.bin(),
             home.root().join("machines.json"),
+            // (Betas or not: which feed its last look and its offer have to be of.)
+            home.root().join(kuvo_store::kuvo_updates::FILE),
             home.run().join("previous"),
             home.run().join("fleet-ready.json"),
             home.run().join("keeper-feed.json"),
