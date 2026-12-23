@@ -1,5 +1,6 @@
 //! What each bot here is doing now (PROTOCOL.md, "What a bot is doing now"): what its sessions
-//! come to, the one state it's in, and since when, as this resident saw it change.
+//! come to, the one state it's in, and since when, as this resident saw it change. The state is
+//! the bot's own work, which its face acts out; its sessions' work is only counted.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -30,6 +31,13 @@ pub enum BlockedBy {
     Limit,
 }
 
+/// What a bot's own turn is doing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Own {
+    Working,
+    Thinking,
+}
+
 /// What a bot's sessions come to: `now` but its state.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Counts {
@@ -47,6 +55,12 @@ pub struct Counts {
     pub blocked_by: Option<BlockedBy>,
     #[serde(skip)]
     pub unseen: Option<i64>,
+    /// Its own conversation's turn, while it runs.
+    #[serde(skip)]
+    pub own: Option<Own>,
+    /// Whether what you haven't read is its own conversation's too, not only a session's.
+    #[serde(skip)]
+    pub own_unseen: bool,
 }
 
 /// What the box knows of a bot beside its sessions: whether its wake-ups are paused, and its
@@ -109,6 +123,9 @@ impl Facts for &Value {
 /// ended (`seen`: when you last saw each bot). Archived sessions and copies not this box's own
 /// aren't counted.
 ///
+/// The bot itself works (`Counts::own`) only while its own conversation's turn runs: not while just
+/// a subagent of it does (`childOnly`), nor a session it started.
+///
 /// Only the bot's own conversation (`own`: each bot's, by its id) blocks it, where its last turn
 /// stopped on an error or a limit you haven't seen and it hasn't run since: a session it started
 /// that failed is its to deal with (it's woken for it) and shows on that session's row, not as the
@@ -123,6 +140,7 @@ pub fn counts<'a, F: Facts>(
     let mut newest_blocked: HashMap<String, i64> = HashMap::new();
     for (id, facts) in sessions {
         let flag = |name: &str| facts.fact(name) == Some(&Value::Bool(true));
+        let is_own = |bot: &str| own.get(bot).is_some_and(|own| own == id);
         let Some(bot) = facts.fact("bot").and_then(Value::as_str) else {
             continue;
         };
@@ -150,6 +168,9 @@ pub fn counts<'a, F: Facts>(
             None if updated != 0 => now.finished = Some(now.finished.unwrap_or(0).max(updated)),
             None => {}
         }
+        if running && !flag("childOnly") && is_own(bot) {
+            now.own = Some(if flag("thinking") { Own::Thinking } else { Own::Working });
+        }
         if facts.kind() == "bot" && running && flag("wakeTurn") {
             now.waking = Some(true);
         }
@@ -165,7 +186,7 @@ pub fn counts<'a, F: Facts>(
             _ => None,
         };
         if let Some(by) = blocked
-            && own.get(bot).is_some_and(|own| own == id)
+            && is_own(bot)
             && !running
             && news
         {
@@ -181,6 +202,7 @@ pub fn counts<'a, F: Facts>(
             // (A turn that stopped on an error or a limit finished nothing: it isn't news for its
             // bot, however often it fails again, #5749. It shows on its own row.)
             now.unseen = Some(now.unseen.unwrap_or(0).max(unread.unwrap_or_default()));
+            now.own_unseen |= is_own(bot);
         }
     }
     for now in bots.values_mut() {
@@ -191,17 +213,25 @@ pub fn counts<'a, F: Facts>(
     bots
 }
 
-/// The one state a bot is in at `at` (ms), the first that holds: at work beats stopped.
+impl Counts {
+    /// The bot's own turn, as long as it's counted at work.
+    fn own_work(&self) -> Option<Own> {
+        self.own.filter(|_| self.working > 0)
+    }
+}
+
+/// The one state a bot is in at `at` (ms), the first that holds. A session of its that waits on you
+/// counts as the bot's, as it needs you; one that only works leaves the bot as it is, but that a
+/// bot with anything at work never shows stopped.
 pub fn state(counts: &Counts, rest: Rest, at: i64) -> State {
     if counts.asking > 0 {
         State::NeedsYou
-    } else if counts.working > 0 {
-        if counts.thinking.unwrap_or(0) >= counts.working {
-            State::Thinking
-        } else {
-            State::Working
+    } else if let Some(own) = counts.own_work() {
+        match own {
+            Own::Working => State::Working,
+            Own::Thinking => State::Thinking,
         }
-    } else if counts.blocked.unwrap_or(0) > 0 {
+    } else if counts.working == 0 && counts.blocked.unwrap_or(0) > 0 {
         State::Blocked
     } else if counts.unseen.is_some() {
         State::Done
@@ -217,7 +247,8 @@ pub fn state(counts: &Counts, rest: Rest, at: i64) -> State {
 }
 
 /// A bot's `now` as another computer told it: where a box from before at work beat stopped (Kuvo
-/// Code beta.61 and earlier) says one at work is blocked, it's at work.
+/// Code beta.61 and earlier) says one at work is blocked, it's at work. (Whose work it is, the bot's
+/// or a session's, such a box doesn't say.)
 pub fn at_work_first(now: &mut Value) {
     let count = |name: &str| now[name].as_u64().unwrap_or(0);
     let (working, thinking) = (count("working"), count("thinking"));
@@ -243,7 +274,7 @@ pub struct Told {
     work: HashMap<String, Work>,
 }
 
-/// A bot's last stretch of work, as this resident saw it (asking you something is still in it).
+/// A bot's last stretch of its own work, as this resident saw it (asking you something is still in it).
 #[derive(Clone, Copy)]
 struct Work {
     began: i64,
@@ -261,7 +292,7 @@ impl Told {
             _ => at,
         };
         self.states.insert(id.to_owned(), (state, since));
-        let long_work = self.works(id, state, at).then_some(true);
+        let long_work = self.works(id, &counts, state, at).then_some(true);
         Now {
             counts,
             state,
@@ -270,10 +301,10 @@ impl Told {
         }
     }
 
-    /// Whether `id`, in `state` at `at`, is done after long work.
-    fn works(&mut self, id: &str, state: State, at: i64) -> bool {
+    /// Whether `id`, in `state` at `at`, is done after long work of its own.
+    fn works(&mut self, id: &str, counts: &Counts, state: State, at: i64) -> bool {
         let work = self.work.get_mut(id);
-        if matches!(state, State::Working | State::Thinking | State::NeedsYou) {
+        if counts.own.is_some() && counts.working + counts.asking > 0 {
             if work.as_ref().is_none_or(|work| work.ended.is_some()) {
                 self.work.insert(id.to_owned(), Work { began: at, ended: None });
             }
@@ -281,7 +312,7 @@ impl Told {
         }
         work.is_some_and(|work| {
             let ended = *work.ended.get_or_insert(at);
-            state == State::Done && ended - work.began >= LONG_WORK
+            state == State::Done && counts.own_unseen && ended - work.began >= LONG_WORK
         })
     }
 
@@ -333,6 +364,11 @@ mod tests {
                             _ => BlockedBy::Error,
                         }),
                         unseen: given["unseen"].as_i64(),
+                        own: given["own"].as_str().map(|own| match own {
+                            "thinking" => Own::Thinking,
+                            _ => Own::Working,
+                        }),
+                        own_unseen: false,
                     }
                 }
                 None => {
@@ -384,9 +420,9 @@ mod tests {
 
     #[test]
     fn a_finish_says_when_the_work_was_long() {
-        let working = || Counts { working: 1, ..Counts::default() };
-        let asking = || Counts { asking: 1, ..Counts::default() };
-        let done = |at| Counts { unseen: Some(at), ..Counts::default() };
+        let working = || Counts { working: 1, own: Some(Own::Working), ..Counts::default() };
+        let asking = || Counts { asking: 1, own: Some(Own::Working), ..Counts::default() };
+        let done = |at| Counts { unseen: Some(at), own_unseen: true, ..Counts::default() };
         let mut told = Told::default();
         let mut now = |counts, at| told.now_of("bot", counts, Rest::default(), at).long_work;
         // (What it asks you midway is part of it.)
@@ -396,9 +432,13 @@ mod tests {
         assert_eq!(now(done(601_000), 601_000), Some(true));
         assert_eq!(now(done(601_000), 9_000_000), Some(true), "for as long as it's news");
         assert_eq!(now(Counts::default(), 9_100_000), None);
+        assert_eq!(now(Counts { unseen: Some(9_150_000), ..Counts::default() }, 9_150_000), None, "a session's finish isn't that work's");
         // A short one after it is short.
         assert_eq!(now(working(), 9_200_000), None);
         assert_eq!(now(done(9_260_000), 9_260_000), None);
+        // A session's long work isn't the bot's: with only that at work, its own finish is short.
+        assert_eq!(now(Counts { working: 1, ..Counts::default() }, 9_300_000), None);
+        assert_eq!(now(done(19_300_000), 19_300_000), None);
         // One whose work this resident never saw says nothing of it.
         assert_eq!(told.now_of("other", done(5), Rest::default(), 900_000).long_work, None);
     }
@@ -416,7 +456,7 @@ mod tests {
         let counts = counts(
             sessions.as_object().unwrap().iter().map(|(id, row)| (id.as_str(), &row["facts"])),
             &seen,
-            &HashMap::new(),
+            &HashMap::from([("bot_ada".to_owned(), "ses_a".to_owned())]),
         );
         let ada = &counts["bot_ada"];
         assert_eq!(

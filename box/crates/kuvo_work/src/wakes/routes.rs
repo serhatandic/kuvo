@@ -163,7 +163,7 @@ fn string(value: &Value) -> String {
     }
 }
 
-fn random_letters(folder: &Path) -> std::io::Result<String> {
+pub(super) fn random_letters(folder: &Path) -> std::io::Result<String> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     for _ in 0..32 {
         let mut bytes = [0; 6];
@@ -180,6 +180,7 @@ fn random_letters(folder: &Path) -> std::io::Result<String> {
 }
 
 /// Something `kuvo-wake` would refuse, in its words (a client shows them).
+#[derive(Debug)]
 pub(crate) struct Said(pub(crate) String);
 
 impl Wakes {

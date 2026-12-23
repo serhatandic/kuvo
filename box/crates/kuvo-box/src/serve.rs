@@ -227,6 +227,9 @@ pub async fn run(
     // Enrollment is available on every computer. Use its registered routes for
     // both kuvo/info and the feature list peers need when they start.
     let mut routes = Registry::new();
+    let at_computer = kuvo_peers::at_computer::AtComputer::open(home.join("run"), std::sync::Arc::new(kuvo_peers::setup_lists::system_clock));
+    at_computer.register(&mut routes);
+    let app_lines = routes.app_lines();
     setup.handle().register_enrollment(&mut routes);
     let group_chats = features::GROUP_CHATS;
     // Exercise the real Group chats service in the disposable inventory fixture
@@ -323,6 +326,7 @@ pub async fn run(
     let work_settings =
         kuvo_work::work::WorkSettings::new(home, &account, kind == ComputerKind::Mac);
     let work_asks = kuvo_work::work::session_asks::WorkAsks::new(home, work_settings.clone());
+    let group_chat_asks = kuvo_work::group_chats::OpenAsks::default();
     let engine = engine
         .with_session_ownership(Arc::new(super::session_ownership::OwnerPort(
             owners.clone(),
@@ -382,6 +386,8 @@ pub async fn run(
     let mut agent_turns = None;
     let mut agent_reads = None;
     let mut carrying = None;
+    let plan_book = agents::suggestions::PlanBook::new(limits.clone());
+    let mut suggestions = None;
     kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac);
     crate::box_app::register(
         &mut routes,
@@ -461,10 +467,11 @@ pub async fn run(
         peers
             .follow_notice_asks(
                 runs.notice_requests()
-                    .with_more(super::vault_asks::live_requests(&vault, &work_asks, &proposals))
+                    .with_more(super::vault_asks::live_requests(&vault, &work_asks, &proposals, &group_chat_asks))
                     .with_unreadable(vault.requests_unreadable()),
             )
             .await?;
+        runs.use_person(at_computer.presence());
         agent_handover = Some((runs.clone(), runtime.clone()));
         if analytics.is_some() {
             analytics::watch_stalls(runs.changes());
@@ -475,6 +482,16 @@ pub async fn run(
             runs.clone(),
         ));
         agents::asks::register(runs.clone(), sessions.clone(), &mut routes);
+        let suggested = kuvo_agents::suggestions::Suggestions::start(
+            accounts.clone(),
+            sessions.clone(),
+            runs.clone(),
+            home.to_owned(),
+            kind == ComputerKind::Mac,
+            Arc::new(plan_book.clone()),
+        );
+        agents::suggestions::register(suggested.clone(), sessions.clone(), &mut routes);
+        suggestions = Some(suggested);
         agents::asks::follow(runs.clone(), sessions.clone(), accounts.feed().clone());
         let inventory = agents::sessions::Inventory {
             store: sessions.clone(),
@@ -545,7 +562,6 @@ pub async fn run(
             events: Default::default(),
         }))
     };
-    let group_chat_sessions = group_chats.map(|open| (open, sessions.clone()));
     // The native background-stop route uses the same attached agent-session source as bot work.
     agents::sessions::register(
         sessions,
@@ -713,6 +729,7 @@ pub async fn run(
         engine.clone(),
         sessions.clone(),
         agent_settings_feed.clone(),
+        suggestions,
         work_queue.archive_forward(),
         worktrees.clone(),
     );
@@ -926,6 +943,7 @@ pub async fn run(
     proposals.attach_engine(engine.clone());
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
     wakes.register(&mut routes);
+    wakes.use_person(at_computer.presence());
     // (A machine names itself on its asks; a Mac's own aren't named.)
     let asks_machine = (kind != ComputerKind::Mac).then(|| bot_name.clone());
     kuvo_work::asks::Asks::new(home, asks_machine, engine.clone())
@@ -1007,6 +1025,7 @@ pub async fn run(
     .with_background(agent_background.clone())
     .with_limits(limits.clone())
     .with_work_asks(work_asks.clone())
+    .with_group_chat_asks(group_chat_asks)
     .with_proposals(proposals.clone(), resident_marketplace.service.clone())
     .with_suggestions(usage_settings.clone())
     .with_resets(resets.clone());
@@ -1020,6 +1039,7 @@ pub async fn run(
     let _vault_news = work.follow_vault_asks(vault.session_waiting());
     let _work_news = work.follow_work_asks();
     let _offer_news = work.follow_offers();
+    let _group_chat_news = work.follow_group_chat_asks();
     let _work_answers = work.answer_work_asks();
     let _asks_end = super::vault_asks::end_with_conversations(engine.clone(), vault.clone(), work_asks.clone(), proposals.clone());
     if let Some(native) = browser_tools.as_ref() {
@@ -1063,8 +1083,8 @@ pub async fn run(
             }
         });
     }
-    if let Some((open, store)) = group_chat_sessions {
-        let service = open(home, &peers, &work, &work_queue, store, engine.clone()).await;
+    if let Some(open) = group_chats {
+        let service = open(home, &peers, &work, &work_queue, engine.clone()).await;
         kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id, Some(Arc::new(engine.clone())));
     }
     let groups = if let Some(source) = engine.agent_source() {
@@ -1211,6 +1231,7 @@ pub async fn run(
     .with_history(usage_settings, limits.clone())
     .with_directory(peers.reader())
     .with_cursor(standalone_plans.clone());
+    plan_book.count_in(insights.clone());
     // The accepted roster is already available. Bind the saved Insights
     // projection before requests can arrive, not after the peer follower starts.
     if let Err(error) = insights.peer_roster(usage_history_peers::scope(
@@ -1295,6 +1316,7 @@ pub async fn run(
             resets.clone(),
         ))
     });
+    let at_computer = tokio::spawn(at_computer.follow(peers.reader(), peers.relay_handle(), app_lines));
     let history_peers = peers.relay_handle().map(|relay| {
         tokio::spawn(usage_history_peers::follow(
             insights,
@@ -1780,6 +1802,7 @@ pub async fn run(
     if let Some(task) = price_watch {
         task.abort();
     }
+    at_computer.abort();
     if let Some(task) = limits_peers {
         task.abort();
     }

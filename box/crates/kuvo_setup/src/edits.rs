@@ -223,16 +223,24 @@ pub(crate) fn rows(files: &Files) -> Result<Vec<Outgoing>, Error> {
     Ok(rows)
 }
 
-/// Whether an outbox file is only this computer's report of its Chief traces naming no Chief:
-/// every computer files one as it starts, so it isn't work of its own (it reports again into a
-/// setup it joins). Anything unreadable counts as work.
-pub(crate) fn traceless_report(files: &Files, name: &str) -> bool {
+/// Only startup reports in an otherwise empty setup. The caller has checked
+/// the accepted values in the link. Unreadable files still count as work.
+pub(crate) fn bootstrap_edit(files: &Files, name: &str) -> bool {
     let Some(operation) = name.strip_suffix(".json").filter(|id| safe_token(id, 43, 43)) else {
         return false;
     };
     let Ok(Some(row)) = read_outgoing(files, operation) else {
         return false;
     };
+    if row.reference.kind == SharedKind::SetupChoices {
+        // A completed receipt can outlast the standalone identity. If it
+        // hasn't settled, check the actual fields against the original owner.
+        return row.recovery.is_empty() && match &row.queued_edit {
+            Some(queued) => queued.edit.fields.as_ref()
+                .is_some_and(|fields| crate::choices::only_own(fields, &row.owner)),
+            None => row.receipt["status"] == "committed",
+        };
+    }
     row.reference.kind == SharedKind::SetupPrimaryBotReports
         && row.queued_edit.as_ref().is_none_or(|queued| {
             queued.edit.fields.as_ref().is_some_and(|fields| {

@@ -11,7 +11,9 @@ pub(super) fn combine(blocks: &mut Vec<Block>, saving: bool) {
     let Some(sessions) = blocks.iter().position(|block| matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key == "row-agent") && rows.iter().any(|row| row.key == "row-thinking"))) else { return };
     let Block::Group(title, _, rows) = &mut blocks[models] else { return };
     let mut model = rows.remove(rows.iter().position(|row| row.key == "row-new-model").unwrap());
-    *title = "Session Titles and Subagents".into();
+    // (A computer that suggests prompts has that model here too.)
+    let suggests = rows.iter().any(|row| row.key == "row-suggestion-model");
+    *title = if suggests { "Titles, Subagents and Suggestions" } else { "Session Titles and Subagents" }.into();
     let Block::Group(_, note, rows) = &mut blocks[sessions] else { return };
     model.title = "Default model".into();
     if saving {

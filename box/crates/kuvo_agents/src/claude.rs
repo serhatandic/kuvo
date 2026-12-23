@@ -508,12 +508,9 @@ impl Agent for Claude {
         &'a self,
         prompt: &'a str,
         model: Option<&'a crate::session::ModelRef>,
-    ) -> AdapterCall<'a, String> {
-        Box::pin(generate::answer(
-            self.program.clone(),
-            prompt.to_owned(),
-            model.cloned(),
-        ))
+    ) -> AdapterCall<'a, crate::generate::OneOff> {
+        let (program, prompt, model) = (self.program.clone(), prompt.to_owned(), model.cloned());
+        Box::pin(crate::generate::stoppable(move |stop| generate::answer(program, prompt, model, stop)))
     }
 
     fn account_identity(&self) -> BoxFuture<'_, Option<String>> {

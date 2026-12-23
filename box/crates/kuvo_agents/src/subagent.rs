@@ -142,6 +142,7 @@ impl ChildTurn {
         Some(Arc::new(crate::turn_sink::AskPort {
             asks: port.asks.clone().with_child_replies(self.id.clone()),
             policy: port.policy.clone(),
+            store: port.store.clone(),
         }))
     }
 
@@ -150,6 +151,7 @@ impl ChildTurn {
             let _ = self.permissions.set(Arc::new(crate::turn_sink::AskPort {
                 asks: parent.asks.child(turn.into()),
                 policy: parent.policy.clone(),
+                store: parent.store.clone(),
             }));
         }
     }
@@ -163,6 +165,7 @@ impl ChildTurn {
             let remembered = book.remembered(&parent);
             let _ = self.permissions.set(Arc::new(crate::turn_sink::AskPort {
                 asks: book.for_turn(parent.clone(), turn.into()),
+                store: self.store.clone(),
                 policy: Arc::new(ChildRules {
                     parent,
                     store: self.store.clone(),

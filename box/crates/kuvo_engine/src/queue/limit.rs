@@ -108,6 +108,15 @@ pub(crate) async fn automatic_resume(engine: &Engine, session: &str, error: &Val
     decision.await
 }
 
+/// Whether a turn that ended at a limit at `ended`, and that the queue was to go on with, still
+/// goes on by itself: held for a reset, a try or a cap of yours, or let go since.
+pub(crate) async fn goes_on_still(engine: &Engine, session: &str, ended: u64) -> bool {
+    engine.queues.get(session).await.is_ok_and(|queue| match &queue.limit_stop {
+        Some(stop) => stop.releasing || stop.goes_on().is_some(),
+        None => !queue.is_paused() && queue.resumed.is_some_and(|resumed| resumed >= ended),
+    })
+}
+
 /// How long a message may wait at a limit and still go by itself when it resets.
 pub(crate) const OLD: u64 = 7 * 24 * 3_600_000;
 
@@ -118,6 +127,12 @@ const CHECKS: [u64; 5] = [15, 30, 60, 120, 240];
 impl LimitStop {
     pub(super) fn due(&self, now: u64) -> bool {
         self.cap.is_none() && self.resets_at.is_some_and(|reset| reset <= now)
+    }
+
+    /// Whether what it holds goes on by itself, and when where that's known.
+    pub(super) fn goes_on(&self) -> Option<Option<u64>> {
+        (!self.releasing && (self.cap.is_some() || self.resets_at.is_some() || self.check_at().is_some()))
+            .then_some(self.resets_at)
     }
 
     /// When a try goes by itself where its reset isn't known; none for an account that may cost
@@ -249,7 +264,7 @@ pub(super) fn said(home: &Path, account: Option<&str>, status: Status, now: u64)
 
 /// When, in the person's time zone, as words go on from "goes on": "at 15:11", "tomorrow at
 /// 05:26", "Friday at 05:26" within the week, else "Dec 21 at 05:26".
-pub(crate) fn when(home: &Path, at: u64, now: u64) -> String {
+pub fn when(home: &Path, at: u64, now: u64) -> String {
     let zone = display_zone(home);
     let zoned = |ms: u64| Timestamp::from_millisecond(i64::try_from(ms).unwrap_or(i64::MAX)).map(|at| at.to_zoned(zone.clone()));
     let (Ok(at), Ok(now)) = (zoned(at), zoned(now)) else { return String::new() };
@@ -957,7 +972,7 @@ async fn go_on_note(engine: &Engine, target: super::Target<'_>, session: &str, t
         delivery: super::Delivery::Queue,
         send_now: false,
         files: Vec::new(),
-        metadata: Some(serde_json::json!({ "kuvo": { "note": { "from": "Kuvo", "line": "" } } })),
+        metadata: Some(serde_json::json!({ "kuvo": { "note": { "from": "Kuvo", "line": "" }, "goesOn": true } })),
     };
     if hold_at_cap(engine, target, session).await? {
         engine.queues.keep_for_turn(session, &prompt, None, None, None, true).await?;

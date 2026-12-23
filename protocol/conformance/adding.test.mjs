@@ -394,6 +394,20 @@ test("an installer code binds one computer, survives a retry, and keeps its iden
   assert.deepEqual(roster(theirs.json), roster(primaryView.json));
 });
 
+// Starting a resident reports its own settings even if nobody did any work.
+async function startIndependently(applicant) {
+  const independent = applicant.start();
+  const ready = applicant.connect(await independent.ready());
+  const own = await ready("GET", "kuvo/setup");
+  assert.equal(own.json.you.role, "primary", own.text);
+  const key = own.json.you.key;
+  await until(() => readJSON(path.join(applicant.home, "run", "link.json"))
+    .shared?.setupChoices?.value?.["otherComputers:" + key],
+    "The independent computer never reported its own settings.");
+  await independent.stop();
+  return key;
+}
+
 test("an expired installer code is refused and leaves the computer out, and a fresh one joins", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);
   const main = await computer("Studio");
@@ -406,6 +420,7 @@ test("an expired installer code is refused and leaves the computer out, and a fr
   const expired = JSON.parse(Buffer.from(invite.json.code.slice("kuvo-add-1.".length), "base64url"));
   expired.expires = Date.now() - 1;
   const code = "kuvo-add-1." + Buffer.from(JSON.stringify(expired)).toString("base64url");
+  const standalone = await startIndependently(applicant);
   const before = readJSON(path.join(applicant.home, "run", "link.json"));
   const refused = await applicant.join(code);
   assert.equal(refused.code, 1, refused.log);
@@ -414,7 +429,9 @@ test("an expired installer code is refused and leaves the computer out, and a fr
   assert.equal((await ask("GET", "kuvo/setup")).json.computers.length, 1);
   const fresh = await applicant.join(invite.json.code);
   assert.equal(fresh.code, 0, fresh.log);
-  assert.ok((await ask("GET", "kuvo/setup")).json.computers.some(row => row.name === "Workshop"));
+  const joined = (await ask("GET", "kuvo/setup")).json.computers.find(row => row.name === "Workshop");
+  assert.ok(joined);
+  assert.notEqual(joined.key, standalone, "a fresh installer code still rotates the standalone keys");
 });
 
 test("the main refuses a code whose stored invitation has expired even when the code still says it is valid", { timeout: 90000 }, async t => {
@@ -838,14 +855,7 @@ for (const confirmed of [false, true]) {
     const main = await computer("Studio");
     const applicant = await computer("Workshop");
     const stranger = await computer("Spare");
-    {
-      // Its own resident ran first: the empty stores it opened aren't setup data.
-      const independent = applicant.start();
-      const ready = applicant.connect(await independent.ready());
-      const own = await ready("GET", "kuvo/setup");
-      assert.equal(own.json.you.role, "primary", own.text);
-      await independent.stop();
-    }
+    await startIndependently(applicant);
     const ask = main.connect(await main.start().ready());
     const original = (await ask("GET", "kuvo/setup")).json;
     const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
@@ -876,6 +886,7 @@ for (const confirmed of [false, true]) {
         await until(() => confirmed ? roster().boxes.length === 2 : delayed,
           () => `The enrollment did not reach its saved claim.\n${child.log()}`);
         const current = applicantLink();
+        assert.equal(current.joinWork, undefined, "startup alone must leave the new-work check armed");
         held = current.installerClaim;
         independentSetup = current.setup.id;
         assert.equal(current.setup.role, "primary");

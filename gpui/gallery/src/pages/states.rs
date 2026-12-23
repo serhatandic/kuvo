@@ -1,6 +1,6 @@
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, StyledImage as _, Window, div};
 use kuvo_ui::{
-    ActiveTheme, AnswerKind, AnswerLine, Button, ButtonSize, CouldntLoad, Empty, IconName, ListHeader, ListRow, LoadingLabel, LoadingRows, PageLine, RowShape, StyledType, TypeSize,
+    ActiveTheme, AnswerKind, AnswerLine, Button, ButtonSize, CouldntLoad, Empty, IconName, ListHeader, ListRow, LoadingLabel, LoadingRows, LoadingText, PageLine, RowShape, StyledType, TypeSize,
     theme::space,
 };
 
@@ -11,7 +11,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
         "Loading, couldn’t load, nothing there",
         "What a list or a page says while its data is on its way, when it couldn’t be read, and when there’s nothing in it. Never a blank or a 0 for what isn’t known yet.",
         vec![
-            section("Loading: a region, and one row", loading(cx), cx),
+            section("Loading: a region, a text, and one row", loading(cx), cx),
             section("A list: being read, read, couldn’t be read, trying again. Nothing moves between them", list_places(cx), cx),
             section("Under a page’s title: what it’s for, or what’s late, in one place", page_lines(cx), cx),
             section("What came of a press: one held line, under a field or on its own", answers(cx), cx),
@@ -47,6 +47,7 @@ fn loading(cx: &App) -> impl IntoElement {
         cx,
         [
             ("A region being read (appears after 200 ms, pulsing)", LoadingLabel::new("g-loading", "Loading sessions…").into_any_element()),
+            ("A text being read: its lines’ shapes, still", LoadingText::new("g-loading-text", "Loading the note").into_any_element()),
             ("One line of a list of its own (a turn's earlier steps)", LoadingLabel::new("g-loading-flush", "Loading earlier steps…").flush().into_any_element()),
             ("One row of a list", div().flex().flex_col().child(row("g-loading-row-1", "Fix sign-up form", true)).child(ListRow::new("g-loading-row-2", "").body(LoadingLabel::new("g-loading-compact", "Loading more…").compact()).in_card(false, true)).into_any_element()),
         ],
@@ -175,6 +176,14 @@ fn empty(cx: &App) -> impl IntoElement {
                 div().flex().flex_col().child(ListHeader::new("g-empty-header", "Saved sign-ins")).child(Empty::new("g-empty-card", "No sign-ins saved yet.").then("Kuvo saves one when an agent signs in.").in_card(true, true)).into_any_element(),
             ),
             ("A list with nothing in it", Empty::new("g-empty-boxed", "No skills yet.").then("Skills teach your agents how to do one thing well.").action(add()).boxed().into_any_element()),
+            (
+                "One of a page’s views, where its rows would start",
+                Empty::new("g-empty-page", "Nothing yet")
+                    .then("Mira writes down here what it should still know next time. You can change or remove any of it.")
+                    .action(Button::new("g-empty-page-tell", "Tell It Something").size(ButtonSize::Small))
+                    .page()
+                    .into_any_element(),
+            ),
             ("Filling a view", Empty::new("g-empty-whole", "No Bots Yet").icon(IconName::Bot).then("A bot leads work and hands it to sessions.").action(Button::new("g-empty-new-bot", "New Bot").size(ButtonSize::Small).primary()).whole().into_any_element()),
         ],
     )

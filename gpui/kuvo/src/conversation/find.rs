@@ -141,6 +141,8 @@ impl ConversationView {
             // A literal query. Unicode case folding must still yield offsets in the original text.
             if let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(query)).case_insensitive(true).build() {
                 for (entry, &revision) in self.entries.iter().zip(&self.revisions) {
+                    // (A bot's line while it works opens nothing: what it did is found once it's done.)
+                    if self.bot.is_some() && matches!(entry, Entry::Working(_)) { continue; }
                     let row = SharedString::from(entry.key().to_owned());
                     if !search.rows.get(&row).is_some_and(|cached| cached.revision == revision) || matches!(entry, Entry::Outgoing { .. } | Entry::Working(_)) {
                         let opened = entries::search_folds(entry, None);

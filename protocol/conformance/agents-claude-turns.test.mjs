@@ -1893,8 +1893,10 @@ for (const count of [1, 3]) {
       };
       assert.deepEqual(await next(), []);
       bot.go("ask");
-      const [card] = await next();
-      assertMatch(card, { kind: "question", session, posted: true });
+      const posted = await next();
+      assert.equal(posted.length, 1);
+      const [card] = posted;
+      assertMatch(card, { kind: "question", session, posted: true, shown: { waits: false } });
       assert.deepEqual(card.questions.map(q => q.question), questions.map(q => q.question));
       const rows = await until(async () => {
         const rows = await bot.rows(session);
@@ -1912,6 +1914,8 @@ for (const count of [1, 3]) {
       bot.go("finish");
       await bot.idles(session, 2);
       await until(async () => (await now()).asking === 1, "The idle bot lost its question.");
+      // Only when the bot finishes its other work does this question need the user's answer.
+      assert.deepEqual(await next(), [{ ...card, shown: { ...card.shown, waits: true } }]);
       const answers = Object.fromEntries(card.questions.map(q => [q.key, q.options[0].value]));
       await answerSessionAsk(listener, session, card.id, { answers });
       assert.deepEqual(await next(), []);

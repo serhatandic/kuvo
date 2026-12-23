@@ -401,7 +401,7 @@ async fn an_open_edit_holds_a_waiting_box_message_until_saved_or_cancelled() {
         delivery: crate::queue::Delivery::Queue,
         send_now: false,
         files: Vec::new(),
-        metadata: None,
+        metadata: Some(json!({ "kuvo": { "person": true } })),
     };
     assert!(engine.queues.keep(SESSION, &prompt, Some("original"), None, None).await.unwrap());
     let waiting = |engine: &Engine| {
@@ -451,7 +451,7 @@ async fn a_waiting_box_edits_hold_lapses_without_renewal() {
         delivery: crate::queue::Delivery::Queue,
         send_now: false,
         files: Vec::new(),
-        metadata: None,
+        metadata: Some(json!({ "kuvo": { "person": true } })),
     };
     assert!(engine.queues.keep(SESSION, &prompt, Some("original"), None, None).await.unwrap());
     let path = format!("kuvo/sessions/{SESSION}/queue/{id}/edit");

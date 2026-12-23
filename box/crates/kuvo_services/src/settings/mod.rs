@@ -147,6 +147,7 @@ impl Section {
 }
 
 struct Settings {
+    tabs: tabs::Reads,
     home: PathBuf,
     account: PathBuf,
     config_file: PathBuf,
@@ -160,6 +161,8 @@ struct Settings {
     engine: kuvo_engine::Engine,
     sessions: kuvo_engine::LocalSessions,
     agent_feed: Option<kuvo_agents::feed::Feed>,
+    /// The next prompts suggested here; none where no coding agents run.
+    suggestions: Option<kuvo_agents::suggestions::Suggestions>,
     watches: WatchHub,
     archive_forward: Arc<dyn ArchiveForward>,
     turns: [Mutex<()>; Section::ALL.len()],
@@ -173,8 +176,6 @@ struct Settings {
     removal: removal::Standing,
     /// Local account slots to keep visible read-only during a restart.
     last_agents: std::sync::Mutex<Vec<Value>>,
-    /// Your computers' integration tokens as last heard, for the Vault (#5638).
-    integration_tokens: std::sync::Mutex<vault::IntegrationTokens>,
     /// This Mac's screen, where Open System Settings asked from another computer opens its pane.
     screen: Arc<dyn crate::mac_permissions::Screen>,
     /// The permissions whose pane was opened on this Mac's screen just now, and when.
@@ -322,8 +323,9 @@ struct Context {
     /// Read for a search (`search.rs`): Storage starts no measuring and lists no sessions, and the
     /// Vault reads no activity.
     searching: bool,
-    /// Bound each independent read for a whole-tab answer.
-    tab_read: bool,
+    parts: Option<Arc<tabs::Parts>>,
+    refresh: bool,
+    vault_action: Option<vault::Needs>,
     whole_tab: bool,
     /// Asked by an agent's tool (`by_agents.rs`): a search leaves the Vault out, and this setup's
     /// usage settings are sent to its main computer from any of its computers.
@@ -359,7 +361,9 @@ impl Context {
             vault_client: Default::default(),
             quiet: false,
             searching: false,
-            tab_read: false,
+            parts: None,
+            refresh: true,
+            vault_action: None,
             whole_tab: false,
             for_agent: false,
             person: None,
@@ -372,18 +376,6 @@ impl Context {
     }
 
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
-        // (What deleting sessions takes is only read too.)
-        if self.tab_read && (method == Method::GET || path == "kuvo/sessions/deletes") {
-            let mut ctx = self.clone();
-            ctx.cancel = self.cancel.child_token();
-            let _cancel = ctx.cancel.clone().drop_guard();
-            return tokio::time::timeout(Duration::from_millis(1250), ctx.ask_inner(method,path,body)).await
-                .unwrap_or_else(|_| Err(refused(StatusCode::GATEWAY_TIMEOUT, "This part took too long to answer. Try again.")));
-        }
-        self.ask_inner(method,path,body).await
-    }
-
-    async fn ask_inner(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let receipt = method == Method::PATCH && path == "kuvo/config";
         let request = DispatchRequest {
             method,
@@ -600,7 +592,10 @@ async fn changed(
     action_id: Option<String>,
     given: Value,
 ) -> Result<Value, Refusal> {
-    let ctx = ctx.clone();
+    let mut ctx = ctx.clone();
+    if section == Section::Vault {
+        ctx.vault_action = Some(vault::Needs::for_row(&id,action_id.as_deref(),&given["values"]));
+    }
     let _turn = ctx.settings.turns[section as usize].lock().await;
     let page = ctx.read(section).await;
     let row = find_row(&page, &id).ok_or_else(|| missing("That isn't on this page now."))?;
@@ -783,12 +778,14 @@ pub fn register(
     engine: kuvo_engine::Engine,
     sessions: kuvo_engine::LocalSessions,
     agent_feed: Option<kuvo_agents::feed::Feed>,
+    suggestions: Option<kuvo_agents::suggestions::Suggestions>,
     archive_forward: Arc<dyn ArchiveForward>,
     worktrees: crate::git::Worktrees,
 ) -> ArchiveHandle {
     claude::register(routes, home.clone(), account.clone(), is_mac);
     let config_file = crate::config::ConfigPaths::for_home(&home, is_mac).config_file;
     let settings = Arc::new(Settings {
+        tabs: Default::default(),
         home,
         account,
         config_file,
@@ -800,6 +797,7 @@ pub fn register(
         engine,
         sessions,
         agent_feed,
+        suggestions,
         watches: WatchHub::default(),
         archive_forward,
         turns: std::array::from_fn(|_| Mutex::new(())),
@@ -810,7 +808,6 @@ pub fn register(
         mcp_sign_ins: Default::default(),
         removal: Default::default(),
         last_agents: Default::default(),
-        integration_tokens: Default::default(),
         screen: crate::mac_permissions::screen(),
         opened: Default::default(),
     });
@@ -990,6 +987,11 @@ pub fn register(
                 )?;
                 if section == Section::Vault && vault::only_shows(&decoded(call.param("row")), &decoded(call.param("action"))) {
                     return Ok(typed(json!({"fields":[],"ready":false})));
+                }
+                if section == Section::Vault {
+                    let row=decoded(call.param("row"));
+                    let action=decoded(call.param("action"));
+                    ctx.vault_action = Some(vault::Needs::for_row(&row,Some(&action),&given["values"]));
                 }
                 let page = ctx.read(section).await;
                 let row = find_row(&page, &decoded(call.param("row")))

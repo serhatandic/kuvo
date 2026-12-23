@@ -15,8 +15,9 @@ This app's own, on this Mac, with what's the same on all your computers:
 - **Kuvo Account**, **General** (with **Clock**, the time zone wake-ups go by, and **Browser**, its search engine and whether Kuvo offers to save sign-ins), **Appearance** (light, dark or automatic, and text size) and **Notifications** (including plan usage notices).
 - **Keyboard** and **Privacy**.
 - **Updates**: which computers have the newest Kuvo, and how new versions of Kuvo and of your coding agents are installed on all of them.
-- **Agents**: instructions for every session, the model and agent new ones start with, branch names, commit and pull request instructions, and your subagents.
+- **Agents**: instructions for every session, the model and agent new ones start with, the model that suggests what to write next, branch names, commit and pull request instructions, and your subagents.
 - **Permissions**: what agents may do without asking.
+- **Vault**: the sign-ins, keys, files and notes your bots can use.
 
 A choice changed on one computer counts on all of them. For a day, its row says which computer changed it and what it was, with **Undo**. Where a computer can't use what's chosen, the row says so and what happens there.
 
@@ -29,7 +30,6 @@ Each computer keeps these for itself. Pick the computer in the sidebar, then a t
 - **Agents**: **Conversations** (when long ones are summarized, and whether agents suggest bots).
 - **Permissions**: how much new sessions ask.
 - **Projects**: **New Projects** (where projects your bots make go).
-- **Vault**.
 - **Storage**: how much is free, what Kuvo takes, its worktrees and where new ones go, old sessions and downloads.
 - **Advanced**: removing Kuvo from the computer, and anything else.
 

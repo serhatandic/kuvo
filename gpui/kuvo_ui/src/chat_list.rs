@@ -38,6 +38,8 @@ pub struct ChatListState {
     pending: Rc<RefCell<Option<(String, Pixels)>>>,
     /// The height of what floats over the list's bottom (the composer, and what's stacked on it).
     inset: Rc<Cell<Pixels>>,
+    /// How much of that height the last message doesn't make way for ([`ChatListState::docked_holding`]).
+    covered: Rc<Cell<Pixels>>,
     /// The message whose end stays where it is at the next layout, and how far down the view that is.
     held: Rc<Cell<Option<(usize, Pixels)>>>,
     /// Room over the first message, so one held in a conversation shorter than the view stays where
@@ -73,7 +75,7 @@ impl ChatListState {
             }
             view.update(cx, |_, cx| cx.notify()).ok();
         });
-        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), _sized: sized }
+        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), _sized: sized }
     }
 
     /// Put inside what floats over the list's bottom, filling it: measures its height as it's laid
@@ -86,7 +88,14 @@ impl ChatListState {
     /// Lay out the floating composer first so a handoff between it and the
     /// transcript uses one frame's geometry, even when both change height.
     pub fn docked(&self, transcript: AnyElement, composer: AnyElement) -> impl IntoElement {
-        Docked { transcript, composer, inset: self.inset.clone() }
+        self.docked_holding(transcript, composer, |_, _| px(0.))
+    }
+
+    /// The same, with the last message staying where it is as the composer grows by `hold` (asked
+    /// once the composer is laid out): that much of it covers the gap under the message instead of
+    /// moving it. No more than that gap, or it would cover the message's words.
+    pub fn docked_holding(&self, transcript: AnyElement, composer: AnyElement, hold: impl Fn(&mut Window, &mut App) -> Pixels + 'static) -> impl IntoElement {
+        Docked { transcript, composer, inset: self.inset.clone(), covered: self.covered.clone(), hold: Box::new(hold) }
     }
 
     /// How much of the list's bottom is under what floats over it.
@@ -354,7 +363,7 @@ impl ChatListState {
         }
         let view = self.list.viewport_bounds();
         match self.list.bounds_for_item(count - 1) {
-            Some(last) => last.bottom() > view.bottom() - self.inset.get() + px(1.),
+            Some(last) => last.bottom() > view.bottom() - self.inset.get() + self.covered.get() + px(1.),
             None => true,
         }
     }
@@ -394,6 +403,8 @@ struct Docked {
     transcript: AnyElement,
     composer: AnyElement,
     inset: Rc<Cell<Pixels>>,
+    covered: Rc<Cell<Pixels>>,
+    hold: Box<dyn Fn(&mut Window, &mut App) -> Pixels>,
 }
 
 impl Element for Docked {
@@ -414,6 +425,7 @@ impl Element for Docked {
         // The transcript still fills the viewport and scrolls under the composer.
         // Its list reads the inset during layout, before either is painted.
         self.inset.set(window.layout_bounds(*composer).size.height);
+        self.covered.set((self.hold)(window, cx));
         self.transcript.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
         self.composer.prepaint(window, cx);
     }
@@ -584,7 +596,7 @@ impl RenderOnce for ChatList {
         let away = self.state.away_from_latest();
         let unseen = self.state.has_unseen();
         let state = self.state.clone();
-        let inset = self.state.inset.get();
+        let (inset, covered) = (self.state.inset.get(), self.state.covered.get());
         let surface = cx.theme().colors.surface;
         let shadow = cx.theme().elevated_shadow();
         let jump = away.then(|| {
@@ -622,7 +634,7 @@ impl RenderOnce for ChatList {
         let row = render.clone();
         let list = list(self.state.list.clone(), move |ix, window, cx| (row.borrow_mut())(ix, window, cx))
             .size_full()
-            .pb(inset + self.bottom_space);
+            .pb((inset + self.bottom_space - covered).max(px(0.)));
         div()
             .relative()
             .size_full()

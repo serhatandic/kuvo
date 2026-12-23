@@ -1,6 +1,6 @@
 //! Native route declarations. The generated types are also the service's view types.
 //! Producers apply to every field in each block, including optional fields.
-use super::{Answers, Route};
+use super::{Answers, Route, reply_fields};
 use serde_json::{Value, json};
 use std::error::Error;
 
@@ -22,7 +22,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "discussing",
         "waitingForEvidence",
         "recording",
-        "closed",
+        "resting",
     ]);
     let stage = choices(&["gather", "propose", "resolve", "record"]);
     let end = choices(&["decided", "open", "stopped", "incomplete"]);
@@ -44,14 +44,17 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         }}}
     }});
     // Host actor supplies identity, title, leader bot ID, revision, lifecycle,
-    // end, activity, unread and attention. Host location stays fixed on moves.
+    // end (of the latest result), activity, unread and attention. `resting` is not an end:
+    // nothing is due, and a message takes it up again. `status` says what goes on, empty at rest. Host location stays fixed on moves.
     // `activity` is the last message in one plain line after who said it ("Mira: It passed."),
-    // or the chat's status before there is one.
+    // or the chat's status before there is one. `waitsForYou` counts the `asks` of its detail.
+    // `waiting`: nobody works, it waits for a member who hasn't begun.
     let summary = json!({"object":{
         "groupChat":group_chat,"hostName":"string","leader":"string","name":"string",
         "otherMembers?":{"list":member},"sessionProviders?":{"map":"string"},
         "revision":"number","state":state,"end?":end,"activityAt":"number",
-        "activity":"string","timeWords":"string","unread":"bool","attention?":"string",
+        "activity":"string","timeWords":"string","unread":"bool","attention?":"string","status":"string",
+        "waitsForYou?":"number","waiting?":"bool",
         "freshness":freshness,"notice?":"string"
     }});
     let list = json!({"object":{
@@ -60,33 +63,40 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
 
     // Host public log. The host stamps sequence, time, kind and attribution.
     // The author supplies public text, reply target and references. Only the
-    // user supplies mentions. System rows describe confirmed transitions.
+    // user supplies mentions. `answers` is the question of a result a user's message answers. System rows describe confirmed transitions.
     let message = json!({"object":{
         "sequence":"number","at":"number","timeWords":"string",
         "kind":choices(&["user","speech","question","pass","added","request","notice","result"]),
         "author?":member,"text":"string","replyTo?":"number","mentions?":{"list":member},
-        "attachments?":{"list":"string"},"resultId?":"string"
+        "attachments?":{"list":"string"},"resultId?":"string","answers?":"string"
     }});
     let page = json!({"object":{"after":"number","through":"number","more":"bool","messages":{"list":message}}});
 
-    // Host result writer freezes the leader's validated findings (or the
-    // host's fallback). Task dispatcher and queue outbox supply live statuses.
+    // Host result writer freezes the leader's validated findings. Every result
+    // stays, oldest first; `newer` is the one after it. `fallback` marks what
+    // older versions wrote by themselves. Task dispatcher and queue outbox
+    // supply live statuses.
     let citations = json!({"object":{"messages":{"list":"number"},"evidence":{"list":"string"}}});
     let decision = json!({"object":{
         "point":"string","text":"string","why":"string","recommendation":"bool","cites":citations
     }});
+    // `positions` says who suggests what. `forYou` while the person is asked, and `answer` once
+    // they, or a later result, settled it.
     let open = json!({"object":{
-        "point":"string","question":"string","missing?":"string","positions":{"list":"string"},"cites":citations
+        "id":"string","point":"string","question":"string","missing?":"string","positions":{"list":"string"},"cites":citations,
+        "forYou?":"bool","answer?":{"object":{"text":"string","by":"string","at":"number","timeWords":"string"}}
     }});
+    // A part's `words` say how far it is, empty while it's only proposed.
     let task = json!({"object":{
         "id":"string","member":member,"task":"string","dependsOn":{"list":"string"},
         "status":choices(&["proposed","pending","started","completed","failed","refused","cancelled"]),
         "words":"string"
     }});
     let result = json!({"object":{
-        "id":"string","end":end,"fallback":"bool","summary":"string",
+        "id":"string","at":"number","leader":"string","newer?":"string",
+        "end":end,"fallback":"bool","summary":"string",
         "decided":{"list":decision},"open":{"list":open},"tasks":{"list":task},
-        "answerConversation?":"string","note?":{"object":{
+        "note?":{"object":{
             "item":"string","number":"number","status":choices(&["pending","saved","failed"]),"words":"string"
         }}
     }});
@@ -96,6 +106,25 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "operation":"string","groupChat?":group_chat,"status":choices(&["pending","accepted","failed"]),
         "revision?":"number","sequence?":"number","words?":"string"
     }});
+    // What the chat asks the person, drawn and worded as a conversation's asks are: the questions
+    // of its results that are theirs (`question:<result>:<n>`), then handing out the work
+    // (`split:<result>`).
+    let (shown, proposal): (Value, Value) =
+        (serde_json::from_str(reply_fields::SHOWN)?, serde_json::from_str(reply_fields::PROPOSAL)?);
+    let ask = json!({"oneOf":[
+        {"label":"Question","shape":{"object":{
+            "id":"string","kind":{"literal":"question"},"session":"string","title":"string","posted":"bool","shown":shown,
+            "questions":{"list":{"object":{"key":"string","question":"string","multiple":"bool","custom":"bool","required":"bool",
+                "options":{"list":{"object":{"value":"string","label":"string","description?":"string"}}}}}}
+        }}},
+        {"label":"Work","shape":{"object":{
+            "id":"string","kind":{"literal":"other"},"session":"string","title":"string","message":"string","dismiss":"bool",
+            "posted":"bool","shown":shown,"proposal":proposal
+        }}}
+    ]});
+    // `waiting` is who the chat waits for and why, from what's confirmed: never from the time that
+    // passed. `goOn` says it can go on without them, `leaders` who could lead instead of a leader.
+    // `whyWords` is empty while a turn has only just begun: `status` says that.
     // Host actor supplies purpose, ordered admissions, floor, wait, stage
     // and available actions. Serving computer masks stale actions/speakers. `line` is what the
     // speaker's turn does now (`activity`: PROTOCOL.md, "What a turn is doing"), where it runs on
@@ -109,8 +138,19 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         }}},
         "speaker?":member,"speakerPrompt?":"string","stage?":stage,"stageWords?":"string","status":"string","line?":"any",
         "wait?":{"object":{"reason":"string","neededBy":"number","computer":computer}},
-        "page?":page,"result?":result,"deliveries":{"list":receipt},
-        "actions":{"object":{"send":"bool","stop":"bool","viewed":"bool","startWork":"bool"}}
+        "rest?":{"object":{
+            "reason":choices(&["result","answered","stopped","noAnswer","failed","unavailable","earlier"]),
+            "at":"number","member?":member,"words?":"string","leaders?":{"list":member}
+        }},
+        "waiting?":{"object":{
+            "id":"string","kind":choices(&["turn","joining"]),"member":member,"leads":"bool",
+            "since":"number","sinceWords":"string",
+            "why":choices(&["sending","offline","queued","noReply","limit"]),"whyWords":"string","until?":"number",
+            "goOn":"bool","leaders":{"list":member}
+        }},
+        "page?":page,"result?":result,"results":{"list":result},"deliveries":{"list":receipt},
+        "asks?":{"list":ask},
+        "actions":{"object":{"send":"bool","stop":"bool","viewed":"bool"}}
     }});
     for (path, response) in [
         ("kuvo/group_chats", &list),
@@ -124,8 +164,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         }))?);
     }
 
-    // Clients mint operation IDs once, echo references, cursor, proposal and
-    // revision from confirmed views and supply only picks and public text.
+    // Clients mint operation IDs once, echo references, cursor and an ask's ID
+    // from confirmed views and supply only picks and public text. An answer with
+    // `yes: false` skips the question, or leaves the work as proposed.
     for (path, body) in [
         (
             "kuvo/group_chats",
@@ -144,8 +185,16 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             json!({"operation":"string","groupChat":group_chat,"through":"number"}),
         ),
         (
-            "kuvo/group_chats/:id/start-work",
-            json!({"operation":"string","groupChat":group_chat,"resultId":"string","revision":"number"}),
+            "kuvo/group_chats/:id/answer",
+            json!({"operation":"string","groupChat":group_chat,"ask":"string","yes":"bool","text?":"string"}),
+        ),
+        (
+            "kuvo/group_chats/:id/go-on",
+            json!({"operation":"string","groupChat":group_chat,"waiting":"string"}),
+        ),
+        (
+            "kuvo/group_chats/:id/lead",
+            json!({"operation":"string","groupChat":group_chat,"leader":"string","waiting?":"string"}),
         ),
     ] {
         answers.routes.push(serde_json::from_value::<Route>(json!({

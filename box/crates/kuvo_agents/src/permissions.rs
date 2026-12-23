@@ -560,7 +560,7 @@ fn changes(action: &str) -> bool {
     matches!(action, "edit" | "write" | "patch")
 }
 
-fn looks(action: &str) -> bool {
+pub(crate) fn looks(action: &str) -> bool {
     matches!(
         action,
         "read" | "glob" | "grep" | "list" | "websearch" | "todowrite" | "todoread" | "question"

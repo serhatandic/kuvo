@@ -21,9 +21,10 @@ const BEFORE_FORMAT: ObjectFormat = ObjectFormat::additive("Choices before every
 pub const BEFORE: &str = "box/choices-before.json";
 
 /// Each choice kept in the computer's settings, and its key there.
-const IN_SETTINGS: [(&str, &str); 6] = [
+const IN_SETTINGS: [(&str, &str); 7] = [
     (choices::MODEL, "model"),
     (choices::SUBAGENT_MODEL, "subagent_model"),
+    (choices::SUGGESTION_MODEL, kuvo_agents::suggestions::SETTING),
     (choices::PERMISSIONS, "permissions"),
     (choices::BRANCH_PREFIX, "branch_prefix"),
     (choices::COMMIT_INSTRUCTIONS, "commit_instructions"),
@@ -92,6 +93,8 @@ pub const SAID_MS: i64 = 24 * 3_600_000;
 /// What the pages say of the choices, beside their values.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Said {
+    /// Values the notices describe, read together with their authors.
+    pub agreed: Map<String, Value>,
     pub changed: BTreeMap<String, Changed>,
     /// Made here, and not at the main computer yet.
     pub waiting: BTreeMap<String, Waiting>,
@@ -111,6 +114,7 @@ pub struct Waiting {
 pub fn said(home: &Path, now: i64) -> Said {
     let common = read(home).unwrap_or_default();
     Said {
+        agreed: common.agreed,
         changed: common.changed.into_iter().filter(|(_, changed)| now - changed.at < SAID_MS).collect(),
         waiting: common.sent.into_iter().map(|(key, sent)| (key, Waiting { value: sent.value, updates: sent.held })).collect(),
         before: common.before,

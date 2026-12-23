@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
     ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, EndKept, IconName, IconSize, Meter, PathLine, ScrollFade,
-    LineWords, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, Worker, WorkingLine,
+    LineWords, MessageActions, MessageFace, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, Worker, WorkingLine, bot_message_inset,
     bot::{Look, Manner, Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, check_mark, count_badge, spinner, words_action},
@@ -37,6 +37,7 @@ pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>
             section("Status dots", dots(cx), cx),
             section("Avatars and faces", avatars(cx), cx),
             section("The line of an agent at work", working(), cx),
+            section("A bot’s message", bot_message(cx), cx),
             section("Meters, chevrons and spinners", meters(cx), cx),
             section("Tabs, fades and path lines", tabs(cx), cx),
             section("The opens mark and breadcrumbs, a solid chip, key caps, and steps", opens(cx), cx),
@@ -226,6 +227,26 @@ fn face_in(state: State, id: &'static str, color: &'static str, shape: &'static 
     canvas(|_, _, _| (), move |bounds, _, window, cx| paint_bot(bounds, shape, color, &pose, &cx.theme().colors.art.bot, window)).size(size)
 }
 
+/// A bot's message: its face where it starts, its words beside it, and its actions under it, which
+/// show while it's pointed at or the keyboard is in them.
+fn bot_message(cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let worker = || Worker::Bot { shape: Shape::Round, color: "violet".into() };
+    let message = |group: &'static str, says: &'static str, shown: bool| {
+        div().group(group).relative().w(px(320.)).pl(bot_message_inset()).pb(px(22.)).text_ui(TypeSize::Body)
+            .child(div().absolute().top_0().left_0().child(MessageFace::new(worker())))
+            .child(says)
+            .child(div().absolute().left(bot_message_inset()).bottom_0().h(px(20.))
+                .child(MessageActions::new(group, group, shown, div().flex().items_center().gap(space::S3).text_ui(TypeSize::Caption).text_color(c.text_faint)
+                    .child("14:32").child(StepCount::new((group, 0usize), None, false).small().on_click(|_, _, _| {})).into_any_element())))
+    };
+    div().flex().gap(space::S8).items_start()
+        .child(message("bot-said", "Point at this one, or tab into it.", false))
+        .child(message("bot-said-shown", "Its steps are open: its actions stay.", true))
+        .child(MessageFace::new(worker()).large())
+        .into_any_element()
+}
+
 /// The one line under a conversation while its agent works, in every state: a bot's face, or its
 /// provider's logo with the turn's steps; and the count a finished turn leaves in its place.
 fn working() -> impl IntoElement {
@@ -247,6 +268,7 @@ fn working() -> impl IntoElement {
         (Look::Work, says("Waiting for a subagent:", "Look for what still reads the old settings file", true)),
         (Look::You, LineWords::plain("Needs your answer")),
         (Look::Shut, noted(says("Ran", "the tests", false), "no word for 2 min")),
+        (Look::Shut, LineWords { strong: true, ..says("Waiting for Neon", "since 12:58 · no reply yet", false) }),
         // (Its words have gone into its reply.)
         (Look::Rest, LineWords::default()),
     ];
@@ -390,6 +412,7 @@ fn opens(cx: &App) -> impl IntoElement {
             .child(kuvo_ui::Keystrokes::new("⌘⇧M"))
             .child(kuvo_ui::Keystrokes::new("⌘K ⌘S"))
             .child(kuvo_ui::KeyCap::key("Esc"))
+            .child(kuvo_ui::KeyButton::new("key-tab", "Tab", "Use this suggestion"))
             .into_any_element(),
         line()
             .child(label("Steps", cx))

@@ -71,6 +71,40 @@ It's apart from the bot's memory: a bot on Antigravity gets and writes its `MEMO
 agent. Anything `agy` keeps itself is in its profile, which every conversation on that account
 shares, so it could carry between bots and ordinary sessions.
 
+## Read and changed on the bot's page (`box/crates/kuvo_work/src/bots/memory.rs`)
+
+`GET kuvo/bots/:id/memory` (feature `bots.memory`) is a read of its own, apart from the page's:
+
+- the list: each note's title, about two lines of what it says, when its file last changed and its
+  revision; newest change first, with `MEMORY.md` on its own (`always`). Asked with the `revision`
+  a client has (`known`), an unchanged list isn't sent again;
+- the texts: only the notes a client names (`text`, or `texts=all`), 256 KB in one answer; what
+  didn't fit is asked for next. The app reads the list as a bot's
+  page opens and the texts it hasn't got as Memory opens, so opening a note waits for nothing
+  more, and an open page nobody changes costs nothing.
+
+A file may start with lines meant for agents (`---`, `name`, `description`…). They're never in the
+text; the summary there, where it's one line, is said as `summary`. A save puts the header back as
+it is in the file now, with only its summary changed, and keeps a byte-order mark and line ends.
+
+`PUT` names the revision the change started from and the words as they were then (`base`). If the
+bot changed the note meanwhile, both changes are kept when they're in different places. Otherwise
+nothing is written: 409 says both (`theirs`, `yours`) and the note as it is now, and the person
+picks. A note the bot removed is only written again on their word (`revision` empty). A file is
+replaced whole, never half written.
+
+`DELETE` removes one note (feature `bots.memory.remove`), at once and with a way back. Its file is
+moved whole, header, permissions and date with it, to `trash/notes/<id>/` in this computer's Kuvo
+folder; the client chose the ID, so asking twice removes once. A note that isn't as the client read
+it stays, and 409 says what it is now. Then the items of `MEMORY.md`'s lists that lead to that note
+and to no other are taken out; a sentence that mentions it stays, it says more than where the note
+is. `removed.json` beside the file has them word for word before they go. `POST …/memory/restore`
+places the file back, never over one the bot wrote there meanwhile, and each item beside the line
+it stood under, or else over: an empty line is no neighbor to go by. Removed notes stay 30 days; those older go when the next one is removed.
+
+An app from before this reads the notes with the page (`memory`, one text with `memoryFile`) and
+saves with `PATCH kuvo/bots/:id`; an app with it does the same with an older computer.
+
 ## Bringing over what Claude Code saved
 
 The box written in TypeScript started Claude Code with its memory in the bot's `memory/`; the Rust

@@ -5,6 +5,12 @@ use kuvo_protocol::routes::*;
 use kuvo_server::{Access, JsonLine, Refusal, Registry, RouteCall, RouteReply};
 use futures_util::{StreamExt, stream::BoxStream};
 use kuvo_engine::GroupActivity as Doing;
+use std::time::Duration;
+use tokio::time::Instant;
+use view::{WaitingFor, Why};
+
+/// A turn that says nothing of itself for this long is waited for. Until then it has just begun.
+const JUST_BEGAN: Duration = Duration::from_secs(10);
 
 /// What this computer's own conversations do for a group chat.
 pub trait Lines: Send + Sync {
@@ -49,8 +55,14 @@ fn speaks_here(detail: &GroupChatDetail, here: &str) -> Option<(String, String)>
 struct Told {
     detail: GroupChatDetail,
     status: String,
+    waiting: Option<WaitingFor>,
     name: String,
     doing: BoxStream<'static, Doing>,
+    said: Doing,
+    /// More may come from `doing`.
+    follows: bool,
+    /// Until when its speaker's turn has only just begun.
+    begins: Option<Instant>,
 }
 
 impl Told {
@@ -62,21 +74,57 @@ impl Told {
             Some(((lines, (name, conversation)), prompt)) => (name, lines.doing(conversation, prompt)),
             None => (String::new(), futures_util::stream::empty().boxed()),
         };
-        Self { status: detail.status.clone(), detail, name, doing }
+        let begins = detail.waiting.as_ref().filter(|w| w.why == Why::NoReply).and_then(|w| {
+            let been = Duration::from_millis(kuvo_store::now_ms_u64().saturating_sub(w.since.as_u64()?));
+            Some(Instant::now() + JUST_BEGAN.checked_sub(been)?)
+        });
+        Self { status: detail.status.clone(), waiting: detail.waiting.clone(), detail, name, doing, said: Doing::Unknown, follows: true, begins }
+    }
+
+    /// As it is now.
+    async fn first(&mut self) {
+        match self.doing.next().await {
+            Some(doing) => self.said = doing,
+            None => self.follows = false,
+        }
+        self.tell();
     }
 
     /// Its next change; false once there's none to come.
     async fn next(&mut self) -> bool {
-        let Some(doing) = self.doing.next().await else { return false };
-        self.detail.status = match doing {
-            Doing::Busy => format!("{} is busy · answers after its current task", self.name),
-            _ => self.status.clone(),
-        };
-        self.detail.line = match doing {
-            Doing::Answers(line) => Some(line),
+        loop {
+            let begun = self.begins;
+            tokio::select! {
+                doing = self.doing.next(), if self.follows => match doing {
+                    Some(doing) => self.said = doing,
+                    None => {
+                        self.follows = false;
+                        continue;
+                    }
+                },
+                () = tokio::time::sleep_until(begun.unwrap_or_else(Instant::now)), if begun.is_some() => self.begins = None,
+                else => return false,
+            }
+            self.tell();
+            return true;
+        }
+    }
+
+    fn tell(&mut self) {
+        let busy = self.said == Doing::Busy;
+        self.detail.status = if busy { format!("{} is busy · answers after its current task", self.name) } else { self.status.clone() };
+        self.detail.line = match &self.said {
+            Doing::Answers(line) => Some(line.clone()),
             _ => None,
         };
-        true
+        self.detail.waiting = self.waiting.clone();
+        if let Some(waiting) = self.detail.waiting.as_mut().filter(|w| w.why == Why::NoReply) {
+            if busy {
+                (waiting.why, waiting.why_words) = (Why::Queued, view::AFTER_ITS_TASK.into());
+            } else if self.begins.is_some() {
+                waiting.why_words.clear();
+            }
+        }
     }
 }
 
@@ -90,7 +138,8 @@ fn followed(mut rx: watch::Receiver<Arc<GroupChatDetail>>, lines: Option<Arc<dyn
             let detail = rx.borrow_and_update().as_ref().clone();
             let sequence = detail.sequence.as_u64().unwrap_or(0);
             let mut told = Told::new(detail, lines.as_deref(), &here);
-            let mut goes_on = told.next().await;
+            told.first().await;
+            let mut goes_on = true;
             told.detail.sequence = (sequence + more_told).into();
             yield told.detail.clone();
             if let Some(page) = &mut told.detail.page {
@@ -188,7 +237,7 @@ pub fn register(routes: &mut Registry, service: Arc<dyn GroupChatService>, here:
 }
 
 /// A held or newer on-disk family must not take down other resident
-/// services or imply an empty group chat list. Keep all ten routes explicit.
+/// services or imply an empty group chat list. Keep every route explicit.
 pub fn register_resident(
     routes: &mut Registry,
     service: Reply<Arc<dyn GroupChatService>>,
@@ -229,7 +278,9 @@ pub fn register_resident(
     write!(post_kuvo_group_chats_id_send, Send);
     write!(post_kuvo_group_chats_id_stop, Stop);
     write!(post_kuvo_group_chats_id_viewed, Viewed);
-    write!(post_kuvo_group_chats_id_start_work, StartWork);
+    write!(post_kuvo_group_chats_id_answer, Answer);
+    write!(post_kuvo_group_chats_id_go_on, GoOn);
+    write!(post_kuvo_group_chats_id_lead, Lead);
     let picker = service.clone();
     routes.register::<get_kuvo_group_chats_candidates::Spec, _, _>(Access::Any, move |_| {
         let picker = picker.clone();
@@ -295,7 +346,7 @@ pub fn register_resident(
             let rx = source.map_err(unavailable)?.detail(group_chat, after).await.map_err(refusal)?;
             let detail = rx.borrow().as_ref().clone();
             let mut told = Told::new(detail, said.as_deref(), &own);
-            told.next().await;
+            told.first().await;
             Ok(RouteReply::json::<200>(told.detail))
         }
     });
@@ -357,6 +408,10 @@ mod tests {
         detail.speaker_prompt = Some("msg_ivy".into());
         detail.speaker = Some(detail.members[0].person.member.clone());
         detail.status = "Ivy is answering…".into();
+        detail.waiting = serde_json::from_value(json!({
+            "id":"grant_ivy","kind":"turn","member":{"bot":"bot_ivy"},"leads":true,"since":kuvo_store::now_ms_u64(),"sinceWords":"12:58",
+            "why":"noReply","whyWords":"no reply yet","goOn":false,"leaders":[]
+        })).unwrap();
         detail
     }
 
@@ -398,8 +453,33 @@ mod tests {
         let mut told = std::pin::pin!(followed(rx, Some(lines.clone()), "keyA".into()));
         let first = told.next().await.unwrap();
         assert_eq!((first.status.as_str(), first.line), ("Ivy is busy · answers after its current task", None));
+        let waiting = first.waiting.unwrap();
+        assert_eq!((waiting.why, waiting.why_words.as_str()), (Why::Queued, "it answers after its current task"));
         lines.0.send_replace(json!({ "ses_ivy": "Reading files" }));
         let next = told.next().await.unwrap();
         assert_eq!((next.status.as_str(), next.line), ("Ivy is answering…", Some(json!("Reading files"))));
+        assert_eq!(next.waiting.unwrap().why, Why::NoReply);
+    }
+
+    /// A turn on an agent that tells nothing, or on another computer: it has just begun, and only
+    /// after a while it's waited for.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_that_says_nothing_of_itself_is_waited_for_after_a_while() {
+        for here in ["keyA", "keyB"] {
+            let lines = Arc::new(Said(watch::channel(json!({})).0));
+            let mut detail = talk();
+            let (tell, rx) = watch::channel(Arc::new(detail.clone()));
+            let mut told = std::pin::pin!(followed(rx, Some(lines.clone()), here.into()));
+            let words = |detail: &GroupChatDetail| detail.waiting.as_ref().unwrap().why_words.clone();
+            assert_eq!(words(&told.next().await.unwrap()), "", "just begun");
+            let began = Instant::now();
+            let next = told.next().await.unwrap();
+            assert_eq!((words(&next).as_str(), next.sequence.as_u64()), ("no reply yet", Some(13)));
+            assert!(began.elapsed() <= JUST_BEGAN);
+            // Opened later, it says so at once.
+            detail.waiting.as_mut().unwrap().since = 1.into();
+            tell.send_replace(Arc::new(detail));
+            assert_eq!(words(&told.next().await.unwrap()), "no reply yet");
+        }
     }
 }

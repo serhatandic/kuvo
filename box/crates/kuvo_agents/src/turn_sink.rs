@@ -91,9 +91,9 @@ impl ResidentSink {
         let sink = Self {
             session,
             provider,
-            store,
             roster,
-            port: Arc::new(AskPort { asks, policy }),
+            port: Arc::new(AskPort { asks, policy, store: store.clone() }),
+            store,
             feed,
             subagents,
             events,
@@ -234,12 +234,25 @@ impl TurnSink for ResidentSink {
 pub(crate) struct AskPort {
     pub asks: TurnAsks,
     pub policy: Arc<dyn TurnPolicy>,
+    pub store: SessionStore,
+}
+impl AskPort {
+    /// The person's answer, which the tool it's for waits for: nothing of it runs meanwhile.
+    async fn answered<T>(&self, call: Option<String>, answer: impl Future<Output = T>) -> T {
+        let from = self.store.wait_begins(self.asks.session(), call.clone()).await;
+        let answer = answer.await;
+        if let Some(from) = from {
+            self.store.wait_ends(self.asks.session(), from, call).await;
+        }
+        answer
+    }
 }
 impl AskSink for AskPort {
     fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
         Some(Arc::new(Self {
             asks: self.asks.clone(),
             policy: self.policy.for_role(rules)?,
+            store: self.store.clone(),
         }))
     }
     fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
@@ -320,11 +333,13 @@ impl AskSink for AskPort {
                     let _ = self.asks.allow_once(&ask.id).await;
                 }
             };
-            let reply = tokio::select! {
-                biased;
-                reply = &mut answer => reply,
-                () = recheck => answer.await,
-            };
+            let reply = self.answered(ask.tool_call_id.clone(), async {
+                tokio::select! {
+                    biased;
+                    reply = &mut answer => reply,
+                    () = recheck => answer.await,
+                }
+            }).await;
             crate::turn_facts::asked(
                 self.asks.session(),
                 kuvo_telemetry::catalog::AskKind::Permission,
@@ -345,7 +360,7 @@ impl AskSink for AskPort {
     fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
         Box::pin(async move {
             let asked = std::time::Instant::now();
-            let answer = self.asks.question(ask).await;
+            let answer = self.answered(ask.tool_call_id.clone(), self.asks.question(ask)).await;
             crate::turn_facts::asked(
                 self.asks.session(),
                 kuvo_telemetry::catalog::AskKind::Question,

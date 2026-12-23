@@ -91,7 +91,9 @@ pub fn parse(source: &str) -> Vec<Block> {
     parse_with(source, |_| false)
 }
 
-fn parse_with(source: &str, internal: impl Fn(&str) -> bool) -> Vec<Block> {
+/// The same, with the links `internal` knows kept too: given to [`Markdown::on_link`], never to the
+/// browser.
+pub fn parse_with(source: &str, internal: impl Fn(&str) -> bool) -> Vec<Block> {
     parse_with_limit(source, internal, usize::MAX, &mut Naming::default()).0
 }
 
@@ -403,6 +405,7 @@ pub struct Markdown {
     id: ElementId,
     blocks: Arc<[Block]>,
     wrap_code: bool,
+    quiet: bool,
     selectable: Option<Selectable>,
     pictures: Option<Pictures>,
     on_link: Option<LinkClick>,
@@ -664,7 +667,7 @@ impl Markdown {
 
     /// Draw already parsed blocks (a file preview or a literal table).
     pub fn from_blocks(id: impl Into<ElementId>, blocks: impl Into<Arc<[Block]>>) -> Self {
-        Self { id: id.into(), blocks: blocks.into(), wrap_code: false, selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None, links_from: crate::links::Place::Conversation }
+        Self { id: id.into(), blocks: blocks.into(), wrap_code: false, quiet: false, selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None, links_from: crate::links::Place::Conversation }
     }
 
     /// Wrap long code lines in narrow document previews; chat keeps its scrolling code cards.
@@ -673,8 +676,20 @@ impl Markdown {
         self
     }
 
+    /// Small and muted: it says more about the words above it.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
     pub fn item_links(mut self, source: &str, open: LinkClick) -> Self {
         self.blocks = parse_with(source, |url| url.strip_prefix("kuvo-item:").is_some_and(|key| key.parse::<u64>().is_ok() || key.strip_prefix("wqi_").is_some_and(|id| !id.is_empty() && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_')))).into();
+        self.on_link = Some(open);
+        self
+    }
+
+    /// What a press on a link of the caller's own does ([`parse_with`]).
+    pub fn on_link(mut self, open: LinkClick) -> Self {
         self.on_link = Some(open);
         self
     }
@@ -714,9 +729,11 @@ impl RenderOnce for Markdown {
         let colors = cx.theme().colors.clone();
         let mut path = Vec::new();
         let draw = Draw { id: &self.id, wrap_code: self.wrap_code, c: &colors, sel: self.selectable.as_ref(), pictures: self.pictures.as_ref(), on_link: self.on_link.as_ref(), item_chip: self.item_chip.as_ref(), inline_items: self.inline_items.as_ref(), links_from: self.links_from, cx };
-        blocks(&draw, &mut path, &self.blocks, TextLevel::Normal)
+        let (level, color) = if self.quiet { (TextLevel::Quoted, colors.text_muted) } else { (TextLevel::Normal, colors.text) };
+        blocks(&draw, &mut path, &self.blocks, level)
             .text_role(TextRole::Reading)
-            .text_color(colors.text)
+            .when(self.quiet, |text| text.text_ui(TypeSize::Small))
+            .text_color(color)
     }
 }
 

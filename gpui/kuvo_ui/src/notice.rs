@@ -104,7 +104,16 @@ pub fn listed_slot() -> gpui::Pixels {
 /// The one glyph in a listed row's slot, a mark or an icon alike, so no row's outweighs its words.
 pub const LISTED_GLYPH: IconSize = IconSize::Card;
 
+/// An inline notice's first line, and the room over and under it.
+const INLINE_LINE: gpui::Pixels = px(20.);
+const INLINE_ROOM: gpui::Pixels = px(4.);
+
 impl Notice {
+    /// How tall an [`Self::inline`] one's first line is, with the room around it.
+    pub fn line_height() -> gpui::Pixels {
+        INLINE_LINE + INLINE_ROOM * 2.
+    }
+
     /// One line where it belongs: title, then its muted line, then its action.
     pub fn inline(id: impl Into<SharedString>, tone: Tone, title: impl Into<SharedString>) -> Self {
         Self::new(id.into(), tone, title.into(), Form::Inline)
@@ -278,12 +287,12 @@ impl RenderOnce for Notice {
                 .debug_selector(move || root.to_string())
                 .w_full()
                 .min_w_0()
-                .py(px(4.))
+                .py(INLINE_ROOM)
                 .flex()
                 .items_start()
                 .gap(space::S2)
                 // The icon sits on the first line's middle, as the words wrap under it.
-                .child(div().flex_none().h(px(20.)).flex().items_center().child(icon))
+                .child(div().flex_none().h(INLINE_LINE).flex().items_center().child(icon))
                 .child(
                     div()
                         .flex_1()

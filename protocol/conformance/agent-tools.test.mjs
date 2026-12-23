@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { bench } from "./bench.mjs";
-import { queueReady, readJSON, until, write } from "./adapter.mjs";
+import { openLine, queueReady, readJSON, until, write } from "./adapter.mjs";
 import { sessionOf } from "./engine.mjs";
 
 const operationKey = nonce => crypto.createHash("sha256").update(JSON.stringify([JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), nonce])).digest("base64url");
@@ -172,6 +172,52 @@ test("a wake-up's command runs once for its operation: sent again it says the sa
   assert.equal(listed.split("\n").filter(line => line.includes("Look again.")).length, 1, listed);
 });
 
+test("an agent asks whether you're at a computer, and waits for you once: not while you're there", { timeout: 60000 }, async t => {
+  const lab = await labWith(t, [["ses_lead", "Lead"]]);
+  fs.mkdirSync(path.join(lab.home, "bin"), { recursive: true });
+  fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(lab.home, "bin", "kuvo-wake"));
+  fs.chmodSync(path.join(lab.home, "bin", "kuvo-wake"), 0o755);
+  const record = await lab.start().ready();
+  const ask = lab.connect(record);
+  const tool = async (args, name = "user_at_computer") => {
+    const said = (await ask("POST", "kuvo/agent-tools", { name, arguments: args, session: "ses_lead" })).json;
+    assert.ok(!said.isError, JSON.stringify(said));
+    return said.text;
+  };
+  const from = { "x-kuvo-from": "app" };
+  const say = body => ask("POST", "kuvo/at-computer/app", { app: "this-app", offset: 10_800, ...body }, from);
+  // No app is open here: it isn't known, and what an app that doesn't follow says doesn't count.
+  assert.match(await tool({}), /can't tell/);
+  assert.equal((await say({ state: "here" })).status, 404);
+
+  const line = await openLine(record, "?app=this-app", "kuvo/at-computer/app/events", from, 50_000);
+  t.after(() => line.close());
+  assert.equal(line.status, 200);
+  const asks = line.frames();
+  assert.deepEqual((await asks.next()).value, { idleAfter: 300_000 });
+  assert.equal((await say({ state: "here" })).status, 200);
+  await until(async () => /at a computer now/.test(await tool({})), "it says you're here");
+  assert.match(await tool({ wake_when_back: "Ask which database" }), /at a computer now.*No wake-up was set/);
+  assert.equal(await tool({}, "list_wake_ups"), "No wake-ups scheduled.");
+
+  const since = Date.UTC(2026, 11, 20, 19, 40);
+  assert.equal((await say({ state: "away", since })).status, 200);
+  await until(async () => (await tool({})) === "The user has been away from their computers since Dec 20, 22:40.", "since when, by the clock there");
+  assert.match(await tool({ wake_when_back: "Ask which database", summary: "Which database?" }), /woken once, when they're back/);
+  assert.match(await tool({ wake_when_back: "Ask about the logo" }), /added to the wake-up you already have/);
+  assert.match(await tool({}, "list_wake_ups"), /^9999999999-\w+-back  once the user is back  Ask which database$/m);
+  const listed = (await ask("GET", "kuvo/wakes/ses_lead", undefined, from)).json.wakes;
+  assert.deepEqual(listed.map(wake => [wake.summary, wake.dueWords]), [["Which database?", "when you’re back"]]);
+
+  // Back after days: its agent is woken once, with both notes, and told so.
+  assert.equal((await say({ state: "here" })).status, 200);
+  await until(() => lab.agents.prompts().some(text => text.includes("Ask which database")), "the wake-up", 40_000);
+  const [woken, ...again] = lab.agents.prompts().filter(text => text.includes("Ask which database"));
+  assert.match(woken, /Ask about the logo[^]*\[The user is back\./);
+  assert.deepEqual(again, []);
+  assert.equal(await tool({}, "list_wake_ups"), "No wake-ups scheduled.");
+});
+
 test("a letter to a busy Grok steers into its turn, a queued one waits, and an idle one starts a turn", { timeout: 60000 }, async t => {
   const lab = await labWith(t, [["ses_lead", "lead"], ["ses_busy", "busy"], ["ses_idle", "idle"]]);
   const record = await lab.start().ready();
@@ -217,15 +263,18 @@ test("a letter to a busy Grok steers into its turn, a queued one waits, and an i
     () => "Next-step didn't interject into Grok's turn: " + JSON.stringify(lab.agents.heard().slice(-12)));
   assert.equal(interjected("Check this later.").length, 0);
   assert.equal(lab.agents.sent("session/prompt").length, 1);
-  const inbox = () => readJSON(path.join(lab.home, "agents", "sessions", "ses_busy", "agent.json")).inbox;
+  const inbox = () => readJSON(path.join(lab.home, "agents", "sessions", "ses_busy", "agent.json")).inbox ?? [];
   assert.equal(inbox().find(row => row.text.includes("Check this later."))?.delivery, "queue");
-  assert.equal(inbox().some(row => row.text.includes("Check this now.") || row.text.includes("Check this next step.")), false);
+  // Accepted interjections stay in the line until the next step shows Grok read them.
+  const steered = ["Check this now.", "Check this next step."];
+  await until(() => steered.every(text => inbox().some(row => row.text.includes(text) && row.steerReceipt?.taken)),
+    "The two letters were not marked as taken.");
   assert.equal(cancels(), 0);
   lab.agents.go("finish-first");
   const finished = await until(async () => {
     const rows = await lab.agents.rows(record, "ses_busy");
     const said = rows.flatMap(row => row.type === "assistant" ? (row.content ?? []).filter(part => part.type === "text").map(part => part.text) : []).join("\n");
-    return said.includes("Working on the letter.") && said.includes("Heard next step.") && said.includes("First task finished.") && rows;
+    return said.includes("Working on the letter.") && said.includes("Heard next step.") && said.includes("First task finished.") && rows.some(row => row.type === "idle") && rows;
   }, () => "The first turn didn't take both steered messages: " + JSON.stringify(lab.agents.heard().slice(-12)));
   assert.equal(finished.filter(row => row.type === "user").map(row => row.text).filter(text => /Check this (now|next step)/.test(text)).length, 2);
   assert.equal(cancels(), 0);
@@ -237,6 +286,11 @@ test("a letter to a busy Grok steers into its turn, a queued one waits, and an i
     return rows.filter(row => row.type === "idle").length >= 2 && rows;
   }, "The queued letter did not finish its new turn");
   assert.equal(nextRows.filter(row => row.type === "user").map(row => row.text).filter(text => /Check this/.test(text)).length, 3);
+  for (const text of steered) {
+    assert.equal(inbox().some(row => row.text.includes(text)), false);
+    assert.equal(lab.agents.inputs().filter(input => input.includes(text)).length, 1);
+    assert.equal(lab.agents.heard().filter(row => row.steeredInto?.text.includes(text)).length, 1);
+  }
   const idle = await send("ses_idle", "Check this idle.");
   assert.equal(idle.json.delivery, "started a turn", idle.text);
   const rows = await until(async () => {

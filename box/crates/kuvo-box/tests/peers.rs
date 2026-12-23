@@ -907,7 +907,8 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
         let (status, location) = request(&record, "GET", &format!("kuvo/sessions/{SESSION}/location"), None, false).await;
         assert_eq!(status, 200);
         assert_eq!(location["on"], first["sessions"][SESSION]["on"]);
-        let (_, counts) = request(&record, "GET", "kuvo/setup/waiting/counts", None, false).await;
+        let counts = get_after_loading(&record, "kuvo/setup/waiting/counts", false,
+            "The waiting counts aren’t ready yet.").await;
         assert_eq!(counts["dock"], 1);
         assert_eq!(counts["pendingComputers"], json!([]));
         let (status, mut waiting) = request_start(&record, "GET", "kuvo/setup/waiting/events", None, false).await;

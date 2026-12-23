@@ -16,6 +16,8 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
         vec![
             section("A sidebar, and a card of accounts", body(cx), cx),
             section("Headed cards, dividers and callouts", cards(cx), cx),
+            section("Rows to read, on the page itself: hairlines and no card; one that’s open has what it opened under it", ruled(cx), cx),
+            section("Settings on the page itself: a quiet label, and its value beside it", values(), cx),
             section("Status rows with an action or a disclosure", status_rows(cx), cx),
             section("A listed notification", Notice::listed("n-listed", Tone::Info, "Codex 2.0.0 is available")
                 .mark(kuvo_ui::icon::Mark::of_service("codex").unwrap())
@@ -130,6 +132,35 @@ fn summary(cx: &App) -> impl IntoElement {
             .child(SummaryEntry::new("sum-hourly", "Look over the open issues, answer what’s been waiting since yesterday and say what’s left").listed().detail(Some("Every hour")).value(Some("in 7m"), Voice::Quiet))
             .child(SummaryQuestion::new("sum-ask", "Cancel this wake-up?", "Check the deploy", "Cancel It"))
             .child(SummaryEntry::new("sum-command", "Follow the merge log").listed().typed_detail(Some("tail -f merge.log")).value(Some("24m"), Voice::Quiet)))
+}
+
+fn ruled(cx: &App) -> impl IntoElement {
+    let row = |id: &'static str, title: &'static str, words: &'static str| {
+        ListRow::new(id, title).description(words).description_lines(2).spacing(kuvo_ui::RowSpacing::Dense).end_slot(time("2h ago", cx)).on_click(|_, _, _| {})
+    };
+    div()
+        .max_w(px(720.))
+        .flex()
+        .flex_col()
+        .child(ListHeader::new("ruled-head", "Looked up when needed").count("3").ruled(false))
+        .child(row("ruled-rest", "How the blog moves", "Posts move five at a time, oldest first, and each old address keeps working. 14 of 32 are over, and the pictures of the first ten still have to be made again for a wide window.").toggle(false).ruled(true))
+        .child(row("ruled-hover", "Show it on a phone first", "Every picture of a change starts with the phone.").toggle(false).ruled(true).shown(RowState::Hovered))
+        .child(ListRow::new("ruled-found", "Opening hours").description_found("Tuesday to Saturday, 10 to 18. In December also on Sundays.", 40..48).description_lines(2).spacing(kuvo_ui::RowSpacing::Dense).end_slot(time("3d ago", cx)).toggle(false).ruled(true).on_click(|_, _, _| {}))
+        .child(row("ruled-open", "Spring is a secret until March 2", "No draft addresses, no picture names, no titles.").toggle(true).ruled(false))
+        .child(div().pb(space::S5).border_b_1().border_color(cx.theme().colors.border).child(kuvo_ui::markdown::Markdown::new("ruled-text", "Nothing about the spring collection may be public before **March 2**.")))
+}
+
+fn values() -> impl IntoElement {
+    let row = |id: &'static str, label: &'static str, value: &'static str| ListRow::new(id, label).value(div().truncate().child(value)).ruled(true);
+    div()
+        .max_w(px(720.))
+        .flex()
+        .flex_col()
+        .child(row("value-text", "Computer", "studio-mini"))
+        .child(row("value-opens", "Model", "Claude Opus 5.6").opens(|_, _, _| {}))
+        .child(row("value-hover", "Personality", "Default tone").description("Uses the model’s default style.").opens(|_, _, _| {}).shown(RowState::Hovered))
+        .child(ListRow::new("value-loading", "Works in").value(kuvo_ui::small::LoadingLabel::new("value-busy", "Loading…").compact()).ruled(true))
+        .child(ListRow::new("value-danger", "Delete Mira…").danger(true).ruled(false).tab_stop().on_click(|_, _, _| {}))
 }
 
 fn status_rows(cx: &App) -> impl IntoElement {

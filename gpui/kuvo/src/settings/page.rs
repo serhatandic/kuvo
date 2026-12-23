@@ -270,10 +270,13 @@ impl SettingsView {
             Layout::Alone => return self.alone(row, cx),
             Layout::Beside => {}
         }
+        if matches!(&row.control,Control::Busy(words) if words=="Reading…") {
+            return kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("{}-reading",row.key)),format!("Reading {}…",row.title)).compact().into_any_element();
+        }
         if let Control::Parts(parts) = &row.control {
             return parts_card(&row, parts, first, last, cx);
         }
-        let Row { key, leading, title, detail, said, tone, why, mut control, badge, notice, flow, aside, measuring, tags, standing, mut account_layout, .. } = row;
+        let Row { key, leading, title, detail, said, tone, why, mut control, badge, notice, notice_act, flow, aside, measuring, tags, standing, mut account_layout, .. } = row;
         // A failed read can arrive as a warning from any computer, including
         // earlier releases. Keep its words and retry the view, never a write.
         let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_))
@@ -396,7 +399,15 @@ impl SettingsView {
             let tone = if tone == Tone::Warning { kuvo_ui::Tone::Warning } else { kuvo_ui::Tone::Info };
             let (what, why) = words.split_once('\n').map_or((words.clone(), None), |(what, why)| (what.to_owned(), Some(why.to_owned())));
             let notice = kuvo_ui::Notice::inline(format!("{key}-notice"), tone, what).detail_opt(why);
-            let Some(AccountLayout::Program { details, .. }) = account_layout else { return notice };
+            let Some(AccountLayout::Program { details, .. }) = account_layout else {
+                let buttons = self.buttons(&key, notice_act.into_iter().collect(), cx);
+                if buttons.is_empty() {
+                    return notice.into_any_element();
+                }
+                // (In a narrow window its button goes under its words, which keep their room.)
+                return div().w_full().min_w_0().flex().flex_wrap().items_center().gap_x(space::S2)
+                    .child(div().flex_1().min_w(px(200.)).max_w_full().child(notice)).children(buttons).into_any_element();
+            };
             // (Its Try Again is the notice's own: the update's, or the check's.)
             let again = if details.is_some() { "update" } else { "checkUpdates" };
             let retry = match &mut control {
@@ -408,7 +419,7 @@ impl SettingsView {
             };
             let buttons = self.buttons(&key, retry.into_iter().collect(), cx);
             let Some(details) = details else {
-                return notice.trailing(div().flex().items_center().gap(space::S2).children(buttons));
+                return notice.trailing(div().flex().items_center().gap(space::S2).children(buttons)).into_any_element();
             };
             let show = Button::new(SharedString::from(format!("{key}-details")), details.label.clone())
                 .size(ButtonSize::Row).ghost().on_click(cx.listener(move |this, _, window, cx| {
@@ -416,7 +427,7 @@ impl SettingsView {
                     this.confirm_focus.focus(window, cx);
                     cx.notify();
                 }));
-            notice.trailing(div().flex().items_center().gap(space::S2).children(buttons).child(show))
+            notice.trailing(div().flex().items_center().gap(space::S2).children(buttons).child(show)).into_any_element()
         });
         let flow = flow.map(|flow| self.flow(&key, flow, cx));
         // A row that opens a page is pressed whole, its › at the end; a folded line, its ⌄ or ⌃ there.
@@ -546,6 +557,14 @@ impl SettingsView {
     fn heading(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let Row { key, title, detail, aside, control, .. } = row;
         let control = self.control(&key, control, cx);
+        if key=="vault-back" {
+            return div().pt(space::S6).flex().child(control).into_any_element();
+        }
+        if matches!(key.as_str(),"row-items-heading"|"vault-name") && self.section()=="vault" {
+            return div().pt(space::S8).flex().items_center().gap(space::S2)
+                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Title).medium().text_color(cx.theme().colors.text).child(title))
+                .child(control).into_any_element();
+        }
         // (What its button is about: "2 updates".)
         let words = (!detail.is_empty()).then(|| {
             let selector = format!("{key}-words");
@@ -562,6 +581,9 @@ impl SettingsView {
     /// Over a list's card: its filters on the left, its search on the right.
     fn above(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let Row { key, control, chips, .. } = row;
+        if key=="row-items" && self.section()=="vault" {
+            return div().pt(space::S5).pb(space::S2).child(self.control(&key,control,cx)).into_any_element();
+        }
         let chips: Vec<AnyElement> = chips.into_iter().enumerate().map(|(ix, Chip { label, on, act })| {
             kuvo_ui::small::FilterChip::new(format!("{key}-chip-{ix}"), label).on(on).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element()
         }).collect();
@@ -592,13 +614,15 @@ impl SettingsView {
     fn steps(&mut self, key: &str, steps: Vec<Step>, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let buttons: Vec<AnyElement> = steps.into_iter().map(|step| {
-            let id = SharedString::from(format!("{key}-{}", step.label.to_lowercase().replace([' ', '…'], "-").trim_end_matches('-')));
+            let more=step.label=="…";
+            let suffix=if more {"more".to_owned()} else {step.label.to_lowercase().replace([' ', '…'], "-").trim_end_matches('-').to_owned()};
+            let id=SharedString::from(format!("{key}-{suffix}"));
             let leads = step.act.as_ref().map_or(kuvo_ui::Leads::Here, Act::leads);
-            let button = Button::new(id.clone(), step.label).size(ButtonSize::Row).leads(leads);
-            let button = match step.icon {
-                Some(icon) => button.icon(icon),
-                None => button,
-            };
+            let button = if more {
+                Button::icon_only(id.clone(), IconName::More, "More")
+            } else {
+                Button::new(id.clone(), step.label).when_some(step.icon.or((key == "row-items-heading" && suffix == "add").then_some(IconName::Plus)), |button, icon| button.icon(icon))
+            }.size(ButtonSize::Row).leads(leads);
             let button = match step.style {
                 Style::Primary => button.primary(),
                 Style::Quiet => button.ghost().quiet(),
@@ -739,6 +763,10 @@ impl SettingsView {
                     else if matches!(&push.act, Some(Act::AddAgent { .. })) || key.starts_with("row-program-") && matches!(&push.act, Some(Act::SignIn { .. })) { button.ghost() }
                     else { button.outlined() };
                 match push.act {
+                    Some(act) if key=="vault-recipient" => button.ghost().icon(IconName::Plus).on_click(cx.listener(move |this,_,window,cx|{
+                        this.act(act.clone(),cx);
+                        if let Some(sheet)=&this.form {sheet.update(cx,|sheet,cx|sheet.open_picker(window,cx));}
+                    })).into_any_element(),
                     Some(act) => button.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element(),
                     None => button.disabled(true).into_any_element(),
                 }

@@ -280,7 +280,7 @@ fn segmented(described: &Described) -> bool {
     (2..=3).contains(&described.choices.len()) && described.choices.iter().all(|choice| choice.line.is_none() && choice.title.chars().count() <= 14)
 }
 
-fn row(described: &Described, drawing: &Drawing) -> Row {
+pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
     let key = key(&described.id);
     let why = described.why_not().filter(|why| !why.is_empty()).map(str::to_owned);
     // What can be changed from here says so (`can: true`); one that doesn't has nothing to change.
@@ -548,6 +548,10 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
         undo: said.undo.as_ref().filter(|_| can).map(|undo| (undo.title.clone(), change(undo.value.clone()))),
     });
     drawn.notice = described.notice.as_ref().map(|notice| (notice.words.clone(), if notice.tone == Said::Warning { Tone::Warning } else { Tone::Quiet }));
+    // (A choice draws no buttons of its own: what its notice asks for is in the notice.)
+    if drawn.notice.is_some() && described.kind == Kind::Choice {
+        drawn.notice_act = described.actions.first().map(|action| push(described, action, drawing));
+    }
     drawn.flow = described.flow.as_ref().map(|flow| {
         let at = At::of(drawing.section, described);
         // (The action that takes a pasted address is drawn beside its field, not as a button.)

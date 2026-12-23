@@ -1,6 +1,6 @@
 //! Connect the engine's session cards to the vault, browser and work ask holders in this resident.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use http::StatusCode;
 use kuvo_engine::{
@@ -11,7 +11,7 @@ use kuvo_server::{DispatchRequest, Refusal};
 use kuvo_services::browser::manager::BrowserAsks;
 use kuvo_services::proposals::Proposals;
 use kuvo_services::vault::{Resident, VaultAskReply, VaultDecision, VaultWaiting};
-use kuvo_work::work::session_asks::WorkAsks;
+use kuvo_work::{group_chats::{GroupChatRef, OpenAsk, OpenAsks}, work::session_asks::WorkAsks};
 use tokio::{sync::watch, task::JoinHandle};
 
 pub(crate) struct VaultAsks {
@@ -194,25 +194,27 @@ pub(crate) fn end_with_conversations(engine: kuvo_engine::Engine, vault: Arc<Res
     })
 }
 
-/// The Vault's asks and the bots' work asks waiting now, by conversation and request id: what the
+/// The Vault's asks, the bots' work asks and the group chats' own asks waiting now, by conversation and request id: what the
 /// bell keeps their notices by, so one answered anywhere, taken back or ended leaves every
 /// computer's bell.
-pub(crate) fn live_requests(vault: &Resident, work: &WorkAsks, proposals: &Proposals) -> watch::Receiver<Arc<Vec<(String, String)>>> {
-    let (mut source, mut work_source, mut offers) = (vault.session_waiting(), work.waiting(), proposals.waiting());
-    let ids = |rows: &[VaultWaiting], asked: &[ExternalWaiting], offered: &[ExternalWaiting]| {
+pub(crate) fn live_requests(vault: &Resident, work: &WorkAsks, proposals: &Proposals, group_chats: &OpenAsks) -> watch::Receiver<Arc<Vec<(String, String)>>> {
+    let (mut source, mut work_source, mut offers, mut chats) = (vault.session_waiting(), work.waiting(), proposals.waiting(), group_chats.waiting());
+    let ids = |rows: &[VaultWaiting], asked: &[ExternalWaiting], offered: &[ExternalWaiting], chats: &BTreeMap<GroupChatRef, Vec<OpenAsk>>| {
         let rows = rows.iter().map(|row| (row.session.clone(), row.id.clone()));
         let asked = asked.iter().chain(offered).map(|row| (row.session.clone(), row.id.clone()));
-        Arc::new(rows.chain(asked).collect::<Vec<_>>())
+        let chats = chats.values().flatten().map(|ask| (ask.group_chat.id.to_string(), ask.id.clone()));
+        Arc::new(rows.chain(asked).chain(chats).collect::<Vec<_>>())
     };
-    let (publish, live) = watch::channel(ids(&source.borrow_and_update(), &work_source.borrow_and_update(), &offers.borrow_and_update()));
+    let (publish, live) = watch::channel(ids(&source.borrow_and_update(), &work_source.borrow_and_update(), &offers.borrow_and_update(), &chats.borrow_and_update()));
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 changed = source.changed() => if changed.is_err() { return; },
                 changed = work_source.changed() => if changed.is_err() { return; },
                 changed = offers.changed() => if changed.is_err() { return; },
+                changed = chats.changed() => if changed.is_err() { return; },
             }
-            if publish.send(ids(&source.borrow_and_update(), &work_source.borrow_and_update(), &offers.borrow_and_update())).is_err() {
+            if publish.send(ids(&source.borrow_and_update(), &work_source.borrow_and_update(), &offers.borrow_and_update(), &chats.borrow_and_update())).is_err() {
                 return;
             }
         }
@@ -240,4 +242,33 @@ fn joined(
             .chain(browser.card_waiting())
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The bell keeps an ask's notice only while this says it's open.
+    #[tokio::test]
+    async fn a_group_chats_ask_is_open_until_its_answered() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = Resident::new_fixture(home.path(), home.path().to_owned(), home.path(), None);
+        let work = WorkAsks::new(home.path(), kuvo_work::work::WorkSettings::new(home.path(), home.path(), false));
+        let (chats, proposals) = (OpenAsks::default(), Proposals::new(home.path()));
+        let mut live = live_requests(&vault, &work, &proposals, &chats);
+        let mut chat = json!({
+            "kuvo":2,"groupChat":{"host":"key","id":"group_chat_one"},"creator":"user","leader":"bot_ivy","name":"Launch","createdAt":1,"updatedAt":1,"revision":1,
+            "state":"resting","members":[],"agenda":[],"messages":[],"viewedThrough":0,"asked":[],"scopes":[],"reserved":[],"leaderDue":false,"requests":[],"checks":[],
+            "results":[{"at":1,"leader":"bot_ivy","tasks":[],"answers":[],"aside":false,"result":{"id":"r","end":"open","fallback":false,"summary":"","decided":[],"assignments":[],
+                "open":[{"point":"p","question":"Which?","forYou":true,"cites":{}}]}}],"outbox":[],"receipts":[]
+        });
+        chats.follow(&serde_json::from_value(chat.clone()).unwrap());
+        live.changed().await.unwrap();
+        assert_eq!(**live.borrow_and_update(), [("group_chat_one".to_owned(), "question:r:0".to_owned())]);
+        chat["results"][0]["answers"] = json!([{"question":0,"text":null,"at":2}]);
+        chats.follow(&serde_json::from_value(chat).unwrap());
+        live.changed().await.unwrap();
+        assert!(live.borrow().is_empty());
+    }
 }

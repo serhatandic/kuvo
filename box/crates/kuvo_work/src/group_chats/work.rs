@@ -74,13 +74,14 @@ pub(super) fn proposal(group_chat: &GroupChat, result: &GroupChatResult) -> Repl
     Ok(tasks)
 }
 
-pub fn can_start(group_chat: &GroupChat, host: &dyn Host, mode: Start) -> bool {
-    !group_chat.tasks.is_empty()
-        && group_chat.result.as_ref().is_some_and(|r| !r.fallback)
-        && group_chat
-            .tasks
-            .iter()
-            .all(|t| t.status == TaskStatus::Proposed && allowed(group_chat, host, t, mode))
+pub fn can_start(group_chat: &GroupChat, host: &dyn Host, result: &str, mode: Start) -> bool {
+    group_chat.recorded(result).is_some_and(|r| {
+        !r.tasks.is_empty()
+            && !r.result.fallback
+            && r.tasks
+                .iter()
+                .all(|t| t.status == TaskStatus::Proposed && allowed(group_chat, host, t, mode))
+    })
 }
 
 fn allowed(group_chat: &GroupChat, host: &dyn Host, t: &Task, mode: Start) -> bool {
@@ -94,19 +95,21 @@ fn allowed(group_chat: &GroupChat, host: &dyn Host, t: &Task, mode: Start) -> bo
     })
 }
 
-pub(super) fn start(group_chat: &mut GroupChat, host: &dyn Host, mode: Start) -> Reply<()> {
+pub(super) fn start(group_chat: &mut GroupChat, host: &dyn Host, result: &str, mode: Start) -> Reply<()> {
     require(
-        can_start(group_chat, host, mode),
+        can_start(group_chat, host, result, mode),
         "The work is still proposed. Check each recipient’s permission before starting.",
     )?;
-    for t in &mut group_chat.tasks {
+    let i = group_chat.results.iter().position(|r| r.result.id == result).ok_or(GroupChatError::Missing)?;
+    for t in &mut group_chat.results[i].tasks {
         t.status = TaskStatus::Pending;
     }
-    schedule(group_chat, mode);
+    schedule(group_chat, i, mode);
     Ok(())
 }
 
-fn schedule(group_chat: &mut GroupChat, mode: Start) {
+/// Within one result. An earlier split keeps its own state.
+fn schedule(group_chat: &mut GroupChat, result: usize, mode: Start) {
     // The durable delivery ID remembers which authorization to recheck,
     // including for tasks released by reports after a restart.
     let source = match mode {
@@ -115,15 +118,15 @@ fn schedule(group_chat: &mut GroupChat, mode: Start) {
     };
     loop {
         let mut changed = false;
-        for i in 0..group_chat.tasks.len() {
-            let t = &group_chat.tasks[i];
+        for i in 0..group_chat.results[result].tasks.len() {
+            let t = &group_chat.results[result].tasks[i];
             if t.status != TaskStatus::Pending {
                 continue;
             }
             let mut ready = true;
             let mut failed = false;
             for dep in &t.depends_on {
-                let status = group_chat
+                let status = group_chat.results[result]
                     .tasks
                     .iter()
                     .find(|task| task.id == *dep)
@@ -135,7 +138,7 @@ fn schedule(group_chat: &mut GroupChat, mode: Start) {
                 );
             }
             if failed {
-                group_chat.tasks[i].status = TaskStatus::Cancelled;
+                group_chat.results[result].tasks[i].status = TaskStatus::Cancelled;
                 changed = true;
             } else if ready {
                 let id = t.id.clone();
@@ -165,15 +168,13 @@ pub fn dispatch_allowed(group_chat: &GroupChat, host: &dyn Host, d: &Delivery) -
     let mode = start_mode(d);
     group_chat.outbox.contains(d)
         && d.status == DeliveryStatus::Pending
-        && group_chat
-            .tasks
-            .iter()
-            .any(|t| t.id == *id && t.status == TaskStatus::Pending)
-        && group_chat
-            .tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Pending)
-            .all(|t| allowed(group_chat, host, t, mode))
+        && group_chat.task(id).is_some_and(|(r, t)| {
+            t.status == TaskStatus::Pending
+                && r.tasks
+                    .iter()
+                    .filter(|t| t.status == TaskStatus::Pending)
+                    .all(|t| allowed(group_chat, host, t, mode))
+        })
 }
 
 pub(super) fn report(group_chat: &mut GroupChat, task: Task) -> Reply<()> {
@@ -183,10 +184,11 @@ pub(super) fn report(group_chat: &mut GroupChat, task: Task) -> Reply<()> {
         .find(|d| d.effect == Effect::Task(task.id.clone()))
         .ok_or(GroupChatError::Conflict)?;
     let mode = start_mode(d);
-    let saved = group_chat
-        .tasks
+    let (result, saved) = group_chat
+        .results
         .iter_mut()
-        .find(|t| t.id == task.id)
+        .enumerate()
+        .find_map(|(i, r)| Some((i, r.tasks.iter_mut().find(|t| t.id == task.id)?)))
         .ok_or(GroupChatError::Conflict)?;
     if *saved == task {
         return Ok(());
@@ -200,6 +202,6 @@ pub(super) fn report(group_chat: &mut GroupChat, task: Task) -> Reply<()> {
     )?;
     d.status = DeliveryStatus::Accepted;
     *saved = task;
-    schedule(group_chat, mode);
+    schedule(group_chat, result, mode);
     Ok(())
 }

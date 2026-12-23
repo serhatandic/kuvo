@@ -1526,9 +1526,15 @@ test("a computer is getting a release ready only while its updater works on it",
   assert.equal(known.runningRelease, version);
   assert.equal(known.releaseStep, "getting-ready", "its pack is being downloaded");
   packs[0].writeHead(404).end();
-  const idle = await until(async () => (await request(resident, "GET", "kuvo/update")).json.updating === null && says(), () => child.log());
+  // The updater stops before its failure reaches the published computer row.
+  const idle = await until(async () => {
+    if ((await request(resident, "GET", "kuvo/update")).json.updating !== null) return false;
+    const info = await says();
+    return info.releaseProblem && info;
+  }, () => child.log());
   assert.equal(idle.releaseTarget, next, "it still knows which release is next");
-  assert.equal(idle.releaseStep, "found", "nothing is under way until it tries again");
+  assert.equal(idle.releaseStep, undefined, "the failed download is no longer in progress");
+  assert.ok(idle.releaseProblem, "the computer explains why it couldn't get the release");
 });
 
 // Main runs the newest release and only listens: each other computer says how it stands itself.
@@ -3681,10 +3687,17 @@ test("kuvo-install join installs a Linux computer from its Rust release, joins i
   const binary = boxBinary();
   if (process.platform !== "linux") return t.skip("Uses the native Linux installer.");
   const { computer, leases, relay } = await bench(t);
-  const main = await computer("Studio");
+  // The installer accepts the short code shown in Add a Computer and waits for approval.
+  const { SetupCodes } = await import("../../relay/src/setup-code.ts");
+  const codes = new SetupCodes();
+  const server = createServer((request, response) => codes.handle(request, response, "127.0.0.1"));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const pairing = { KUVO_TEST_INVITATIONS: "0", KUVO_TEST_SETUP_PORT: String(server.address().port) };
+  const main = await computer("Studio", undefined, () => pairing);
   const ask = main.connect(await main.start().ready());
   const setup = (await ask("GET", "kuvo/setup")).json.setup;
-  const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  const invite = await ask("POST", "kuvo/computers/add/code", { short: true }, { "x-kuvo-from": "app" });
   assert.equal(invite.status, 201, invite.text);
   await until(() => leases.leaseFor(setup), "the main must hold a relay lease");
   const { home, cron, cronBefore, version, pack, begin, stop, env } = await freshLinuxInstaller(t, binary,
@@ -3700,12 +3713,21 @@ test("kuvo-install join installs a Linux computer from its Rust release, joins i
     if (resident) await until(() => !alive(resident), "the joined computer's resident did not stop", 20_000);
   };
   try {
-    const relayEnv = { KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, ...wslSession() };
+    const relayEnv = { ...pairing, KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, ...wslSession() };
     // (Run beside this test's relay, which answers in this process: never a blocking run.)
     const joining = begin("join", "pipe", relayEnv);
     let said = "";
     joining.child.stdout.setEncoding("utf8").on("data", text => { said += text; });
     joining.child.stdin.end(invite.json.code + "\n");
+    const pair = (action, request) => ask("POST", "kuvo/computers/add/pairing",
+      { ticket: invite.json.ticket, action, request }, { "x-kuvo-from": "app" });
+    await until(() => joining.log().includes("Approve there") || joining.child.exitCode !== null,
+      () => joining.log(), 30_000);
+    const pending = await pair("poll");
+    assert.equal(pending.json.state, "request", pending.text + joining.log());
+    assert.ok(joining.log().includes(pending.json.number));
+    const approved = await pair("approve", pending.json.request);
+    assert.equal(approved.json.state, "approved", approved.text);
     const exited = await joining.exited;
     assert.equal(exited.code, 0, said + joining.log());
     const result = JSON.parse(said.trim().split("\n").at(-1));
@@ -3951,7 +3973,7 @@ test("a fresh Linux install leaves the earlier home alone while its keeper is st
 });
 
 test("a Linux installer resumes after it was interrupted between publication and startup", { timeout: 120000 }, t => resumeLinuxInstall(t));
-test("a Linux installer resumes between publishing the engine and the release", { timeout: 120000 }, t => resumeLinuxInstall(t, "release"));
+test("a Linux installer resumes before publishing its staged release", { timeout: 120000 }, t => resumeLinuxInstall(t, "release"));
 test("a Linux installer resumes while setting earlier files aside", { timeout: 120000 }, t => resumeLinuxInstall(t, "archive"));
 
 async function resumeLinuxInstall(t, boundary = "startup") {
@@ -3983,11 +4005,14 @@ async function resumeLinuxInstall(t, boundary = "startup") {
     cronPid = undefined;
     fs.rmSync(hold);
     const engine = path.join(home, "engine");
-    const engineInode = fs.statSync(engine).ino;
+    // Today's media stage just the release, with no compatibility engine.
+    assert.equal(fs.existsSync(engine), false);
+    const versions = path.join(home, "versions");
+    const versionsInode = fs.statSync(versions).ino;
     if (boundary !== "startup") {
       // Recreate the earlier journal boundary before publishing the release.
       const staging = path.join(home, "updates/install/fresh-machine-media");
-      fs.renameSync(path.join(home, "versions"), path.join(staging, "versions"));
+      fs.renameSync(versions, path.join(staging, "versions"));
       for (const file of ["bin", "folder-version.json", "machine-id", "run/launch.env"]) {
         fs.unlinkSync(path.join(home, file));
       }
@@ -3997,7 +4022,6 @@ async function resumeLinuxInstall(t, boundary = "startup") {
         const marker = path.join(home, "updates/install/fresh-machine.json");
         const attempt = readJSON(marker);
         const aside = path.join(home, "trash", attempt.aside);
-        fs.renameSync(engine, path.join(staging, "engine"));
         fs.renameSync(path.join(aside, "workspace"), path.join(home, "workspace"));
         write(marker, encode({ ...attempt, preserved: false }));
         assert.equal(fs.existsSync(path.join(home, "chats")), false);
@@ -4015,7 +4039,8 @@ async function resumeLinuxInstall(t, boundary = "startup") {
     const resumedId = fs.readFileSync(machineId, "utf8");
     if (boundary === "startup") assert.equal(resumedId, publishedId);
     else assert.match(resumedId.trim(), /^[0-9a-f]{32}$/);
-    assert.equal(fs.statSync(engine).ino, engineInode);
+    assert.equal(fs.statSync(versions).ino, versionsInode);
+    assert.equal(fs.existsSync(engine), false);
     assert.equal(fs.readlinkSync(path.join(home, "bin")), selected);
     assert.equal(fs.readFileSync(path.join(result.setAside, oldWork), "utf8"), "keep earlier work");
     assert.equal(fs.readFileSync(path.join(result.setAside, oldChat), "utf8"), "keep earlier conversation");

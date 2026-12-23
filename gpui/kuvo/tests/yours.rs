@@ -1640,6 +1640,7 @@ fn keyboard_card_words(cx: &mut TestAppContext) {
         ("kuvo::ToggleSidebar", "General", "Show or hide the sidebar", None),
         ("area::ShowSettings", "Going places", "Open Settings", None),
         ("composer::ListPick", "Writing a message", "Choose suggestion", Some("Suggestions open")),
+        ("composer::TakeSuggestion", "Writing a message", "Write what’s suggested", Some("Next message suggested")),
         ("model_picker::Row3", "Model picker", "Pick row 1–9", None),
         ("model_picker::Previous", "Model picker", "Previous / next model", None),
         ("conversation::Find", "Sidebar & sessions", "Find in conversation", None),

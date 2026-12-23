@@ -315,7 +315,7 @@ fn listed_at(kept: &Kept, bots: &[Member], state: &State, now: i64) -> Option<Va
 }
 
 /// Names as a sentence has them: "Mira, Scout and Ben".
-fn joined(names: &[String]) -> String {
+pub fn joined(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),

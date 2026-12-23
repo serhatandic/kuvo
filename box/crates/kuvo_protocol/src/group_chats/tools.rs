@@ -37,6 +37,10 @@ pub struct Open {
     pub item: Option<u64>,
     #[serde(default)]
     pub members: Vec<MemberSpec>,
+    /// The person asked for this chat, in this turn. The bridge keeps it only where that turn
+    /// holds a message they wrote.
+    #[serde(default)]
+    pub asked: bool,
 }
 
 /// A leader names a finite role once, and may fill it later.
@@ -61,6 +65,8 @@ pub struct Point {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Plan {
+    /// Only from a turn of the leader's own: the one that opened the chat, or a later one.
+    pub group_chat: Option<GroupChatRef>,
     pub name: Option<String>,
     pub points: Vec<Point>,
     /// A new user message sequence is required to change an existing agenda.
@@ -133,15 +139,31 @@ pub struct Decision {
     pub cites: Citations,
 }
 
+/// `forYou` asks the person: Kuvo puts the question to them with the suggestions
+/// to choose from. `beforeWork` holds back the proposed work until it's answered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenPoint {
     pub point: String,
     pub question: String,
     pub missing: Option<String>,
     #[serde(default)]
     pub positions: Vec<String>,
+    #[serde(default)]
+    pub suggestions: Vec<Suggestion>,
+    #[serde(default)]
+    pub for_you: bool,
+    #[serde(default)]
+    pub before_work: bool,
     pub cites: Citations,
+}
+
+/// One possible answer, short enough to choose, and the member who suggests it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Suggestion {
+    pub text: String,
+    pub by: Option<MemberId>,
 }
 
 /// Dependencies name other recipients. The host assigns durable task IDs
@@ -171,6 +193,8 @@ pub struct Finish {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Say {
+    /// Only from a turn of the member's own, never with a grant for another chat.
+    pub group_chat: Option<GroupChatRef>,
     pub text: String,
     pub reply_to: Option<u64>,
     #[serde(default)]
@@ -195,7 +219,8 @@ pub struct RequestFloor {
 }
 
 /// The bridge wraps the exact tool name and its arguments. Open is bot-only,
-/// read and request require membership, other calls require a live grant.
+/// read and request require membership, plan and say also work from a turn of
+/// the member's own when they name the chat, other calls require a live grant.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "name",
@@ -216,6 +241,17 @@ pub enum GroupChatTool {
     GroupChatRequestFloor(RequestFloor),
 }
 
+impl GroupChatTool {
+    /// The chat a plan or a message names, for a turn no group chat gave.
+    pub fn named(&self) -> Option<&GroupChatRef> {
+        match self {
+            Self::GroupChatPlan(plan) => plan.group_chat.as_ref(),
+            Self::GroupChatSay(say) => say.group_chat.as_ref(),
+            _ => None,
+        }
+    }
+}
+
 /// The directory supplies attribution for a confirmed member. The actor
 /// adds availability from admission and delivery, independent of identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +269,8 @@ pub struct ReaderMember {
 #[serde(rename_all = "camelCase")]
 pub struct ReadPage {
     pub group_chat: GroupChatRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub revision: u64,
     pub state: GroupChatState,
     pub purpose: Option<String>,

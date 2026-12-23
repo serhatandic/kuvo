@@ -6,7 +6,6 @@ type GroupChatFactory = for<'a> fn(
     &'a kuvo_peers::setup_lists::ResidentPeers,
     &'a kuvo_work::work::Work,
     &'a kuvo_work::queue::Runtime,
-    kuvo_agents::session_store::SessionStore,
     kuvo_engine::Engine,
 ) -> kuvo_work::group_chats::Pending<'a, std::sync::Arc<dyn kuvo_work::group_chats::GroupChatService>>;
 pub(super) const GROUP_CHATS: Option<GroupChatFactory> = Some(kuvo_work::group_chats::resident::open);
@@ -58,6 +57,7 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_engine::FEATURES);
     features.push(kuvo_peers::memory_read::FEATURE);
     features.push(kuvo_peers::owner_read::FEATURE);
+    features.push(kuvo_peers::at_computer::FEATURE);
     features.push(kuvo_peers::project_link::FEATURE);
     features.push(kuvo_work::work::placements::STARTABLE);
     features.push(kuvo_work::work::placements::bring_back::FEATURE);
@@ -130,6 +130,7 @@ pub(super) fn advertised(
             "agents.undo.status",
             "agents.edit-resend",
             "sessions.summary-limits",
+            kuvo_agents::suggestions::FEATURE,
             "branch",
         ]);
     }

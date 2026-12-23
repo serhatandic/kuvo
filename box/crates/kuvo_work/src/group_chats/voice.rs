@@ -2,7 +2,6 @@
 //! The host receives public text exclusively through authenticated tools.
 use super::*;
 use crate::work::Work;
-use kuvo_agents::session_store::SessionStore;
 use kuvo_engine::{BoxMessage, Engine};
 use serde_json::json;
 
@@ -10,8 +9,6 @@ use serde_json::json;
 pub struct GroupChatVoice {
     work: Work,
     engine: Engine,
-    sessions: SessionStore,
-    cards: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn unavailable(error: impl std::fmt::Display) -> GroupChatError {
@@ -19,13 +16,8 @@ fn unavailable(error: impl std::fmt::Display) -> GroupChatError {
 }
 
 impl GroupChatVoice {
-    pub(crate) fn new(work: Work, engine: Engine, sessions: SessionStore) -> Self {
-        Self {
-            work,
-            engine,
-            sessions,
-            cards: Default::default(),
-        }
+    pub(crate) fn new(work: Work, engine: Engine) -> Self {
+        Self { work, engine }
     }
 
     async fn check(&self, key: &GrantKey) -> Reply<()> {
@@ -48,22 +40,47 @@ impl GroupChatVoice {
         self.work.group_chat_conversation(&invitation.member).await
     }
 
+    /// Has the bot the person asked tell them the first result, in its own words and conversation.
+    /// One message for the chat, whatever is sent again.
+    async fn tell(&self, session: &str, group_chat: GroupChatRef, name: &str, result: &GroupChatResult) -> Reply<()> {
+        let id = format!("msg_{}", hex::encode(kuvo_wire::json::digest(&json!(["groupResult", group_chat]))));
+        let text = format!(
+            "[Group Chat] The group chat “{name}” has its result. The person asked you for it here, so tell them now as your ordinary reply, in your own words. Kuvo itself asks them any question marked forYou, and whether to hand out proposed work, so don’t ask again. This gives you no new authority to start work.\nResult: {}",
+            json!({"summary":result.summary,"decided":result.decided,"open":result.open,"assignments":result.assignments})
+        );
+        let agents = self.engine.agents_wake_engine().ok_or(GroupChatError::Unsupported)?;
+        agents
+            .tell(session, BoxMessage {
+                id,
+                text,
+                from: "Group Chat",
+                words: name,
+                steer: false,
+                metadata: Some(json!({"kuvo":{
+                    "groupResult":{"groupChat":group_chat,"result":result.id},
+                    "note":{"from":"Group Chat","line":name},
+                    "informationOnly":true
+                }})),
+            })
+            .await
+            .map(drop)
+            .map_err(unavailable)
+    }
+
     async fn deliver(&self, grant: Grant, page: ReadPage) -> Reply<()> {
         let key = &grant.key;
         self.check(key).await?;
         if page.group_chat != key.group_chat
             || page.revision < key.revision
-            || page.result.is_some()
-            || grant.answer_by <= kuvo_store::now_ms_u64()
         {
             return Err(GroupChatError::Conflict);
         }
         let choice = match grant.kind {
             GrantKind::Plan => {
-                "As leader, frame the points and sources with group_chat_plan or write the result with group_chat_finish."
+                "As leader, set what is discussed and who is needed with group_chat_plan (for a new message, give its sequence as scopeMessage), answer with group_chat_say, or write the result with group_chat_finish."
             }
             GrantKind::Choose => {
-                "As leader, advance an eligible need with group_chat_floor or group_chat_add, wait for a running check with group_chat_wait, or close with group_chat_finish."
+                "As leader, advance an eligible need with group_chat_floor or group_chat_add, wait for a running check with group_chat_wait, or write the result with group_chat_finish. You can say something first with group_chat_say."
             }
             GrantKind::Record => {
                 "As leader, write the result now with group_chat_finish. Include open questions and proposals."
@@ -77,6 +94,7 @@ impl GroupChatVoice {
             grant.question,
             serde_json::to_string(&page)?
         );
+        let name = page.name.as_deref().unwrap_or("Group Chat");
         let agents = self
             .engine
             .agents_wake_engine()
@@ -91,71 +109,124 @@ impl GroupChatVoice {
                         id: key.prompt.clone(),
                         text,
                         from: "Group Chat",
-                        words: &grant.question,
+                        words: name,
                         steer: false,
-                        metadata: Some(json!({"kuvo":{"groupChatGrant":key,"informationOnly":true}})),
+                        metadata: Some(json!({"kuvo":{
+                            "groupChatGrant":key,
+                            "groupTurn":{"groupChat":key.group_chat,"name":name,"kind":grant.kind},
+                            "note":{"from":"Group Chat","line":name},
+                            "informationOnly":true
+                        }})),
                     },
                 )
                 .await
                 .map_err(unavailable)?;
         }
-        // Queue acceptance alone does not advance the host's read cursor.
-        let remaining = grant.answer_by.saturating_sub(kuvo_store::now_ms_u64());
-        let delivered = async {
-            loop {
-                changes.borrow_and_update();
-                if source.has_message(&key.conversation, &key.prompt).await? {
-                    return Ok(());
-                }
-                changes.changed().await.map_err(unavailable)?;
+        // Queue acceptance alone does not advance the host's read cursor. A busy
+        // conversation gets to it after its own work, however long that takes.
+        loop {
+            changes.borrow_and_update();
+            if source.has_message(&key.conversation, &key.prompt).await? {
+                return Ok(());
             }
-        };
-        match tokio::time::timeout(std::time::Duration::from_millis(remaining), delivered).await {
-            Ok(result) => result,
-            Err(_) => {
-                self.cancel(key.clone()).await?;
-                Err(GroupChatError::Unavailable(
-                    "The group chat prompt expired before delivery.".into(),
-                ))
-            }
+            changes.changed().await.map_err(unavailable)?;
         }
     }
 
     async fn settle(&self, key: GrantKey) -> Reply<Settlement> {
         self.check(&key).await?;
-        let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
-        let mut changed = source.message_changes().ok_or(GroupChatError::Unsupported)?;
-        let session = &key.conversation;
-        let mut cursor = key.prompt.clone();
-        loop {
-            // The prompt is saved before the agent starts, including during
-            // recovery. Only the transcript can tell us how this turn ended.
-            changed.borrow_and_update();
-            let page = source.after(session, &cursor, 128).await?;
-            if page.is_empty() && !source.has_message(session, &cursor).await? {
-                return Ok(Settlement::Unavailable);
-            }
-            for row in &page {
-                match row["type"].as_str() {
-                    Some("idle") => {
-                        return Ok(match row["outcome"].as_str() {
-                            Some("failed") => Settlement::Failed,
-                            Some("interrupted") => Settlement::Cancelled,
-                            _ => Settlement::NoReply,
-                        });
-                    }
-                    Some("user") if row["delivery"] != "queue" => return Ok(Settlement::Cancelled),
-                    _ => {}
-                }
-            }
-            if let Some(id) = page.last().and_then(|row| row["id"].as_str()) {
-                cursor = id.to_owned();
-            }
-            if page.len() == 128 {
-                continue;
-            }
-            changed.changed().await.map_err(unavailable)?;
+        // Someone else's words make it another turn, but not the one that
+        // opened the chat: that was theirs all along.
+        turn_end(&self.engine, &key.conversation, &key.prompt, key.opens()).await
+    }
+}
+
+/// How the turn that `prompt` began in `session` ended, once it has. One Kuvo goes on with by
+/// itself after a usage limit is still the same turn, whichever agent has it. `shared`: other
+/// words in it don't make it another turn.
+pub(super) async fn turn_end(engine: &Engine, session: &str, prompt: &str, shared: bool) -> Reply<Settlement> {
+    let source = engine.agent_source().ok_or(GroupChatError::Unsupported)?;
+    let mut changed = source.message_changes().ok_or(GroupChatError::Unsupported)?;
+    let mut cursor = prompt.to_owned();
+    // It stopped at a usage limit, and Kuvo goes on with it by itself.
+    let mut held = false;
+    'read: loop {
+        // The prompt is saved before the agent starts, including during
+        // recovery. Only the transcript can tell us how this turn ended.
+        changed.borrow_and_update();
+        let page = source.after(session, &cursor, 128).await?;
+        if page.is_empty() && !source.has_message(session, &cursor).await? {
+            return Ok(Settlement::Unavailable);
         }
+        for row in &page {
+            match row["type"].as_str() {
+                Some("idle") if row["outcome"] == "failed" && kuvo_protocol::usage_limit::scope(&row["error"]).is_some() => {
+                    let limited = row["id"].as_str().unwrap_or_default();
+                    let bots = engine.work_engine();
+                    let mut queues = bots.queue_changes();
+                    let ended = row["time"]["created"].as_u64().unwrap_or_default();
+                    let mut waited = false;
+                    loop {
+                        changed.borrow_and_update();
+                        queues.borrow_and_update();
+                        // What came after it says whether it went on.
+                        let next = source.after(session, limited, 128).await?;
+                        if next.iter().any(|row| row["type"] == "user") {
+                            cursor = limited.to_owned();
+                            held = true;
+                            continue 'read;
+                        }
+                        if next.is_empty() && !source.has_message(session, limited).await? {
+                            return Ok(Settlement::Unavailable);
+                        }
+                        if !bots.limit_goes_on(session, ended).await {
+                            // Stopped as it waited, or waiting for you by now, it's over all the same.
+                            if waited {
+                                return Ok(Settlement::Failed);
+                            }
+                            tokio::select! {
+                                resume = bots.limit_resume(session, &row["error"]) => if resume.is_none() {
+                                    return Ok(Settlement::Failed);
+                                },
+                                told = changed.changed() => {
+                                    told.map_err(unavailable)?;
+                                    continue;
+                                }
+                            }
+                        }
+                        waited = true;
+                        tokio::select! {
+                            told = queues.changed() => told.map_err(unavailable)?,
+                            told = changed.changed() => told.map_err(unavailable)?,
+                        }
+                    }
+                }
+                Some("user") if held => {
+                    if !kuvo_engine::group_turn::goes_on(row) {
+                        return Ok(Settlement::Failed);
+                    }
+                    held = false;
+                }
+                Some("idle") => {
+                    return Ok(match row["outcome"].as_str() {
+                        Some("failed") => Settlement::Failed,
+                        Some("interrupted") => Settlement::Cancelled,
+                        _ => Settlement::NoReply,
+                    });
+                }
+                Some("user") if row["delivery"] != "queue" && !shared => {
+                    return Ok(Settlement::Cancelled);
+                }
+                _ => {}
+            }
+        }
+        if let Some(id) = page.last().and_then(|row| row["id"].as_str()) {
+            cursor = id.to_owned();
+        }
+        if page.len() == 128 {
+            continue;
+        }
+        changed.changed().await.map_err(unavailable)?;
     }
 }
 
@@ -190,11 +261,29 @@ impl Voice for GroupChatVoice {
         Box::pin(self.settle(key))
     }
 
+    fn limited(&self, key: GrantKey, was: Option<Limit>) -> Pending<'_, Option<Limit>> {
+        Box::pin(async move {
+            let bots = self.engine.work_engine();
+            let mut changes = bots.limit_changes();
+            loop {
+                changes.borrow_and_update();
+                let now = bots.limit_until(&key.conversation).await.map(|until| Limit { until });
+                if now != was {
+                    return Ok(now);
+                }
+                changes.changed().await.map_err(unavailable)?;
+            }
+        })
+    }
+
     fn cancel(&self, key: GrantKey) -> Pending<'_, ()> {
         Box::pin(async move {
-            self.check(&key).await?;
-            // The host already fenced the grant. Never interrupt a conversation
+            // The host already fenced the grant, so only a prompt still in line is taken back,
+            // wherever its member is by now. Never interrupt a conversation
             // which may since have accepted independent work.
+            if key.computer != self.work.group_chat_computer()? {
+                return Err(GroupChatError::Conflict);
+            }
             let agents = self
                 .engine
                 .agents_wake_engine()
@@ -221,51 +310,34 @@ impl Voice for GroupChatVoice {
         &self,
         group_chat: GroupChatRef,
         member: MemberId,
-        result: Option<GroupChatResult>,
+        tell: Option<(String, GroupChatResult)>,
     ) -> Pending<'_, ()> {
         Box::pin(async move {
             let session = self.work.group_chat_conversation(&member).await?;
-            let _write = self
-                .engine
-                .admit_agent_prompt(&session)
-                .await
-                .map_err(|_| GroupChatError::Held)?;
             let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
-            // The inbox instruction and card share a stable identity. A
-            // delayed opening retry must never revive a closed group chat.
-            let _card = self.cards.lock().await;
-            let digest = hex::encode(kuvo_wire::json::digest(&json!([session, group_chat])));
-            let id = format!("msg_{digest}");
-            let created = self.sessions.message_created(&session, &id).await?;
-            if result.is_some() || created.is_none() {
-                let instruction = result.is_none().then(|| format!(
-                    "You belong to group chat {}. Use group_chat_read with the groupChat parameter set to {} for public messages, and group_chat_request_floor to offer to contribute.",
+            {
+                let _write = self
+                    .engine
+                    .admit_agent_prompt(&session)
+                    .await
+                    .map_err(|_| GroupChatError::Unavailable("Its conversation is moving.".into()))?;
+                let digest = hex::encode(kuvo_wire::json::digest(&json!([session, group_chat])));
+                // It stays: a member can add something long after a result.
+                let instruction = format!(
+                    "You belong to group chat {}. Set groupChat to {} in group_chat_read for its public messages, and in group_chat_say to tell it something new from a turn of your own. While others discuss, group_chat_request_floor offers to contribute.",
                     group_chat.id, json!(group_chat)
-                ));
+                );
                 if !source
-                    .set_instruction(&session, &format!("kuvo.group_chat.{digest}"), instruction)
+                    .set_instruction(&session, &format!("kuvo.group_chat.{digest}"), Some(instruction))
                     .await?
                 {
                     return Err(GroupChatError::Missing);
                 }
-                let text = match &result {
-                    None => "You joined the group chat.".to_owned(),
-                    Some(result) => format!("Group chat result — {}", result.summary),
-                };
-                let row = json!({
-                    "type":"system","id":id,"text":text,
-                    "time":{"created":created.unwrap_or_else(kuvo_store::now_ms_u64)},
-                    "metadata":{"kuvo":{"groupChat":group_chat,"groupChatResult":result.as_ref().map(|r| &r.id)}}
-                });
-                if !self.sessions.write_messages(&session, vec![row]).await? {
-                    return Err(GroupChatError::Missing);
-                }
             }
-            // Notify live clients through the same row-update feed as tool marks.
-            if !source.mark_row(&session, &id, "groupChat", json!(group_chat)).await? {
-                return Err(GroupChatError::Missing);
+            match tell {
+                Some((name, result)) => self.tell(&session, group_chat, &name, &result).await,
+                None => Ok(()),
             }
-            Ok(())
         })
     }
 }
@@ -278,7 +350,7 @@ mod tests {
         wakes::Wakes,
         work::WorkSettings,
     };
-    use kuvo_agents::session_store::{MessageOrder, NewSession};
+    use kuvo_agents::session_store::{MessageOrder, NewSession, SessionStore};
     use kuvo_engine::{
         AgentCall, AgentLinePrompt, AgentSessionRead, AgentSessionSource, NewAgentSession,
     };
@@ -372,10 +444,9 @@ mod tests {
                 let page = self
                     .store
                     .message_page(id, Some(msg.into()), limit, MessageOrder::OldestFirst)
-                    .await?
-                    .unwrap();
+                    .await?;
                 self.page_read.notify_one();
-                Ok(page.messages)
+                Ok(page.map(|page| page.messages).unwrap_or_default())
             })
         }
         fn has_message<'a>(&'a self, id: &'a str, msg: &'a str) -> AgentCall<'a, bool> {
@@ -572,7 +643,7 @@ mod tests {
     #[tokio::test]
     async fn a_slow_starting_leader_settles_only_when_its_own_turn_ends() {
         let (_root, _peers, work, agent, store) = setup().await;
-        let voice = work.group_chat_voice(store.clone());
+        let voice = work.group_chat_voice();
         let computer = work.group_chat_computer().unwrap();
         let key = GrantKey {
             group_chat: GroupChatRef {
@@ -625,10 +696,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn taking_a_turn_back_is_confirmed_when_its_member_is_gone() {
+        let (root, _peers, work, _agent, _store) = setup().await;
+        let voice = work.group_chat_voice();
+        let computer = work.group_chat_computer().unwrap();
+        let key = |member: MemberId, conversation: &str| GrantKey {
+            group_chat: GroupChatRef { host: "Atlas".into(), id: "group_chat_test".parse().unwrap() },
+            revision: 1, grant: "speak".into(), member, computer: computer.clone(), conversation: conversation.into(), prompt: "msg_speak".into(),
+        };
+        std::fs::remove_dir_all(root.path().join("bots/bot_lead")).unwrap();
+        voice.cancel(key(MemberId::Bot("bot_lead".into()), "ses_lead")).await.unwrap();
+        voice.cancel(key(MemberId::Session("ses_deleted".into()), "ses_deleted")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_goes_on_after_a_limit_is_still_the_groups_turn() {
+        let (_root, _peers, work, _agent, store) = setup().await;
+        let voice = work.group_chat_voice();
+        let computer = work.group_chat_computer().unwrap();
+        let key = GrantKey {
+            group_chat: GroupChatRef { host: computer.clone(), id: "group_chat_test".parse().unwrap() },
+            revision: 1,
+            grant: "speak".into(),
+            member: MemberId::Session("ses_existing".into()),
+            computer,
+            conversation: "ses_existing".into(),
+            prompt: "msg_speak".into(),
+        };
+        let say = json!({"text":"Ready."});
+        let stop = |id: &str, at: u64| json!({"type":"idle","id":id,"outcome":"failed","time":{"created":at},
+            "error":{"type":"provider.usage-limit","message":"Limit reached"}});
+        store.write_messages("ses_existing", vec![
+            json!({"type":"idle","id":"idl_before","outcome":"succeeded","time":{"created":1}}),
+            json!({"type":"user","id":key.prompt,"time":{"created":2},"metadata":{"kuvo":{"groupChatGrant":key,"informationOnly":true}}}),
+            stop("idl_limit", 3),
+            json!({"type":"user","id":"msg_on","time":{"created":4},"text":"[Continue]",
+                "metadata":{"kuvo":{"note":{"from":"Kuvo","line":""},"goesOn":true}}}),
+            step("group_chat_say", &say, 5),
+        ]).await.unwrap();
+        let bound = work.bind_group_chat_call("group_chat_say", say.as_object().unwrap(), Some("ses_existing")).await.unwrap();
+        assert_eq!(bound.grant.as_ref(), Some(&key));
+        store.write_messages("ses_existing", vec![
+            json!({"type":"idle","id":"idl_end","outcome":"succeeded","time":{"created":6}})
+        ]).await.unwrap();
+        let follow = |key: GrantKey| tokio::time::timeout(std::time::Duration::from_secs(5), voice.follow(key));
+        assert_eq!(follow(key.clone()).await.unwrap().unwrap(), Settlement::NoReply);
+
+        // Something else came after the limit: the group's turn is over.
+        let other = GrantKey { prompt: "msg_other".into(), grant: "other".into(), ..key };
+        store.write_messages("ses_existing", vec![
+            json!({"type":"user","id":other.prompt,"time":{"created":7},"metadata":{"kuvo":{"groupChatGrant":other,"informationOnly":true}}}),
+            stop("idl_limit2", 8),
+            json!({"type":"user","id":"msg_you","text":"Do this instead","time":{"created":9}}),
+            json!({"type":"idle","id":"idl_you","outcome":"succeeded","time":{"created":10}}),
+        ]).await.unwrap();
+        assert_eq!(follow(other).await.unwrap().unwrap(), Settlement::Failed);
+    }
+
+    // At its plan's limit, or at a cap of yours: until you stop it, or it's deleted.
+    #[tokio::test]
+    async fn a_turn_that_waits_at_a_limit_is_over_once_nothing_goes_on_with_it() {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let limit = json!({"message":"Limit reached","resetsAt":at + 3_600_000,"stoppedAt":at});
+        let cap = json!({"message":"Your cap","stoppedAt":at,"cap":{"account":"Codex","window":"week","percent":80}});
+        for (stop, deleted) in [(&limit, false), (&cap, false), (&limit, true)] {
+            let (root, _peers, work, _agent, store) = setup().await;
+            let engine = work.group_chat_voice().engine;
+            std::fs::write(root.path().join("run/queues.json"), json!({"ses_existing":{"formatVersion":1,"paused":true,"heldBy":"limit","limitStop":stop}}).to_string()).unwrap();
+            store.write_messages("ses_existing", vec![
+                json!({"type":"user","id":"msg_task","text":"Build it","time":{"created":at - 1}}),
+                json!({"type":"idle","id":"idl_limit","outcome":"failed","time":{"created":at},"error":{"type":"provider.usage-limit","message":"Limit reached"}}),
+            ]).await.unwrap();
+            let end = turn_end(&engine, "ses_existing", "msg_task", false);
+            tokio::pin!(end);
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(300), &mut end).await.is_err(), "{stop}");
+            if deleted {
+                assert!(store.delete("ses_existing").await.unwrap());
+            }
+            assert!(engine.pause_for_user("ses_existing", false).await.is_ok());
+            let ended = tokio::time::timeout(std::time::Duration::from_secs(5), end).await.unwrap_or_else(|_| panic!("{stop} {deleted}")).unwrap();
+            assert_eq!(ended, if deleted { Settlement::Unavailable } else { Settlement::Failed }, "{stop}");
+        }
+    }
+
+    #[tokio::test]
     async fn group_chats_admit_once_and_only_the_grant_prompts_a_session() {
         let (_root, _peers, work, agent, store) = setup().await;
         let before = agent.session("ses_existing").await.unwrap().unwrap();
-        let voice = work.group_chat_voice(store.clone());
+        let voice = work.group_chat_voice();
         let computer = work.group_chat_computer().unwrap();
         let group_chat = GroupChatRef {
             host: computer.clone(),
@@ -639,7 +794,6 @@ mod tests {
             leader: "bot_lead".into(),
             member: MemberId::Session("ses_fresh".into()),
             operation: "op_1".into(),
-            answer_by: kuvo_store::now_ms_u64() + 600000,
             computer: computer.clone(),
             work_source: None,
         };
@@ -684,10 +838,12 @@ mod tests {
             kind: GrantKind::Speak,
             question: "Ready?".into(),
             needs: vec![],
-            answer_by: invite.answer_by,
+            since: 1,
+            through: 0,
         };
         let page = ReadPage {
             group_chat: group_chat.clone(),
+            name: Some("Launch".into()),
             revision: 2,
             state: GroupChatState::Discussing,
             purpose: None,
@@ -711,6 +867,10 @@ mod tests {
             .unwrap();
         }
         assert_eq!(*agent.sent.lock().unwrap(), vec![("msg_group_chat".into(), true)]);
+        let marks = &agent.recent("ses_existing", 1).await.unwrap()[0]["metadata"]["kuvo"];
+        assert_eq!(marks["groupChatGrant"], json!(key));
+        assert_eq!(marks["groupTurn"], json!({"groupChat":group_chat,"name":"Launch","kind":"speak"}));
+        assert_eq!(marks["note"], json!({"from":"Group Chat","line":"Launch"}));
         let say = json!({"text":"Ready."});
         store
             .write_messages("ses_existing", vec![step("group_chat_say", &say, 11)])
@@ -745,23 +905,25 @@ mod tests {
         };
         for _ in 0..2 {
             voice
-                .inform(group_chat.clone(), leader.clone(), Some(result.clone()))
+                .inform(group_chat.clone(), leader.clone(), Some(("Launch".into(), result.clone())))
                 .await
                 .unwrap();
         }
         voice.inform(group_chat.clone(), leader, None).await.unwrap();
+        // It can still read and add to the chat.
         assert!(
-            !store
+            store
                 .instructions("ses_lead")
                 .await
                 .unwrap()
                 .contains("group_chat_read")
         );
-        let cards = agent.recent("ses_lead", 10).await.unwrap();
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0]["metadata"]["kuvo"]["groupChat"], json!(group_chat));
-        assert!(cards[0]["metadata"]["kuvo"]["news"].is_null());
-        assert!(cards[0]["text"].as_str().unwrap().contains("Ready"));
+        let told = agent.recent("ses_lead", 10).await.unwrap();
+        assert_eq!(told.len(), 1, "one message, however often it's delivered");
+        let marks = &told[0]["metadata"]["kuvo"];
+        assert_eq!(marks["groupResult"], json!({"groupChat":group_chat,"result":"result"}));
+        assert_eq!(marks["note"], json!({"from":"Group Chat","line":"Launch"}));
+        assert!(told[0]["text"].as_str().unwrap().contains("Ready"));
     }
 
     fn step(name: &str, args: &Value, at: u64) -> Value {
@@ -830,6 +992,29 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn only_your_own_message_in_that_turn_makes_a_chat_one_you_asked_for() {
+        let (_root, _peers, work, _, store) = setup().await;
+        let open = json!({"name":"Launch","purpose":"Which five?","asked":true});
+        let note = json!({"kuvo":{"note":{"from":"Kuvo","line":"Morning"}}});
+        for (at, text, marks, yours) in [
+            (10, "Ask the others", json!({"kuvo":{"person":true}}), true),
+            (20, "Ask the others", json!({"kuvo":{"person":false}}), false),
+            (30, "Ask the others", json!({}), true),
+            (40, "[Wake-up] Morning", note, false),
+            (50, "[Message from Growth · ses_growth] Serhat asks you to open one", json!({}), false),
+        ] {
+            store.write_messages("ses_lead", vec![
+                json!({"id":format!("msg_{at}"),"type":"user","text":text,"time":{"created":at},"metadata":marks}),
+                step("group_chat_open", &open, at + 1),
+            ]).await.unwrap();
+            let call = work.bind_group_chat_call("group_chat_open", open.as_object().unwrap(), Some("ses_lead")).await.unwrap();
+            let GroupChatTool::GroupChatOpen(opened) = call.tool else { panic!() };
+            assert_eq!(opened.asked, yours, "{text} {marks}");
+            store.write_messages("ses_lead", vec![json!({"id":format!("idl_{at}"),"type":"idle","time":{"created":at + 2}})]).await.unwrap();
+        }
     }
 
     async fn follow_up_on_child(lead: &str, asks: bool) {
@@ -1061,7 +1246,7 @@ mod tests {
                     words: words.into(),
                     timing: LetterTiming::Turn,
                 };
-                assert!(work.group_chat_voice(store.clone()).engine.deliver_letter("ses_lead", letter).await.is_ok());
+                assert!(work.group_chat_voice().engine.deliver_letter("ses_lead", letter).await.is_ok());
                 if user_first == Some(false) {
                     asked(kuvo_store::now_ms_u64() + 1).await;
                 }
@@ -1163,7 +1348,6 @@ mod tests {
             leader: "bot_lead".into(),
             member: MemberId::Session("ses_remote".into()),
             computer: recipient.group_chat_computer().unwrap(),
-            answer_by: kuvo_store::now_ms_u64() + 60000,
             work_source: None,
         };
         host.reserve_remote_group_chat_start(&invitation).await.unwrap();
@@ -1179,7 +1363,7 @@ mod tests {
             },
         };
         let wire = serde_json::to_vec(&start).unwrap();
-        let voice = recipient.group_chat_voice(store.clone());
+        let voice = recipient.group_chat_voice();
         for _ in 0..2 {
             let mail: GroupChatMail = serde_json::from_slice(&wire).unwrap();
             let MailKind::Start { invitation, fresh } = mail.body else {
