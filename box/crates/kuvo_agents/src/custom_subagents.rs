@@ -119,12 +119,19 @@ impl Source {
                 })
             })
             .collect();
-        let opencode = opencode_layer(&setting);
+        let opencode = opencode_layer(&setting, self.opencode_providers().as_ref());
         Ok(Subagents {
             agents,
             model,
             opencode,
         })
+    }
+
+    /// The providers whose models OpenCode last listed on this computer (`run/engine/catalog.json`, the
+    /// engine's). None: it hasn't yet.
+    pub(crate) fn opencode_providers(&self) -> Option<BTreeSet<String>> {
+        let kept: Value = serde_json::from_slice(&fs::read(self.home.join("run/engine/catalog.json")).ok()?).ok()?;
+        Some(kept["raw"]["models"].as_array()?.iter().filter_map(|model| model["providerID"].as_str()).map(str::to_owned).collect())
     }
 
     pub(crate) fn settings(&self) -> io::Result<Value> {
@@ -507,16 +514,18 @@ fn set_folder(
 }
 
 /// OpenCode reads these settings for its built-in and custom subagents.
-/// Native providers are not API models that it can call.
-pub fn opencode_layer(settings: &Value) -> Value {
-    fn model(value: &Value) -> Option<String> {
+/// Native providers are not API models that it can call. A subagent whose model's provider isn't set up on
+/// this computer (`providers`) runs on its session's model: the choice is one for every computer.
+pub fn opencode_layer(settings: &Value, providers: Option<&BTreeSet<String>>) -> Value {
+    let model = |value: &Value| {
         let parsed = Model::parse(value)?;
         (Provider::of_model(&parsed.provider)?.kind == AgentKind::OpenCode
             && parsed.provider != AgentKind::OpenCode.provider()
             && !parsed.id.is_empty()
-            && parsed.id != "default")
+            && parsed.id != "default"
+            && providers.is_none_or(|providers| providers.contains(&parsed.provider)))
             .then(|| format!("{}/{}", parsed.provider, parsed.id))
-    }
+    };
     let default = model(&settings["subagent_model"]);
     let mut agents: Map<String, Value> = settings["agents"]
         .as_object()
@@ -677,7 +686,7 @@ mod tests {
             "plan":{"mode":"primary"}
         }});
         assert_eq!(
-            opencode_layer(&settings),
+            opencode_layer(&settings, None),
             json!({"agents":{
                 "reviewer":{"mode":"subagent","model":"x/y","system":"Review"},
                 "disabled":{"mode":"subagent","disabled":true},
@@ -687,12 +696,21 @@ mod tests {
             }})
         );
         assert_eq!(
-            opencode_layer(&json!({"subagent_model":"codex-cli@work/gpt-5"})),
+            opencode_layer(&json!({"subagent_model":"codex-cli@work/gpt-5"}), None),
             json!({})
         );
         assert_eq!(
-            opencode_layer(&json!({"subagent_model":"gpt-5"})),
+            opencode_layer(&json!({"subagent_model":"gpt-5"}), None),
             json!({})
+        );
+        // Chosen for every computer, and this one hasn't got either's provider.
+        assert_eq!(
+            opencode_layer(&settings, Some(&BTreeSet::from(["mistral".to_owned()])))["agents"],
+            json!({
+                "reviewer":{"mode":"subagent","system":"Review"},
+                "disabled":{"mode":"subagent","disabled":true},
+                "native":{"mode":"subagent"}
+            })
         );
     }
 }

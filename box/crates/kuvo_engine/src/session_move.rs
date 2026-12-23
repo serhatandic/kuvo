@@ -616,6 +616,10 @@ impl Engine {
                 }
                 break false;
             };
+            // In the turn under way already, which reads it at its next step.
+            if item.taken {
+                break false;
+            }
             if !item.is_queued() && timing != LetterTiming::Turn
                 && let Some(watch) = changes.as_mut()
                 && Instant::now() < until

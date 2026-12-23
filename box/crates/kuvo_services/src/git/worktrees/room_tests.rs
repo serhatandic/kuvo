@@ -80,13 +80,15 @@ pub(super) struct Here {
     pub(super) owner: Owner,
 }
 
+fn git_command(folder: &Path) -> Command {
+    let mut git = Command::new(kuvo_os::git::program());
+    git.args(["-c", "user.name=T", "-c", "user.email=t@localhost", "-c", "protocol.file.allow=always"])
+        .current_dir(folder);
+    git
+}
+
 pub(super) fn git_in(folder: &Path, args: &[&str]) -> String {
-    let out = Command::new(kuvo_os::git::program())
-        .args(["-c", "user.name=T", "-c", "user.email=t@localhost", "-c", "protocol.file.allow=always"])
-        .args(args)
-        .current_dir(folder)
-        .output()
-        .unwrap();
+    let out = git_command(folder).args(args).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
@@ -388,7 +390,7 @@ async fn a_file_git_stores_otherwise_than_its_written_comes_back_as_written() {
 /// Refused, with everything where it was and nothing half done.
 async fn stays(here: &Here, why: &str) {
     let before = whole(&here.root);
-    let said = here.away().await.unwrap_err();
+    let said = here.away().await.expect_err(why);
     assert!(said.contains(why), "{said}");
     assert_eq!(whole(&here.root), before);
     here.assert_settled();
@@ -430,8 +432,10 @@ async fn what_cant_be_kept_stays_with_the_reason() {
     git_in(&here.root, &["commit", "-qam", "mine"]);
     write(&here.project.join("code.txt"), "theirs\n");
     git_in(&here.project, &["commit", "-qam", "theirs"]);
-    let merge = Command::new(kuvo_os::git::program()).args(["merge", "main"]).current_dir(&here.root).output().unwrap();
+    let merge = git_command(&here.root).args(["merge", "main"]).output().unwrap();
     assert!(!merge.status.success());
+    let conflicts = git_in(&here.root, &["diff", "--name-only", "--diff-filter=U"]);
+    assert_eq!(conflicts.trim_end(), "code.txt", "{}", String::from_utf8_lossy(&merge.stderr));
     stays(&here, "A merge is underway").await;
     git_in(&here.root, &["merge", "--abort"]);
 
@@ -887,8 +891,8 @@ async fn it_comes_back_without_a_branch_git_wont_give_it() {
     here.away().await.unwrap();
     let other = here.root.with_file_name("other");
     git_in(&here.project, &["worktree", "add", "-q", other.to_str().unwrap(), "kuvo/one"]);
-    let rebase = ["-c", "user.name=T", "-c", "user.email=t@localhost", "rebase", "-q", "--root", "-x", "false"];
-    assert!(!Command::new(kuvo_os::git::program()).args(rebase).current_dir(&other).output().unwrap().status.success());
+    let rebase = git_command(&other).args(["rebase", "-q", "--root", "-x", "false"]).output().unwrap();
+    assert!(!rebase.status.success());
     let branch = git_in(&here.project, &["rev-parse", "kuvo/one"]);
     here.go_on(&here.root).await.unwrap();
     let after = whole(&here.root);

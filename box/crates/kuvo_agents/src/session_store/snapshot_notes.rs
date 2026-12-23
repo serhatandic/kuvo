@@ -3,12 +3,17 @@
 
 use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, write_messages};
 use kuvo_store::{files, message_origin::has_automated_opening, sqlite};
+use futures_util::{FutureExt, future::{BoxFuture, Shared}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -22,6 +27,21 @@ pub(crate) struct Note {
     files: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     failed: bool,
+    /// The files here may not be the ones there were as its agent read the message: it can't be
+    /// undone to with them. One before it still can.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unsure: bool,
+}
+
+impl Note {
+    /// It says all that changed since, so what's before it can be undone past it.
+    fn whole(&self) -> bool {
+        !self.failed && self.files.is_some() && (self.before.is_some() || self.unsure)
+    }
+    /// Its turn still goes on, or was cut short.
+    fn is_open(&self) -> bool {
+        !self.failed && self.files.is_none() && (self.before.is_some() || self.unsure)
+    }
 }
 
 // Once committing Undo has published the native cut plan, Redo must not
@@ -35,7 +55,9 @@ fn committing_revert(header: &Map<String, Value>, agent: &Map<String, Value>) ->
 
 const UNDO_WARNING: &str = "Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now.";
 const INCOMPLETE_WARNING: &str = "Kuvo couldn't keep what the files were around one of these messages. You can still take the conversation back to here; your files stay as they are now.";
+const UNSURE_WARNING: &str = "Kuvo can't tell what the files were when the agent read this message. You can still take the conversation back to here; your files stay as they are now.";
 
+pub(super) const FILES_UNSURE: &str = "Kuvo can't tell what the files were when the agent read that message, so it can't be edited. Send a new one instead.";
 pub(super) const FILES_GONE: &str = "The files from before that message are no longer available.";
 pub(super) const NOT_EDITABLE: &str = "That message can’t be edited any more. Send a new one instead.";
 
@@ -131,35 +153,103 @@ pub(super) fn notes(agent: &Map<String, Value>) -> BTreeMap<String, Note> {
         .collect()
 }
 
-/// The turn owns its marks, shared with its steering task. Closing and accepting serialize
-/// with one another: a late steer cannot publish an unfinished mark after the turn's last tree.
+/// The turn owns its marks: its first message's, taken before it began, and one for each its agent
+/// read since, of the files where that one stands. So going back to a message never takes back
+/// what's shown above it.
+pub(crate) struct TurnSnapshots {
+    directory: PathBuf,
+    messages: Vec<String>,
+    /// Notes being saved while the turn goes on.
+    saving: Vec<tokio::task::JoinHandle<()>>,
+    /// What the files are since nothing that runs changes them, kept ahead for a message that waits.
+    ahead: Option<Kept>,
+    /// Those a message read uses, with nothing that changes files since.
+    used: Vec<Kept>,
+    /// One at a time: in a large project the next waits here, and isn't kept at all once late.
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// The files, as Git keeps them meanwhile.
 #[derive(Clone)]
-pub(crate) struct TurnSnapshots(std::sync::Arc<tokio::sync::Mutex<Option<Vec<String>>>>);
+struct Kept {
+    note: Shared<BoxFuture<'static, Note>>,
+    /// Something that changes files ran before Git was done.
+    late: Arc<AtomicBool>,
+    /// A message was read with it: it's kept, late or not.
+    wanted: Arc<AtomicBool>,
+}
+
 impl TurnSnapshots {
-    pub fn new(messages: Vec<String>) -> Self {
-        Self(std::sync::Arc::new(tokio::sync::Mutex::new(Some(messages))))
+    pub fn new(directory: PathBuf, messages: Vec<String>) -> Self {
+        Self { directory, messages, saving: Vec::new(), ahead: None, used: Vec::new(), turn: Default::default() }
     }
-    pub async fn accepted(
-        &self,
-        store: &SessionStore,
-        id: &str,
-        message: &str,
-        note: Note,
-    ) -> io::Result<()> {
-        if note.before.is_none() && !note.failed {
+    fn keep(&self, store: &SessionStore) -> Kept {
+        let (late, wanted) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (store, directory, turn) = (store.clone(), self.directory.clone(), self.turn.clone());
+        let (was_late, is_wanted) = (late.clone(), wanted.clone());
+        let task = tokio::spawn(async move {
+            let _turn = turn.lock().await;
+            if was_late.load(Ordering::SeqCst) && !is_wanted.load(Ordering::SeqCst) {
+                return Note { unsure: true, ..Note::default() };
+            }
+            let note = store.snapshot_before(&directory).await.unwrap_or(Note { failed: true, ..Note::default() });
+            Note { unsure: was_late.load(Ordering::SeqCst), ..note }
+        });
+        let note = async move { task.await.unwrap_or(Note { failed: true, ..Note::default() }) }.boxed().shared();
+        Kept { note, late, wanted }
+    }
+    /// A message waits to be read, and nothing that runs changes files: they're kept now, as the
+    /// first sign that it was read can be a tool that changes them.
+    pub fn message_waits(&mut self, store: &SessionStore) {
+        if self.ahead.is_none() {
+            self.ahead = Some(self.keep(store));
+        }
+    }
+    /// Its agent has read `messages`, whose rows are written next. `sure`: nothing shown above
+    /// them still works. The turn doesn't wait for Git: a tool that starts before it's done
+    /// (`tool_runs`) leaves these unsure.
+    pub async fn read(&mut self, store: &SessionStore, id: &str, messages: Vec<String>, sure: bool) -> io::Result<()> {
+        let directory = self.directory.clone();
+        if messages.is_empty()
+            || tokio::task::spawn_blocking(move || crate::snapshots::outside_repository(&directory)).await??
+        {
             return Ok(());
         }
-        let mut registered = self.0.lock().await;
-        let Some(messages) = registered.as_mut() else {
-            return Ok(());
-        };
-        store.keep_snapshot(id, message, note).await?;
-        messages.push(message.into());
+        let kept = self.ahead.take().filter(|_| sure).unwrap_or_else(|| self.keep(store));
+        kept.wanted.store(true, Ordering::SeqCst);
+        self.used.push(kept.clone());
+        // (Noted first: what came before can be undone to all the while.)
+        store.save_notes(id, messages.iter().map(|message| (message.clone(), Note { unsure: true, ..Note::default() })).collect()).await?;
+        self.messages.extend(messages.iter().cloned());
+        let (store, id) = (store.clone(), id.to_owned());
+        self.saving.push(tokio::spawn(async move {
+            let note = kept.note.await;
+            let note = Note { unsure: note.unsure || !sure, ..note };
+            if let Err(error) = store.save_notes(&id, messages.into_iter().map(|message| (message, note.clone())).collect()).await {
+                eprintln!("Kuvo could not note the repository snapshot: {error}");
+            }
+        }));
         Ok(())
     }
-    pub async fn finish(&self, store: &SessionStore, id: &str) -> io::Result<()> {
-        let messages = self.0.lock().await.take().unwrap_or_default();
-        store.snapshot_finish(id, messages).await
+    pub fn tool_runs(&mut self) {
+        for kept in self.used.drain(..).chain(self.ahead.take()) {
+            kept.late.store(true, Ordering::SeqCst);
+        }
+    }
+    /// Done keeping what they are for a message that waits.
+    #[cfg(test)]
+    pub async fn kept_ahead(&self) {
+        self.ahead.clone().expect("a message waits").note.await;
+    }
+    pub async fn finish(self, store: &SessionStore, id: &str) -> io::Result<()> {
+        // (Kept for one that wasn't read: not begun if it isn't yet.)
+        if let Some(kept) = &self.ahead {
+            kept.late.store(true, Ordering::SeqCst);
+        }
+        for task in self.saving {
+            let _ = task.await;
+        }
+        store.snapshot_finish(id, self.messages).await
     }
 }
 
@@ -188,9 +278,8 @@ impl SessionStore {
         }
     }
 
-    /// Capture a message's before tree. The steered path doesn't publish it until the agent
-    /// accepts the message; the turn-start path notes a failed capture for Undo as well.
-    pub(crate) async fn snapshot_before(&self, directory: &Path) -> Option<Note> {
+    /// Capture a message's before tree, a failed capture noted for Undo as well.
+    async fn snapshot_before(&self, directory: &Path) -> Option<Note> {
         let at = crate::turn_projection::now();
         match self.snapshots.take(directory).await {
             Ok(Some(before)) => Some(Note {
@@ -228,6 +317,22 @@ impl SessionStore {
             return Ok(false);
         };
         self.keep_snapshot(id, turn, note).await.map(|_| true)
+    }
+    /// A message whose row is written with no turn of its own under way: what the files were as
+    /// its agent read it, if it did, isn't known. (What was changed is with the turn's others.)
+    pub(crate) async fn files_unsure(&self, id: &str, message: &str) -> io::Result<()> {
+        let Some(directory) = self.read(id).await?.filter(|header| header.parent().is_none())
+            .and_then(|header| header.directory().map(PathBuf::from)) else { return Ok(()) };
+        if tokio::task::spawn_blocking(move || crate::snapshots::outside_repository(&directory)).await?? {
+            return Ok(());
+        }
+        let message = message.to_owned();
+        self.snapshot_edit(id, move |agent| {
+            let mut all = notes(agent);
+            all.entry(message).or_insert(Note { files: Some(Vec::new()), unsure: true, ..Note::default() });
+            agent.insert("snapshots".into(), json!(all));
+        })
+        .await
     }
     async fn unfinished_notes(&self, id: &str) -> io::Result<Vec<(String, Note)>> {
         Ok(notes(&self.snapshot_agent(id).await?)
@@ -432,15 +537,14 @@ impl SessionStore {
             let note = notes.get(&row);
             let user = following.users.contains(&row);
             if following.summaries.contains(&row)
-                || note.is_some_and(|note| {
-                    note.failed || note.before.is_none() || (!allow_open && note.files.is_none())
-                })
+                || note.is_some_and(|note| !note.whole() && !(allow_open && note.is_open()))
                 || user && note.is_none()
             {
                 break;
             }
             if user
                 && let Some(note) = note
+                && !note.unsure
                 && note.at.is_none_or(|at| at >= cutoff)
                 && (row != earliest || following.at.is_none_or(|at| at >= cutoff))
                 && let Some(tree) = &note.before
@@ -485,8 +589,14 @@ impl SessionStore {
             {
                 Ok(())
             }
-            _ => Err(io::Error::new(ErrorKind::InvalidInput, FILES_GONE)),
+            _ => Err(self.no_files(id, message).await),
         }
+    }
+
+    /// Why a message can't be edited with the files from before it.
+    pub(super) async fn no_files(&self, id: &str, message: &str) -> io::Error {
+        let unsure = self.snapshot_agent(id).await.is_ok_and(|agent| notes(&agent).get(message).is_some_and(|note| note.unsure));
+        io::Error::new(ErrorKind::InvalidInput, if unsure { FILES_UNSURE } else { FILES_GONE })
     }
 
     /// Derived on every transcript read, so expiration doesn't require rewriting rows.
@@ -575,6 +685,10 @@ impl SessionStore {
             answer["warning"] = json!(UNDO_WARNING);
             return Ok(answer);
         }
+        if before.is_some_and(|note| note.unsure) {
+            answer["warning"] = json!(UNSURE_WARNING);
+            return Ok(answer);
+        }
         let Some(tree) = before.and_then(|note| note.before.as_deref()) else {
             answer["warning"] = json!(INCOMPLETE_WARNING);
             return Ok(answer);
@@ -588,7 +702,7 @@ impl SessionStore {
         if after
             .iter()
             .filter_map(|row| notes.get(row))
-            .any(|note| note.failed || note.files.is_none() || note.before.is_none())
+            .any(|note| !note.whole())
         {
             answer["warning"] = json!(INCOMPLETE_WARNING);
             return Ok(answer);
@@ -1259,7 +1373,7 @@ mod tests {
             Projection::start(store.clone(), id.into(), "build".into(), &input, None, None)
                 .await
                 .unwrap()
-                .with_snapshots(TurnSnapshots::new(vec![input.id.clone()]));
+                .with_snapshots(TurnSnapshots::new(project.clone(), vec![input.id.clone()]));
         // What the turn did, and its agent's end.
         std::fs::write(project.join("notes.txt"), "after\n").unwrap();
         let held = store.snapshots.hold(&project).await;
@@ -1294,5 +1408,123 @@ mod tests {
             kept[&input.id].files.as_deref(),
             Some(&["notes.txt".to_owned()][..])
         );
+    }
+
+    async fn soon<T>(what: &str, waits: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(30), waits).await.unwrap_or_else(|_| panic!("it still waits for {what}"))
+    }
+
+    // The first sign that its agent read a message is the tool that changes the files: they were kept
+    // before, as nothing ran. So going back to that message leaves what it did before, and takes back
+    // the rest.
+    #[tokio::test]
+    async fn a_message_read_as_the_next_tool_runs_is_undone_to_the_files_before_it() {
+        let scratch = tempfile::tempdir().unwrap();
+        let project = scratch.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        git(&project, &["init", "-q"]);
+        let file = project.join("notes.txt");
+        std::fs::write(&file, "before\n").unwrap();
+        let id = "ses_next_tool";
+        let mut sent = crate::inbox::Input::new("msg_sent".into(), "Also this".into(), vec![], crate::inbox::Delivery::Steer);
+        sent.steer_receipt = Some(serde_json::from_value(json!({
+            "provider": "codex-cli", "taken": true, "receipt": {"thread": "", "turn": "", "message": "msg_sent"},
+        })).unwrap());
+        let store = conversation(scratch.path(), id, &project, json!({}), vec![user("msg_first", "Start")]).await;
+        store.edit_line(id, move |line| (line.inputs.push(sent), true)).await.unwrap();
+        assert!(store.snapshot_start(id, "msg_first", &project).await.unwrap());
+        let input = TurnInput {
+            id: "msg_first".into(),
+            kind: TurnKind::AgentStarted,
+            model: ModelRef { provider: "codex-cli".into(), id: "one".into(), variant: None },
+            instructions: String::new(),
+            permissions: PermissionMode::AskFirst,
+            plan: false,
+            start_cancel: Default::default(),
+            bot: false,
+        };
+        let mut writer = Projection::start(store.clone(), id.into(), "build".into(), &input, None, None)
+            .await
+            .unwrap()
+            .with_snapshots(TurnSnapshots::new(project.clone(), vec!["msg_first".into()]));
+        let edit = |tool: &str, done: bool| {
+            let input = json!({"path": "notes.txt"});
+            let state = if done { crate::session::ToolState::Completed { input, content: vec![] } } else { crate::session::ToolState::Running { input } };
+            EventEnvelope { position: None, delivery: Delivery::Live, event: TurnEvent::Tool { id: tool.into(), name: "edit".into(), state, metadata: Default::default() } }
+        };
+        let taken = TurnEvent::Message { id: "msg_sent".into(), read: crate::session::MessageRead::AfterStep };
+        writer.apply(&edit("one", false)).await.unwrap();
+        writer.apply(&EventEnvelope { position: None, delivery: Delivery::Live, event: taken }).await.unwrap();
+        std::fs::write(&file, "above\n").unwrap();
+        writer.apply(&edit("one", true)).await.unwrap();
+        soon("the files", writer.files_kept_ahead()).await;
+        // (Git is too slow for anything begun only now.)
+        let held = store.snapshots.hold(&project).await;
+        soon("the next tool", writer.apply(&edit("two", false))).await.unwrap();
+        std::fs::write(&file, "below\n").unwrap();
+        drop(held);
+        writer.apply(&edit("two", true)).await.unwrap();
+        let end = TurnEvent::Finished(TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] });
+        soon("the turn's end", writer.apply(&EventEnvelope { position: None, delivery: Delivery::Live, event: end })).await.unwrap();
+
+        assert_eq!(editable(&store, id).await, ["msg_first", "msg_sent"]);
+        store.edit_resend(id, "msg_sent", replacement("Not this"), None, None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "above\n");
+    }
+
+    // Its agent goes on to change files before Git has kept what they were as it read the message:
+    // that message isn't offered, and Kuvo says why. The one before it still takes all of it back.
+    #[tokio::test]
+    async fn a_message_whose_files_werent_kept_in_time_cant_be_undone_to_with_them() {
+        let scratch = tempfile::tempdir().unwrap();
+        let project = scratch.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        git(&project, &["init", "-q"]);
+        let file = project.join("notes.txt");
+        std::fs::write(&file, "before\n").unwrap();
+        let id = "ses_too_late";
+        let mut sent = crate::inbox::Input::new("msg_sent".into(), "Also this".into(), vec![], crate::inbox::Delivery::Steer);
+        sent.steer_receipt = Some(serde_json::from_value(json!({
+            "provider": "codex-cli", "taken": true, "receipt": {"thread": "", "turn": "", "message": "msg_sent"},
+        })).unwrap());
+        let store = conversation(scratch.path(), id, &project, json!({}), vec![user("msg_first", "Start")]).await;
+        store.edit_line(id, move |line| (line.inputs.push(sent), true)).await.unwrap();
+        assert!(store.snapshot_start(id, "msg_first", &project).await.unwrap());
+        let input = TurnInput {
+            id: "msg_first".into(),
+            kind: TurnKind::AgentStarted,
+            model: ModelRef { provider: "codex-cli".into(), id: "one".into(), variant: None },
+            instructions: String::new(),
+            permissions: PermissionMode::AskFirst,
+            plan: false,
+            start_cancel: Default::default(),
+            bot: false,
+        };
+        let mut writer = Projection::start(store.clone(), id.into(), "build".into(), &input, None, None)
+            .await
+            .unwrap()
+            .with_snapshots(TurnSnapshots::new(project.clone(), vec!["msg_first".into()]));
+        let live = |event| EventEnvelope { position: None, delivery: Delivery::Live, event };
+        let edit = |state| live(TurnEvent::Tool { id: "edit".into(), name: "edit".into(), state, metadata: Default::default() });
+        let held = store.snapshots.hold(&project).await;
+        let input = json!({"path": "notes.txt"});
+        // (The turn goes on while Git is busy: neither its message nor its tool waits for it.)
+        soon("the message", writer.apply(&live(TurnEvent::Message { id: "msg_sent".into(), read: crate::session::MessageRead::Now }))).await.unwrap();
+        soon("the tool", writer.apply(&edit(crate::session::ToolState::Running { input: input.clone() }))).await.unwrap();
+        std::fs::write(&file, "after\n").unwrap();
+        // (As offered, without asking Git if it's still kept: this holds Git.)
+        let Some(Going::Files(_, offered)) = soon("what's offered", store.edit_candidates(id, "msg_first", true)).await.unwrap() else { panic!("in a project") };
+        assert_eq!(offered.keys().collect::<Vec<_>>(), ["msg_first"], "while it works");
+        drop(held);
+        soon("the tool's end", writer.apply(&edit(crate::session::ToolState::Completed { input, content: vec![] }))).await.unwrap();
+        soon("the turn's end", writer.apply(&live(TurnEvent::Finished(TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] })))).await.unwrap();
+
+        assert_eq!(editable(&store, id).await, ["msg_first"]);
+        assert_eq!(store.revert_status(id, "msg_sent").await.unwrap()["warning"], UNSURE_WARNING);
+        let refused = store.edit_resend(id, "msg_sent", replacement("Not this"), None, None).await.unwrap_err();
+        assert_eq!(refused.to_string(), FILES_UNSURE);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after\n");
+        store.edit_resend(id, "msg_first", replacement("Start over"), None, None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "before\n");
     }
 }

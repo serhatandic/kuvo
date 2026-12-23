@@ -88,8 +88,7 @@ test("ask cards show the files it edits, its whole command and its question, and
     { outcome: { outcome: "selected", optionId: "yes" } },
     { outcome: { outcome: "selected", optionId: "yes" } },
   ]);
-  assert.equal(answers()[2].outcome, "accepted");
-  assert.equal(answers()[2].answers["Which color?"].length, 1);
+  assert.deepEqual(answers()[2], { outcome: { outcome: "cancelled" } });
   await until(async () => (await asks(id)).length === 0, "The asks stayed.", 20000);
   assert.deepEqual((await marks()).filter(Boolean), ["You allowed it once", "You allowed it once"]);
 });

@@ -80,7 +80,7 @@ export function appRoutes() {
         found.get(key).callers.push(location);
       }
     }
-    const builders = /(?:Request::(get|post|put|delete)|\b(self|client)(?:\.client|\.setup_reader\(\)|\.settings_reader\(section\))?\.get(?:::<[^\n(]+>)?|\b(follow_lines\w*|setup_leadership_change|with_method)\s*|\b(?:line\(\)|line)\.watch(?:_negotiated)?)\s*\(/g;
+    const builders = /(?:Request::(get|post|put|delete)|\b(self|client)(?:\.client|\.setup_reader\(\)|\.settings_reader\(section\))?\.get(?:::<[^\n(]+>)?|\b(follow_lines\w*|with_method)\s*|\b(?:line\(\)|line)\.watch(?:_negotiated)?)\s*\(/g;
     for (const match of code.matchAll(builders)) {
       // Only in the client crate is `self.get` the HTTP helper; a view can
       // call it on a BoxClient named `client`, as Insights does today.
@@ -88,7 +88,7 @@ export function appRoutes() {
       const args = argumentsAt(code, match.index + match[0].length);
       const helper = match[3];
       if (helper === "with_method" && !args[0]?.startsWith('"')) continue;
-      const method = match[1]?.toUpperCase() ?? (helper === "with_method" ? JSON.parse(args[0]) : helper === "setup_leadership_change" ? "POST" : "GET");
+      const method = match[1]?.toUpperCase() ?? (helper === "with_method" ? JSON.parse(args[0]) : "GET");
       add(match.index, method, args[helper?.startsWith("follow_lines") || helper === "with_method" ? 1 : 0]);
     }
     for (const match of code.matchAll(/\bRequest\s*\{\s*method:\s*"(\w+)"\.into\(\),\s*path:\s*/g)) {

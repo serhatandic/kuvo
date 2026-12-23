@@ -1,7 +1,7 @@
 //! Storage as a box describes it (`kuvo_protocol::settings_pages::storage`), with made-up worktrees
 //! and sizes, in each state it can be in.
 
-use kuvo_protocol::settings_pages::storage::{self, Disk, Downloads, Measured, Old, Place, Read, Room, Stands, Tree, Trees, WORTH_A_ROW, Yours};
+use kuvo_protocol::settings_pages::storage::{self, Alone, Disk, Downloads, Measured, Old, Place, Read, Room, Stands, Tree, Trees, WORTH_A_ROW, Yours};
 use serde_json::{Value, json};
 
 const GB: u64 = 1_000_000_000;
@@ -22,6 +22,8 @@ pub enum Storage {
     NothingToClear,
     /// Older versions and downloads take room too.
     MoreKinds,
+    /// Worktrees put away whose sessions are deleted.
+    Alone,
     /// What Kuvo takes, its worktrees and sessions couldn't be read.
     Unread,
 }
@@ -57,7 +59,7 @@ fn trees(done: u64, bytes: u64, known: bool) -> Trees {
     let used = IN_USE.iter().enumerate().map(|(n, (title, project, size, used))| {
         tree(format!("used-{n}"), title, project, size * MB, used.map_or(Stands::AtWork, |minutes| Stands::Lately(Some(minutes))))
     });
-    Trees { trees: done.chain(used).collect(), ready: true }
+    Trees { trees: done.chain(used).collect(), ready: true, ..Default::default() }
 }
 
 fn old(sessions: usize, bytes: Option<u64>) -> Vec<Old> {
@@ -122,13 +124,19 @@ pub fn page(state: Storage, computer: &str, here: bool) -> Value {
         }
         Storage::NothingToClear => {
             read.measured = Some(Measured { kuvo: 2_100 * MB, minutes_ago: 4 });
-            read.trees = Some(Ok(Trees { trees: Vec::new(), ready: true }));
+            read.trees = Some(Ok(Trees { ready: true, ..Default::default() }));
             read.old = Some(Ok(old(0, Some(0))));
             read.yours.clear();
         }
         Storage::MoreKinds => {
             read.older = Some(Ok(3_600 * MB));
             read.downloads = Some(Ok(Downloads { revision: "read".into(), bytes: 1_100 * MB, count: 14, ..Default::default() }));
+        }
+        Storage::Alone => {
+            let alone = [("kuvo/invoices-as-pdf", "web-shop", 590, 150), ("kuvo/shorter-e-mails", "newsletter", 120, 60), ("kuvo/read-the-crash-logs", "web-shop", 140, 9)];
+            if let Some(Ok(trees)) = &mut read.trees {
+                trees.alone = alone.map(|(branch, project, size, hours)| Alone { path: format!("/Users/sam/.kuvo-code/data/opencode/worktree/{branch}"), branch: branch.into(), project: project.into(), bytes: Some(size * MB), hours }).to_vec();
+            }
         }
         Storage::Unread => {
             read.measured = None;

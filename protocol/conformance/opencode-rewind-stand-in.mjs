@@ -176,6 +176,24 @@ const server = http.createServer(async (req, res) => {
     heard({kind: "ended", session: id, listening: streams.size});
     return reply(200, {});
   }
+  if (op === "fixture-read") {
+    // The step under way ends with these words, and the next one begins with what's waiting.
+    const record = sessions.get(id);
+    const before = messages.at(-1), told = {sessionID: id, assistantMessageID: before.id};
+    before.content = [{type: "text", text: body.before}];
+    before.time = {completed: Date.now()};
+    publish("session.text.ended", {...told, text: body.before});
+    publish("session.step.ended", told);
+    for (const item of (record.inbox ?? []).splice(0)) {
+      messages.push({id: item.id, type: "user", text: item.payload.text});
+      publish("session.inbox.delivered", {sessionID: id, inboxID: item.id});
+    }
+    const step = `asst_${++sequence}`;
+    messages.push({id: step, type: "assistant"});
+    keep();
+    publish("session.step.started", {sessionID: id, assistantMessageID: step});
+    return reply(200, {});
+  }
   if (op === "fixture-busy") {
     sessions.get(id).active = true;
     keep();
@@ -271,6 +289,15 @@ const server = http.createServer(async (req, res) => {
       keep();
       heard({kind: "handoff-cut", mode});
       if (mode === "live-absent") pendingSteers.set(id, res);
+      return;
+    }
+    if (record.active && fs.existsSync(file + ".hold")) {
+      // Sent while a turn works: it waits in OpenCode's inbox until the next step (`fixture-read`).
+      const item = {id: body.id, type: "user", sessionID: id, delivery: "steer", payload: {text: body.text}};
+      record.inbox = [...record.inbox ?? [], item];
+      keep();
+      reply(200, {data: item});
+      publish("session.inbox.enqueued", {sessionID: id, inboxID: body.id, item});
       return;
     }
     messages.push({id: body.id, type: "user", text: body.text});

@@ -337,6 +337,7 @@ pub trait ActiveTurn: Send + Sync {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Steer {
+    /// It has the message. When it reads it, it says so in its turn (`TurnEvent::Message`).
     Accepted,
     Declined,
     /// The vendor may have taken it. Resolve by its receipt before retrying.
@@ -689,6 +690,19 @@ pub struct LimitWindow {
     pub model: Option<String>,
 }
 
+/// When an agent reads a message it took during its turn. Taking one says only that the agent
+/// has it: what it was already writing comes from before it read the message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MessageRead {
+    /// It has read it: all it writes from here on comes after.
+    Now,
+    /// It took it and doesn't say when it reads it: that's once the step under way has ended,
+    /// with its tools.
+    AfterStep,
+    /// It keeps it past the end of this turn, and reads it as its next one starts.
+    NextTurn,
+}
+
 #[derive(Clone, Debug)]
 pub enum TurnEvent {
     /// The native agent has begun this specific prompt, even before its first
@@ -722,6 +736,13 @@ pub enum TurnEvent {
     },
     /// The agent reached a real boundary during its turn (not the synthetic closing rows).
     StepBoundary,
+    /// Where it stands with a message handed to it during its turn (`ActiveTurn::steer`), by the
+    /// message's own ID: its row goes in the conversation where the agent read it. Saying it
+    /// again changes nothing.
+    Message {
+        id: String,
+        read: MessageRead,
+    },
     Context {
         used: Option<u64>,
         window: Option<u64>,

@@ -1,7 +1,7 @@
 ---
 title: Agents
 description: The coding agents Kuvo runs, signed in with your own plans, and how much of each plan is left.
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 Kuvo runs these coding agents as their makers built them, with your own subscriptions:
@@ -22,7 +22,7 @@ Each computer has its own sign-ins. To sign in on another computer, pick it at t
 
 ## Pick a model
 
-Every session picks its agent and model in the message field's model menu (⇧⌘M). To set what new sessions start with, open **Settings**, pick the computer, then **Agents › Models**.
+Every session picks its agent and model in the message field's model menu (⇧⌘M). To set what new sessions start with, open **Settings › Agents**: it counts on all your computers.
 
 <!-- picture: the rail's usage circles with one card open -->
 

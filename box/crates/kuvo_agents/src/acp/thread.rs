@@ -28,7 +28,7 @@ use crate::{
     runtime::AdapterCall,
     session::{
         ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind, FormOption, Limit,
-        Outcome, OwnTurns, PermissionAsk, PermissionMode, Preflight, Prompt, PromptFile,
+        MessageRead, Outcome, OwnTurns, PermissionAsk, PermissionMode, Preflight, Prompt, PromptFile,
         QuestionAsk, SessionContext, Steer, Thread, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
@@ -1997,15 +1997,29 @@ impl Actor {
             .unwrap_or_default()
             .to_owned();
         let (content, _) = self.prompt_content(&prompt, &told, images).await;
-        if let Some(active) = self.active.as_mut() {
-            active.projection.steered = true;
-        }
+        let message = prompt.id;
         self.prompt(content).await?;
         let sent = self
             .active
             .as_ref()
             .is_some_and(|active| active.id == turn && active.request.is_some());
-        Ok(if sent { Steer::Accepted } else { Steer::Declined })
+        if !sent {
+            return Ok(Steer::Declined);
+        }
+        let native = self.native.clone().unwrap_or_default();
+        let flavour = self.shared.flavour.clone();
+        if let Some(active) = self.active.as_mut() {
+            let cx = Context {
+                flavour: flavour.as_ref(),
+                directory: &self.directory,
+                model: &active.model,
+                native: &native,
+                known: &self.known,
+            };
+            let events = active.projection.prompted(message, &cx);
+            self.emit(events).await?;
+        }
+        Ok(Steer::Accepted)
     }
 
     /// Stop: what it asks is withdrawn (it hears each was cancelled) and it's told to cancel; a

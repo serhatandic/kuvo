@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     file_change::file_change,
-    session::{TextKind, ToolOutput, ToolState, TurnError, TurnEvent, Usage},
+    session::{MessageRead, TextKind, ToolOutput, ToolState, TurnError, TurnEvent, Usage},
 };
 
 use super::{
@@ -76,9 +76,6 @@ pub(super) struct Projection {
     pub cost: Option<(String, f64)>,
     /// Model reported on `usage_update`, if any.
     reported_model: Option<String>,
-    /// A message was steered in as another prompt: what it says next is a step of its own, after
-    /// that message.
-    pub steered: bool,
     /// What its prompts' answers said they used, added up (`agy`'s: input, cached and output
     /// apart, for all its model calls), for the turn's last step.
     prompt_usage: Option<Usage>,
@@ -130,24 +127,27 @@ impl Projection {
         })
     }
 
-    /// An update of the agent's own session.
-    pub fn update(&mut self, update: &Update, cx: &Context) -> Vec<TurnEvent> {
-        self.heard = true;
-        let mut events = Vec::new();
-        if self.steered && matches!(update, Update::Chunk { .. } | Update::Tool(_)) {
-            self.steered = false;
-            self.tools_since_text = false;
-            self.said.clear();
-            self.said_length = 0;
-            events.push(TurnEvent::StepEnded {
+    /// The turn has another message as a prompt of its own: what it says next comes after it.
+    pub fn prompted(&mut self, message: String, cx: &Context) -> Vec<TurnEvent> {
+        self.tools_since_text = false;
+        self.said.clear();
+        self.said_length = 0;
+        vec![
+            TurnEvent::StepEnded {
                 usage: (!cx.flavour.reports_prompt_usage())
                     .then(|| self.step_usage())
                     .flatten(),
                 finish: None,
                 error: None,
-            });
-            events.push(TurnEvent::StepStarted { model: None });
-        }
+            },
+            TurnEvent::Message { id: message, read: MessageRead::Now },
+        ]
+    }
+
+    /// An update of the agent's own session.
+    pub fn update(&mut self, update: &Update, cx: &Context) -> Vec<TurnEvent> {
+        self.heard = true;
+        let mut events = Vec::new();
         match update {
             Update::Chunk { thought, content } => {
                 let text = tools::content_text(content);

@@ -729,8 +729,9 @@ describe("Codex, more of what it does", () => {
 
   test("an answer is the person's own message, and another choice later is a new answer that wakes it", { timeout: 60000 }, async () => {
     const { id } = await box.begin([
+      { names: true },
       item("item/completed", { type: "agentMessage", id: "c1", text: "Which cache?\n- Redis\n- Memory", questions: [{ title: "Which cache?", options: ["Redis", "Memory"] }] }),
-      { until: "cache-answered" },
+      { until: "cache-answered" }, { reads: true },
       item("item/completed", { type: "agentMessage", id: "c2", text: "Redis it is." }),
     ]);
     const answer = (ask, body) => request(box.codex.listener, "POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask)}`, body, headers);
@@ -738,7 +739,13 @@ describe("Codex, more of what it does", () => {
     const [ask] = await until(async () => { const asks = await sessionAsks(box.codex.listener, id); return asks.length && asks; }, "No question.");
     const { key } = ask.questions[0];
     assert.equal((await answer(ask.id, { answers: { [key]: "Redis" } })).status, 200);
-    await until(async () => yours(await box.codex.rows(id)).length === 1, "The answer isn't in the chat.");
+    // Until the agent reads it, it waits in the chat in the words given.
+    await until(async () => {
+      const queue = await request(box.codex.listener, "GET", `kuvo/sessions/${id}/queue?items=1`, undefined, headers);
+      const [item] = queue.json?.items ?? [];
+      return item?.words === "Redis" && item.from === null && item.shownIn === "conversation";
+    }, "The answer isn't in the chat.");
+    await until(() => box.codex.sent("turn/steer").some((message) => message.params.input[0].text.includes("Which cache?")), "The answer didn't go into its turn.");
     box.codex.go("cache-answered");
     let rows = await box.codex.idles(id);
     const [first] = yours(rows);

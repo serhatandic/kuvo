@@ -606,17 +606,14 @@ describe("summarizing on its own, as the conversation fills up", () => {
     await until(async () => summaries(await box.claude.rows(id)).length === 1, "It never said it was summarizing.");
     await box.claude.prompt(id, "and the tests too");
     await until(() => heardUser(box.claude, "and the tests too").length === 1, "Claude Code never took it.");
-    // (Its row is written as it's handed over: a moment after Claude Code has it.)
-    const during = await until(async () => {
-      const rows = await box.claude.rows(id);
-      return rows.length >= 4 && rows;
-    }, "Your message never showed.");
+    // (It hasn't read it yet, and the row still says it's summarizing.)
+    const during = await box.claude.rows(id);
     assertMatch(summaries(during), [{ status: "running" }]);
-    // After the row, which still says it's summarizing.
-    assert.deepEqual(during.map(row => row.type), ["user", "assistant", "compaction", "user"]);
+    assert.deepEqual(during.map(row => row.type), ["user", "assistant", "compaction"]);
     box.claude.go(`go-${id}`);
     const rows = await box.claude.idles(id);
     assertMatch(summaries(rows), [{ status: "completed" }]);
+    assert.deepEqual(rows.map(row => row.type), ["user", "assistant", "compaction", "user", "idle"]);
   });
 
   test("told only once it's done (no word as it began): one finished row, not a note", async () => {

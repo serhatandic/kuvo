@@ -59,7 +59,6 @@ pub struct Settings {
     /// The computer being signed in turns every page return down.
     pub refuse_returns: bool,
     config: Value,
-    config_refusal: Option<String>,
     /// This computer's modes (`kuvo/approval`): Full Access confirmed, the default.
     pub approval: super::work_bars::Here,
     browser: Value,
@@ -80,6 +79,8 @@ pub struct Settings {
     new_thinking: String,
     /// Your own rule for what the agent does without asking, by kind (`when-<kind>`).
     when: BTreeMap<String, String>,
+    /// What's said of the choices that count on every computer, as a test set it.
+    pub everywhere: Everywhere,
     /// Sections a test added to `kuvo/settings`: each one's line there, and its page.
     more_sections: Vec<(Value, Value)>,
     /// Groups a test put after Usage's Notices (the caps the box draws there), as the box sends them.
@@ -99,6 +100,35 @@ pub struct Settings {
     pub agent_settings: agents::Agents,
     /// Its Vault (`kuvo/settings/vault`), listed once it's on.
     pub vault: vault::Vault,
+}
+
+/// What a computer's pages say of the choices it shares with the others
+/// (`kuvo_protocol::settings_pages::everywhere` says it).
+#[derive(Clone, Debug, Default)]
+pub struct Everywhere {
+    /// Who changed a row and when, by the row's id, and the value it had before.
+    pub changed: BTreeMap<String, (String, String, Value)>,
+    /// Rows whose change waits for the main computer, by its name (`true`: until that updates).
+    pub waits: BTreeMap<String, (String, bool)>,
+    /// What a row says of computers that can't use it.
+    pub cant: BTreeMap<String, String>,
+    /// Computers on an older Kuvo, that keep their own.
+    pub older: Vec<String>,
+    /// What this computer had different before, in words, until it's seen.
+    pub before: Vec<String>,
+    /// What the computers that are away keep for themselves.
+    pub aways: Vec<Away>,
+}
+
+/// One of your computers that's away, as this one has its own choices.
+#[derive(Clone, Debug)]
+pub struct Away {
+    pub key: String,
+    pub name: String,
+    pub keeps_awake: bool,
+    pub other_computers: bool,
+    /// The rows changed since it was last here.
+    pub waiting: Vec<String>,
 }
 
 /// How the stand-in's computer stands, as its own settings page says it. All made up.
@@ -133,6 +163,19 @@ impl Default for Computer {
     fn default() -> Computer {
         Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, keeps_awake: true, battery: false, awake_on_battery: true, agents_update: false, version: "1.0.0".into(), updating: false, asked_to_update: 0, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
     }
+}
+
+/// New Projects with made-up rows of a computer's own (`StandIn::with_projects`): its section, and
+/// its page with `folder` in its list.
+pub(super) fn projects(folder: &str) -> (Value, Value) {
+    let folders = json!([{ "id": format!("folder-{folder}"), "title": folder, "kind": "actions", "actions": [{ "id": "forget", "title": "Forget" }] }]);
+    (described("worktrees"), json!({ "id": "worktrees", "title": "New Projects", "groups": [
+        { "id": "projects", "title": "New Projects", "rows": [
+            { "id": "fetches", "title": "Fetch before work starts", "line": "From the project’s remote.", "kind": "switch", "value": true, "can": true },
+            { "id": "starts-from", "title": "Start from", "kind": "choice", "value": "main", "choices": [{ "id": "main", "title": "Main Branch" }, { "id": "current", "title": "Current Branch" }], "can": true },
+        ] },
+        { "id": "folders", "rows": [{ "id": "folders", "title": "Folders", "kind": "list", "empty": "None yet.", "items": folders }] },
+    ] }))
 }
 
 /// A section as the box lists it (`kuvo_protocol::settings_pages::sections`).
@@ -280,10 +323,9 @@ impl Default for Settings {
             return_port: None,
             refuse_returns: false,
             defer_pasted_codes: false,
-            config_refusal: None,
             config: json!({ "$schema": "https://opencode.ai/config.json", "model": "anthropic/claude-sonnet-5-5", "agents": { "title": { "model": "google/gemini-3-pro" } } }),
             approval: super::work_bars::Here::default(),
-            browser: json!({ "searchEngine": "duckDuckGo", "searchEngines": [{ "id": "google", "title": "Google" }, { "id": "duckDuckGo", "title": "DuckDuckGo" }, { "id": "bing", "title": "Bing" }, { "id": "brave", "title": "Brave Search" }, { "id": "kagi", "title": "Kagi" }, { "id": "ecosia", "title": "Ecosia" }], "tidiesAgentTabs": true, "offersToSave": true, "never": ["bank.example", "intranet.example"] }),
+            browser: json!({ "searchEngine": "duckDuckGo", "searchEngines": [{ "id": "google", "title": "Google" }, { "id": "duckDuckGo", "title": "DuckDuckGo" }, { "id": "bing", "title": "Bing" }, { "id": "brave", "title": "Brave Search" }, { "id": "kagi", "title": "Kagi" }, { "id": "ecosia", "title": "Ecosia" }], "offersToSave": true, "never": ["bank.example", "intranet.example"] }),
             plan_notices: Ok(json!({"revision":"first","fields":{},"choices":[],"deleted":false,"owner":"main","stale":false})),
             plan_pending: false,
             plan_operation: None,
@@ -296,6 +338,7 @@ impl Default for Settings {
             new_agent: "automatic".into(),
             new_thinking: "automatic".into(),
             when: BTreeMap::new(),
+            everywhere: Everywhere::default(),
             more_sections: Vec::new(),
             usage_groups: Vec::new(),
             activity_card: BTreeMap::new(),
@@ -821,10 +864,7 @@ impl Settings {
                     None => (404, json!({ "message": "That isn’t a plan here." })),
                 }
             }
-            ("GET", ["kuvo", "config"]) => match &self.config_refusal {
-                Some(message) => (409, json!({"message":message})),
-                None => (200, self.config.clone()),
-            },
+            ("GET", ["kuvo", "config"]) => (200, self.config.clone()),
             ("GET" | "PUT", ["kuvo", "box", "tray"]) => {
                 if let Some(enabled) = body["enabled"].as_bool() { self.tray_hidden = !enabled; }
                 (200, json!({ "enabled": !self.tray_hidden }))
@@ -878,7 +918,7 @@ impl Settings {
                         return Some((400, json!({ "message": "That isn’t a search engine the browser knows." })));
                     }
                 }
-                for key in ["searchEngine", "tidiesAgentTabs", "offersToSave", "never"] {
+                for key in ["searchEngine", "offersToSave", "never"] {
                     if let Some(value) = body.get(key) {
                         self.browser[key] = value.clone();
                     }
@@ -924,7 +964,6 @@ impl Settings {
         self.more_sections.push((section, page));
     }
 
-    /// A browser setting changes, as from another client meanwhile.
     pub fn set_browser(&mut self, key: &str, value: Value) {
         self.browser[key] = value;
     }

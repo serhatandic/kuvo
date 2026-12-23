@@ -338,6 +338,23 @@ impl AgentCatalog {
         }))
     }
 
+    /// The accounts of `provider`'s agent, but for that one.
+    fn others_of_its_agent<'a>(&'a self, provider: &'a str) -> impl Iterator<Item = &'a ModelAccount> {
+        let agent = |provider: &str| provider.split('@').next().map(str::to_owned);
+        self.accounts.iter().filter(move |account| account.provider != provider && agent(&account.provider) == agent(provider))
+    }
+
+    /// `model` on another account of its agent, where that runs it here.
+    pub(crate) fn elsewhere(&self, model: &ModelRef) -> Option<ModelRef> {
+        self.others_of_its_agent(&model.provider)
+            .find_map(|account| self.starting(ModelRef { provider: account.provider.clone(), ..model.clone() }))
+    }
+
+    /// The first model another account of `provider`'s agent runs here now.
+    pub(crate) fn first_of_kind(&self, provider: &str) -> Option<ModelRef> {
+        self.others_of_its_agent(provider).find_map(|account| self.first_of(&account.provider))
+    }
+
     /// The first model `provider` runs here now (none: it doesn't run here).
     pub(crate) fn first_of(&self, provider: &str) -> Option<ModelRef> {
         self.models

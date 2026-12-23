@@ -1,0 +1,283 @@
+//! What a page says of a choice that counts on every computer, beside the choice itself: who changed it and
+//! what it was, that the others don't have it yet, which computers can't use it and what happens there,
+//! and what a computer had before its setup's choices counted there too.
+
+use serde_json::{Value, json};
+
+use super::storage::apart;
+
+/// Adds to `row` that `who` (a computer) changed it `when` ("just now", "at 21:40"), and that it was
+/// `was` in words, where that's short enough to say; `undo` is that value, to choose it again.
+/// `changes_at`: when these words are others by the clock alone (Unix ms).
+pub fn changed(row: &mut Value, who: &str, when: &str, was: Option<&str>, undo: Option<Value>, changes_at: Option<i64>) {
+    let was = was.map(|was| format!(" It was {was}.")).unwrap_or_default();
+    row["said"] = json!({ "words": format!("{who} changed this {when}.{was}") });
+    if let Some(value) = undo {
+        row["said"]["undo"] = json!({ "title": "Undo", "value": value });
+    }
+    if let Some(at) = changes_at {
+        row["said"]["wordsChangeAt"] = json!(at);
+    }
+}
+
+/// Adds to `row` that the change made here waits for `main`, the main computer: until it answers, or
+/// (`updates`) until it has a Kuvo that knows of it.
+pub fn waits(row: &mut Value, main: &str, updates: bool) {
+    let until = if updates { "updates" } else { "is back" };
+    row["said"] = json!({ "words": format!("Your other computers use it once {main} {until}.") });
+}
+
+/// Adds to a row of a computer that's away that what was changed waits for it.
+pub fn saved_for(row: &mut Value, name: &str) {
+    row["said"] = json!({ "words": format!("Saved. It counts once {name} is back.") });
+}
+
+/// `value`, a row's, in words: its choice's title, on or off, or a short text; none for what's too
+/// long to say in passing.
+pub fn value_words(row: &Value, value: &Value) -> Option<String> {
+    if let Some(on) = value.as_bool() {
+        return Some(if on { "on" } else { "off" }.to_owned());
+    }
+    let text = value.as_str()?;
+    if let Some(choices) = row["choices"].as_array() {
+        let title = choices.iter().find(|choice| choice["id"] == text).and_then(|choice| choice["title"].as_str())?;
+        return Some(title.trim_end_matches(" (Default)").trim_end_matches(" (Your Rule)").to_owned());
+    }
+    if !row["lines"].is_null() || text.chars().count() > 60 {
+        return None;
+    }
+    Some(if text.is_empty() { "empty".to_owned() } else { format!("“{text}”") })
+}
+
+/// A computer as the page names it, and the models it offers (`offered` of `kuvo/setup/runs-on`).
+pub struct Offers<'a> {
+    pub name: &'a str,
+    pub here: bool,
+    pub offered: &'a Value,
+}
+
+/// Why a computer can't use a model or an agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Lack {
+    SignedOut(String),
+    Missing(String),
+    Cant(Option<String>),
+}
+
+/// A provider without its account: every account of an agent runs the same models.
+fn base(provider: &str) -> &str {
+    provider.split('@').next().unwrap_or(provider)
+}
+
+fn list<'a>(offered: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> + use<'a> {
+    offered[key].as_array().into_iter().flatten()
+}
+
+fn is(value: &Value, provider: &str) -> bool {
+    value.as_str().is_some_and(|given| base(given) == provider)
+}
+
+fn split(model: &str) -> Option<(&str, &str)> {
+    model.split_once('/').map(|(provider, id)| (base(provider), id))
+}
+
+fn listed<'a>(offered: &'a Value, provider: &str, id: &str) -> Option<&'a Value> {
+    list(offered, "models").find(|model| is(&model["providerID"], provider) && (model["id"] == id || list(model, "aliases").any(|alias| alias == id)))
+}
+
+/// `model`'s name on any of `computers`: one of them may offer what this one doesn't.
+pub fn model_name<'a>(model: &str, computers: &[Offers<'a>]) -> Option<&'a str> {
+    let (provider, id) = split(model)?;
+    computers.iter().find_map(|each| listed(each.offered, provider, id)?["name"].as_str())
+}
+
+fn provider_name(provider: &str, computers: &[Offers]) -> Option<String> {
+    computers.iter().find_map(|each| {
+        let row = list(each.offered, "providers").find(|row| is(&row["id"], provider))?;
+        row["account"]["agentName"].as_str().or_else(|| row["name"].as_str()).map(str::to_owned)
+    })
+}
+
+/// What keeps the computer from running `provider`'s models; none where it can, or it isn't certain.
+fn lacks(offered: &Value, provider: &str, side: Option<&str>, name: Option<String>) -> Option<Lack> {
+    let known = |side: &str| offered["known"][side] == true;
+    let certain = match side {
+        Some(side) => known(side),
+        None => known("agents") && known("engine"),
+    };
+    // (An account still being asked for its models may well run it.)
+    if !certain || list(offered, "listing").any(|id| is(id, provider)) {
+        return None;
+    }
+    if list(offered, "models").any(|model| is(&model["providerID"], provider)) {
+        return None;
+    }
+    let states: Vec<_> = list(offered, "unavailable").filter(|row| is(&row["id"], provider)).map(|row| row["state"].as_str()).collect();
+    match (states.as_slice(), name) {
+        ([], name) => Some(Lack::Cant(name)),
+        (states, Some(name)) if states.iter().all(|state| matches!(state, Some("signedOut" | "ended"))) => Some(Lack::SignedOut(name)),
+        (states, Some(name)) if states.iter().all(|state| *state == Some("notInstalled")) => Some(Lack::Missing(name)),
+        _ => None,
+    }
+}
+
+/// What happens where a choice can't be used, said for the computers that can't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Instead {
+    PicksModel,
+    PicksAgent,
+    SubagentsUseTheirs,
+    TitlesUseTheirs,
+}
+
+impl Instead {
+    fn words(self, at: &str) -> String {
+        match self {
+            Self::PicksModel => format!("Kuvo picks the model{at}"),
+            Self::PicksAgent => format!("Kuvo picks the agent{at}"),
+            Self::SubagentsUseTheirs => format!("subagents{at} use the conversation’s model"),
+            Self::TitlesUseTheirs => format!("titles{at} use the session’s model"),
+        }
+    }
+}
+
+fn sentence(lacking: &[(&Offers, Lack)], instead: Instead) -> Option<String> {
+    let (first, rest) = lacking.split_first()?;
+    let at = if rest.is_empty() && first.0.here { " here" } else { " there" };
+    let who = if rest.is_empty() {
+        let name = first.0.name;
+        match &first.1 {
+            Lack::SignedOut(agent) => format!("{name} isn’t signed in to {agent}"),
+            Lack::Missing(what) => format!("{name} doesn’t have {what}"),
+            Lack::Cant(Some(agent)) => format!("{name} can’t use {agent}"),
+            Lack::Cant(None) => format!("{name} can’t use it"),
+        }
+    } else {
+        let names: Vec<_> = lacking.iter().map(|(each, _)| each.name).collect();
+        let (last, others) = names.split_last()?;
+        format!("{} and {last} can’t use it", others.join(", "))
+    };
+    Some(format!("{who}, so {}.", instead.words(at)))
+}
+
+/// Which of `computers` (those that answer) can't use `model` ("provider/id"), and what happens
+/// there. None where each can, or it isn't certain.
+pub fn cant_use_model(model: &str, computers: &[Offers], instead: Instead) -> Option<String> {
+    let (provider, id) = split(model)?;
+    let side = computers.iter().find_map(|each| listed(each.offered, provider, id)?["side"].as_str());
+    let title = model_name(model, computers).unwrap_or(id);
+    let lacking: Vec<_> = computers.iter().filter_map(|each| {
+        if listed(each.offered, provider, id).is_some() {
+            return None;
+        }
+        let runs = list(each.offered, "models").any(|model| is(&model["providerID"], provider));
+        let asked = list(each.offered, "listing").any(|id| is(id, provider));
+        // (It runs the provider's others, all of them listed.)
+        let lack = if runs { (!asked).then(|| Lack::Missing(title.to_owned())) } else { lacks(each.offered, provider, side, provider_name(provider, computers)) };
+        Some((each, lack?))
+    }).collect();
+    sentence(&lacking, instead)
+}
+
+/// The same for the coding agent new sessions start on (`provider`; OpenCode's models are its
+/// providers').
+pub fn cant_use_agent(agent: &str, computers: &[Offers]) -> Option<String> {
+    let lacking: Vec<_> = computers.iter().filter_map(|each| {
+        let lack = if agent == super::new_sessions::OPENCODE {
+            let runs = list(each.offered, "models").any(|model| model["side"] == "engine");
+            (!runs && each.offered["known"]["engine"] == true).then(|| Lack::Cant(Some("OpenCode".to_owned())))
+        } else {
+            lacks(each.offered, base(agent), Some("agents"), provider_name(base(agent), computers))
+        };
+        Some((each, lack?))
+    }).collect();
+    sentence(&lacking, Instead::PicksAgent)
+}
+
+/// `names` as a sentence lists them.
+fn and(names: &[&str]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, others)) => format!("{} and {last}", others.join(", ")),
+    }
+}
+
+/// Computers whose Kuvo is too old to take the choices: they keep `theirs` ("choices").
+pub fn older(names: &[&str], theirs: &str) -> Option<Value> {
+    let words = match names {
+        [] => return None,
+        [one] => format!("{one} keeps its own {theirs} until it updates."),
+        many => format!("{} keep their own {theirs} until they update.", and(many)),
+    };
+    Some(json!({ "words": words, "tone": "quiet" }))
+}
+
+/// Said once on a computer's page: what was chosen there before the setup's choices counted there
+/// too (`had`, each in words), and the file it's kept in.
+pub fn before(title: &str, had: &[&str], file: &str) -> Value {
+    let had = match had {
+        [_] | [_, _] => format!("its own {}", and(had)),
+        many => format!("{} choices of its own", many.len()),
+    };
+    apart("before", vec![json!({
+        "id": "before", "title": format!("{title} had {had}"), "kind": "actions",
+        "line": format!("Every computer uses the same now. What was here is in {file}."),
+        "actions": [{ "id": "seen", "title": "OK" }],
+    })])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offers(models: Value, more: Value) -> Value {
+        let mut offered = json!({ "known": { "engine": true, "agents": true }, "models": models, "providers": [] });
+        offered.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        offered
+    }
+
+    fn opus(provider: &str) -> Value {
+        json!({ "providerID": provider, "id": "opus", "name": "Opus", "side": "agents", "aliases": [] })
+    }
+
+    #[test]
+    fn a_computer_that_cant_use_the_model_is_named_only_where_its_certain() {
+        let mac = offers(json!([opus("claude-code@max")]), json!({ "providers": [{ "id": "claude-code@max", "name": "Claude Code · Max", "account": { "agentName": "Claude Code" } }] }));
+        let said = |other: Value| {
+            cant_use_model("claude-code/opus", &[Offers { name: "This Mac", here: true, offered: &mac }, Offers { name: "mini", here: false, offered: &other }], Instead::PicksModel)
+        };
+        // Another account of the agent runs it.
+        assert_eq!(said(offers(json!([opus("claude-code")]), json!({}))), None);
+        assert_eq!(said(offers(json!([]), json!({ "unavailable": [{ "id": "claude-code", "state": "signedOut" }] }))).unwrap(), "mini isn’t signed in to Claude Code, so Kuvo picks the model there.");
+        assert_eq!(said(offers(json!([]), json!({ "unavailable": [{ "id": "claude-code", "state": "notInstalled" }] }))).unwrap(), "mini doesn’t have Claude Code, so Kuvo picks the model there.");
+        assert_eq!(said(offers(json!([]), json!({}))).unwrap(), "mini can’t use Claude Code, so Kuvo picks the model there.");
+        let mut sonnet = opus("claude-code");
+        sonnet["id"] = json!("sonnet");
+        assert_eq!(said(offers(json!([sonnet.clone()]), json!({}))).unwrap(), "mini doesn’t have Opus, so Kuvo picks the model there.");
+        // Not read yet, still being listed, or its account couldn't be asked just now.
+        assert_eq!(said(offers(json!([]), json!({ "known": { "engine": true, "agents": false } }))), None);
+        assert_eq!(said(offers(json!([sonnet]), json!({ "listing": ["claude-code"] }))), None);
+        assert_eq!(said(offers(json!([]), json!({ "unavailable": [{ "id": "claude-code" }] }))), None);
+    }
+
+    #[test]
+    fn several_that_cant_are_named_together_and_this_one_alone_as_here() {
+        let none = offers(json!([]), json!({}));
+        let at = |name, here| Offers { name, here, offered: &none };
+        assert_eq!(cant_use_agent("codex-cli", &[at("mini", false), at("devbox", false)]).unwrap(), "mini and devbox can’t use it, so Kuvo picks the agent there.");
+        assert_eq!(cant_use_agent("opencode", &[at("This Mac", true)]).unwrap(), "This Mac can’t use OpenCode, so Kuvo picks the agent here.");
+        assert_eq!(cant_use_model("mistral/large", &[at("This Mac", true)], Instead::SubagentsUseTheirs).unwrap(), "This Mac can’t use it, so subagents here use the conversation’s model.");
+    }
+
+    #[test]
+    fn a_change_made_elsewhere_says_what_it_was_and_offers_it_again() {
+        let mut row = json!({ "kind": "choice", "choices": [{ "id": "allow", "title": "Allow (Default)" }, { "id": "ask", "title": "Ask First" }] });
+        let was = value_words(&row, &json!("allow"));
+        changed(&mut row, "mini", "just now", was.as_deref(), Some(json!("allow")), Some(7));
+        assert_eq!(row["said"], json!({ "words": "mini changed this just now. It was Allow.", "undo": { "title": "Undo", "value": "allow" }, "wordsChangeAt": 7 }));
+        assert_eq!(value_words(&json!({ "kind": "text" }), &json!("")).as_deref(), Some("empty"));
+        assert_eq!(value_words(&json!({ "kind": "text", "lines": { "min": 5 } }), &json!("Short.")), None);
+        assert_eq!(value_words(&json!({ "kind": "switch" }), &json!(false)).as_deref(), Some("off"));
+    }
+}

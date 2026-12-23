@@ -110,17 +110,15 @@ describe("Antigravity over ACP", () => {
     assert.equal(idles(rows).at(-1).outcome ?? "succeeded", "succeeded");
   });
 
-  test("Stop: Antigravity is told to cancel, the turn ends stopped, and the next message starts Antigravity again", { timeout: 60000 }, async () => {
+  test("Stop: Antigravity is told to cancel, the turn ends stopped, and the next message is answered", { timeout: 60000 }, async () => {
     const id = await begin("ses_acp_stop", [words("Working."), "hang"]);
     await until(async () => texts(await acp.rows(id)).join("").includes("Working."), "Antigravity never started its turn.");
-    const before = acp.started("agy").length;
     await acp.interrupt(id);
     const rows = await acp.idles(id);
     assert.equal(idles(rows).at(-1).outcome, "interrupted");
     assert.ok(acp.sent("session/cancel").some((message) => message.params.sessionId), "Antigravity wasn't told to cancel.");
     await acp.prompt(id, "carry on");
-    await acp.idles(id, 2);
-    assert.ok(acp.started("agy").length > before, "The next message went to the agent that was stopped.");
+    assert.equal(idles(await acp.idles(id, 2)).at(-1).outcome ?? "succeeded", "succeeded");
   });
 });
 

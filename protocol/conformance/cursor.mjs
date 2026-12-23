@@ -239,10 +239,13 @@ const makeAgent = (agentId, options) => ({
         const steerScripts = readJson(scriptFile, {});
         const steerEntry = Object.entries(steerScripts).find(([key]) => message.includes(key))?.[1];
         const steerSpec = Array.isArray(steerEntry) ? { steps: steerEntry } : steerEntry;
-        for (const step of steerSpec?.steps ?? []) {
-          if (cancelled) return "revert_to_followup";
-          if (step && typeof step === "object" && step.type) await sendOptions.onDelta({ update: step });
-        }
+        // The turn has the message once its step ends ({until}), and what it says to it comes after.
+        const steps = steerSpec?.steps ?? [];
+        const held = steps[0]?.until;
+        if (held && await waitFile(held, cancelSignal) === "aborted" || cancelled) return "revert_to_followup";
+        setImmediate(async () => {
+          for (const step of steps) if (!cancelled && step?.type) await sendOptions.onDelta({ update: step });
+        });
         return "complete_delivered";
       },
       cancel: async () => {

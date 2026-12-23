@@ -106,6 +106,8 @@ const recordedOutputs = thread => (threads.get(thread) ?? []).flatMap(turn => tu
 const terminals = new Map();
 let asked = 0, turns = 0, made = 0, sleeps = 0;
 let running;
+/** The turn each subagent is in, as its spawn step said. */
+const childTurns = new Map();
 /** How each thread's turn takes what's steered into it, as its script's steps set it. */
 const quirks = new Map();
 const quirk = (thread) => {
@@ -139,6 +141,8 @@ async function play(threadId, turnId, steps) {
     if (step.until) { await wait(step.until); continue; }
     if (step.end) { end = step.end; break; }
     if (step.spawn) {
+      // {turn}: the turn it's in, which takes what's steered into it.
+      if (step.turn) childTurns.set(step.spawn, step.turn);
       send({ method: "thread/started", params: { thread: { id: step.spawn, source: { subAgent: { thread_spawn: { parent_thread_id: threadId, depth: 1 } } }, ...(step.omitDirect ? {} : {canAcceptDirectInput: step.direct === true}) } } });
       continue;
     }
@@ -174,6 +178,20 @@ async function play(threadId, turnId, steps) {
     // {takesAsItSleeps}: takes it as a sleep starts, which ends, and so does its turn.
     if (step.endsAsTold) { q.endsAsTold = true; return; }
     if (step.takesAsItSleeps) { q.takesAsItSleeps = true; return; }
+    // {names}: from here on it says each message it reads by the ID it was sent with, as current
+    // versions do: this turn's own now, what's steered in at {reads}.
+    if (step.names) {
+      q.unread = [];
+      send({ method: "item/started", params: fill({ item: { type: "userMessage", id: "own", clientId: running.client, content: running.input } }) });
+      continue;
+    }
+    if (step.reads) {
+      for (const item of q.unread.splice(0)) {
+        send({ method: "item/started", params: fill({ item }) });
+        send({ method: "item/completed", params: fill({ item }) });
+      }
+      continue;
+    }
     // {untilTold}: works until something's steered in.
     if (step.untilTold) {
       if (!q.steers) await new Promise((resolve) => (q.wake = resolve));
@@ -414,6 +432,8 @@ process.stdin.on("data", (chunk) => {
       };
       if (steps[0]?.ackAfterFile) void wait(steps.shift().ackAfterFile).then(begin);
       else begin();
+    } else if (method === "turn/steer" && childTurns.has(params.threadId) && childTurns.get(params.threadId) === params.expectedTurnId) {
+      answer({ turnId: params.expectedTurnId });
     } else if (method === "turn/steer") {
       const q = quirk(params.threadId);
       const inTurn = (more) => ({ threadId: params.threadId, turnId: running.turnId, ...more });
@@ -479,7 +499,8 @@ process.stdin.on("data", (chunk) => {
       } else {
         took();
         answer({ turnId: running.turnId });
-        send({ method: "item/started", params: inTurn({ item: { type: "userMessage", id: "s" + Date.now(), content: params.input } }) });
+        if (q.unread) q.unread.push({ type: "userMessage", id: "s" + ++sleeps, clientId: params.clientUserMessageId, content: params.input });
+        else send({ method: "item/started", params: inTurn({ item: { type: "userMessage", id: "s" + Date.now(), content: params.input } }) });
         q.asleep?.();
         q.asleep = undefined;
       }

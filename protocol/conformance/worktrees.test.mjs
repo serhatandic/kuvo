@@ -480,10 +480,10 @@ async function roomy(t,name){
     return result.json;
   };
   const row=(shown,id)=>shown.groups.flatMap(g=>g.rows).find(r=>r.id===id);
-  const make=async id=>{
+  const make=async (id,used={})=>{
     const made=await ask("POST","kuvo/worktrees",{project},undefined,45000);
     assert.equal(made.status,200,made.text);
-    here.agents.seed(id,{title:id,directory:made.json.folder});
+    here.agents.seed(id,{title:id,directory:made.json.folder,...used});
     // (Its branch is named after the session: Git is left alone from then on.)
     await until(()=>git(env,made.json.root,"branch","--show-current")!==made.json.branch,"the branch to be named after its session",20000);
     return made.json.root;
@@ -543,6 +543,36 @@ test("Storage puts away the worktrees you're done with, and one comes back whole
   assert.equal(fs.readFileSync(path.join(done,".env"),"utf8"),"KEY=mine\n");
   assert.equal(fs.existsSync(path.join(done,"node_modules")),false);
   assert.ok(here.agents.prompts().some(prompt=>prompt.includes("node_modules")),"the agent is told what isn't there");
+});
+
+test("a worktree put away whose session was deleted comes back whole from Storage", {timeout:120000}, async t=>{
+  const {here,project,ask,page,row,make}=await roomy(t,"worktree-alone");
+  const root=await make("ses_alone",{created:Date.now(),updated:Date.now()});
+  write(path.join(root,"draft"),"Not committed\n");
+  write(path.join(root,".env"),"KEY=mine\n");
+  // (Used today, it goes only as it's picked, once its session is checked.)
+  let said;
+  const why=error=>{throw new Error(error.message+", but it said "+JSON.stringify(said?.groups[1]));};
+  const listed=await until(async()=>{said=await page();const each=row(said,"worktrees-in-use");return each?.pick.items[0]&&!each.pick.items[0].can?.why&&each;},"Storage to say the worktree may go",30000).catch(why);
+  const put=await ask("POST","kuvo/settings/storage/worktrees-in-use/put-away",{was:listed.revision,values:{trees:[listed.pick.items[0].id]}},undefined,45000);
+  assert.equal(put.status,200,put.text);
+  await until(async()=>{said=await page();return row(said,"putting-away")?.state==="done"&&!fs.existsSync(root);},"the worktree to be put away",30000).catch(why);
+  assert.equal(row(await page(),"worktrees-alone"),undefined,"its session brings it back");
+  // Deleted where nobody was asked about what's in it: that's kept.
+  const gone=await ask("DELETE","kuvo/sessions/ses_alone",{},undefined,45000);
+  assert.equal(gone.status,200,gone.text);
+  const alone=await until(async()=>row(await page(),"worktrees-alone"),"Storage to list it without its session",30000);
+  assert.equal(alone.title,"1 worktree without a session");
+  assert.match(alone.pick.items[0].line,/goes in 7 days$/);
+  const back=await ask("POST","kuvo/settings/storage/worktrees-alone/put-back",{was:alone.revision,values:{trees:[alone.pick.items[0].id]}},undefined,45000);
+  assert.equal(back.status,200,back.text);
+  assert.equal(fs.readFileSync(path.join(root,"draft"),"utf8"),"Not committed\n");
+  assert.equal(fs.readFileSync(path.join(root,".env"),"utf8"),"KEY=mine\n");
+  assert.equal(row(back.json,"worktrees-alone"),undefined);
+  // It's a worktree here again, for another session to go on in.
+  const trees=await ask("GET","kuvo/worktrees?project="+encodeURIComponent(project));
+  assert.equal(trees.status,200,trees.text);
+  assert.ok(trees.text.includes(path.basename(root)),trees.text);
 });
 
 test("Storage deletes only the old sessions it showed, with the saved changes it said go with them", {timeout:120000}, async t=>{

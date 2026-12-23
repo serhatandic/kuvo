@@ -42,6 +42,20 @@ pub struct SavedReceipt {
     pub unconfirmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<Value>,
+    /// Given to the turn under way, which goes on: nothing to settle or take back meanwhile.
+    #[serde(default, rename = "underWay", skip_serializing_if = "std::ops::Not::not")]
+    pub under_way: bool,
+    /// That turn's agent has it and hasn't read it yet. Its row is written where it reads it,
+    /// or where the turn ends if it never does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub taken: bool,
+}
+
+impl SavedReceipt {
+    /// Whether nobody can say any more if the agent took it: only the person can settle it.
+    pub fn left_unconfirmed(&self) -> bool {
+        self.unconfirmed && !self.under_way
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -315,9 +329,15 @@ impl Input {
             listed["preparing"] = true.into();
         }
         if self.start_state == Some(StartState::Handing)
-            || self.steer_receipt.as_ref().is_some_and(|receipt| receipt.unconfirmed)
+            || self.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed)
         {
             listed["unconfirmed"] = true.into();
+        }
+        if self.steer_receipt.as_ref().is_some_and(|receipt| receipt.under_way) {
+            listed["handedOver"] = true.into();
+        }
+        if self.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken) {
+            listed["taken"] = true.into();
         }
         listed
     }
@@ -388,6 +408,17 @@ impl Input {
             card_answer: self.card_answer,
         }
     }
+}
+
+/// How a message leaves its conversation's line.
+#[derive(Clone, Debug)]
+pub(crate) enum Left {
+    /// This agent read it, in a turn it was sent into.
+    Read(String),
+    /// No agent said it read it: the agent's next turn is told it.
+    Unread,
+    /// It began a turn, or needs no agent.
+    Began,
 }
 
 /// What a client sees change in a conversation's line.
@@ -765,6 +796,8 @@ mod tests {
                 holder: None,
             },
             order: None,
+            under_way: false,
+            taken: false,
             unconfirmed: false,
         });
         assert_eq!(next_in_line(&doubtful, false, true, |_| false), None);

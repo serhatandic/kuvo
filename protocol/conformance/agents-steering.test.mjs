@@ -22,6 +22,14 @@ const seed = (fixture, seedOne) => {
     seedOne(id, { directory });
   }
 };
+/** The turn has them all and hasn't read them: they wait in the conversation, with nothing to press. */
+const handedOver = async (fixture, count) => {
+  const queue = await until(async () => {
+    const queue = await request(fixture.listener, "GET", `kuvo/sessions/${target}/queue?items=1`, undefined, headers);
+    return queue.json?.items?.length === count && queue.json.items.every(item => item.on === "engine" && item.actions && !item.actions.running.go) && queue;
+  }, "The messages weren't in the turn");
+  for (const item of queue.json.items) assert.deepEqual([item.shownIn, item.actions.running.menu], ["conversation", []], queue.text);
+};
 const acpWords = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
 
 for (const [name, provider] of Object.entries({ agy: providers.agy })) {
@@ -138,10 +146,8 @@ test("Claude Code: letters and messages for the next step reach the same running
   assert.equal(heard("Now letter")[0].pid, heard("First task")[0].pid);
   assert.equal(heard("Next step message")[0].pid, heard("First task")[0].pid);
   assert.equal((await claude.rows(target)).filter(row => row.type === "idle").length, 0);
-  // Taken into the turn, neither still waits in the queue the app draws (Work Queue #980).
-  const queue = await request(claude.listener, "GET", `kuvo/sessions/${target}/queue?items=1`, undefined, headers);
-  assert.equal(queue.status, 200, queue.text);
-  assert.deepEqual(queue.json.items ?? [], [], queue.text);
+  // Taken into the turn, neither still waits in the queue over the composer (Work Queue #980).
+  await handedOver(claude, 2);
   claude.go("end");
   await claude.idles(target);
 });
