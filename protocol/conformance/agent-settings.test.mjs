@@ -183,29 +183,30 @@ const serversOf = async ask => (await ask("GET", "kuvo/config", undefined, app))
 const cards = async (ask, session) => ((await ask("GET", `kuvo/sessions/${session}/asks`, undefined, app)).json?.asks ?? []).filter(each => each.proposal);
 
 test("a deletion with nothing left to delete keeps its question and says what happened", { timeout: 90000 }, async t => {
-  const { ask, page, change } = await lab(t, box => box.agents.seed("ses_old", { title: "Old plans", directory: path.join(box.home, "..", "work") }));
-  const archive = archived => ask("POST", "kuvo/sessions/ses_old/archive", { archived }, app);
-  assert.equal((await archive(true)).status, 200);
-  await until(async () => row(await page("storage"), "archived-sessions")?.actions[0].can === true, "The archived session never counted.", 20000);
-  const asked = await change({ page: "storage", row: "archived-sessions", action: "delete-archived" });
+  const { ask, page, change } = await lab(t);
+  // (The seeded ones were last used long ago: what Storage offers to delete.)
+  await until(async () => row(await page("storage"), "old-sessions")?.actions?.[0], "The old sessions never counted.", 20000);
+  const asked = await change({ page: "storage", row: "old-sessions", action: "delete", values: { days: "30" } });
   assert.equal(asked.isError, false, asked.text);
   const card = await proposal(ask, "ses_full");
-  assert.match(card.shown.title, /^Delete .*\?$/);
-  assert.equal((await archive(false)).status, 200);
+  assert.equal(card.shown.title, "Delete old sessions?");
+  // Pinned ones stay, so nothing is left to delete.
+  for (const id of ["ses_asks", "ses_full"]) assert.equal((await ask("POST", `kuvo/sessions/${id}/pin`, { pinned: true }, app)).status, 200);
   const now = await until(async () => { const now = await proposal(ask, "ses_full"); return !now.proposal.accept && now; }, "The card still offers it.", 20000);
   assert.equal(now.shown.title, card.shown.title);
-  assert.equal(now.proposal.note, "There are no archived sessions left to delete.");
+  assert.equal(now.proposal.note, "Storage doesn’t offer this now. There may be nothing left to clear.");
   assert.equal((await ask("POST", ...seen("ses_full", now, "reject"))).status, 200);
 });
 
-/** Studio, the main computer, and Lab in its setup, each with a conversation in Full Access. */
-async function two(t, before = () => {}) {
+/** Studio, the main computer, and Lab in its setup, each with a conversation in Full Access: `ses_full` on
+ * the one that asks (Lab unless `asks` says Studio), since a conversation is only ever one computer's. */
+async function two(t, before = () => {}, asks = "Lab") {
   const { computer, leases, relay } = await bench(t, { agents: true });
   const main = await computer("Studio"), lab = await computer("Lab");
-  for (const box of [main, lab]) {
+  for (const [box, name] of [[main, "Studio"], [lab, "Lab"]]) {
     const directory = path.join(box.home, "..", "work");
     fs.mkdirSync(directory, { recursive: true });
-    box.agents.seed("ses_full", { title: "Full Access", directory, permissions: everything });
+    box.agents.seed(name === asks ? "ses_full" : "ses_other", { title: "Full Access", directory, permissions: everything });
   }
   before({ main, lab });
   let studio = main.start();
@@ -481,7 +482,7 @@ test("taking the instructions away shows that they'll be empty, not the example 
 
 /** An archived session of Lab's as Studio lists it, asked for by an agent on Studio. */
 async function askedOfLab(t, id) {
-  const both = await two(t, ({ lab }) => lab.agents.seed(id, { title: "Lab plans", metadata: { "kuvo.archived": true } }));
+  const both = await two(t, ({ lab }) => lab.agents.seed(id, { title: "Lab plans", metadata: { "kuvo.archived": true } }), "Studio");
   const far = await both.startLab();
   const peer = (await far("GET", "kuvo/setup")).json.you.key;
   const { ask, page, read, change } = toolsOf(both.primary);
