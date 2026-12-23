@@ -28,6 +28,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A message an agent took just before it stopped, reached a limit or Kuvo restarted is no longer skipped: its next turn gets it. The same goes for a message to a Codex subagent.
 - When an agent reads a message you sent while it worked, the line that says what it’s doing starts over with that message: it no longer shows words, steps or time from the work before.
 - What Kuvo or another agent sends to a conversation never shows as your own message, also not for a moment while it’s on its way: it’s one line from whoever sent it.
+- A bot’s chat reads as a conversation now. Each message starts at the bot’s face, and a line over it says what started it: a wake-up, a command that ended, a session’s report. No line means it answers you. While a bot works there’s only the one line saying what it’s doing. What it did is under Steps, beside a message’s time, Copy and Quote. Sessions keep their steps line.
 - Your message also starts a new part of the chat: what the agent did before it folds into its own steps line, and what it does after goes into the next.
 - A message sent to Cursor during a long step is no longer sent twice.
 - If Kuvo can’t read a saved conversation, opening it no longer says it’s gone. Other conversations can still be found or confirmed missing.

@@ -42,6 +42,8 @@ mod usage_card;
 mod plan_caps;
 
 /// The line under a conversation while its agent works, in every state (`line-*`).
+#[path = "shots/bot_chat.rs"]
+mod bot_chat;
 #[path = "shots/live_line.rs"]
 mod live_line;
 
@@ -9538,6 +9540,7 @@ fn main() -> anyhow::Result<()> {
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     live_line::shots(&mut cx, &only, &out)?;
+    bot_chat::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
     plan_caps::shots(&mut cx, &only, &out)?;
     joined::shots(&mut cx, &only, &out)?;
