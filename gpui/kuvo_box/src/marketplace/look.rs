@@ -4,10 +4,12 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{AppDetails, IntegrationAdded, Market, MarketAction, MarketComputer, MarketItem, ROOT};
+use super::{AppDetails, IntegrationAdded, Market, MarketAction, MarketComputer, MarketItem};
 use crate::BoxClient;
 use crate::Result;
 use crate::transport::Request;
+
+const ROOT: &str = "kuvo/marketplace";
 
 /// The box looks at any pasted text and says what it is, and says what's in Yours and Browse.
 pub const LOOK: &str = "marketplace.look";
