@@ -48,9 +48,30 @@ pub fn stop_resident(home: &Home, grace: Duration) -> io::Result<()> {
         return Ok(());
     };
     let pid = serde_json::from_slice::<ServeRecord>(&record)?.pid;
+    opened(home, pid)?.map_or(Ok(()), |mut resident| resident.stop(grace))
+}
+
+/// Stops the resident that's this process for its keeper to start the next, which takes up its coding
+/// agents: false where it isn't one of this home's any more.
+pub(crate) fn make_way(home: &Home, pid: u32, grace: Duration) -> io::Result<bool> {
+    let Some(mut resident) = opened(home, pid)? else { return Ok(false) };
+    // (Said before it's asked: one that still hears it stops its agents otherwise. Where it can't be
+    // said, on a full disk, it gets no time to: its agents outlive it as they outlive a crash.)
+    let grace = match crate::worker::announce_next(&home.run(), resident.identity()) {
+        Ok(()) => grace,
+        Err(error) => {
+            eprintln!("Naming the resident that makes way: {error}");
+            Duration::ZERO
+        }
+    };
+    resident.stop(grace)?;
+    Ok(true)
+}
+
+fn opened(home: &Home, pid: u32) -> io::Result<Option<AdoptedProcess>> {
     let root = home.root().canonicalize()?;
     let owner = format!("owner-{pid}-");
-    let resident = AdoptedProcess::open(
+    AdoptedProcess::open(
         pid,
         None,
         |program| {
@@ -63,8 +84,7 @@ pub fn stop_resident(home: &Home, grace: Duration) -> io::Result<()> {
                     .any(|entry| entry.file_name().to_string_lossy().starts_with(&owner))
         },
         None,
-    )?;
-    resident.map_or(Ok(()), |mut resident| resident.stop(grace))
+    )
 }
 
 /// Stops the check of Kuvo's files the keeper began, if it's at it: it puts back what it finds missing,

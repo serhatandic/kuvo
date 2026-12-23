@@ -33,7 +33,7 @@ struct Record {
     observed: bool,
 }
 
-fn clock(home: &Home) -> io::Result<i64> {
+pub(crate) fn clock(home: &Home) -> io::Result<i64> {
     let now = kuvo_os::process::awake_millis()?;
     if std::env::var_os("KUVO_TEST_LEASE_CLOCK").is_some()
         && crate::prepare_command::is_scratch(home).unwrap_or(false)

@@ -870,6 +870,185 @@ fn a_hung_box_is_killed_with_its_workers_at_the_switch_and_its_holder_lives_on()
     drop(second);
 }
 
+/// A box that still runs and answers nothing: stopped where it stands, by its PID. The two minutes go by on the
+/// keeper's own clock, moved on once it has missed the first of them.
+#[cfg(unix)]
+#[test]
+fn a_box_that_stops_answering_is_started_again_and_one_that_answers_never_is() {
+    let computer = Computer::new();
+    computer.stage(INITIAL, "0.8.0-beta.1", true);
+    computer.control(&["select", INITIAL]);
+    let mut keeper = ChildGuard(computer.command().env("KUVO_TEST_LEASE_CLOCK", "1").arg("keep").spawn().unwrap());
+    computer.wait_for_keeper(&keeper);
+    hangs_and_is_started_again(&computer);
+    assert_eq!(fs::read_to_string(computer.home.join(SELECTOR)).unwrap(), INITIAL, "the same release");
+
+    computer.control(&["off"]);
+    Computer::wait_exit(&mut keeper);
+}
+
+/// Macs and Linux computers have the shell keeper: the updater beside it is what notices.
+#[cfg(unix)]
+#[test]
+fn a_box_the_shell_keeper_runs_is_started_again_too() {
+    use std::os::unix::process::CommandExt as _;
+    let computer = shell_computer(&[(INITIAL, "0.8.0-beta.1")]);
+    let mut updater = ChildGuard(
+        Command::new(computer.home.join(INITIAL).join("kuvo-box"))
+            .args(["keep", "updates"])
+            .env_clear()
+            .env("HOME", computer.scratch.path().join("profile"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("KUVO_HOME", &computer.home)
+            .env("KUVO_TEST_RELEASES", "http://127.0.0.1:9/releases")
+            .env("KUVO_TEST_RELEASE_KEY", "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")
+            .env("KUVO_TEST_LEASE_CLOCK", "1")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    until(Duration::from_secs(20), "the updater runs", || computer.home.join("run/keeper-updater-owner").exists().then_some(()));
+    let _keeper = ChildGuard(shell_command(&computer, "keep").process_group(0).spawn().unwrap());
+    let _off = ShellStop(shell_command(&computer, "off"));
+    hangs_and_is_started_again(&computer);
+    assert!(updater.0.try_wait().unwrap().is_none(), "the updater goes on");
+}
+
+/// Restart Kuvo, as the app's installer asks it: a box that answers is left alone, one that doesn't is
+/// ended at once, and its keeper starts the next.
+#[cfg(unix)]
+#[test]
+fn restart_ends_only_a_box_that_doesnt_answer() {
+    let computer = Computer::new();
+    computer.stage(INITIAL, "0.8.0-beta.1", true);
+    computer.control(&["select", INITIAL]);
+    let restart = || {
+        let ran = computer.command().env("HOME", computer.scratch.path()).args(["restart", "state"]).output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        serde_json::from_slice::<Value>(&ran.stdout).unwrap()
+    };
+    assert_eq!(restart(), json!({"result":"nothing"}), "nothing runs");
+    let mut keeper = ChildGuard(computer.command().arg("keep").spawn().unwrap());
+    computer.wait_for_keeper(&keeper);
+    let resident = computer.ready(None);
+    let _leftovers = Leftovers(vec![resident.clone()]);
+    assert_eq!(restart(), json!({"result":"nothing"}), "it answers");
+    assert_eq!(resident.state(), ProcessState::Live);
+
+    assert!(Command::new("/bin/kill").args(["-STOP", &resident.pid.to_string()]).status().unwrap().success());
+    assert_eq!(restart(), json!({"result":"done"}));
+    assert_eq!(resident.state(), ProcessState::Stale);
+    assert_ne!(computer.ready(Some(&resident)), resident);
+
+    computer.control(&["off"]);
+    Computer::wait_exit(&mut keeper);
+}
+
+/// The stand-in for a box that takes requests and answers none, and still stops when asked (the test
+/// filter is `serve`): it notes whether another comes after it, which is what a box goes by to hand
+/// its coding agents over rather than stop them. Elsewhere it does nothing.
+#[cfg(unix)]
+#[test]
+fn silent_box_stand_in_serve() {
+    let Some(starts) = std::env::var_os("KUVO_TEST_SILENT_BOX") else { return };
+    let home = PathBuf::from(std::env::var_os("KUVO_HOME").unwrap());
+    let run = home.join("run");
+    let _lock = kuvo_store::locks::OwnedLock::acquire(&run.join(".client-owner"), Duration::ZERO).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let mut asked = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let record = json!({"formatVersion":1,"pid":std::process::id(),"port":port.local_addr().unwrap().port(),"password":"none","kept":false,"startedAt":started,"generation":"5b0c0a52-6f0b-4c39-9d0e-1c8f3f1f2a11"});
+        if starts != "starting" {
+            kuvo_keeper::note_serving(&home, serde_json::from_value::<kuvo_server::ServeRecord>(record.clone()).unwrap().generation);
+        }
+        fs::write(run.join("serve.json"), record.to_string()).unwrap();
+        asked.recv().await;
+        fs::write(run.join("silent-box-next"), kuvo_keeper::next_resident_coming(&home).to_string()).unwrap();
+    });
+}
+
+/// A box that answers nothing may still hear that it's to stop. Whoever keeps it, its agents go on:
+/// it's told that another comes after it. One that's only starting is left alone.
+#[cfg(unix)]
+#[test]
+fn restart_hands_the_agents_over_and_leaves_a_box_thats_starting() {
+    for (keeper, starts, ends) in [("shell", "", true), ("native", "", true), ("shell", "starting", false)] {
+        let mut computer = Computer::new();
+        // (`restart` names the home by its folder in the account's.)
+        computer.home = computer.scratch.path().join("profile/state");
+        Computer::initialize(&computer.home);
+        let bin = computer.home.join(INITIAL);
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(computer.home.join("run")).unwrap();
+        fs::write(bin.join("../box.json"), json!({"kuvo":"box/1","version":"0.8.0-beta.1","launch":"rust"}).to_string()).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), bin.join("kuvo-box")).unwrap();
+        let mut resident = Command::new(bin.join("kuvo-box"));
+        resident.env_clear().env("KUVO_HOME", &computer.home).env("KUVO_TEST_SILENT_BOX", starts).arg("serve").stdin(Stdio::null()).stdout(Stdio::null());
+        let mut resident = ChildGuard(resident.spawn().unwrap());
+        let run = computer.home.join("run");
+        until(Duration::from_secs(20), "the silent box is recorded", || run.join("serve.json").exists().then_some(()));
+        if keeper == "native" {
+            fs::write(computer.home.join(SELECTOR), INITIAL).unwrap();
+            let identity = ProcessIdentity::read(resident.0.id()).unwrap().unwrap();
+            fs::write(run.join("keeper-resident.json"), json!({"release":INITIAL,"identity":identity,"job":"none"}).to_string()).unwrap();
+        }
+        let asked = computer.command().args(["restart", "state"]).output().unwrap();
+        assert!(asked.status.success(), "{keeper}: {asked:?}");
+        let said: Value = serde_json::from_slice(&asked.stdout).unwrap();
+        assert_eq!(said, json!({"result": if ends { "done" } else { "nothing" }}), "{keeper} {starts}");
+        if ends {
+            until(Duration::from_secs(5), "it stopped", || resident.0.try_wait().unwrap());
+            assert_eq!(fs::read_to_string(run.join("silent-box-next")).unwrap(), "true", "{keeper}: its agents go on");
+            let again = computer.command().args(["restart", "state"]).output().unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&again.stdout).unwrap(), json!({"result":"nothing"}), "{keeper}: its record is all that's left");
+        } else {
+            assert!(resident.0.try_wait().unwrap().is_none());
+        }
+        fs::remove_file(run.join("serve.json")).unwrap();
+        let _ = fs::remove_file(run.join("keeper-resident.json"));
+    }
+}
+
+/// The box of this computer answers for minutes and is left alone, then hangs and is started again.
+#[cfg(unix)]
+fn hangs_and_is_started_again(computer: &Computer) {
+    let clock = computer.home.join("run/test-keeper-lease-clock.json");
+    let later = |minutes: i64| {
+        let new = clock.with_extension("new");
+        fs::write(&new, (minutes * 60_000).to_string()).unwrap();
+        fs::rename(&new, &clock).unwrap();
+    };
+    let resident = computer.ready(None);
+    let _leftovers = Leftovers(vec![resident.clone()]);
+    let signal = |name: &str| {
+        assert!(Command::new("/bin/kill").args([name, &resident.pid.to_string()]).status().unwrap().success());
+    };
+
+    // Asked every few seconds here (each look finds half a minute gone), it answers: it's left alone.
+    for minute in 1..=6 {
+        later(minute);
+        thread::sleep(Duration::from_secs(3));
+    }
+    assert_eq!(resident.state(), ProcessState::Live);
+    assert!(!computer.home.join("run/keeper-restarts.json").exists());
+
+    // Silent, and its two minutes aren't over. (One that answered is asked again half a minute later:
+    // that question is due now, so it's the first one missed.)
+    signal("-STOP");
+    later(7);
+    thread::sleep(Duration::from_secs(20));
+    assert_eq!(resident.state(), ProcessState::Live, "it has its two minutes");
+    later(10);
+    until(Duration::from_secs(90), "the box that hangs is ended", || (resident.state() == ProcessState::Stale).then_some(()));
+    let next = computer.ready(Some(&resident));
+    assert_ne!(next, resident);
+    assert!(!computer.home.join("run/update-cannot").exists(), "nothing is held against it");
+    let restarts: Vec<i64> = serde_json::from_slice(&fs::read(computer.home.join("run/keeper-restarts.json")).unwrap()).unwrap();
+    assert_eq!(restarts.len(), 1);
+}
+
 #[test]
 fn a_box_another_has_replaced_stops_without_another_write() {
     let computer = Computer::new();

@@ -1636,6 +1636,7 @@ pub async fn run(
     }
     stamp("Serving local health requests");
     kuvo_keeper::note_startup(home, generation, "Serving local health requests");
+    kuvo_keeper::note_serving(home, generation);
     let queue_stop = tokio_util::sync::CancellationToken::new();
     let queue_load = work_queue.load(queue_stop.clone());
     let attachments_swept = tokio::spawn(async move {

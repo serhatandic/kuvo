@@ -1,14 +1,18 @@
 use std::{io, path::Path, time::Duration};
 
 use kuvo_server::ServeRecord;
-use kuvo_store::files;
+use kuvo_store::{files, home::Home};
 use serde_json::Value;
 
 pub(crate) fn probe_client() -> io::Result<reqwest::Client> {
+    client(Duration::from_secs(2))
+}
+
+pub(crate) fn client(waits: Duration) -> io::Result<reqwest::Client> {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(2))
+        .timeout(waits)
         .build()
         .map_err(io::Error::other)
 }
@@ -71,15 +75,55 @@ pub async fn resident_info_diagnostic(home: &Path, pid: u32) -> io::Result<Value
         .map_err(io::Error::other)
 }
 
+/// The process of the resident recorded here.
+pub(crate) fn resident(home: &Home) -> io::Result<Option<u32>> {
+    let Some(record) = files::read(&home.run().join("serve.json"))? else { return Ok(None) };
+    Ok(Some(serde_json::from_slice::<ServeRecord>(&record)?.pid))
+}
+
+/// Names the start of the resident that takes requests now. It's recorded, and its port is open, long
+/// before that: until then it's starting.
+const ANSWERS: &str = "serve.answers";
+/// How long a start may take before it counts as one that hangs.
+const STARTS_WITHIN: Duration = Duration::from_secs(10 * 60);
+
+/// The resident takes requests from here on.
+pub fn note_serving(home: &Path, generation: uuid::Uuid) {
+    if let Err(error) = files::write_atomic_unflushed(&home.join("run").join(ANSWERS), generation.to_string().as_bytes()) {
+        eprintln!("Noting that this start takes requests: {error}");
+    }
+}
+
+/// Whether the resident is still starting: it can't answer yet.
+pub(crate) fn starting(run: &Path, pid: u32, now: i64) -> io::Result<bool> {
+    let Some(record) = record(run, pid)? else { return Ok(false) };
+    let answers = files::text_of(&run.join(ANSWERS)).is_some_and(|start| start.trim() == record.generation.to_string());
+    Ok(!answers && now.saturating_sub_unsigned(record.started_at) < STARTS_WITHIN.as_millis() as i64)
+}
+
+/// Whether the resident gives any answer at all, right or wrong. None: it has no record to ask it by.
+pub(crate) async fn answers(client: &reqwest::Client, run: &Path, pid: u32) -> io::Result<Option<bool>> {
+    let Some(record) = record(run, pid)? else { return Ok(None) };
+    Ok(Some(ask(client, &record).await.is_ok()))
+}
+
+fn record(run: &Path, pid: u32) -> io::Result<Option<ServeRecord>> {
+    Ok(files::read(&run.join("serve.json"))?
+        .and_then(|bytes| serde_json::from_slice::<ServeRecord>(&bytes).ok())
+        .filter(|record| record.pid == pid))
+}
+
+async fn ask(client: &reqwest::Client, record: &ServeRecord) -> reqwest::Result<reqwest::Response> {
+    let endpoint = format!("http://127.0.0.1:{}/kuvo/info", record.port);
+    client.get(endpoint).basic_auth("opencode", Some(&record.password)).send().await
+}
+
 pub(crate) async fn check(
     client: &reqwest::Client,
     run: &Path,
     pid: u32,
 ) -> io::Result<Result<Value, String>> {
-    let Some(record) = files::read(&run.join("serve.json"))?
-        .and_then(|bytes| serde_json::from_slice::<ServeRecord>(&bytes).ok())
-        .filter(|record| record.pid == pid)
-    else {
+    let Some(record) = record(run, pid)? else {
         return Ok(Err(
             "The resident has not published a discovery record for this start".into(),
         ));
@@ -101,13 +145,7 @@ pub(crate) async fn check(
     let Some(build) = files::read(&run.join("link.version"))? else {
         return Ok(failure("The resident has not published its build"));
     };
-    let endpoint = format!("http://127.0.0.1:{}/kuvo/info", record.port);
-    let Ok(reply) = client
-        .get(endpoint)
-        .basic_auth("opencode", Some(&record.password))
-        .send()
-        .await
-    else {
+    let Ok(reply) = ask(client, &record).await else {
         return Ok(failure("No resident answered the local health request"));
     };
     if reply.status() != 200 {

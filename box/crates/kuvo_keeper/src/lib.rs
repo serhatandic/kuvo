@@ -21,6 +21,7 @@ pub mod rescue;
 mod retirement;
 #[cfg(unix)]
 pub mod shell_kept;
+pub mod silence;
 pub mod staging;
 pub mod starter;
 pub mod stone;
@@ -34,7 +35,7 @@ pub mod wsl_task;
 pub mod windows;
 
 pub use lease::rental_updater;
-pub use readiness::{note_startup, resident_info, resident_info_diagnostic};
+pub use readiness::{note_serving, note_startup, resident_info, resident_info_diagnostic};
 pub use release::Release;
 pub use retirement::lease_running_release;
 pub use worker::{
@@ -548,6 +549,9 @@ impl Installation {
             self.run.join("keeper-handover"),
             self.run.join("serve.json"),
         ]);
+        let home = Home::new(self.home.clone())?;
+        let mut restarts = silence::Restarts::open(&self.run);
+        let mut listening = silence::Listening::nowhere();
         let mut watched = None;
         let mut exited = None;
         let mut deadline = Some(Instant::now());
@@ -559,6 +563,7 @@ impl Installation {
                 _ = files.changed() => {},
                 _ = async { match deadline { Some(at) => timer_fires::sleep_until(Timer::KeeperDeadline, at).await, None => std::future::pending().await } } => {},
                 _ = async { match &mut exited { Some(exit) => { let _ = exit.await; }, None => std::future::pending().await } } => { watched = None; exited = None; },
+                () = listening.falls_silent() => {},
             }
             if let Err(error) = owner.pulse() {
                 eprintln!("Renewing Kuvo's keeper lease: {error}");
@@ -644,6 +649,24 @@ impl Installation {
                     }
                 }
             }
+            // A release on trial is judged above. One that has worked, and hangs, is started again as it is.
+            if listening.silent()
+                && trial.is_none()
+                && let Some(pid) = worker.as_ref().map(|resident| resident.identity().pid)
+            {
+                if restarts.one_more(kuvo_store::now_ms()) {
+                    eprintln!("Kuvo hasn't answered for two minutes: starting it again.");
+                    if let Err(error) = self.stop(&mut worker, true).await {
+                        // (It's kept as it is, and asked again.)
+                        eprintln!("Stopping Kuvo, which doesn't answer: {error}");
+                        worker = Worker::adopt(&self.home, &self.worker)?;
+                        listening = silence::Listening::to(&home, pid, true)?;
+                    }
+                    next_start = Instant::now() + RESTART;
+                } else {
+                    listening = silence::Listening::to(&home, pid, true)?;
+                }
+            }
             // (Looked for each time one would be started: it may still be opening the first time, and
             // the one started beside it then ends by itself.)
             #[cfg(unix)]
@@ -674,6 +697,10 @@ impl Installation {
             let id = worker.as_ref().map(|worker| worker.identity().clone());
             if watched != id {
                 exited = id.as_ref().and_then(|id| id.watch_exit().ok());
+                listening = match &id {
+                    Some(id) => silence::Listening::to(&home, id.pid, false)?,
+                    None => silence::Listening::nowhere(),
+                };
                 watched = id;
             }
             // Trial probes and restart backoff have real deadlines. A healthy resident needs

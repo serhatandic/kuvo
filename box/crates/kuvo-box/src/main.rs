@@ -170,6 +170,7 @@ fn run() -> Outcome {
         Command::Rehome { root, action } => rehome(root, action),
         Command::Here { root } => here(root),
         Command::InstallStatus { root, app, media } => install_status(root, app, media),
+        Command::Restart { root } => restart(root),
         #[cfg(target_os = "macos")]
         Command::InstallMedia {
             source,
@@ -973,6 +974,20 @@ fn install_wipe_offer(
         reply["offer"] = "reinstall-local".into();
         reply["wipeReceipt"] = serde_json::json!(receipt);
     }
+}
+
+/// Ends the resident that doesn't answer, for its keeper to start again.
+fn restart(root: &std::ffi::OsString) -> Outcome {
+    let folder = Account::current()?.home_folder(Platform::current(), &env::vars_os().collect())?;
+    let home = Home::new(folder.join(root))?;
+    let restarted = tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(kuvo_keeper::silence::restart(&home));
+    let (reply, code) = match restarted {
+        Ok(true) => (serde_json::json!({"result":"done"}), ExitCode::SUCCESS),
+        Ok(false) => (serde_json::json!({"result":"nothing"}), ExitCode::SUCCESS),
+        Err(error) => (serde_json::json!({"result":"failed","message":format!("Kuvo couldn't be stopped: {error}.")}), ExitCode::FAILURE),
+    };
+    println!("{reply}");
+    Ok(code)
 }
 
 /// A release being put in place or tried: the server is down for a moment, not stopped.
