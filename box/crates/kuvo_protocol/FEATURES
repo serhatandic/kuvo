@@ -282,6 +282,7 @@ sessions.sub-sessions
 sessions.summary-limits
 sessions.unread
 settings
+settings.away
 settings.flows
 settings.room
 settings.tabs

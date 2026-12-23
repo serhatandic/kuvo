@@ -1,5 +1,5 @@
 //! New Sessions: for a session started with nothing else picked, the coding agent it starts on and
-//! how hard its model thinks. The model is Models' own; the mode it starts in is on Permissions.
+//! how hard its model thinks. The model is Models' own; the mode it starts in is each computer's (Permissions).
 
 use serde_json::{Value, json};
 
@@ -137,17 +137,6 @@ pub fn start_note(offered: &Value) -> String {
         words.push_str(provider);
     }
     format!("If you don’t pick a model, new sessions start with {words}.")
-}
-
-/// The same stored choice and available modes as on Permissions.
-pub fn add_access(page: &mut Value, approval: &Value) {
-    let mut mode = crate::approval::default_mode_row(approval["fullAccess"] == true, approval["default"].as_str());
-    for choice in mode["choices"].as_array_mut().into_iter().flatten() {
-        if let Some(option) = choice["id"].as_str().and_then(crate::approval::offered) {
-            choice["line"] = json!(option.detail);
-        }
-    }
-    page["groups"][0]["rows"].as_array_mut().unwrap().push(mode);
 }
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.

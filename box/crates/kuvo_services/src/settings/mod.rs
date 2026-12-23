@@ -8,6 +8,7 @@ mod by_agents;
 pub use by_agents::{AgentSettings, Asked, Wanted};
 mod claude;
 mod computer;
+mod everywhere;
 mod kit;
 mod mcp;
 mod mcp_sign_in;
@@ -46,7 +47,7 @@ use kuvo_protocol::settings_pages::marks::{Marked, asks, does, never};
 
 /// The resident serves the pages, the vault's forms. Your Servers'
 /// sign-ins are its flows (`settings.flows`, advertised with the box's routes).
-pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.room", "settings.vault", "claude-code", "remove-kuvo"];
+pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.room", "settings.away", "settings.vault", "claude-code", "remove-kuvo"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -61,6 +62,8 @@ enum Section {
     NewSessions,
     Storage,
     Permissions,
+    Rules,
+    Away,
     Computer,
     Agents,
     Vault,
@@ -73,12 +76,13 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 22] = [
         Self::Clock,
         Self::Instructions,
         Self::Activity,
         Self::Conversations,
         Self::Permissions,
+        Self::Rules,
         Self::Browser,
         Self::Computer,
         Self::Git,
@@ -94,6 +98,7 @@ impl Section {
         Self::Accounts,
         Self::Models,
         Self::Usage,
+        Self::Away,
     ];
 
     fn id(self) -> &'static str {
@@ -109,6 +114,8 @@ impl Section {
             Self::NewSessions => "new-sessions",
             Self::Storage => "storage",
             Self::Permissions => "permissions",
+            Self::Rules => "rules",
+            Self::Away => "away",
             Self::Computer => "computer",
             Self::Agents => "agents",
             Self::Vault => "vault",
@@ -173,14 +180,14 @@ impl Settings {
             Section::Instructions => vec![kuvo_store::your_instructions::FILE],
             Section::Conversations => vec!["box/conversation-compaction.json", kuvo_agents::session_view::BOTS_FILE, kuvo_agents::session_view::SESSIONS_FILE],
             Section::Activity => vec![],
-            Section::Git => vec![],
+            Section::Git | Section::Rules | Section::Away => vec![],
             Section::Permissions => vec!["box/approval.json"],
             Section::Advanced | Section::Accounts => vec![],
             Section::Models => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
             Section::Usage => vec![],
             Section::NewSessions => vec![kuvo_store::new_sessions::FILE, kuvo_store::new_sessions::APPROVALS, "run/engine.json"],
             Section::Agents => vec!["run/engine.json", kuvo_store::subagents::FILE],
-            Section::Browser => vec!["browser/settings.json", "browser/keeps-agent-tabs"],
+            Section::Browser => vec!["browser/settings.json"],
             Section::Worktrees => vec!["box/work.json"],
             Section::Storage => vec!["box/worktrees.json", "box/projects.json", "run/storage-sizes.json"],
             Section::Computer => vec!["box/work.json", kuvo_store::new_sessions::APPROVALS, "box/agents-update-themselves.json", "run/permissions.json"],
@@ -206,11 +213,15 @@ impl Settings {
             .into_iter()
             .map(|path| self.home.join(path))
             .collect::<Vec<_>>();
+        // (Who changed a choice, and what waits for the main computer.)
+        if everywhere::SHARED.contains(&section) || matches!(section, Section::Computer | Section::Away) {
+            files.push(self.home.join(crate::setup_choices::FILE));
+        }
         let mut folders = Vec::new();
         if matches!(
             section,
             Section::Git
-                | Section::Permissions
+                | Section::Rules
                 | Section::NewSessions
                 | Section::Models
                 | Section::Agents
@@ -438,7 +449,7 @@ impl Context {
     }
 
     async fn read(&self, section: Section) -> Value {
-        pages::read(self, section).await
+        everywhere::dressed(self, section, pages::read(self, section).await).await
     }
 
     async fn change(
@@ -447,7 +458,9 @@ impl Context {
         row: &Value,
         body: &Value,
     ) -> Result<Option<Value>, Refusal> {
-        pages::change(self, section, row, body).await
+        let changed = pages::change(self, section, row, body).await;
+        crate::setup_choices::look();
+        changed
     }
 }
 
@@ -845,8 +858,8 @@ pub fn register(
             let section = Section::parse(&decoded(call.param("section")))?;
             let mut changed = ctx.settings.changed.subscribe();
             let mut files = FileSet::new(ctx.settings.watches.clone());
-            let mut peer = matches!(section, Section::Archived | Section::Computer | Section::Vault).then(|| ctx.settings.peers.clone());
-            let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
+            let mut peer = (everywhere::SHARED.contains(&section) || matches!(section, Section::Archived | Section::Computer | Section::Vault | Section::Away)).then(|| ctx.settings.peers.clone());
+            let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Archived | Section::Computer | Section::Mcp | Section::Away).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees | Section::Storage).then(|| ctx.settings.sessions.clone());
             let mut engine = matches!(section, Section::Agents | Section::Worktrees | Section::Mcp).then(|| ctx.settings.engine.states());
             let mut agent = matches!(section, Section::Accounts | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();

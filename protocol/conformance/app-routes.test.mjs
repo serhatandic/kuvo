@@ -79,11 +79,10 @@ async function checkRoutes(t, mac) {
   assert.equal(offShape("GET", "kuvo/setup/ready", answer), null);
   for (const [tab, sections] of [
     ["overview", ["computer"]],
-    ["projects", ["git", "worktrees"]],
+    ["projects", ["worktrees"]],
     ["accounts", ["accounts", "usage"]],
-    ["agents", ["models", "new-sessions", "conversations", "agents"]],
+    ["agents", ["conversations"]],
     ["permissions", ["permissions"]],
-    ["browser", ["browser"]],
     ["vault", ["vault"]],
     ["storage", ["storage"]],
     ["advanced", ["advanced"]]
@@ -94,22 +93,17 @@ async function checkRoutes(t, mac) {
     assert.deepEqual(answer.json.sections.map(section => section.id), sections);
     assert.equal(offShape("GET", route, answer), null);
     if (tab === "storage") {
-      const rows = answer.json.sections[0].groups.flatMap(g => g.rows);
-      const home = rows.find(r => r.id === "home-folder");
-      const used = rows.find(r => r.id === "used");
-      assert.ok(home && used, answer.text);
-      if (typeof home.value !== "number") {
-        assert.equal(home.value, "Measuring…");
-        assert.equal(used.busy, "Measuring…");
-        assert.equal(used.parts, undefined);
-      }
+      const used = answer.json.sections[0].groups.flatMap(g => g.rows).find(r => r.id === "used");
+      assert.ok(used, answer.text);
+      // (Read before anything was measured: it says so, and what Kuvo takes isn't given.)
+      if (!used.parts?.some(part => part.id === "kuvo")) assert.match(answer.text, /Measuring what Kuvo takes/);
     }
   }
   assert.ok(registered.has("GET kuvo/settings/tabs/:param/events"));
   const events = await openLine(await box.ready(), "", "kuvo/settings/tabs/projects/events");
   try {
     const frame = (await events.frames().next()).value;
-    assert.deepEqual(frame.sections.map(section => section.id), ["git", "worktrees"]);
+    assert.deepEqual(frame.sections.map(section => section.id), ["worktrees"]);
   } finally {
     events.close();
   }

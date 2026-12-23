@@ -237,6 +237,7 @@ pub(super) fn words_change_in(drawn: &Value, now: i64) -> Option<std::time::Dura
             .into_iter()
             .filter_map(within)
             .chain(drawn["wordsChangeAt"].as_i64())
+            .chain(drawn["said"]["wordsChangeAt"].as_i64())
             .min()
     }
     first(drawn).map(|at| std::time::Duration::from_millis(at.saturating_sub(now).max(1_000) as u64))

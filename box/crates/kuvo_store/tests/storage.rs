@@ -573,6 +573,8 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
     ("browserTabs", "the native browser keeps tab order, pins and verified restore addresses"),
     ("deletedBrowserDownloads", "the native browser keeps signed copies for seven-day Undo"),
     ("usageDataRunState", "usage data's IDs, queue and run marks came after the TypeScript box was frozen"),
+    ("setupChoices", "choices for every computer came after the TypeScript box was frozen"),
+    ("agreedChoices", "choices for every computer came after the TypeScript box was frozen"),
     ("skillUpdateCheck", "the daily skill update check came after the TypeScript box was frozen"),
     ("waitingProposals", "what agents propose for the person to approve came after the TypeScript box was frozen"),
 ];
@@ -609,7 +611,7 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 66);
+    assert_eq!(families.len(), 67);
 
     for (kind, family) in [
         ("group_chats", "Group chats"),
@@ -630,6 +632,7 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         ("browserTabs", "Browser tabs"),
         ("deletedBrowserDownloads", "Deleted browser downloads"),
         ("skillUpdateCheck", "Skill update check"),
+        ("agreedChoices", "Choices for every computer"),
     ] {
         let row = data(kind).unwrap();
         assert_eq!(row.families, &[family]);

@@ -342,6 +342,11 @@ impl SetupHandle {
         self.views.borrow().usage.clone()
     }
 
+    /// What counts on every computer, as the setup accepted it; none outside a setup.
+    pub fn choices(&self) -> Option<crate::choices::SetupChoices> {
+        self.views.borrow().choices.clone()
+    }
+
     /// Historical computer keys come only from verified setup membership.
     pub fn insight_origins(&self) -> std::collections::BTreeMap<String, String> {
         if self.config_receipt_scope().is_none() {
@@ -592,7 +597,7 @@ pub(crate) enum PersonalityProblem {
     Unreadable,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct View {
     pub setup: Value,
     pub personalities: Result<Value, PersonalityProblem>,
@@ -605,6 +610,7 @@ pub(crate) struct View {
     marketplace: Option<MarketplaceSetup>,
     vault_catalog: Option<VaultSetup>,
     usage: Option<UsageSetup>,
+    choices: Option<crate::choices::SetupChoices>,
     model_stars: Option<Vec<ModelStar>>,
     access: PairedAccess,
     ownership: kuvo_peers::ownership::SetupState,

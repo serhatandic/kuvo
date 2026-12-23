@@ -24,9 +24,9 @@ test("browser settings keep independent preferences and validate edits", async t
       {id:"google",title:"Google"}, {id:"duckDuckGo",title:"DuckDuckGo"},
       {id:"bing",title:"Bing"}, {id:"brave",title:"Brave Search"},
       {id:"kagi",title:"Kagi"}, {id:"ecosia",title:"Ecosia"},
-    ], tidiesAgentTabs: true, offersToSave: true, never: [],
+    ], offersToSave: true, never: [],
   });
-  const changes = {searchEngine:"ecosia", tidiesAgentTabs:false, offersToSave:false,
+  const changes = {searchEngine:"ecosia", offersToSave:false,
     never:["https://Bank.example.com/login", "bank.example.com"]};
   const saved = await ask("PATCH", "kuvo/browser/settings", changes);
   assert.equal(saved.status, 200, saved.text);
@@ -34,7 +34,6 @@ test("browser settings keep independent preferences and validate edits", async t
   const folder = path.join(box.home,"browser");
   assert.deepEqual(JSON.parse(readFileSync(path.join(folder,"settings.json"),"utf8")),
     {searchEngine:"ecosia",offersToSave:false,never:["bank.example.com"]});
-  assert.ok(existsSync(path.join(folder,"keeps-agent-tabs")));
   for (const [invalid, message] of [
     [{searchEngine:"altavista"},"The search engine is one of google, duckDuckGo, bing, brave, kagi, ecosia."],
     [{color:"blue"}, 'There\'s no browser setting "color".'],
@@ -52,10 +51,6 @@ test("browser settings keep independent preferences and validate edits", async t
   const removed = await ask("DELETE","kuvo/browser/settings/never/bank.example.com");
   assert.equal(removed.status,200,removed.text);
   assert.deepEqual(removed.json.never,["new.example"]);
-  const tidy = await ask("PATCH","kuvo/browser/settings",{tidiesAgentTabs:true});
-  assert.equal(tidy.status,200,tidy.text);
-  assert.deepEqual(tidy.json,{...removed.json,tidiesAgentTabs:true});
-  assert.ok(!existsSync(path.join(folder,"keeps-agent-tabs")));
 });
 
 test("browser history folds visits and keeps a site's icon until forgotten", async t => {

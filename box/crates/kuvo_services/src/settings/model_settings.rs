@@ -51,7 +51,7 @@ const MODELS: &[(&str, &[&str], &str, &str, &str)] = &[
         "new-model",
         &["model"],
         "Default model",
-        "New sessions use the model you picked last; this one is for when there’s none.",
+        "",
         "The engine’s choice",
     ),
     (
@@ -65,7 +65,7 @@ const MODELS: &[(&str, &[&str], &str, &str, &str)] = &[
         "subagent-model",
         &["subagent_model"],
         "Subagents use",
-        "For the parts of a task an agent hands off, in every session here.",
+        "For the parts of a task an agent hands off.",
         "Same as the conversation",
     ),
 ];
@@ -109,7 +109,11 @@ fn model_rows(config: &Value, offered: Option<&Value>, thinking: Option<String>)
                 words.push_str(level);
             }
         }
-        json!({"id":id,"title":title,"line":line,"kind":"choice","value":current,"choices":choices,"can":can,"words":words})
+        let mut row = json!({"id":id,"title":title,"kind":"choice","value":current,"choices":choices,"can":can,"words":words});
+        if !line.is_empty() {
+            row["line"] = json!(line);
+        }
+        row
     }).collect()
 }
 
