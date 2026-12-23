@@ -32,7 +32,7 @@ use crate::{
     rpc::link::{self, Dialect, Writer},
     runtime::AdapterCall,
     session::{
-        ActiveTurn, Delivery, EventEnvelope, ModelRef, Outcome, OwnTurns, Position, Prompt,
+        ActiveTurn, Delivery, EventEnvelope, MessageRead, ModelRef, Outcome, OwnTurns, Position, Prompt,
         SessionContext, Steer, SteerReceipt, Thread, ToolState, TurnError, TurnEvent, TurnInput,
         TurnKind, TurnResult, TurnSink, VendorState,
     },
@@ -83,6 +83,8 @@ struct Pipe {
     pending_own_from: Option<u64>,
     replay_through: Option<u64>,
     replay_cursor: u64,
+    /// It says when it takes up each message (it has said so of one).
+    says_reads: bool,
     reconnect: Option<String>,
     /// That `initialize` only asks again what Claude Code asked while the socket was down: the
     /// conversation saw everything else as it happened.
@@ -137,6 +139,7 @@ impl Pipe {
                 .and_then(|pending| pending["claudeOwn"].as_u64()),
             replay_through: replay.then_some(controller.welcome.seq),
             replay_cursor: controller.cursor,
+            says_reads: false,
             reconnect: None,
             relisting: false,
             can_reconnect: controller.welcome.meta.get("claudeReconnect")
@@ -2653,6 +2656,10 @@ impl Actor {
                 holder: None,
             }));
         }
+        if !pipe.says_reads {
+            let taken = TurnEvent::Message { id, read: MessageRead::AfterStep };
+            active.sink.event(envelope(None, Delivery::Live, taken)).await?;
+        }
         Ok(Steer::Accepted)
     }
 
@@ -3431,6 +3438,27 @@ impl Actor {
             turn.sink.save_state(self.state.clone()).await?;
         }
         let mut events = events;
+        if main {
+            // Said as Claude Code takes up each message it was sent. (A result names them only once
+            // it's over: enough where it didn't say.)
+            let taken: Vec<&str> = if message["type"] == "command_lifecycle" {
+                if let Some(pipe) = &mut self.pipe {
+                    pipe.says_reads |= message["command_uuid"].is_string();
+                }
+                message["command_uuid"].as_str().filter(|_| message["state"] == "started").into_iter().collect()
+            } else {
+                message["user_message_uuids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+            };
+            let mut read = Vec::new();
+            turn.steered.retain(|sent| {
+                let still = !taken.contains(&sent.native.as_str());
+                if !still {
+                    read.push(TurnEvent::Message { id: sent.kuvo.clone(), read: MessageRead::Now });
+                }
+                still
+            });
+            events.splice(0..0, read);
+        }
         // How much the model holds, as Claude Code said: a turn's result says (and it's known for
         // every conversation from then on); a reading before that, as it said last.
         let model = turn
@@ -3545,10 +3573,6 @@ impl Actor {
             return Ok(());
         }
         let acknowledged = message["user_message_uuids"].as_array();
-        if let Some(uuids) = acknowledged {
-            turn.steered
-                .retain(|sent| !uuids.iter().any(|uuid| uuid.as_str() == Some(&sent.native)));
-        }
         if !turn.after_own && (message["type"] == "assistant" || message["type"] == "stream_event")
         {
             turn.took_prompt = true;
