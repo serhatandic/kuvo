@@ -630,23 +630,16 @@ fn ledger_bounds(files: &Files, setup: &str) -> Result<(u64, u64), Error> {
 
 fn number_high(files: &Files, setup: &str) -> Result<(u64, u64), Error> {
     use serde_json::Value;
-    let (mut high, requested) = ledger_bounds(files, setup)?;
-    for folder in ["run/work-queue/queues", "run/work-queue/peers"] {
-        for file in files.names(folder)? {
-            if !file.ends_with(".json") {
-                continue;
-            }
-            if let Some(row) = files.read::<Value>(&format!("{folder}/{file}"))? {
-                high = high
-                    .max(row["number"].as_u64().unwrap_or_default())
-                    .max(row["top"].as_u64().unwrap_or_default());
-                if let Some(items) = row["items"].as_array() {
-                    high = items
-                        .iter()
-                        .filter_map(|item| item["number"].as_u64())
-                        .fold(high, u64::max);
-                }
-            }
+    let (high, requested) = ledger_bounds(files, setup)?;
+    let mut high = high.max(files.queue_high()?);
+    // (What computers on older versions told of their own items: a file each.)
+    let folder = "run/work-queue/peers";
+    for file in files.names(folder)?.iter().filter(|name| name.ends_with(".json")) {
+        if let Some(told) = files.read::<Value>(&format!("{folder}/{file}"))? {
+            high = told["items"].as_array().into_iter().flatten()
+                .filter_map(|item| item["number"].as_u64())
+                .chain(["number", "top"].iter().filter_map(|field| told[*field].as_u64()))
+                .fold(high, u64::max);
         }
     }
     Ok((high.min(999_999), requested))

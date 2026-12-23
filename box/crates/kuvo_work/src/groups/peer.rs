@@ -144,6 +144,9 @@ pub enum State {
         stopped: bool,
     },
     Activity {
+        /// Older peers sent raw transcript rows without verifying the activity's prompt.
+        #[serde(default)]
+        by_kind: bool,
         activity: Vec<Value>,
     },
 }
@@ -1848,7 +1851,7 @@ impl Network {
                     .ok()
                     .and_then(|mut pace| pace.offer(activity, tokio::time::Instant::now()));
                 if let Some(activity) = ready {
-                    events.state(host, &id, State::Activity { activity });
+                    events.state(host, &id, State::Activity { by_kind: true, activity });
                 } else {
                     changed.notify_one();
                 }
@@ -1870,7 +1873,7 @@ impl Network {
                 } => {
                     let ready = pace.lock().ok().and_then(|mut pace| pace.take(tokio::time::Instant::now()));
                     if let Some(activity) = ready {
-                        self.state(host, &turn.id, State::Activity { activity });
+                        self.state(host, &turn.id, State::Activity { by_kind: true, activity });
                     }
                 }
             }

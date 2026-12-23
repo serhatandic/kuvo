@@ -3,7 +3,7 @@
 mod catalog;
 mod notes;
 
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 
 use regex::{Regex, RegexSet};
 use serde::Serialize;
@@ -20,15 +20,54 @@ pub(super) fn own(name: &str, tool: &str) -> bool {
 
 /// The tool a step runs, by its bare name: Kuvo's own without its server, and the one
 /// `call_tool` runs once its input names it.
-fn bare_tool(name: &str, input: &Value) -> String {
+pub(super) fn bare_tool(name: &str, input: &Value) -> String {
     let called = kuvo_store::own_tools::called(name, input).map(|(name, _)| name);
     let name = called.as_deref().unwrap_or(name);
     kuvo_store::own_tools::tool(name).unwrap_or(name).to_ascii_lowercase()
 }
 
-/// What an agent does as it runs `name`.
-pub(super) fn phase(name: &str, input: &Value) -> super::activity::Phase {
-    catalog::phase(&bare_tool(name, input))
+/// The words of a tool the catalogue knows ("Took a screenshot", "Taking a screenshot"): `name` as its
+/// step has it, `bare` without its server.
+pub(super) fn known(name: &str, bare: &str) -> Option<(&'static str, &'static str)> {
+    let own = || {
+        kuvo_store::own_tools::tool(name)?;
+        catalog::OWN.iter().find_map(|&(id, said, doing)| (id == bare).then_some((said, doing)))
+    };
+    own().or_else(|| catalog::bridge_words(name, &Value::Null)).or_else(|| catalog::bridge_words(bare, &Value::Null))
+}
+
+/// The service whose tool a step uses, by its name: an integration's, or another server's that's
+/// known or named in the tool ("Linear"). None for Kuvo's own and an agent's.
+pub(super) fn service(name: &str, input: &Value) -> Option<String> {
+    let titled = |id: &str| {
+        let known = catalog::MCP.iter().find(|(server, _)| server.eq_ignore_ascii_case(id));
+        known.map_or_else(|| service_name(id), |(_, title)| (*title).to_owned())
+    };
+    if let Some(id) = kuvo_store::own_tools::integration(name, input) {
+        return Some(titled(id));
+    }
+    if kuvo_store::own_tools::tool(name).is_some() {
+        return None;
+    }
+    if let Some((server, _)) = name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+        return Some(titled(server));
+    }
+    let of = |server: &str| name.strip_prefix(server).is_some_and(|rest| rest.starts_with('_'));
+    catalog::MCP.iter().filter(|(server, _)| of(server)).max_by_key(|(server, _)| server.len()).map(|(_, title)| (*title).to_owned())
+}
+
+/// A server's name as words: "mcp-linear-app", an integration's address, is "Linear".
+fn service_name(id: &str) -> String {
+    let mut parts: Vec<&str> = id.split(['-', '_', '.']).filter(|part| !part.is_empty()).collect();
+    if parts.len() > 1 && matches!(parts[0], "mcp" | "api" | "www") {
+        parts.remove(0);
+    }
+    if parts.len() > 1 && matches!(*parts.last().unwrap_or(&""), "com" | "app" | "dev" | "io" | "ai" | "org" | "net" | "run" | "so" | "mcp") {
+        parts.pop();
+    }
+    let words = parts.join(" ");
+    let mut letters = words.chars();
+    letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect()
 }
 
 /// Whether a finished step is one of the turn's steps, as its folded line counts them: words sent
@@ -37,10 +76,32 @@ pub(super) fn counts(name: &str, input: &Value) -> bool {
     !matches!(bare_tool(name, input).as_str(), "send_message" | "start_session" | "answer_ask" | "show_file")
 }
 
+/// Why a step failed, as its error says, in the order they're told apart: declined, stopped,
+/// blocked, timed out, not found.
+static REASONS: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new([
+        r"user doesn['’]t want to proceed|rejected|declined|(?:user|you) denied|denied by (?:the )?user",
+        r"^(?:\[request interrupted|interrupted|stopped|aborted|cancell?ed)(?-u:\b)",
+        r"(?-u:\b)blocked(?-u:\b)|not allowed|not permitted|permission denied|(?-u:\b)denied(?-u:\b)|sandbox",
+        r"timed out|(?-u:\btimeout\b)",
+        r"does not exist|doesn['’]t exist|no such file|(?-u:\bnot found\b)|enoent",
+    ])
+    .expect("the reasons a step fails for")
+});
+
+/// Whether a failed step never ran, or was stopped, as its error says.
+pub(super) fn refusal_or_stop(error: &Value) -> Option<&'static str> {
+    let said = error.as_str().or_else(|| error["message"].as_str()).unwrap_or_default();
+    match (REASONS.matches(&said.to_lowercase()).iter().next(), error["type"] == "aborted") {
+        (Some(0 | 2), _) => Some("not allowed"),
+        (Some(1), _) | (_, true) => Some("stopped"),
+        _ => None,
+    }
+}
+
 pub(crate) struct ToolWords {
     error_tag: Regex,
     error_prefix: Regex,
-    reasons: RegexSet,
     exit: Regex,
     notes: notes::Notes,
     old_start: Regex,
@@ -61,13 +122,6 @@ impl ToolWords {
             error_prefix: Regex::new(
                 r"(?i)^(?:mcp error|tool error|error|failed|exception)\s*:\s*",
             )?,
-            reasons: RegexSet::new([
-                r"user doesn['’]t want to proceed|rejected|declined|(?:user|you) denied|denied by (?:the )?user",
-                r"^(?:\[request interrupted|interrupted|stopped|aborted|cancell?ed)(?-u:\b)",
-                r"(?-u:\b)blocked(?-u:\b)|not allowed|not permitted|permission denied|(?-u:\b)denied(?-u:\b)|sandbox",
-                r"timed out|(?-u:\btimeout\b)",
-                r"does not exist|doesn['’]t exist|no such file|(?-u:\bnot found\b)|enoent",
-            ])?,
             exit: Regex::new(r"^exit code ([0-9]+)")?,
             notes: notes::Notes::new()?,
             old_start: Regex::new(r#"^(?:\[On ([^\n]+)\] )?Started (?:"([^\n]*)"|a new session)(?: in [^\n]*?)? \(address (ses_[a-zA-Z0-9]{1,60})\)[.:]"#)?,
@@ -364,7 +418,7 @@ impl ToolWords {
 
     fn reason(&self, error: &str, aborted: bool) -> Cow<'static, str> {
         let lower = error.to_lowercase();
-        let first = self.reasons.matches(&lower).iter().next();
+        let first = REASONS.matches(&lower).iter().next();
         Cow::Borrowed(match (first, aborted) {
             (Some(0), _) => "declined",
             (Some(1), _) | (_, true) => "stopped",

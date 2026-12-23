@@ -73,7 +73,7 @@ impl Writer {
         sender: &str,
         id: &Identity,
         now: i64,
-        all: &[Item],
+        all: &[Arc<Item>],
     ) -> Result<Option<Value>, Refusal> {
         let incoming = &draft.edit;
         let mut edit = incoming.clone();
@@ -87,7 +87,7 @@ impl Writer {
             None
         };
         let target = fence_target(edit_target, deletion.as_ref());
-        if !self.owns_editor(&target, &id.here, item) {
+        if !self.owns_editor(&target, &id.here, item.map(Arc::as_ref)) {
             return Ok(None);
         }
         let mut row = item
@@ -393,7 +393,7 @@ impl Writer {
         &self,
         edit: &Edit,
         digest: String,
-        all: &[Item],
+        all: &[Arc<Item>],
         now: i64,
     ) -> Result<Decision, Refusal> {
         let owner = &edit.target.queue;

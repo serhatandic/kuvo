@@ -57,9 +57,10 @@ pub(super) fn add(
     Ok(())
 }
 
-/// What a running turn is doing: its mark, its words, how long it has been at it (ms) and the
-/// steps it has taken (`session.activity.updated` says the same); the higher `order` is the newer.
-const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","order":"number"}}"#;
+/// What a running turn is doing: its line, as its parts and (`title`, `mark`) as one sentence for
+/// apps from before them, how long it has been at it (ms) and the steps it has taken
+/// (`session.activity.updated` says the same); the higher `order` is the newer.
+const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","order":"number","line?":{"object":{"step":"string","verb?":"string","object?":"string","running":"bool","look":"string","nods":"number","note?":"string","timed?":"string","from?":"number","elapsed?":"number"}}}}"#;
 
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
 pub(super) const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
@@ -218,6 +219,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 // The words to show for each row, beside the title and name someone gave it.
                 add(answer, &["projects", "*"], "displayName", r#""string""#)?;
                 add(answer, &["sessions", "*"], "displayTitle", r#""string""#)?;
+                // Its sub-sessions, as the merged list alone says them.
+                add(answer, &["sessions", "*"], "subSessions", r#"{"list":"string"}"#)?;
                 // Chats and Pinned in the order they show, cut as a project's list is.
                 add(answer, &[], "chats", CUT_LIST)?;
                 add(answer, &[], "pinned", CUT_LIST)?;
@@ -230,6 +233,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["sessions", "*", "facts"], "atWork", r#""bool""#)?;
                 add(answer, &["projects", "*", "facts"], "displayName", r#""string""#)?;
                 add(answer, &["sessions", "*", "facts"], "displayTitle", r#""string""#)?;
+                add(answer, &["sessions", "*", "facts"], "subSessions", r#"{"list":"string"}"#)?;
             }
             "GET kuvo/work" => {
                 for rows in ["sessions", "lastSeenSessions"] {

@@ -186,7 +186,7 @@ impl Writer {
                 None
             };
             let target = fence_target(&target, deletion.as_ref());
-            if !writer.owns_editor(&target, &id.here, item) {
+            if !writer.owns_editor(&target, &id.here, item.map(Arc::as_ref)) {
                 compaction.finish(&writer, now)?;
                 return Ok(Reply {
                     status: 409,

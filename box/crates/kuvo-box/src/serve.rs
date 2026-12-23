@@ -131,7 +131,7 @@ pub async fn run(
     stamp("Opening the setup and link");
     kuvo_keeper::note_startup(home, generation, "Opening the setup and link");
     let prepared =
-        kuvo_setup::SetupRuntime::prepare(home, name.clone(), kind == ComputerKind::Mac, relay)
+        kuvo_setup::SetupRuntime::prepare_with_queue(home, name.clone(), kind == ComputerKind::Mac, relay, kuvo_work::queue::highest_number)
             .await?;
     #[cfg(target_os = "macos")]
     let authenticated_helper = prepared.has_mac_identity();
@@ -581,8 +581,8 @@ pub async fn run(
         });
     }
     let pages = peers.reader();
-    let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step| {
-        kuvo_peers::routes::merged_project_page(&pages, project, shown, step)
+    let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step, under| {
+        kuvo_peers::routes::merged_project_page(&pages, project, shown, step, under)
     });
     if let Some(inventory) = agent_reads {
         agents::sessions::register_reads(inventory, sessions.clone(), engine.clone(), &mut routes);
@@ -1044,7 +1044,7 @@ pub async fn run(
     }
     if let Some((open, store)) = group_chat_sessions {
         let service = open(home, &peers, &work, &work_queue, store, engine.clone()).await;
-        kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id);
+        kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id, Some(Arc::new(engine.clone())));
     }
     let groups = if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(

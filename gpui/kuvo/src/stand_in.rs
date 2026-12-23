@@ -595,6 +595,7 @@ impl StandIn {
             listing["sessions"][id] = facts;
         }
         say_unread(&mut listing);
+        if self.state().says_subs() { say_subs(&mut listing); }
         if !self.state().older_lists {
             say_shown(&mut listing, 'm');
         }
@@ -2185,6 +2186,8 @@ impl StandIn {
         detail["members"][1]["person"]["provider"] = "codex".into();
         detail["speaker"] = json!({"session":"ses_neon"});
         detail["status"] = "Neon is answering…".into();
+        detail["line"] = json!({ "phase": "did", "mark": "think", "title": "Read search.rs", "order": 4,
+            "line": { "step": "st_n2", "verb": "Read", "object": "search.rs", "running": false, "look": "think", "nods": 2, "timed": "thinking {}", "from": 10_000, "elapsed": 24_000 } });
         detail["actions"] = json!({"send":true,"stop":true,"viewed":false,"startWork":false});
         detail["page"] = json!({"after":0,"through":3,"more":false,"messages":[
             {"sequence":1,"at":123,"timeWords":"10:14","kind":"user","text":"What should people be able to find without Wi-Fi?"},
@@ -2210,6 +2213,13 @@ impl StandIn {
     pub fn group_busy(&self, group: &str, bot: &str, stopped: bool) {
         let mut state = self.state();
         state.groups.busy(group, bot, stopped);
+        state.group_changed(group);
+    }
+
+    /// What the bot speaking in `group` does now, as its own conversation's `line` says it.
+    pub fn group_line(&self, group: &str, line: &Value) {
+        let mut state = self.state();
+        state.groups.does(group, line);
         state.group_changed(group);
     }
 
@@ -2663,6 +2673,28 @@ impl StandIn {
     /// A file on its computer, at `path`, for `kuvo/file`.
     pub fn put_file(&self, path: &str, bytes: Vec<u8>) {
         self.state().files.insert(path.to_owned(), bytes);
+    }
+
+    /// `id`, a sub-session of `lead` in its folder: a subagent, but for what `facts` says
+    /// (a side chat's `kind` and `sideOf`; a started session's `kind`, `project` and `line`).
+    pub fn add_sub_session(&self, lead: &str, id: &str, title: &str, at: f64, facts: Value) {
+        let mut state = self.state();
+        let mut row = json!({ "kind": "subagent", "directory": state.sessions[lead]["directory"], "title": title, "created": at, "updated": at });
+        if facts["kind"].is_null() {
+            row["parent"] = json!(lead);
+        }
+        row.as_object_mut().unwrap().extend(facts.as_object().cloned().unwrap_or_default());
+        state.sessions.insert(id.to_owned(), row);
+        let model = state.models.get(lead).cloned().unwrap_or(json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
+        state.models.insert(id.to_owned(), model);
+        state.list_changed();
+    }
+
+    /// A project of yours at `folder`, as the box lists each that has a session.
+    pub fn add_project(&self, folder: &str, name: &str) {
+        let mut state = self.state();
+        state.projects.insert(folder.to_owned(), json!({ "name": name }));
+        state.list_changed();
     }
 
     /// `session` is a coding agent's subagent of `parent`, whose approval it runs with.
@@ -3425,13 +3457,77 @@ fn shown_of(cursor: &str) -> Option<(usize, u32)> {
 /// Chats or Pinned (`list`) of a list's sessions as the box cuts it: pinned first, then the newest,
 /// "Show more" adding all the rest. `from` begins its cursor: `s` a box's own list, `m` the setup's.
 fn cut_list(sessions: &Value, list: &str, shown: usize, from: char) -> Value {
+    cut_beside(sessions, list, shown, from, &Under::new())
+}
+
+/// The rows a list has only under the session that started them, each with that one.
+type Under = BTreeMap<String, String>;
+
+/// Which those are, as the box says them: both in one project's list or in Chats, neither archived
+/// nor pinned itself, and one step in at most.
+fn under(sessions: &Value) -> Under {
+    let beside = |id: &str| {
+        let facts = &sessions[id];
+        let over = facts["line"].as_array()?.last()?.as_str()?;
+        let its = &sessions[over];
+        let together = facts["kind"] == its["kind"] && (facts["kind"] == "chat" || (facts["kind"] == "project" && facts["project"] == its["project"]));
+        let listed = |facts: &Value| facts["archived"] != true && facts["away"] != true;
+        (together && facts["pinned"] != true && listed(facts) && listed(its)).then(|| over.to_owned())
+    };
+    sessions.as_object().into_iter().flatten().filter_map(|(id, _)| {
+        let over = beside(id)?;
+        let steps = std::iter::successors(Some(over.clone()), |id| beside(id)).take(101).count();
+        (steps % 2 == 1 && steps < 101).then(|| (id.clone(), over))
+    }).collect()
+}
+
+/// A project's list as far as `shown`, as the box pages it: pinned, then at work or waiting on
+/// you, then newest; "Show more" adding 10, then twice as many each time. `from` begins its cursor.
+fn project_page<'a>(sessions: impl Iterator<Item = (&'a String, &'a Value)>, project: &str, shown: usize, step: u32, from: char, under: &Under) -> Value {
+    let all: Vec<(&String, &Value)> = sessions.filter(|(_, facts)| facts["kind"] == "project" && facts["archived"] != true && facts["project"] == project).collect();
+    let busy = |facts: &Value| facts["running"] == true || facts["asked"].is_number();
+    let rank = |id: &String, facts: &Value| {
+        let under_it = || all.iter().any(|(sub, facts)| under.get(*sub) == Some(id) && busy(facts));
+        if facts["pinned"] == true { 0 } else if busy(facts) || under_it() { 1 } else { 2 }
+    };
+    let updated = |facts: &Value| facts["updated"].as_f64().unwrap_or(0.);
+    let mut rows: Vec<(u8, &String, &Value)> = all.iter().filter(|(id, _)| !under.contains_key(*id)).map(|(id, facts)| (rank(id, facts), *id, *facts)).collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| updated(b.2).total_cmp(&updated(a.2))).then_with(|| a.1.cmp(b.1)));
+    let ids: Vec<&String> = rows.iter().take(shown).map(|(_, id, _)| *id).collect();
+    let count = (rows.len() - ids.len()).min(10 * 2usize.pow(step));
+    let more = (count > 0).then(|| json!({ "cursor": format!("{from}{}.{}", shown + count, step + 1), "count": count }));
+    json!({ "project": project, "sessions": ids, "total": rows.len(), "more": more })
+}
+
+/// The list for an app that draws what a session started under it (`started=under`): each
+/// project's list and Chats without those rows.
+fn list_under(listing: &mut Value) {
+    let sessions = listing["sessions"].clone();
+    let under = under(&sessions);
+    for (key, project) in listing["projects"].as_object_mut().into_iter().flatten() {
+        let page = project_page(sessions.as_object().into_iter().flatten(), key, 6, 0, 'u', &under);
+        project["shown"] = page["sessions"].clone();
+        project["total"] = page["total"].clone();
+        if page["more"].is_null() {
+            project.as_object_mut().unwrap().remove("more");
+        } else {
+            project["more"] = page["more"].clone();
+        }
+    }
+    if !listing["chats"].is_null() {
+        listing["chats"] = cut_beside(&sessions, "chats", 6, 'u', &under);
+    }
+}
+
+fn cut_beside(sessions: &Value, list: &str, shown: usize, from: char, under: &Under) -> Value {
     let pinned = |facts: &Value| facts["pinned"] == json!(true);
     let updated = |facts: &Value| facts["updated"].as_f64().unwrap_or(0.);
     let holds = |facts: &Value| match list {
         "chats" => facts["kind"] == "chat",
         _ => pinned(facts) && matches!(facts["kind"].as_str(), Some("project" | "chat")),
     };
-    let mut rows: Vec<(&String, &Value)> = sessions.as_object().into_iter().flatten().filter(|(_, facts)| facts["archived"] != json!(true) && holds(facts)).collect();
+    let beside = |id: &String| list != "chats" || !under.contains_key(id);
+    let mut rows: Vec<(&String, &Value)> = sessions.as_object().into_iter().flatten().filter(|(id, facts)| facts["archived"] != json!(true) && holds(facts) && beside(id)).collect();
     rows.sort_by(|a, b| pinned(b.1).cmp(&pinned(a.1)).then_with(|| updated(b.1).total_cmp(&updated(a.1))).then_with(|| a.0.cmp(b.0)));
     let ids: Vec<&String> = rows.iter().take(shown).map(|(id, _)| *id).collect();
     let mut said = json!({ "shown": ids, "total": rows.len() });
@@ -3444,18 +3540,48 @@ fn cut_list(sessions: &Value, list: &str, shown: usize, from: char) -> Value {
     said
 }
 
+/// Each session's sub-sessions, as the box says them: its subagents, its side chats and what it
+/// started, those waiting on you first, then at work, then the newest.
+fn say_subs(listing: &mut Value) {
+    let Some(rows) = listing["sessions"].as_object_mut() else { return };
+    let mut under: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (id, facts) in rows.iter() {
+        let named = |key: &str| facts[key].as_str().map(str::to_owned);
+        let lead = named("parent").or_else(|| named("sideOf")).or_else(|| facts["line"].as_array()?.last()?.as_str().map(str::to_owned));
+        if let Some(lead) = lead.filter(|_| facts["archived"] != true && facts["away"] != true) {
+            under.entry(lead).or_default().push(id.clone());
+        }
+        for sub in facts["subagents"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            under.entry(id.clone()).or_default().push(sub.to_owned());
+        }
+    }
+    for (lead, mut subs) in under {
+        subs.retain(|sub| rows.contains_key(sub));
+        subs.sort_by_key(|sub| {
+            let facts = &rows[sub];
+            let rank = if facts["asked"].is_number() { 0 } else if facts["running"] == true { 1 } else { 2 };
+            (rank, std::cmp::Reverse(facts["created"].as_f64().unwrap_or(0.) as u64), sub.clone())
+        });
+        subs.dedup();
+        if let Some(facts) = rows.get_mut(&lead).filter(|facts| !subs.is_empty() && matches!(facts["kind"].as_str(), Some("project" | "chat"))) {
+            facts["subSessions"] = json!(subs);
+        }
+    }
+}
+
 fn say_unread(listing: &mut Value) {
-    let targets: Vec<_> = listing["sessions"].as_object().into_iter().flatten()
-        .filter(|(_, facts)| matches!(facts["kind"].as_str(), Some("project" | "chat"))
-            && facts["archived"] != true && facts["away"] != true && facts["on"]["away"] != true
-            && facts["unread"].is_number())
-        .map(|(id, facts)| {
-            let mut target = json!({"session":id,"root":id,"unread":facts["unread"]});
-            if let Some(project) = facts["project"].as_str() {
-                target["project"] = json!(project);
-            }
-            target
-        }).collect();
+    let rows = listing["sessions"].as_object().cloned().unwrap_or_default();
+    let listed = |facts: &Value| facts["archived"] != true && facts["away"] != true && facts["on"]["away"] != true;
+    let targets: Vec<_> = rows.iter().filter(|(_, facts)| listed(facts) && facts["unread"].is_number()).filter_map(|(id, facts)| {
+        // (A subagent's is found under the session it works for.)
+        let root = if facts["kind"] == "subagent" { facts["parent"].as_str()? } else { id.as_str() };
+        let over = rows.get(root).filter(|facts| listed(facts) && matches!(facts["kind"].as_str(), Some("project" | "chat")))?;
+        let mut target = json!({"session":id,"root":root,"unread":facts["unread"]});
+        if let Some(project) = over["project"].as_str() {
+            target["project"] = json!(project);
+        }
+        Some(target)
+    }).collect();
     listing["unreadSessions"] = json!(targets);
 }
 
@@ -3481,20 +3607,9 @@ fn say_shown(listing: &mut Value, from: char) {
 }
 
 impl State {
-    /// A project's list as far as `shown`, as the box pages it: pinned, then at work or waiting on
-    /// you, then newest; "Show more" adding 10, then twice as many each time.
+    /// A project's list as far as `shown` (`project_page`).
     fn page(&self, project: &str, shown: usize, step: u32) -> Value {
-        let mut rows: Vec<(&String, &Value)> = self
-            .sessions
-            .iter()
-            .filter(|(_, facts)| facts["kind"] == json!("project") && facts["archived"] != json!(true) && facts["project"] == json!(project))
-            .collect();
-        let rank = |facts: &Value| if facts["pinned"] == json!(true) { 0 } else if facts["running"] == json!(true) || facts["asked"].is_number() { 1 } else { 2 };
-        rows.sort_by(|a, b| rank(a.1).cmp(&rank(b.1)).then_with(|| b.1["updated"].as_f64().unwrap_or(0.).partial_cmp(&a.1["updated"].as_f64().unwrap_or(0.)).unwrap_or(std::cmp::Ordering::Equal)).then_with(|| a.0.cmp(b.0)));
-        let ids: Vec<&String> = rows.iter().take(shown).map(|(id, _)| *id).collect();
-        let count = (rows.len() - ids.len()).min(10 * 2usize.pow(step));
-        let more = (count > 0).then(|| json!({ "cursor": format!("s{}.{}", shown + count, step + 1), "count": count }));
-        json!({ "project": project, "sessions": ids, "total": rows.len(), "more": more })
+        project_page(self.sessions.iter(), project, shown, step, 's', &Under::new())
     }
 
     /// The session list, as a box says it: each project with its sums, and "Needs you".
@@ -3545,10 +3660,16 @@ impl State {
         }
         let mut said = json!({ "at": self.at.to_string(), "full": full, "sessions": listed_sessions, "projects": projects, "projectOrder": order, "startProject": order.first(), "needsYou": self.needs_you(), "archivedGroups": groups });
         say_unread(&mut said);
+        if self.says_subs() { say_subs(&mut said); }
         if !self.older_lists {
             say_shown(&mut said, 's');
         }
         said
+    }
+
+    /// Whether it lists each session's sub-sessions: an older box (`set_lacks`) doesn't.
+    fn says_subs(&self) -> bool {
+        !self.lacks.iter().any(|name| name == kuvo_box::sessions::SUB_SESSIONS)
     }
 
     /// The computer's name, as its `kuvo/info` says it.
@@ -4810,6 +4931,7 @@ impl StandIn {
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 features.push("sessions.unread");
+                features.push(kuvo_box::sessions::SUB_SESSIONS);
                 features.push(kuvo_box::background::PAGES);
                 features.push(kuvo_box::notices::RETAINED);
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
@@ -4987,8 +5109,11 @@ impl StandIn {
                 answer(200, said)
             }
             ("GET", ["kuvo", "setup", "sessions", "list", "events"]) if state.setup_lists => {
+                let under = query(path, "started") == Some("under") && state.says_subs();
                 drop(state);
-                answer(200, self.merged_sessions())
+                let mut listing = self.merged_sessions();
+                if under { list_under(&mut listing); }
+                answer(200, listing)
             }
             ("GET", ["kuvo", "setup", "sessions", "events"]) if state.setup_lists => {
                 drop(state);
@@ -5003,6 +5128,17 @@ impl StandIn {
             ("GET", ["kuvo", "sessions", "page"]) => {
                 let project = query(path, "project").map(decoded).unwrap_or_default();
                 let cursor = query(path, "cursor").map(decoded);
+                // (A list with what a session started under it.)
+                if let Some((shown, step)) = cursor.as_deref().filter(|cursor| cursor.starts_with('u')).and_then(|cursor| shown_of(&cursor.replacen('u', "s", 1))) {
+                    drop(state);
+                    let sessions = self.merged_sessions()["sessions"].take();
+                    let under = under(&sessions);
+                    if project == "chats" {
+                        let list = cut_beside(&sessions, "chats", shown, 'u', &under);
+                        return answer(200, json!({ "project": project, "sessions": list["shown"], "total": list["total"], "more": list["more"] }));
+                    }
+                    return answer(200, project_page(sessions.as_object().into_iter().flatten(), &project, shown, step, 'u', &under));
+                }
                 // (Chats and Pinned: of this box's list, or the setup's, as the cursor says.)
                 if matches!(project.as_str(), "chats" | "pinned") {
                     let cursor = cursor.unwrap_or_default();

@@ -8,7 +8,7 @@ use gpui::{
 use kuvo_box::{BoxClient, group_chats::*};
 use kuvo_ui::{
     ActiveTheme, AvatarFrame, Button, ButtonSize, Card, CouldntLoad, Empty, Icon, IconName as I, IconSize, ListHeader, LoadingLabel, Notice,
-    OptionCard, OptionMark, SearchField, StyledType, TextField, TextFieldEvent, Tone, TypeSize as T, option_list, bot::{MarkKind, Shape}, theme::space::*, Worker, WorkingLine,
+    OptionCard, OptionMark, SearchField, StyledType, TextField, TextFieldEvent, Tone, TypeSize as T, option_list, bot::{Look, Shape}, theme::space::*, LineWords, Worker, WorkingLine,
 };
 use std::collections::{HashMap, HashSet};
 

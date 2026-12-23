@@ -5,6 +5,7 @@ use super::{
 };
 use regex::Regex;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub(super) struct References {
     pub mentions: Mentions,
@@ -92,14 +93,14 @@ impl References {
         self.issue(text).map(|issue| Reference::Source(issue.key()))
     }
 
-    pub fn find<'a>(&self, items: &'a [Item], reference: &Reference<'_>) -> Option<&'a Item> {
+    pub fn find<'a>(&self, items: &'a [Arc<Item>], reference: &Reference<'_>) -> Option<&'a Item> {
         self.named(items, reference)
             .min_by_key(|item| item.removed.is_some())
     }
 
     pub fn named<'a, 'b>(
         &'b self,
-        items: &'a [Item],
+        items: &'a [Arc<Item>],
         reference: &'b Reference<'_>,
     ) -> impl Iterator<Item = &'a Item> + use<'a, 'b> {
         items.iter().filter(move |item| match reference {
@@ -119,7 +120,7 @@ impl References {
                 .source()
                 .and_then(|source| self.issue(source["ref"].as_str()?))
                 .is_some_and(|source| source.key() == *key),
-        })
+        }).map(Arc::as_ref)
     }
 
     pub(crate) fn names_summary(&self, item: &Value, reference: &Reference<'_>) -> bool {
@@ -173,7 +174,7 @@ fn number_of(text: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-pub(super) fn relations(item: &Item, items: &[Item], far: &[Value]) -> Vec<Value> {
+pub(super) fn relations(item: &Item, items: &[Arc<Item>], far: &[Value]) -> Vec<Value> {
     if item.removed.is_some() {
         return Vec::new();
     }
@@ -236,7 +237,7 @@ pub(super) fn inverse(kind: &str) -> Option<&'static str> {
 }
 
 /// Each live sub-item's parent, by id, read in one pass however either side keeps the link.
-pub(super) fn parents(items: &[Item]) -> std::collections::HashMap<&str, &str> {
+pub(super) fn parents(items: &[Arc<Item>]) -> std::collections::HashMap<&str, &str> {
     let mut parents = std::collections::HashMap::new();
     for item in items.iter().filter(|item| item.removed.is_none()) {
         for (other, kind) in direct(item) {

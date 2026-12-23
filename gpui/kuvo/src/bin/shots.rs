@@ -41,6 +41,10 @@ mod usage_card;
 #[path = "shots/plan_caps.rs"]
 mod plan_caps;
 
+/// The line under a conversation while its agent works, in every state (`line-*`).
+#[path = "shots/live_line.rs"]
+mod live_line;
+
 /// A turn's steps opened above its line, in every state (`steps-*`).
 #[path = "shots/turn_steps.rs"]
 mod turn_steps;
@@ -836,13 +840,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "steps-keyboard-row", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-keyboard-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-keyboard-row-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "line-session", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "line-session-long", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "line-bot", width: 1080., height: 720., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
-    Screen { slug: "line-you", width: 1080., height: 720., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
-    Screen { slug: "line-quiet", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "line-done", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "line-done-open", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-early", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-busy", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-done", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], search: None, walks: 0, attach: &[], panel: None },
@@ -1600,10 +1597,31 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue5261-note-editing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_editing) },
     Screen { slug: "queue5261-note-delete", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_delete) },
     Screen { slug: "sidebar5386-unread-hidden", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sidebar5386_unread_hidden) },
-    // #5606: a subagent's line under its open conversation, at work as its box says, and only
+    // #5811: a session's sub-sessions behind its arrow, in each state, wide and narrow.
+    Screen { slug: "subs-rest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_pointer) },
+    Screen { slug: "subs-keyboard", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_keyboard) },
+    Screen { slug: "subs-open", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-working", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-reply", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-pinned", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-pinned-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_pointer) },
+    Screen { slug: "subs-unfolded", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded) },
+    Screen { slug: "subs-unfolded-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded_pointer) },
+    Screen { slug: "subs-twelve", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded) },
+    Screen { slug: "subs-chat", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_chat) },
+    Screen { slug: "subs-narrow-rest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-narrow-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_pointer) },
+    Screen { slug: "subs-narrow-unfolded", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded) },
+    Screen { slug: "subs-arrow", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-crowded", width: 1280., height: 1100., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-full", width: 1280., height: 1500., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-full-thirty", width: 1280., height: 2100., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_all) },
+    // #5606: a subagent's line under its unfolded conversation, at work as its box says, and only
     // holding a command it left running (not at work: no spinner).
-    Screen { slug: "sidebar5606-subagent-at-work", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "sidebar5606-subagent-holding-command", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "sidebar5606-subagent-at-work", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_signup) },
+    Screen { slug: "sidebar5606-subagent-holding-command", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_signup) },
     Screen { slug: "bell5344-update-named", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5344_update_named) },
     Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -5941,60 +5959,6 @@ fn stage_message_lines(stand_in: &StandIn) {
     add(idle("ml_i3", t(4.0)));
 }
 
-/// A turn of a few paragraphs with steps between them, one of them blocked: running, its box saying
-/// what it's doing now (`title`, `mark`, how long ago it began), or finished.
-fn live_turn(session: &str, doing: Option<(&str, &str, u64)>, workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    use serde_json::json;
-    // (A bot's chat is the Bots area's own.)
-    let Some(view) = workspace.bot_chat().map(|(_, view)| view).or(workspace.conversation()).cloned() else { return };
-    let words = |text: &str| json!({ "type": "text", "text": text });
-    let shell = |id: &str, command: &str| json!({ "type": "tool", "id": id, "name": "shell", "state": { "status": "completed", "input": { "command": command }, "content": [{ "type": "text", "text": "ok" }] } });
-    let read = |id: &str, file: &str| json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "completed", "input": { "filePath": format!("/Users/sam/Projects/website/{file}") }, "content": [{ "type": "text", "text": "…" }] } });
-    let blocked = json!({ "type": "tool", "id": "line_4", "name": "shell", "state": { "status": "error", "input": { "command": "sleep 240; npm run status" }, "error": { "type": "tool", "message": "Blocked: sleep 240" } } });
-    let mut answer = json!({ "type": "assistant", "id": "line_a", "time": { "created": NOW - 90_000. }, "agent": "build", "content": [
-        words("I'll look at how the settings page picks its colours first."),
-        read("line_1", "src/settings/Theme.tsx"), read("line_2", "src/theme/tokens.ts"),
-        words("The page still names its own greys in four places. I'm moving them onto the theme's tokens, so light and dark stay in step."),
-        shell("line_3", "npx tsc --noEmit"),
-        blocked,
-        words("The types hold. Running the settings tests now."),
-        shell("line_5", "npm test -- settings"),
-    ] });
-    if doing.is_none() {
-        answer["content"].as_array_mut().unwrap().push(words("The settings page follows the theme in light and dark now, and its 42 tests pass."));
-        answer["time"]["completed"] = json!(NOW - 4_000.);
-        answer["finish"] = json!("stop");
-    }
-    let mut newest_first = vec![answer, json!({ "type": "user", "id": "line_u", "time": { "created": NOW - 95_000. }, "text": "Move the settings page onto the dark mode tokens." })];
-    if doing.is_none() {
-        newest_first.insert(0, json!({ "type": "idle", "id": "line_i", "time": { "created": NOW - 4_000. }, "outcome": "succeeded" }));
-    }
-    let mut conversation = kuvo_box::Conversation::new(session, kuvo_box::Where::Agents);
-    conversation.catch_up(serde_json::from_value(json!(newest_first)).expect("messages"), None, &[], Some(doing.is_some()));
-    if let Some((title, mark, elapsed)) = doing {
-        conversation.working_title = Some("Working…".into());
-        conversation.apply(&json!({ "type": "session.activity.updated", "data": { "sessionID": session, "assistantMessageID": "line_a",
-            "activity": { "phase": title, "mark": mark, "title": title, "elapsed": elapsed, "steps": 5, "order": 1 } } }));
-    }
-    view.update(cx, |view, cx| view.take(kuvo_box::ConversationUpdate::Conversation(conversation), cx));
-}
-
-/// The `line-` screens' turns.
-fn line(slug: &str, workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    let (session, doing) = match slug {
-        "line-session" => ("ses_dark", Some(("Running a command", "make", 3_000))),
-        "line-session-long" => ("ses_dark", Some(("Running a command", "make", 285_000))),
-        "line-quiet" => ("ses_dark", Some(("No word from the agent for 2 min", "none", 0))),
-        "line-bot" => ("ses_mira", Some(("Reasoning", "think", 3_000))),
-        "line-you" => ("ses_mira", Some(("Waiting on you", "you", 3_000))),
-        _ => ("ses_dark", None),
-    };
-    live_turn(session, doing, workspace, cx);
-    if let Some(view) = workspace.conversation().filter(|_| slug == "line-done-open") {
-        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn("line_a#1".to_owned()), cx));
-    }
-}
-
 /// The usage limit's row opened to the agent's own words (#5631).
 fn limit_opened(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
@@ -6154,6 +6118,112 @@ fn ring_card_confirm(workspace: &mut Workspace, _: &mut Window, cx: &mut Context
         rings.show_card(1, cx);
         rings.ask_reset("codex#pro".into(), cx);
     });
+}
+
+/// The sub-sessions the `subs-` screens show: three under the webhook test's session (a subagent,
+/// a side chat and a session it started) and one under a chat's, in the state the screen names.
+fn stage_subs(stand_in: &StandIn, slug: &str) {
+    let ago = |minutes: f64| NOW - minutes * 60_000.;
+    let lead = "ses_webhook";
+    stand_in.share_setup_lists();
+    stand_in.add_sub_session(lead, "ses_sub_retry", "Sign the webhook retries", ago(60.), serde_json::json!({}));
+    stand_in.add_sub_session(lead, "ses_sub_side", "Why a queue and not a timer?", ago(80.), serde_json::json!({ "kind": "hidden", "sideOf": lead }));
+    stand_in.add_sub_session(lead, "ses_sub_load", "Write the load test", ago(90.), serde_json::json!({}));
+    stand_in.add_sub_session("ses_recipes", "ses_sub_recipe", "Compare two lasagne recipes", ago(200.), serde_json::json!({}));
+    if slug.contains("twelve") {
+        for (ix, title) in ["Count requests in Redis", "Read the retry header", "Log every dropped call", "Name the error codes", "Check the time zones", "Try it with no network", "Add the missing index", "Tidy the test names", "Update the API guide"].iter().enumerate() {
+            stand_in.add_sub_session(lead, &format!("ses_sub_more{ix}"), title, ago(100. + ix as f64), serde_json::json!({}));
+        }
+    }
+    let busy = |id: &str| stand_in.set_facts(id, |facts| facts["running"] = serde_json::json!(true));
+    match slug {
+        "subs-working" | "subs-unfolded" | "subs-unfolded-pointer" | "subs-narrow-unfolded" => busy("ses_sub_retry"),
+        "subs-crowded" => crowd(stand_in),
+        "subs-full" | "subs-full-thirty" => full(stand_in),
+        "subs-waiting" => stand_in.set_facts("ses_sub_retry", |facts| facts["asked"] = serde_json::json!(ago(4.))),
+        "subs-reply" => stand_in.unread("ses_sub_retry", ago(4.)),
+        "subs-pinned" | "subs-pinned-pointer" => stand_in.set_facts(lead, |facts| facts["pinned"] = serde_json::json!(true)),
+        _ => {}
+    }
+}
+
+/// A busy day's list, as the drawing has it: twenty-odd rows, some of them over sub-sessions of
+/// their own, one of those at work and one a session started there.
+fn crowd(stand_in: &StandIn) {
+    let ago = |hours: f64| NOW - hours * 3_600_000.;
+    let row = |id: &str, project: &str, title: &str, hours: f64, more: serde_json::Value| {
+        let folder = format!("/Users/sam/Projects/{project}");
+        let mut facts = serde_json::json!({ "kind": "project", "project": folder, "directory": folder });
+        facts.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        stand_in.add_sub_session("ses_webhook", id, title, ago(hours), facts);
+    };
+    let none = || serde_json::json!({});
+    row("ses_price", "website", "Redesign the pricing page", 2., serde_json::json!({ "pinned": true }));
+    row("ses_home", "website", "Cut the home page’s load time in half", 24., none());
+    for (ix, title) in ["Move the pictures to one folder", "Tidy the footer links", "Try a wider layout", "Fix the broken anchors"].iter().enumerate() {
+        row(&format!("ses_site{ix}"), "website", title, 100. + ix as f64, none());
+    }
+    row("ses_billing", "api", "Move every customer to the new billing plan", 2., none());
+    row("ses_database", "api", "Upgrade the database to version 18", 48., serde_json::json!({ "pinned": true }));
+    row("ses_error", "api", "Return a clear error when a key runs out", 0.1, serde_json::json!({ "running": true }));
+    row("ses_crash", "mobile", "Crash when a photo is shared twice", 0.7, none());
+    row("ses_drafts", "mobile", "Offline drafts for messages", 24., none());
+    row("ses_tablet", "mobile", "Tablet layout for the inbox", 96., none());
+    stand_in.unread("ses_crash", ago(0.7));
+    stand_in.add_sub_session("ses_dark", "ses_sub_posts", "Check every page in the dark", ago(1.), serde_json::json!({ "running": true }));
+    stand_in.add_sub_session("ses_price", "ses_sub_plans", "Compare three plan layouts", ago(2.), none());
+    row("ses_sub_customers", "api", "List the customers on the old plan", 1., serde_json::json!({ "line": ["ses_billing"] }));
+}
+
+/// The crowded list with more of everything: more projects, a session with one sub-session and one
+/// with thirty, one at work, two that wait on you, new replies, and titles longer than the sidebar.
+fn full(stand_in: &StandIn) {
+    crowd(stand_in);
+    let ago = |hours: f64| NOW - hours * 3_600_000.;
+    let tasks = [
+        "Count requests in Redis", "Read the retry header", "Log every dropped call", "Name the error codes", "Check the time zones",
+        "Try it with no network", "Add the missing index", "Tidy the test names", "Update the API guide",
+        "Compare how three other payment services sign, retry and give up on a webhook that never answers",
+    ];
+    for ix in 0..27 {
+        let at_work = ix == 3;
+        stand_in.add_sub_session("ses_webhook", &format!("ses_full{ix}"), tasks[ix % tasks.len()], ago(3. + ix as f64), serde_json::json!({ "running": at_work }));
+    }
+    for (project, name, titles) in [
+        ("payments", "Payments", ["Send a receipt after each payment", "Refund a half-used month and say on the invoice how the amount was worked out"]),
+        ("docs", "Docs", ["Rewrite the quick start", "Check every link"]),
+        ("infra", "Infra", ["Move the backups to another region", "Rotate the old keys"]),
+        ("design", "Design", ["Icons for the new menu", "Colours that read well in the dark"]),
+    ] {
+        let folder = format!("/Users/sam/Projects/{project}");
+        stand_in.add_project(&folder, name);
+        for (ix, title) in titles.iter().enumerate() {
+            stand_in.add_sub_session("ses_webhook", &format!("ses_{project}{ix}"), title, ago(5. + 20. * ix as f64), serde_json::json!({ "kind": "project", "project": folder, "directory": folder }));
+        }
+        stand_in.add_sub_session(&format!("ses_{project}1"), &format!("ses_{project}_sub"), "Look for what’s there already", ago(26.), serde_json::json!({}));
+    }
+    // One a session started waits on you (on top, in Needs You), and a subagent of another.
+    let docs = "/Users/sam/Projects/docs";
+    stand_in.add_sub_session("ses_docs0", "ses_docs_ask", "Pick the first example", ago(0.2), serde_json::json!({ "kind": "project", "project": docs, "directory": docs, "line": ["ses_docs0"], "asked": ago(0.2) }));
+    stand_in.set_facts("ses_infra_sub", |facts| facts["asked"] = serde_json::json!(ago(0.3)));
+    stand_in.unread("ses_design_sub", ago(1.));
+}
+fn subs_all(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.toggle_subs("ses_webhook", cx);
+    workspace.show_all_subs("ses_webhook", cx);
+}
+fn subs_pointer(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(workspace, "ses_webhook", cx) }
+fn subs_unfolded(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { workspace.toggle_subs("ses_webhook", cx) }
+fn subs_signup(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { workspace.toggle_subs("ses_signup", cx) }
+fn subs_chat(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { workspace.toggle_subs("ses_recipes", cx) }
+fn subs_unfolded_pointer(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    subs_unfolded(workspace, window, cx);
+    subs_pointer(workspace, window, cx);
+}
+fn subs_keyboard(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    while workspace.walked() != Some("session-project:ses_webhook") {
+        workspace.walk(1, window, cx);
+    }
 }
 
 fn session_menu_row_hover(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
@@ -6582,7 +6652,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 let width = match screen.slug {
                     "sidebar-wide" => 420.,
-                    "sidebar-narrow-sessions" => 228.,
+                    "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     "sidebar-narrow-bots" | "bots-compact-states" | "calm-bots-compact" | "sidebar-search-results" | "sidebar-search-empty" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
@@ -6625,6 +6695,7 @@ fn main() -> anyhow::Result<()> {
                     { "item": "wqi_245", "kind": "parent-of" }, { "item": "wqi_245", "kind": "mentions" }, { "item": "wqi_244", "kind": "mentioned-in" },
                 ] }), None);
             },
+            _ if screen.slug.starts_with("subs-") => stage_subs(&stand_in, screen.slug),
             _ if screen.slug.starts_with("sidebar-chats-") => {
                 use kuvo_box::transport::{Request, Transport as _};
                 for _ in 0..10 {
@@ -8545,14 +8616,6 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
             }
-            if screen.slug.starts_with("line-") {
-                // (Over what the chat's own read brought.)
-                cx.update_window(any, |root, _, cx| {
-                    let workspace = root.downcast::<Workspace>().expect("the workspace");
-                    workspace.update(cx, |workspace, cx| line(screen.slug, workspace, cx));
-                })?;
-                cx.run_until_parked();
-            }
             if let Some(step) = screen.slug.strip_prefix("running-output-") {
                 // The command prints on, read again into the same view: to 200 lines, then
                 // (`done`) to its end.
@@ -8827,6 +8890,24 @@ fn main() -> anyhow::Result<()> {
                     position: gpui::point(px(150.), px(PROJECTS_Y)), pressed_button: None, modifiers: Modifiers::default(),
                 })))?;
                 cx.run_until_parked();
+            }
+            // The pointer on a session's arrow, which is there once it's on the row.
+            if screen.slug == "subs-arrow" {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                let row = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get("session-project:ses_webhook").copied()).expect("the row is drawn");
+                for x in [15., 16.] {
+                    cx.update_window(any, |_, window, cx| {
+                        mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position: gpui::point(row.left() + px(x), row.center().y), pressed_button: None, modifiers: Modifiers::default() }));
+                        window.refresh();
+                    })?;
+                    cx.run_until_parked();
+                }
+                cx.advance_clock(std::time::Duration::from_millis(550));
+                cx.run_until_parked();
+                cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
             }
             // The pointer resting on a row or mark, where the batch's screens say.
             // The pointer on a mark, where the shots kept where it's drawn (batch 2's tooltips), or a
@@ -9261,6 +9342,7 @@ fn main() -> anyhow::Result<()> {
     computer_page_shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
+    live_line::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
     plan_caps::shots(&mut cx, &only, &out)?;
     joined::shots(&mut cx, &only, &out)?;

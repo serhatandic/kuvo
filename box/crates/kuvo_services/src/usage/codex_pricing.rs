@@ -111,6 +111,47 @@ fn cost(rates: Rates, model: &str, counts: &Counts, fast: bool, ultrafast: bool)
         + (counts.cache_read as f64 * cached) / 1e6)
         * multiplier
 }
+/// What the lists say of a model: its name in them, and its prices.
+struct Listed {
+    base: String,
+    /// The model's name says it's the fast one.
+    alias: bool,
+    base_rates: bool,
+    rates: Option<Rates>,
+}
+fn listed(pricing: &Pricing, model: &str) -> Listed {
+    let model = if model == "gpt-reserve" { "gpt-5.6-luna" } else { model };
+    let canonical = pricing.canonical_name(model);
+    let (base, alias) = canonical
+        .strip_suffix("-fast")
+        .map_or((canonical, false), |base| (base, true));
+    let rates = pricing.resolve(base);
+    Listed {
+        base: base.to_owned(),
+        alias,
+        base_rates: rates.is_some(),
+        rates: rates.or_else(|| pricing.resolve(model)),
+    }
+}
+fn fallback_rates<'a>(pricing: &Pricing, fallback: Option<&'a str>) -> Option<(&'a str, Rates)> {
+    fallback.and_then(|name| pricing.fallback_rates(name, "codex").map(|r| (name, r.clone())))
+}
+/// Everything `price` takes from the lists for a model, whenever the call was.
+pub fn prices(pricing: &Pricing, model: &str, fallback: Option<&str>) -> serde_json::Value {
+    let models = if model == "codex-auto-review" {
+        REVIEW.iter().map(|(_, name)| *name).collect()
+    } else {
+        vec![model]
+    };
+    models
+        .into_iter()
+        .map(|model| {
+            let listed = listed(pricing, model);
+            let fallback = listed.rates.is_none().then(|| fallback_rates(pricing, fallback));
+            serde_json::json!([listed.base, listed.alias, listed.base_rates, listed.rates, fallback])
+        })
+        .collect()
+}
 pub struct Price {
     pub cost: Option<f64>,
     pub unknown: bool,
@@ -136,22 +177,15 @@ pub fn price(
             .find(|(day, _)| at >= *day)
             .map(|(_, name)| *name)
             .unwrap_or("gpt-5")
-    } else if model == "gpt-reserve" {
-        "gpt-5.6-luna"
     } else {
         model
     };
-    let canonical = pricing.canonical_name(model);
-    let (base, alias) = canonical
-        .strip_suffix("-fast")
-        .map_or((canonical, false), |base| (base, true));
-    let rates = pricing.resolve(base);
-    let base_rates = rates.is_some();
-    if let Some(rates) = rates.or_else(|| pricing.resolve(model)) {
+    let Listed { base, alias, base_rates, rates } = listed(pricing, model);
+    if let Some(rates) = rates {
         return Price {
             cost: Some(cost(
                 rates,
-                base,
+                &base,
                 counts,
                 if alias { base_rates } else { counts.fast },
                 counts.ultrafast && (!alias || base_rates),
@@ -160,11 +194,7 @@ pub fn price(
             fallback: None,
         };
     }
-    let estimated = fallback.and_then(|name| {
-        pricing
-            .fallback_rates(name, "codex")
-            .map(|r| (name, r.clone()))
-    });
+    let estimated = fallback_rates(pricing, fallback);
     Price {
         cost: estimated.as_ref().map(|(name, r)| {
             cost(

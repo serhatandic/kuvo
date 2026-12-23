@@ -85,7 +85,7 @@ impl Writer {
             let (items, mut compaction) = writer.changes(now)?;
             // An import gives out numbers: mentions of them bind (to the queue as it was).
             compaction.numbered(&items);
-            let mut book = Book::new(items.as_ref().clone());
+            let mut book = Book::new(&items);
             let elsewhere = told::known_numbers(&writer.store).map_err(storage_refusal)?;
             let plan = Plan::prepare(
                 &mut book,

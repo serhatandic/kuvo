@@ -2751,7 +2751,7 @@ fn a_compaction_shows_only_the_working_row_until_it_finishes(cx: &mut TestAppCon
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(active), cx));
     cx.run_until_parked();
     let rows = view.read_with(cx, |view, _| view.entries().to_vec());
-    assert!(matches!(rows.as_slice(), [Entry::Working(live)] if live.title == "Summarizing the conversation…"), "{rows:?}");
+    assert!(matches!(rows.as_slice(), [Entry::Working(live)] if live.words.object == "Summarizing the conversation…"), "{rows:?}");
     assert!(bounds(cx, "entry-working").is_some(), "summarizing row rendered");
 }
 
@@ -2888,36 +2888,6 @@ fn pictures_shown_after_a_command_open_in_the_viewer(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, _| view.viewing().map(str::to_owned)), Some("msg_d:1-shown".into()));
     cx.simulate_keystrokes("escape");
     assert!(bounds(cx, "picture-viewer").is_none());
-}
-
-/// A subagent's line under its conversation has the at-work dot only while its box says it's at work (#5606):
-/// one only holding a command it left running is `running` and not at work, so it neither has it
-/// nor is listed under its conversation unless that's open (where it shows still).
-#[gpui::test]
-fn a_subagents_line_is_marked_at_work_only_while_its_box_says_its_at_work(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_facts("ses_signup", |facts| facts["subagents"] = json!(["ses_sub"]));
-    let at_work = |at_work: bool| move |facts: &mut serde_json::Value| {
-        facts["running"] = json!(true);
-        facts["atWork"] = json!(at_work);
-    };
-    stand_in.set_facts("ses_sub", at_work(true));
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let again = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
-        cx.run_until_parked();
-    };
-    assert!(bounds(cx, "at-work-subagent-ses_sub").is_some(), "at work: its dot, under its conversation");
-
-    // Only holding a command it left running: not at work, so not listed.
-    stand_in.set_facts("ses_sub", at_work(false));
-    again(&workspace, cx);
-    assert!(bounds(cx, "session-subagent-ses_sub").is_none(), "not at work: not listed under a closed conversation");
-    // Its conversation open: listed with the others, and still.
-    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
-    cx.run_until_parked();
-    assert!(bounds(cx, "session-subagent-ses_sub").is_some());
-    assert!(bounds(cx, "at-work-subagent-ses_sub").is_none(), "no dot for a command it only left running");
 }
 
 #[gpui::test]
