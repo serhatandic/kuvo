@@ -5,7 +5,7 @@ use super::{
     reads::Reads,
     refs::References,
     sessions::Sessions,
-    store::{Error, Store, owner_id},
+    store::{Error, Item, Store, owner_id},
     told,
     view::{self, Query},
 };
@@ -29,7 +29,7 @@ use kuvo_server::{
 use kuvo_setup::SetupHandle;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::{io, path::Path, sync::Arc, time::Duration};
+use std::{io, path::Path, sync::{Arc, Weak}, time::Duration};
 
 pub struct Network {
     pub peers: Reader,
@@ -428,6 +428,17 @@ impl Views {
             .collect())
     }
 
+    /// None where it can't be said: then it counts as changed.
+    async fn standing(&self) -> Option<Standing> {
+        let (store, retry) = (self.store.clone(), self.github.retry());
+        tokio::task::spawn_blocking(move || Standing::read(&store, retry).ok().flatten()).await.ok().flatten()
+    }
+
+    async fn changed_since(&self, before: Option<&Standing>) -> bool {
+        let now = self.standing().await;
+        before.zip(now.as_ref()).is_none_or(|(before, now)| !before.same(now))
+    }
+
     async fn read(&self, query: Arc<Query>, wait: Duration) -> Result<Value, Refusal> {
         self.read_with_deadline(query, wait).await.map(|(value, _)| value)
     }
@@ -467,6 +478,54 @@ impl Views {
     }
 }
 
+/// What a list is made from in the queue's own folder, to tell whether it changed since without
+/// making the list: one change can be told of more than once (as it's written, by its files, by
+/// what read it), and a receipt or a journal is written there too, and shows in none.
+struct Standing {
+    items: [Weak<Vec<Arc<Item>>>; 2],
+    /// The setup and the main the copy is of.
+    copied: Option<(String, String)>,
+    /// (Their contents: a file's stamp can repeat, in an inode just freed within one clock tick.)
+    beside: [u8; 32],
+    /// When GitHub is asked again after a read that failed.
+    retry: i64,
+}
+
+/// The files beside the items that a list shows something of, and the folders of such files.
+const BESIDE: [&str; 5] = ["moved.json", "taken.json", "labels.json", "seen.json", "opened.json"];
+const BESIDE_FOLDERS: [&str; 3] = ["peers", "copy-merges", "to-main"];
+
+impl Standing {
+    fn read(store: &Store, retry: i64) -> Result<Option<Self>, Error> {
+        use sha2::{Digest, Sha256};
+        let Some(items) = store.kept_lists()? else { return Ok(None) };
+        let mut files: Vec<_> = BESIDE.iter().map(|name| store.root.join(name)).collect();
+        for name in BESIDE_FOLDERS {
+            files.extend(super::store::queue_files_checked(&store.root.join(name))?);
+        }
+        // (What became of an agent's new item shows only on a change that still waits for the main.)
+        if files.last().is_some_and(|file| file.parent() == Some(&store.root.join("to-main"))) {
+            files.extend(super::store::queue_files_checked(&store.root.join("pending-items"))?);
+        }
+        let mut beside = Sha256::new();
+        for file in files {
+            if let Some(bytes) = kuvo_store::files::read(&file)? {
+                beside.update(file.as_os_str().as_encoded_bytes());
+                beside.update([0]);
+                beside.update(bytes.len().to_le_bytes());
+                beside.update(bytes);
+            }
+        }
+        let copied = super::copies::files::checked_mark(store)?.map(|mark| (mark.setup, mark.main));
+        Ok(Some(Self { items, copied, beside: beside.finalize().into(), retry }))
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.items.iter().zip(&other.items).all(|(mine, theirs)| Weak::ptr_eq(mine, theirs))
+            && self.copied == other.copied && self.beside == other.beside && self.retry == other.retry
+    }
+}
+
 fn query(path: &str) -> Result<Query, Refusal> {
     let query = Query::read(path);
     if query.owner != "all" && !owner_id(&query.owner) {
@@ -495,7 +554,8 @@ fn follow(registry: &mut Registry, views: Views) {
             let mut peer_view = peers.view();
             let mut setup = reader.setup.clone();
             let mut readings = reader.github.changes();
-            let mut outside = super::store::outside_changes();
+            // (Told once a change is finished, however many files it wrote.)
+            let mut writes = super::store::writes();
             let mut bots_files = kuvo_os::watch::FileSet::new(watchers.clone());
             if let Some(home) = folder.parent().and_then(std::path::Path::parent) {
                 bots_files.set_child_files(home.join("bots"), ["bot.json", "session"]);
@@ -503,6 +563,7 @@ fn follow(registry: &mut Registry, views: Views) {
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let mut last = None;
                 loop {
+                    let standing = reader.standing().await;
                     let Ok((value, read_at)) = reader.read_with_deadline(query.clone(), Duration::ZERO).await else { break };
                     // The due-date calculation needs the local calendar and time zone.
                     let date = jiff::Zoned::now();
@@ -516,7 +577,7 @@ fn follow(registry: &mut Registry, views: Views) {
                         last = Some(value);
                         yield JsonLine::new(answer)?;
                     }
-                    // Ignore peer traffic that cannot change the queue's routing or standing.
+                    // Ignore peer traffic that can't change the queue's routing or standing, or whose an item is.
                     loop {
                         let now = kuvo_store::now_ms();
                         let peer_now = peers.now();
@@ -525,16 +586,20 @@ fn follow(registry: &mut Registry, views: Views) {
                         let deadline = [read_at, midnight, peer_deadline].into_iter().flatten().min();
                         let relevant = tokio::select! {
                             () = call.cancel.cancelled() => return,
-                            () = queue_change(&mut files) => true,
-                            _ = outside.changed() => true,
+                            () = beside_change(&mut files) => reader.changed_since(standing.as_ref()).await,
+                            _ = writes.changed() => reader.changed_since(standing.as_ref()).await,
                             _ = bots_files.changed() => true,
-                            changed = catalog.changed() => if !changed { return } else { true },
+                            changed = catalog.changed_beyond_moments() => if !changed { return } else { true },
                             changed = setup.changed() => if !changed { return } else { true },
-                            changed = readings.changed() => if changed.is_err() { return } else { true },
+                            changed = readings.changed() => {
+                                if changed.is_err() { return; }
+                                reader.changed_since(standing.as_ref()).await
+                            }
                             changed = peers.changed() => {
                                 if changed.is_err() { return; }
                                 let current = peers.view();
-                                let changed = super::items::queue_routing_changed(&peer_view, &current, peers.now());
+                                let changed = super::items::queue_routing_changed(&peer_view, &current, peers.now())
+                                    || view::owners_changed(&peer_view, &current, peers.now());
                                 peer_view = current;
                                 changed
                             }
@@ -557,7 +622,9 @@ async fn wait_follow(at: Option<i64>) {
     }
 }
 
-async fn queue_change(watcher: &mut Option<Subscription>) {
+/// A change to the files beside the items. (The items' own are told of by `writes`, those another
+/// program changed included.)
+async fn beside_change(watcher: &mut Option<Subscription>) {
     use kuvo_os::watch::Notice;
     if let Some(watcher) = watcher {
         while let Some(notice) = watcher.recv().await {
@@ -565,7 +632,7 @@ async fn queue_change(watcher: &mut Option<Subscription>) {
                 Notice::Changed { paths }
                     if !paths.iter().any(|path| {
                         path.components().next().is_some_and(|part| {
-                            ["queues", "peers", "copy", "to-main", "moved.json", "labels.json", "seen.json"]
+                            ["peers", "to-main", "moved.json", "labels.json", "seen.json"]
                                 .iter()
                                 .any(|name| part.as_os_str() == *name)
                         })
@@ -645,3 +712,6 @@ pub(crate) fn local_work_queue_app(caller: &Caller) -> bool {
         })
     )
 }
+
+#[cfg(test)]
+mod line_tests;
