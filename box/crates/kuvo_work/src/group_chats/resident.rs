@@ -68,11 +68,13 @@ impl Native {
 
 // Async permission reads finish before entering the synchronous reducer.
 // Scope the facts to this exact proposal and discard them after submission.
-// They are never sufficient to authorize a dispatch.
+// Only what the actor saves with the result covers a dispatch.
 pub(super) struct Verified {
     group_chat: GroupChatRef,
     mode: Start,
     parts: Vec<Assignment>,
+    /// What gave the go-ahead for each part, where the work starts by itself.
+    sources: Vec<WorkSource>,
 }
 pub(super) struct Guard(Arc<Native>, Arc<Verified>);
 impl Drop for Guard {
@@ -111,6 +113,15 @@ impl Host for Native {
                         && r.result.assignments == v.parts
                 })
             })
+    }
+    fn sources(&self, group_chat: &GroupChat, result: &GroupChatResult) -> Vec<WorkSource> {
+        self.proposals
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|v| v.mode == Start::Automatic && v.group_chat == group_chat.group_chat && v.parts == result.assignments)
+            .map(|v| v.sources.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -256,6 +267,7 @@ impl GroupChats {
         let Some(native) = &self.0.native else {
             return Ok(None);
         };
+        let mut sources = vec![];
         let (mode, parts) = match command {
             Command::Tool(ToolCall {
                 tool: GroupChatTool::GroupChatFinish(f),
@@ -267,14 +279,10 @@ impl GroupChats {
                     return Ok(None);
                 }
                 for a in &f.assignments {
-                    if native
-                        .work
-                        .group_chat_work_source(&group_chat.leader, a)
-                        .await
-                        .is_none()
-                    {
+                    let Some(source) = native.work.group_chat_work_source(&group_chat.leader, a).await else {
                         return Ok(None);
-                    }
+                    };
+                    sources.push(source);
                 }
                 (Start::Automatic, f.assignments.clone())
             }
@@ -291,7 +299,7 @@ impl GroupChats {
                     return Ok(None);
                 }
                 for t in &recorded.tasks {
-                    self.verify_task(&group_chat, t, Start::User, &c.operation)
+                    self.verify_task(&group_chat, t, &c.operation)
                         .await?;
                 }
                 (
@@ -305,15 +313,16 @@ impl GroupChats {
             group_chat: key.clone(),
             mode,
             parts,
+            sources,
         });
         native.proposals.lock().unwrap().push(verified.clone());
         Ok(Some(Guard(native.clone(), verified)))
     }
 
-    async fn verify_task(&self, group_chat: &GroupChat, t: &Task, mode: Start, attempt: &str) -> Reply<()> {
+    async fn verify_task(&self, group_chat: &GroupChat, t: &Task, attempt: &str) -> Reply<()> {
         let native = self.native()?;
         let (owner, conversation) = native.place(group_chat, &t.assignment.member)?;
-        self.authorized(group_chat, t, mode, &owner).await?;
+        self.authorized(group_chat, t).await?;
         let part = part(group_chat, t, conversation)?;
         if owner == self.here() {
             return native.recipient(&part.leader, &t.assignment, &part.conversation).await;
@@ -324,21 +333,25 @@ impl GroupChats {
         answer(self.response(&owner, &id, Duration::from_secs(15)).await?)
     }
 
-    /// The person’s own answer is the user's separate authorization.
-    async fn authorized(&self, group_chat: &GroupChat, t: &Task, mode: Start, owner: &str) -> Reply<()> {
-        let leader = &group_chat.task(&t.id).ok_or(GroupChatError::Missing)?.0.leader;
-        let given = mode == Start::User
-            || owner == self.here()
-                && self.native()?.work.group_chat_work_source(leader, &t.assignment).await.is_some();
-        rules::require(given, "This assignment needs your go-ahead.")
+    /// Whoever let the work start, the person's own answer or what the leader's finish was checked
+    /// against, let exactly that work start. That their words can no longer be read says nothing:
+    /// only the person taking it back does.
+    async fn authorized(&self, group_chat: &GroupChat, t: &Task) -> Reply<()> {
+        let recorded = group_chat.task(&t.id).ok_or(GroupChatError::Missing)?.0;
+        let at = work::covered(recorded, t).ok_or_else(|| GroupChatError::Refused("This assignment needs your go-ahead.".into()))?;
+        let Some(source) = recorded.allowed.get(at) else { return Ok(()) };
+        let back = self.native()?.work.group_chat_taken_back(&recorded.leader, source, &t.assignment.task).await;
+        rules::require(!back, "You took this work back before it started.")
     }
 
     /// Starts one task where its member is, however long that computer is away. Whoever got it
     /// says whether it takes it: once its start is on its way, nothing learned here since does.
-    async fn hand_out(&self, group_chat: &GroupChat, task: &Task, mode: Start) -> Reply<()> {
+    async fn hand_out(&self, group_chat: &GroupChat, task: &Task) -> Reply<()> {
         if let Some((peer, id)) = self.handed(&group_chat.group_chat, &task.id) {
             return answer(Some(self.wait_for_reply(&peer, &id).await?));
         }
+        // Before the wait for its computer, and again after it: that can take days.
+        self.authorized(group_chat, task).await?;
         let native = self.native()?;
         let mut reader = self.0.reader.clone();
         let (owner, conversation) = loop {
@@ -355,7 +368,7 @@ impl GroupChats {
                 place => break place?,
             }
         };
-        self.authorized(group_chat, task, mode, &owner).await?;
+        self.authorized(group_chat, task).await?;
         let part = part(group_chat, task, conversation)?;
         if owner == self.here() {
             native.send_task(&part).await?;
@@ -412,7 +425,7 @@ impl GroupChats {
             }
             Effect::Task(id) => {
                 let mut task = group_chat.task(id).ok_or(GroupChatError::Missing)?.1.clone();
-                self.hand_out(&group_chat, &task, work::start_mode(&delivery)).await?;
+                self.hand_out(&group_chat, &task).await?;
                 task.status = TaskStatus::Started;
                 self.submit(group_chat.group_chat.clone(), Command::Task(task)).await?;
                 Ok(())

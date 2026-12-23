@@ -177,7 +177,9 @@ Reading one starts nothing: a closed chat rests until someone writes in it.
   in one replacement. `results` keeps every one in order, each immutable, with the time and the
   leader that wrote it. A task, a card and a Work Queue note name their own result.
   What the person answered to a result’s questions, and whether its work was handed out, is
-  kept beside that result. Asks aren’t stored: they’re what is still unanswered. `limited` keeps
+  kept beside that result. `allowed` keeps what gave the go-ahead for each assignment when the leader
+  finished with `go`. That covers each task only as the immutable result has it, however late it
+  starts, until the person takes it back. Asks aren’t stored: they’re what is still unanswered. `limited` keeps
   a turn that stopped at a usage limit, with its reset.
   Each operation receipt binds origin, ID, request digest and response.
   A changed request under the same key conflicts. Delivery progress and task

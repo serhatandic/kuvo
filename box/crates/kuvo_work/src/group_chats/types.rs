@@ -193,6 +193,10 @@ pub struct Recorded {
     pub answers: Vec<Answered>,
     /// The person doesn't want its work handed out now.
     pub aside: bool,
+    /// What gave the go-ahead for each of its assignments when the leader finished with `go`. It
+    /// covers those assignments as the result has them, however long one waits for another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<WorkSource>,
 }
 
 /// `question` is its place among the open ones. None: the person skipped it.

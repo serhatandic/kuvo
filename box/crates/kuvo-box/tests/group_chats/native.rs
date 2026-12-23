@@ -377,7 +377,7 @@ impl Machine {
             store.begin(NewSession{
                 id:id.clone(),title:Some(id.clone()),directory:root.join("chats").display().to_string(),agent:None,
                 model:json!({"providerID":"claude-code","id":if studio{"first"}else{"second"}}),permissions:None,
-                metadata:json!({"kuvo":{"startedBy":if id==BUILD{LEAD}else{"ses_parent"}}}).as_object().unwrap().clone()
+                metadata:json!({"kuvo":{"startedBy":if id==BUILD||id==UNUSED{LEAD}else{"ses_parent"}}}).as_object().unwrap().clone()
             }).await.unwrap();
         }
         let (tx, messages) = mpsc::unbounded_channel();
@@ -1818,6 +1818,118 @@ async fn work_for_a_conversation_you_archived_or_deleted_is_declined() {
             a.wait_saved(&r, |chat| chat.tasks().nth(1).unwrap().status == TaskStatus::Refused).await;
             assert!(a.messages.try_recv().is_err());
             relay.abort();
+        }
+    })
+    .await
+    .unwrap()
+}
+
+impl Machine {
+    /// The leader finishes with `go`: Builder first, then the other session it had started before,
+    /// both with work it gave them itself. Builder's has begun.
+    async fn goes_on(&mut self, first: &str, then: &str) -> GroupChatRef {
+        let starts = |id: &str, session: &str, task: &str| {
+            json!({"id":format!("msg_start_{id}"),"type":"assistant","time":{"created":self.agent.tick()},
+                "metadata":{"kuvo":{"startedSessions":{id:{"session":session}}}},
+                "content":[{"type":"tool","name":kuvo_store::own_tools::named("start_session"),"id":id,"state":{"status":"completed","input":{"task":task}}}]})
+        };
+        let rows = vec![starts("call_first", BUILD, first), starts("call_then", UNUSED, then)];
+        self.agent.store.write_messages(LEAD, rows).await.unwrap();
+        let r = self.open("Is it ready?", json!([{"session":BUILD},{"session":UNUSED}])).await;
+        self.take(LEAD).await;
+        self.joined(&r).await;
+        self.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":true,
+            "assignments":[{"member":{"session":BUILD},"task":first},{"member":{"session":UNUSED},"task":then,"dependsOn":[{"session":BUILD}]}]})).await;
+        self.delivered_but_work(&r).await;
+        assert_eq!(self.take(BUILD).await["metadata"]["kuvo"]["groupChatTask"], self.saved(&r).results[0].tasks[0].id);
+        r
+    }
+    async fn delivered_but_work(&self, r: &GroupChatRef) {
+        self.wait_saved(r, |chat| {
+            chat.tasks().all(|t| t.status != TaskStatus::Proposed)
+                && chat.outbox.iter().all(|d| d.status != DeliveryStatus::Pending || matches!(d.effect, Effect::Task(_)))
+        }).await;
+    }
+}
+
+// Builder took hours, and the leader's conversation went on so far meanwhile that what let it
+// hand out this work can't be read any more. That was settled when it finished.
+#[tokio::test]
+async fn work_let_start_at_the_finish_starts_hours_later() {
+    timeout(LONG, async {
+        let mut a = Machine::single().await;
+        let r = a.goes_on("Build the index", "Review the index").await;
+        let since = (0..300).map(|n| json!({"id":format!("msg_since_{n}"),"type":"assistant","time":{"created":a.agent.tick()},"content":[{"type":"text","text":"Something else"}]}));
+        a.agent.store.write_messages(LEAD, since.collect()).await.unwrap();
+        a.clock.fetch_add(5 * 3_600_000, Ordering::SeqCst);
+        a.complete(BUILD).await;
+        assert!(a.take(UNUSED).await["text"].as_str().unwrap().contains("Review the index"));
+        a.complete(UNUSED).await;
+        a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Completed)).await;
+        assert!(a.messages.try_recv().is_err());
+    })
+    .await
+    .unwrap()
+}
+
+// The go-ahead was for these words, for this member and after that work. A task that says
+// anything else was never let start.
+#[test]
+fn a_changed_task_isnt_covered_by_the_go_ahead() {
+    type Change = fn(&mut Task);
+    let changes: [Change; 3] = [
+        |t| t.assignment.task = "Deploy the index".into(),
+        |t| t.assignment.member = MemberId::Bot("bot_expert".into()),
+        |t| t.assignment.depends_on.clear(),
+    ];
+    for change in changes {
+        let (home, r) = run_cold(async {
+            let mut a = Machine::single().await;
+            let r = a.goes_on("Build the index", "Review the index").await;
+            a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Started).await;
+            (a.home, r)
+        });
+        let store = Store::new(home.path());
+        let mut chat = store.load(&r.id).unwrap();
+        let before = chat.revision;
+        chat.revision += 1;
+        change(&mut chat.results[0].tasks[1]);
+        store.save(&chat, Some(before)).unwrap();
+        drop(store);
+        run_cold(async {
+            let mut a = Machine::boot(home, true, false).await.0;
+            a.complete(BUILD).await;
+            a.wait_saved(&r, |chat| chat.tasks().nth(1).unwrap().status == TaskStatus::Refused).await;
+            assert!(a.messages.try_recv().is_err());
+        });
+    }
+}
+
+// Both do what the leader's own job says. The person then changes that job.
+#[tokio::test]
+async fn work_whose_go_ahead_you_took_back_never_starts() {
+    timeout(LONG, async {
+        const JOB: &str = "Check the screenshot";
+        for (job, starts) in [(format!("{JOB}\nAnd the logs."), true), ("Only answer questions.".to_owned(), false)] {
+            let mut a = Machine::single().await;
+            let r = a.open(JOB, json!([{"session":BUILD},{"session":UNUSED}])).await;
+            a.take(LEAD).await;
+            a.joined(&r).await;
+            a.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":true,
+                "assignments":[{"member":{"session":BUILD},"task":JOB},{"member":{"session":UNUSED},"task":JOB,"dependsOn":[{"session":BUILD}]}]})).await;
+            a.delivered_but_work(&r).await;
+            a.take(BUILD).await;
+            let about = a.home.path().join("bots/bot_ivy/bot.json");
+            let mut bot: Value = serde_json::from_slice(&std::fs::read(&about).unwrap()).unwrap();
+            bot["offlineJob"]["details"] = json!(job);
+            std::fs::write(&about, bot.to_string()).unwrap();
+            a.complete(BUILD).await;
+            if starts {
+                a.take(UNUSED).await;
+            } else {
+                a.wait_saved(&r, |chat| chat.tasks().nth(1).unwrap().status == TaskStatus::Refused).await;
+                assert!(a.messages.try_recv().is_err());
+            }
         }
     })
     .await

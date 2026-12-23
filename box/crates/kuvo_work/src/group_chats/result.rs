@@ -223,6 +223,7 @@ fn record(group_chat: &mut GroupChat, r: GroupChatResult, tasks: Vec<Task>) {
         tasks,
         answers: vec![],
         aside: false,
+        allowed: vec![],
     });
     let leader = group_chat.leader_id();
     group_chat.settle_down(RestReason::Result, Some(leader));

@@ -74,6 +74,16 @@ pub(super) fn proposal(group_chat: &GroupChat, result: &GroupChatResult) -> Repl
     Ok(tasks)
 }
 
+/// The go-ahead for a result is for its work exactly as the result has it: these words, for this
+/// member, after these others. Which of its assignments the task is, or none where it's not one.
+pub(super) fn covered(recorded: &Recorded, task: &Task) -> Option<usize> {
+    let assignments = &recorded.result.assignments;
+    let id = |i: usize| format!("{}_task_{i}", recorded.result.id);
+    let at = (0..assignments.len()).find(|i| id(*i) == task.id)?;
+    let after = assignments[at].depends_on.iter().map(|other| assignments.iter().position(|a| a.member == *other).map(id));
+    (assignments[at] == task.assignment && after.eq(task.depends_on.iter().cloned().map(Some))).then_some(at)
+}
+
 pub fn can_start(group_chat: &GroupChat, host: &dyn Host, result: &str, mode: Start) -> bool {
     group_chat.recorded(result).is_some_and(|r| {
         !r.tasks.is_empty()
@@ -101,6 +111,9 @@ pub(super) fn start(group_chat: &mut GroupChat, host: &dyn Host, result: &str, m
         "The work is still proposed. Check each recipient’s permission before starting.",
     )?;
     let i = group_chat.results.iter().position(|r| r.result.id == result).ok_or(GroupChatError::Missing)?;
+    if mode == Start::Automatic {
+        group_chat.results[i].allowed = host.sources(group_chat, &group_chat.results[i].result);
+    }
     for t in &mut group_chat.results[i].tasks {
         t.status = TaskStatus::Pending;
     }
@@ -110,8 +123,8 @@ pub(super) fn start(group_chat: &mut GroupChat, host: &dyn Host, result: &str, m
 
 /// Within one result. An earlier split keeps its own state.
 fn schedule(group_chat: &mut GroupChat, result: usize, mode: Start) {
-    // The durable delivery ID remembers which authorization to recheck,
-    // including for tasks released by reports after a restart.
+    // The durable delivery ID remembers who gave the go-ahead, including
+    // for tasks released by reports after a restart.
     let source = match mode {
         Start::User => "user",
         Start::Automatic => "automatic",

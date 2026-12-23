@@ -35,6 +35,10 @@ pub trait Host: Send + Sync {
     fn allows(&self, _group_chat: &GroupChat, _task: &Task, _mode: work::Start) -> bool {
         false
     }
+    /// What gave the go-ahead for each assignment of a result that starts by itself.
+    fn sources(&self, _group_chat: &GroupChat, _result: &GroupChatResult) -> Vec<WorkSource> {
+        vec![]
+    }
 }
 
 type Snapshot = watch::Sender<Arc<GroupChat>>;
