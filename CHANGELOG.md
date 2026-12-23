@@ -8,6 +8,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Cursor is now called Grok Build, with Grok’s logo, everywhere in Kuvo. It’s the same agent: your sign-in, settings, bots and conversations go on as they were, and searching for “cursor” still finds it.
 - Kuvo no longer runs Grok’s separate command line, which Grok Build replaces. Your old Grok conversations stay to read: choose another model to go on with one. Bots and defaults set to Grok ask for another model too. Past Grok usage stays in your totals, and the `grok` program and its sign-in on your computer aren’t touched. Grok models through OpenCode work as before.
+- Bots keep a more useful memory: what they’d get wrong without it, not a log of what was said. When a bot’s memory has grown long, Kuvo asks the bot to tidy it along with its next message, and keeps a copy of it as it was first.
+- Agents fill their context more slowly. Bots on Claude Code start with about 5,000 tokens less, all agents are told to print only what they need, and when Kuvo’s instructions change, what no longer holds is named instead of repeated.
 - An agent can ask you to save a key, sign-in, file or note in your Vault without getting to use it. Its card says what, under which name and why; you paste it there, and the agent only hears that it’s saved.
 - Adding a Vault item just after joining a setup no longer stalls while the computers exchange their lists.
 - Changing a setting here no longer briefly credits another computer or offers to undo its earlier change.
@@ -128,6 +130,17 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - **Join your setup** in Settings looks like the rest of Settings. The code is written in capitals and groups as you type or paste it.
 - A signed-in account with a plan has its usage circle in place from the start. It’s empty until its first reading, and the others no longer move when one arrives.
 - On Windows and Linux, Kuvo’s tray menu has **Quit Kuvo**. It closes the app and stops Kuvo on this computer until you open it again, and asks first if something would stop.
+
+- **Bring Your Bots Over** is under the **+** beside Bots, next to **New Bot**. Marketplace no longer has a page for bots, as there are no ready-made ones yet.
+- **Marketplace is one page with one field.** Paste whatever you have for a skill: a repository on GitHub, someone’s page there, a website that offers one, or a line that starts with `npx skills add`. Kuvo shows what it is and what’s inside before you add it. Where there are several, you tick the ones you want. It takes a service’s address or a command too, and words search what you have and what there is to add. A folder or a ZIP can be dropped on the page.
+- **Yours** has everything you added, and what needs you to sign in or has an update comes first. **Browse** has what you can still add.
+- When a skill’s folder is too large and its author offers a smaller ZIP, Kuvo takes the ZIP and says so.
+- In Marketplace, a skill, an integration, an update and Recently Deleted each open as a page with a way back, not as a dialog. An integration’s page shows its sign-in, its address and which computers have it, and **Connect** opens the browser at once. After you add something, **Try It** starts a session with it. Only removing still asks first, and a skill you removed comes back with **Undo**.
+- **From Your Other Agents…** in Marketplace is a page too: tick the skills you want, and each one says how it went.
+- When GitHub takes no more requests for a while, Kuvo keeps your pasted link in **Yours** and looks again by itself, also after you leave the page or quit the app. Then it tells you what it found, and you decide. **Stop** ends it.
+- **Browse** in Marketplace also lists collections of skills by others, like Anthropic’s, OpenAI’s and Vercel’s. Kuvo hasn’t checked them, and says so.
+- **New Skill** in Marketplace opens a new session with “Write a skill for” typed: finish the sentence, and you get the skill on a card to read and change before you add it. **Change…** on a skill opens a chat with the skill as it is, to fix by hand or to tell an agent what should be different. The page for writing skills is gone. What you had begun there and not saved comes along once.
+- Marketplace takes larger skills from GitHub: up to 2,000 files and 20 MB, the same as one from a folder. A computer that hasn’t updated yet keeps and uses them too.
 
 - A session its bot stopped while it waited at a usage limit stays stopped when the limit resets, and its row says it’s stopped. **Stop All** stops the sessions waiting at a limit too. A message, or Resume, starts one again. A bot’s own schedule isn’t touched.
 - An agent can move a session it started to another model, effort or account, also to another coding agent, and the session keeps its conversation, folder and queue. The conversation says who switched it.

@@ -346,14 +346,10 @@ impl BotsView {
         PopoverMenu::view("new-model-popover", trigger, open).into_any_element()
     }
 
-    /// The box's suggestions as cards, the first few unless all are asked for, and the way to the
-    /// Marketplace's ready-made bots.
+    /// The box's suggestions as cards, the first few unless all are asked for.
     fn new_suggestions(&self, templates: &Templates, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = cx.theme().colors.clone();
-        let marketplace = self.client.drawn_gate().has("marketplace");
         let total = templates.templates.len();
-        let market = marketplace.then(|| Button::new("new-marketplace", "Browse Marketplace").ghost().quiet().opens().size(ButtonSize::Small)
-            .on_click(cx.listener(|this, _, _, cx| this.act(Act::Marketplace, cx))));
         let status = match &self.starting {
             Reading::NotYet => Some(kuvo_ui::small::LoadingLabel::new("new-catalog-loading", "Loading…").into_any_element()),
             Reading::Failed(why) => Some(kuvo_ui::CouldntLoad::new("new-catalog-failed", why.clone()).line()
@@ -361,10 +357,10 @@ impl BotsView {
             Reading::Ready(_) => None,
         };
         if let Some(status) = status {
-            return Some(div().flex().flex_col().items_center().gap(space::S2).children(market).child(status).into_any_element());
+            return Some(div().flex().flex_col().items_center().child(status).into_any_element());
         }
         if total == 0 {
-            return market.map(IntoElement::into_any_element);
+            return None;
         }
         let all = self.form.all_suggestions || total <= FIRST_SUGGESTIONS;
         let shown: Vec<&Template> = templates.templates.iter().take(if all { total } else { FIRST_SUGGESTIONS }).collect();
@@ -415,9 +411,7 @@ impl BotsView {
                             .items_center()
                             .gap(space::S2)
                             .text_ui(TypeSize::Caption)
-                            .children(more)
-                            .when(total > FIRST_SUGGESTIONS && marketplace, |d| d.child(div().text_color(c.text_faint).child("·")))
-                            .children(market),
+                            .children(more),
                     ),
                 )
                 .child(div().flex().flex_col().gap(space::S3).children(rows))

@@ -408,8 +408,8 @@ test("connected and up to date, the page is confirmed at the first read", holdab
   const pair = await twoComputers(t);
   const docs = await pair.main("POST", "kuvo/marketplace/apps/cloudflare-docs/add", {}, fromApp);
   assert.equal(docs.status, 200, docs.text);
-  const revision = () => readJSON(path.join(pair.studio.home, "run/link.json")).shared.marketplaceInstallations.sequence;
-  await until(() => readJSON(path.join(pair.desk.home, "run/link.json")).shared.marketplaceInstallations?.sequence === revision(),
+  // (By its tools, which Desk's agents get once the list is in use there, not only written down.)
+  await until(() => pair.deskTools().includes("marketplace-cloudflare-docs"),
     "Desk never received the main's list.", 30000);
   const { answer, took } = await timed(() => pair.member("GET", page, undefined, fromApp));
   t.diagnostic(`Desk's page took ${took} ms`);

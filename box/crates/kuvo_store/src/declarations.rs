@@ -80,6 +80,8 @@ pub enum Snapshot {
 pub enum PayloadInventory {
     Session,
     Queue,
+    /// Every file in it, hidden or named like a temporary one too; its own name is neither.
+    Whole,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

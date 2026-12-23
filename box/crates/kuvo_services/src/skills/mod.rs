@@ -1,9 +1,16 @@
 //! Skills (`kuvo/skills*`, `kuvo/skill-trash*`, `kuvo/skill-library*`).
 
+mod archive;
+mod git_refs;
 mod github;
 pub mod library;
+pub(crate) mod look;
 pub mod names;
+pub(crate) mod pasted;
+#[cfg(test)]
+pub(crate) mod stand_in;
 pub mod store;
+pub(crate) mod web;
 
 use std::{path::Path, sync::Arc};
 

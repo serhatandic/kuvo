@@ -75,3 +75,23 @@ pub(crate) const SOURCES: &[Source] = &[
     Source { service: "antigravity", title: "Antigravity", skills: &[skill("android-build")], blocked: &[] },
     Source { service: "opencode", title: "OpenCode", skills: &[skill("logs"), skill("triage-issue")], blocked: &[] },
 ];
+
+/// The line a skill's SKILL.md gives it.
+pub(crate) fn description(name: &str) -> &'static str {
+    match name {
+        "accessibility-audit" => "Check a page for keyboard, contrast and screen reader problems.",
+        "brand-guidelines" => "Apply the brand’s colours, type and tone.",
+        "docx" => "Read and write Word documents.",
+        "frontend-design" => "Distinctive, production-grade front ends that don’t look templated.",
+        "github-actions" | "fix-github-actions" => "Find why a workflow fails, and fix it.",
+        "incident-report" => "Write up what broke, for whom, and what stops it from happening again.",
+        "localize-app-store-release-notes" => "Release notes in every language the app is sold in.",
+        "pdf" => "Read, fill and merge PDF files.",
+        "playwright" => "Drive a browser to try a page the way a person would.",
+        "release" => "Tag, build and publish a version.",
+        "component-tests" => "Write tests for a component’s states before changing it.",
+        "tailwind-migration" => "Move a stylesheet to utility classes, a component at a time.",
+        "triage-issue" => "Reproduce an issue, label it and say what it needs.",
+        _ => "",
+    }
+}

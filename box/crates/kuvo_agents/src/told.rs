@@ -5,10 +5,14 @@
 
 /// How every agent is told its instructions changed: then what holds now (whole, or what's new),
 /// and what no longer does.
-pub(crate) const CHANGED: &str =
+const CHANGED: &str =
     "Kuvo Code changed your instructions. Where they differ from what you were told before, these hold:";
 const PART: &str = "Only what changed follows; the rest still holds.";
-const DROPPED: &str = "These no longer hold:";
+/// What was dropped is named by how it starts, not said again: the conversation has it already.
+const DROPPED: &str = "These earlier parts no longer hold at all, each named by how it starts:";
+const REPLACED: &str = "A part above that starts like an earlier one replaces it whole: what it leaves out no longer holds.";
+/// How much of a dropped part names it, in characters; a shorter one is named whole.
+const NAME: usize = 80;
 
 /// What to say ahead of a message, when the instructions are `now` and the conversation was told
 /// `before` (none: not known, so they're all said). Nothing when nothing changed.
@@ -20,10 +24,7 @@ pub(crate) fn instructions_note(before: Option<&str>, now: &str) -> Option<Strin
         if now.trim().is_empty() {
             return None;
         }
-        return Some(format!(
-            "<system-reminder>\n{CHANGED}\n\n{}\n</system-reminder>",
-            now.trim()
-        ));
+        return Some(reminder(&[format!("{CHANGED}\n\n{}", now.trim())]));
     };
     let was = paragraphs(before);
     let is = paragraphs(now);
@@ -32,13 +33,9 @@ pub(crate) fn instructions_note(before: Option<&str>, now: &str) -> Option<Strin
         .filter(|part| !was.contains(part))
         .copied()
         .collect::<Vec<_>>();
-    let removed = was
-        .iter()
-        .filter(|part| !is.contains(part))
-        .copied()
-        .collect::<Vec<_>>();
+    let dropped = dropped(&was, &is);
     // (Only their spacing or order changed.)
-    if added.is_empty() && removed.is_empty() {
+    if added.is_empty() && dropped.is_none() {
         return None;
     }
     let mut parts = Vec::new();
@@ -47,13 +44,139 @@ pub(crate) fn instructions_note(before: Option<&str>, now: &str) -> Option<Strin
     } else {
         parts.push(format!("Kuvo Code changed your instructions. {PART}"));
     }
-    if !removed.is_empty() {
-        parts.push(format!("{DROPPED}\n\n{}", removed.join("\n\n")));
+    parts.extend(dropped);
+    Some(reminder(&parts))
+}
+
+/// The same with all of `now`, for an agent that keeps its instructions only as part of the
+/// conversation, where a summary may have taken them.
+pub(crate) fn whole_note(before: &str, now: &str) -> Option<String> {
+    let dropped = dropped(&paragraphs(before), &paragraphs(now));
+    let mut parts = Vec::new();
+    if !now.trim().is_empty() {
+        parts.push(format!("{CHANGED}\n\n{}", now.trim()));
+    } else if dropped.is_some() {
+        parts.push("Kuvo Code changed your instructions.".to_owned());
     }
-    Some(format!(
-        "<system-reminder>\n{}\n</system-reminder>",
-        parts.join("\n\n")
-    ))
+    parts.extend(dropped);
+    (!parts.is_empty()).then(|| reminder(&parts))
+}
+
+fn reminder(parts: &[String]) -> String {
+    format!("<system-reminder>\n{}\n</system-reminder>", parts.join("\n\n"))
+}
+
+/// Which of the paragraphs `was` no longer hold, in a sentence. One that's there with some of its
+/// lines gone (a list) is named by those lines. One that `is` has a new version of, starting the
+/// same, isn't named: that it's replaced is said instead.
+fn dropped(was: &[&str], is: &[&str]) -> Option<String> {
+    let (before, after) = (lines(was), lines(is));
+    let starts = is.iter().map(|part| flat(part)).chain(after.iter().map(|line| line.text.clone())).collect::<Vec<_>>();
+    let held = |start: &String| before.iter().any(|line| line.text == *start) || was.iter().any(|part| flat(part) == *start);
+    let (kept, new): (Vec<_>, Vec<_>) = starts.iter().cloned().partition(held);
+    let count = |parts: &[&str], part: &str| parts.iter().filter(|each| **each == part).count();
+    let mut names: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for (at, part) in was.iter().enumerate() {
+        let its = before.iter().filter(|line| line.part == at).collect::<Vec<_>>();
+        let Some(first) = its.first() else { continue };
+        let whole = Line { text: flat(part), ..(*first).clone() };
+        let gone = if is.contains(part) {
+            // (Said in several places, and in one fewer now: this is the one that's gone.)
+            let here = after.iter().any(|line| is[line.part] == *part && line.under == first.under);
+            if here || count(is, part) >= count(was, part) { continue }
+            vec![whole]
+        } else {
+            let stays = |line: &Line| after.iter().any(|now| now.text == line.text && now.under == line.under);
+            if its.iter().any(|line| stays(line)) {
+                its.into_iter().filter(|line| !stays(line)).cloned().collect()
+            } else {
+                vec![whole]
+            }
+        };
+        for Line { text, under, .. } in gone {
+            let name = if starts.contains(&text) {
+                // The same words hold in another place.
+                match under {
+                    Some(under) => format!("{} under {}", quoted(&text, NAME), quoted(&under, NAME)),
+                    None => format!("{} where it's under no heading", quoted(&text, NAME)),
+                }
+            } else {
+                let name = name(&text, &kept);
+                if name.len() < text.len() && new.iter().any(|new| new.starts_with(name)) {
+                    replaced = true;
+                    continue;
+                }
+                let longer = starts.iter().filter(|start| start.starts_with(&text)).min_by_key(|start| start.len());
+                let name = quoted(&text, name.chars().count());
+                match longer {
+                    Some(longer) => format!("{name} ({} holds)", quoted(longer, text.chars().count() + NAME)),
+                    None => name,
+                }
+            };
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    let mut said = Vec::new();
+    if !names.is_empty() {
+        said.push(format!("{DROPPED} {}.", names.join(", ")));
+    }
+    if replaced {
+        said.push(REPLACED.to_owned());
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// A line of the instructions, as it's named.
+#[derive(Clone)]
+struct Line {
+    text: String,
+    /// The heading it's under, in its paragraph or one before it (none for a heading).
+    under: Option<String>,
+    /// Which paragraph it's in.
+    part: usize,
+}
+
+fn lines(parts: &[&str]) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut heading: Option<String> = None;
+    for (part, words) in parts.iter().enumerate() {
+        for text in words.lines().map(flat).filter(|line| !line.is_empty()) {
+            let heads = text.starts_with('#') || (text.ends_with(':') && !text.starts_with(['-', '*']));
+            let under = if heads { None } else { heading.clone() };
+            if heads {
+                heading = Some(text.clone());
+            }
+            lines.push(Line { text, under, part });
+        }
+    }
+    lines
+}
+
+/// How `part` starts: `NAME` characters of it, or as many more as it takes to tell it from every
+/// one that still holds.
+fn name<'a>(part: &'a str, kept: &[String]) -> &'a str {
+    part.char_indices()
+        .skip(NAME)
+        .map(|(at, _)| &part[..at])
+        .find(|start| !kept.iter().any(|kept| kept.starts_with(start)))
+        .unwrap_or(part)
+}
+
+/// `text` in quotation marks, its first `most` characters.
+fn quoted(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((at, _)) => format!("“{}…”", text[..at].trim_end()),
+        None => format!("“{text}”"),
+    }
+}
+
+/// On one line, as it's named, without the marks around a bot's memory.
+fn flat(part: &str) -> String {
+    let words = part.split_whitespace().filter(|word| !matches!(*word, "<memory>" | "</memory>"));
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// Paragraphs, as the instructions' entries are joined (an entry may hold several).
@@ -76,15 +199,16 @@ fn paragraphs(text: &str) -> Vec<&str> {
 mod tests {
     use super::*;
 
+    const WORKTREE: &str = "You work in a git worktree of this project, on the branch kuvo/one, so your changes stay apart from the user's own checkout until they merge them. Make your changes here, not there.";
+
     #[test]
     fn says_what_changed_once() {
         let old = "You work in the worktree at /old.\n\nYou moved here.";
         let new = "You work in the worktree at /new.\n\nYou moved here.";
-        let note = instructions_note(Some(old), new).unwrap();
-        assert!(note.contains(&format!("{CHANGED} ({PART})\n\nYou work in the worktree at /new.")));
-        let dropped = instructions_note(Some(old), "You moved here.").unwrap();
-        assert!(dropped.starts_with("<system-reminder>\nKuvo Code changed your instructions."), "{dropped}");
-        assert!(note.contains("These no longer hold:\n\nYou work in the worktree at /old."));
+        assert_eq!(
+            instructions_note(Some(old), new).unwrap(),
+            format!("<system-reminder>\n{CHANGED} ({PART})\n\nYou work in the worktree at /new.\n\n{DROPPED} “You work in the worktree at /old.”.\n</system-reminder>")
+        );
         assert_eq!(instructions_note(Some(new), new), None);
         assert_eq!(instructions_note(Some("a\n\nb"), "b\n\n\na"), None);
         assert!(
@@ -93,5 +217,85 @@ mod tests {
                 .contains(&format!("{CHANGED}\n\na"))
         );
         assert_eq!(instructions_note(None, " "), None);
+    }
+
+    #[test]
+    fn what_goes_with_nothing_in_its_place_is_named_without_being_said_again() {
+        let old = format!("You moved here.\n\n{WORKTREE}\n\nNever push.");
+        for (now, named) in [
+            (format!("You moved here.\n\n{WORKTREE}"), "“Never push.”"),
+            ("You moved here.\n\nNever push.".to_owned(), "“You work in a git worktree of this project, on the branch kuvo/one, so your chan…”"),
+        ] {
+            let said = format!("<system-reminder>\nKuvo Code changed your instructions. {PART}\n\n{DROPPED} {named}.\n</system-reminder>");
+            assert_eq!(instructions_note(Some(&old), &now), Some(said));
+        }
+        let gone = instructions_note(Some(&old), "").unwrap();
+        assert!(gone.contains("“You moved here.”, “You work in a git worktree") && gone.contains("“Never push.”"), "{gone}");
+    }
+
+    #[test]
+    fn a_line_taken_out_of_a_list_or_a_job_is_named() {
+        let list = |lines: &[&str]| format!("Your memory:\n\n<memory>\n# Notes\n\n{}\n</memory>", lines.join("\n"));
+        let long = "- Deploys go to staging first, then to production once the checks there are green, on any day.";
+        let old = list(&["- Ask before a release.", long, "- Sam likes it short."]);
+        let note = instructions_note(Some(&old), &list(&["- Ask before a release.", "- Sam likes it short."])).unwrap();
+        assert!(note.ends_with(&format!("{DROPPED} “{}…”.\n</system-reminder>", &long[..80])), "{note}");
+        // Its last line gone, and all of it.
+        let note = instructions_note(Some(&old), &list(&["- Ask before a release.", long])).unwrap();
+        assert!(note.ends_with(&format!("{DROPPED} “- Sam likes it short.”.\n</system-reminder>")), "{note}");
+        let note = instructions_note(Some(&old), "Your memory:\n\n<memory>\n</memory>").unwrap();
+        assert!(note.contains("“# Notes”, “- Ask before a release. - Deploys go to staging"), "{note}");
+        let note = instructions_note(Some("Your job:\nShip on Fridays.\nTell Sam."), "Your job:\nShip on Fridays.").unwrap();
+        assert!(note.contains(&format!("{DROPPED} “Tell Sam.”.")), "{note}");
+    }
+
+    #[test]
+    fn a_part_said_anew_replaces_the_whole_of_the_one_that_starts_like_it() {
+        let now = "You work in a git worktree of this project, on the branch kuvo/one, so your changes stay apart.";
+        let note = instructions_note(Some(WORKTREE), now).unwrap();
+        assert_eq!(note, format!("<system-reminder>\n{CHANGED} ({PART})\n\n{now}\n\n{REPLACED}\n</system-reminder>"));
+    }
+
+    #[test]
+    fn a_dropped_part_is_never_named_as_one_that_still_holds() {
+        let stays = format!("{WORKTREE} Ask before you merge.");
+        let goes = format!("{WORKTREE} Never ask.");
+        let note = instructions_note(Some(&format!("{stays}\n\n{goes}")), &stays).unwrap();
+        let named = note.split('“').nth(1).unwrap().split('”').next().unwrap();
+        assert!(!stays.starts_with(named.trim_end_matches('…')) && goes.starts_with(named.trim_end_matches('…')), "{named}");
+    }
+
+    #[test]
+    fn a_dropped_rule_that_starts_one_that_stays_is_told_from_it() {
+        let note = instructions_note(Some("Never push.\n\nNever push. Ask Sam first."), "Never push. Ask Sam first.").unwrap();
+        assert!(note.ends_with(&format!("{DROPPED} “Never push.” (“Never push. Ask Sam first.” holds).\n</system-reminder>")), "{note}");
+        // One of its lines, in a list.
+        let note = instructions_note(Some("- Never push.\n- Never push. Ask Sam first.\n- Be brief."), "- Never push. Ask Sam first.\n- Be brief.").unwrap();
+        assert!(note.ends_with(&format!("{DROPPED} “- Never push.” (“- Never push. Ask Sam first.” holds).\n</system-reminder>")), "{note}");
+    }
+
+    #[test]
+    fn a_rule_said_in_two_places_and_dropped_in_one_is_named_by_its_place() {
+        let named = format!("{DROPPED} “- Ask first.” under “## Staging”.\n</system-reminder>");
+        let one = |staging: &str| format!("## Staging\n{staging}- Log it.\n\n## Production\n- Ask first.");
+        let note = instructions_note(Some(&one("- Ask first.\n")), &one("")).unwrap();
+        assert!(note.ends_with(&named), "{note}");
+        // The headings apart from what's under them.
+        let apart = |staging: &str| format!("## Staging\n\n{staging}## Production\n\n- Ask first.");
+        let note = instructions_note(Some(&apart("- Ask first.\n\n")), &apart("")).unwrap();
+        assert!(note.ends_with(&named), "{note}");
+        // A list parted in two keeps all it said, and one said twice in one place is still said there.
+        for (before, now) in [("## Rules\n- One.\n- Two.", "## Rules\n- One.\n\n- Two."), ("- One.\n- One.\n- Two.", "- One.\n- Two.")] {
+            let note = instructions_note(Some(before), now).unwrap();
+            assert!(!note.contains(DROPPED), "{note}");
+        }
+    }
+
+    #[test]
+    fn an_agent_told_all_of_them_again_hears_what_was_dropped_too() {
+        let note = whole_note("Never push.\n\nYou moved here.", "You moved here.\n\nYou work in /new.").unwrap();
+        assert_eq!(note, format!("<system-reminder>\n{CHANGED}\n\nYou moved here.\n\nYou work in /new.\n\n{DROPPED} “Never push.”.\n</system-reminder>"));
+        assert_eq!(whole_note("Never push.", "").unwrap(), format!("<system-reminder>\nKuvo Code changed your instructions.\n\n{DROPPED} “Never push.”.\n</system-reminder>"));
+        assert_eq!(whole_note("", " "), None);
     }
 }

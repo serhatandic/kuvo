@@ -8,8 +8,10 @@ pub mod installations;
 mod integrations;
 pub mod routes;
 pub mod skill_sources;
+mod waits;
 
 pub use routes::{SkillUpdatesNotice, SkillUpdatesTeller};
+pub use waits::{LookedNotice, LookedTeller};
 
 use kuvo_os::watch::{FileSet, WatchHub};
 use std::{path::Path, sync::Arc, time::Duration};
@@ -23,7 +25,7 @@ use crate::{
     vault::Resident as VaultResident,
 };
 
-pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all", "marketplace.app-snapshot", "marketplace.skills.add-to-kuvo", "marketplace.skills.editor", "marketplace.skills.import", "marketplace.remote-sign-in", "marketplace.token-copies", "marketplace.tokens", "marketplace.vault-key"];
+pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all", "marketplace.app-snapshot", "marketplace.skills.add-to-kuvo", "marketplace.skills.chat", "marketplace.skills.import", "marketplace.look", "marketplace.remote-sign-in", "marketplace.token-copies", "marketplace.tokens", "marketplace.vault-key"];
 
 pub struct ResidentMarketplace {
     pub service: Arc<routes::MarketplaceService>,
@@ -35,6 +37,8 @@ pub struct ResidentMarketplace {
     confirming: tokio::task::JoinHandle<()>,
     /// Once a day, checks installed skills for newer versions (only on the computer that owns them).
     skill_updates: tokio::task::JoinHandle<()>,
+    /// Looks again at what GitHub made wait, and tells what it found.
+    waits: tokio::task::JoinHandle<()>,
 }
 
 impl ResidentMarketplace {
@@ -51,6 +55,7 @@ impl ResidentMarketplace {
         skill_library: Arc<SkillLibrary>,
         peers: Arc<dyn routes::MarketplacePeers>,
         tell_skill_updates: routes::SkillUpdatesTeller,
+        tell_looked: LookedTeller,
     ) -> Self {
         let config = ConfigPaths::for_home(home, is_mac);
         let config_path = config.config_file.clone();
@@ -135,6 +140,10 @@ impl ResidentMarketplace {
         let sharing = tokio::spawn(share_older_skills(service.clone()));
         let confirming = tokio::spawn(service.clone().keep_list_confirmed());
         let skill_updates = tokio::spawn(check_skill_updates(service.clone(), setup_for_checks));
+        let looking = service.clone();
+        let waits = tokio::spawn(async move {
+            looking.waits.run(|wait| looking.look_later(wait), |notice| tell_looked(notice)).await;
+        });
         Self {
             service,
             relay,
@@ -143,16 +152,17 @@ impl ResidentMarketplace {
             sharing,
             confirming,
             skill_updates,
+            waits,
         }
     }
 
     pub async fn stop(self) {
-        self.service.editor.stop_all();
         self.catalog_checks.abort();
         self.projection.abort();
         self.sharing.abort();
         self.confirming.abort();
         self.skill_updates.abort();
+        self.waits.abort();
         if let Some(relay) = self.relay {
             relay.stop().await;
         }

@@ -164,10 +164,7 @@ pub fn ask(which: Proposal, session: &str) -> Value {
             card
         }
         Proposal::ByHand => {
-            let mut card = base("Release checklist", "Your skill", "Save", texts());
-            card["proposal"]["byHand"] = json!("Changed by you");
-            card["proposal"].as_object_mut().expect("a proposal").remove("reject");
-            card
+            by_hand(session, "Release checklist", None, texts())
         }
         Proposal::Setting => {
             let mut card = base("Permissions", "Setting on Studio", "Change", vec![
@@ -245,7 +242,38 @@ pub fn record(ask: &Value, added: bool, edited: &Value, picked: &Value) -> Value
     kept
 }
 
+/// A skill of the person's to fix by hand: what `texts` say, as it is now.
+fn by_hand(session: &str, title: &str, from: Option<&str>, texts: Vec<Value>) -> Value {
+    let line = from.map_or_else(|| "Your skill".to_owned(), |from| format!("Skill by {from}"));
+    let mut card = json!({
+        "id": "prp_release", "session": session, "kind": "other", "posted": true, "dismiss": true, "title": title,
+        "message": format!("{line}\n\nTo answer this, open the conversation in an up-to-date Kuvo."),
+        "proposal": { "kind": "skill", "version": "1.a", "line": line, "accept": "Save", "destructive": false, "changes": texts, "byHand": "Changed by you" }
+    });
+    if let Some(from) = from {
+        card["proposal"]["warning"] = json!(format!("Saves as your own copy. Updates by {from} stop."));
+    }
+    card
+}
+
 impl State {
+    /// New Skill's chat, or `skill`'s to change: `{draft, session?}`, its card waiting there.
+    pub(super) fn skill_chat(&mut self, skill: Option<&str>) -> (u16, Value) {
+        let Some(skill) = skill else { return (200, json!({ "draft": "Write a skill for " })) };
+        let Some((title, used, instructions, from)) = self.marketplace.skill_written(skill) else {
+            return (409, json!({ "message": format!("There’s no skill {skill} here any more.") }));
+        };
+        let session = self.id("ses_new");
+        let now = super::now_ms();
+        self.sessions.insert(session.clone(), json!({ "kind": "chat", "title": format!("Change {title}"), "directory": format!("{}/.kuvo-code/chats", super::HOME), "created": now, "updated": now }));
+        self.models.insert(session.clone(), json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
+        self.messages.insert(session.clone(), Vec::new());
+        let card = by_hand(&session, &title, from.as_deref(), vec![field("name", "Name", "title", &title), field("description", "Used when", "text", &used), field("instructions", "Instructions", "markdown", &instructions)]);
+        self.asks.insert(session.clone(), vec![super::shown::complete(&session, 0, card)]);
+        self.list_changed();
+        (200, json!({ "draft": format!("Change the skill {skill} so that "), "session": session, "title": title }))
+    }
+
     /// The answer to a proposal's card, as its box takes it; none: `ask` isn't one.
     pub(super) fn proposal_answered(&mut self, session: &str, ask: &str, body: &Value) -> Option<(u16, Value)> {
         let open = self.asks.get(session).and_then(|asks| asks.iter().position(|each| each["id"] == ask && each["proposal"].is_object()));

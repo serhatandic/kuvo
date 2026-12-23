@@ -936,7 +936,7 @@ pub struct Row {
     pub section: Option<String>,
     #[serde(default)]
     pub address: Option<String>,
-    /// An `open` row's integration, by its id: its sheet in Marketplace › Integrations, which this
+    /// An `open` row's integration, by its id: its sheet in Marketplace, which this
     /// client opens itself (the Vault's Integration Tokens, #5638).
     #[serde(default)]
     pub integration: Option<String>,

@@ -121,7 +121,8 @@ impl MarketplaceService {
                     "kind": "local", "transport": if is_command { "local" } else { "remote" },
                     "origin": "custom", "installed": true, "added": true,
                     "connection": connection, "status": { "words": words, "tone": tone },
-                    "actions": [{ "id": "remove", "title": "Remove", "style": "destructive" }],
+                    "actions": [{ "id": "remove", "title": "Remove", "style": "destructive", "confirm": {
+                        "title": format!("Remove {name}?"), "body": format!("Agents on {} can’t reach it any more.", here.name), "button": "Remove" } }],
                 });
                 if !is_command && let Some(address) = entry["url"].as_str().and_then(display_address) {
                     row["address"] = json!(address);

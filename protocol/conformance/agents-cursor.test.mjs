@@ -597,6 +597,29 @@ describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", ()
     }
   });
 
+  test("instructions that no longer hold are named", { timeout: 60000 }, async () => {
+    const id = nextSession();
+    let turns = 0;
+    const said = async (words, yours) => {
+      const remove = yours && yourInstructions(cur.home, yours);
+      try {
+        cur.script(words, { steps: [{ type: "text-delta", text: "Done." }] });
+        await cur.prompt(id, words);
+        await cur.idles(id, ++turns);
+      } finally {
+        remove?.();
+      }
+      return cur.sent().filter((e) => e.text.includes(words)).at(-1).text;
+    };
+    await said("rules one", "Never push.\n\nAnswer in Turkish.");
+    const less = await said("rules two", "Answer in Turkish.");
+    assert.match(less, /no longer hold at all, each named by how it starts: [^\n]*“Never push\.”/);
+    assert.ok(less.includes("Answer in Turkish.") && less.endsWith("rules two"), less);
+    const none = await said("rules three");
+    assert.match(none, /no longer hold at all, each named by how it starts: [^\n]*Answer in Turkish\.”/);
+    assert.ok(!(await said("rules four")).includes("no longer hold"));
+  });
+
   test("model switch sends the newly selected model and its effort parameter on the next turn", { timeout: 60000 }, async () => {
     const id = nextSession();
     // Seed catalog via API key sign-in or warm first turn so effort parameters are known.

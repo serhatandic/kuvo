@@ -289,7 +289,7 @@ pub fn keys_gone_note(folder: &Path, config: &ConfigPaths, here: &str) -> String
             ("aren't", "them", "one of them")
         };
         note.push_str(&format!(
-            "\n\nYour own key for {all} was removed: bots now use the integrations connected on {here}, as sessions do, and {all} {is} connected there, so you have no tools for {it}. When your work needs {one_of}, don't work around it: say so plainly and ask the user to connect it in Marketplace › Integrations."
+            "\n\nYour own key for {all} was removed: bots now use the integrations connected on {here}, as sessions do, and {all} {is} connected there, so you have no tools for {it}. When your work needs {one_of}, don't work around it: say so plainly and ask the user to connect it in Marketplace."
         ));
     }
     if !upgrade::update_on_trial(&config.home) && still_names_own_key(folder) {

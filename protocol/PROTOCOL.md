@@ -1519,7 +1519,7 @@ handshake; older receivers ignore it.
 - Words: one short sentence, never a command line, a path or code. Bodies are cut at a word to 100
   characters; titles and box-worded lines to 60.
 - Categories: asks are `permission`, `question`, `ask` and `blocked`; news is `finished`, `failed`,
-  `report`, `message`, `update`, `usage` and `skill-updates`. A category a client doesn't know is
+  `report`, `message`, `update`, `usage`, `skill-updates` and `skill-found`. A category a client doesn't know is
   shown plainly.
 - `data.analyticsKind` is the notice's kind as `docs/telemetry.md` words it; a client clicked
   through sends it, as it is, as `notification_acted`'s `kind` (`POST kuvo/analytics/events`), and
@@ -1532,8 +1532,10 @@ handshake; older receivers ignore it.
   system notification use `usage:<limits row>|<computer key>|<Accounts row>` to select that plan
   on the shared rail, falling back to the named computer’s Accounts row. The sender can be a
   different computer. `group_chat:<id>:<host key>` opens a group chat, whose own card has the ask.
-  `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace ›
-  Skills. A `skill-updates` notice has one body naming the skills with new versions; it is told once
+  `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace, at
+  what the setup has, and `look:<text>` opens it on what that text leads to. A `skill-found` notice
+  comes once from a computer that looked again at a pasted link after GitHub made it wait; nothing
+  is added by it. A `skill-updates` notice has one body naming the skills with new versions; it is told once
   per check that finds versions not told before, and never twice for the same versions.
 - An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or
   `"updated"`; `action: "update"` where a client may offer Update (`POST
@@ -1959,9 +1961,13 @@ What a client must know that the routes don't say.
   `{folder}` (an absolute path to a named skill folder in another coding agent's skills on that
   computer). It copies the skill into Kuvo's store, refuses a name clash (409), and never changes
   the origin. The installed copy follows the ordinary Marketplace skill sharing rules.
-  With `marketplace.skills.editor`, the writing computer keeps drafts, checks editor versions, and
-  submits only explicit Save against the read shared revision. Read again with `after` to receive
-  streaming draft snapshots. See [the editor contract](../docs/architecture/skills.md#the-editor-rust-box-marketplaceskillseditor).
+  With `marketplace.skills.chat`, `skill-chat` begins a chat to write a skill in, or to change the
+  one named (`skill`): `draft` goes in its message box, and with `session` that skill already waits
+  there on a card to fix by hand. See [writing one](../docs/architecture/skills.md#writing-or-changing-one-by-hand).
+  With `marketplace.look`, any pasted text goes to `look`: with `first` it's answered from the text
+  alone, and `kind: "looking"` means asking again without it goes and looks (up to 45 s). An
+  offer's `add` goes back to `look/add` as it came. `page` on the list has every row as it's drawn.
+  See [what a pasted text leads to](../docs/architecture/skills.md#what-a-pasted-text-leads-to).
   See [integration sign-in routes](../docs/architecture/marketplace-sign-in.md).
   An integration's row draws what's missing from `signedIn` (`dots`, `short`, `action`) and its
   sheet's ticks and buttons from `pick`; a box without them is drawn with its `status` words alone.

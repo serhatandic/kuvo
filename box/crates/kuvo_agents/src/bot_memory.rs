@@ -9,7 +9,10 @@
 //! or from another computer), is said once, with its next message.
 //!
 //! Once per bot, what Claude Code saved for it on its own is brought into `memory/`
-//! (`bring_over`).
+//! (`bring_over`). A memory that has grown is tidied by the bot itself, asked with a message it got
+//! anyway (`tidy`).
+
+pub mod tidy;
 
 use std::{
     collections::BTreeSet,
@@ -40,6 +43,7 @@ pub struct Words {
     list: String,
     pointer: String,
     sort: String,
+    tidy: Option<String>,
 }
 
 impl Words {
@@ -56,6 +60,7 @@ impl Words {
             list: word("list")?,
             pointer: word("pointer")?,
             sort: word("sort")?,
+            tidy: word("tidy"),
         })
     }
 }
@@ -184,6 +189,8 @@ pub(crate) struct Start<'a> {
     pub place: &'a str,
     /// A message of the user's (or a wake-up, or a group chat's): what changed is said with it.
     pub prompt: bool,
+    /// Now, in ms.
+    pub now: u64,
 }
 
 /// As a turn of a bot's conversation starts (`agent` its `agent.json`): what it's given of its
@@ -203,6 +210,7 @@ pub(crate) fn at_start(
         .unwrap_or_default();
     let field = |key: &str| before.get(key).and_then(Value::as_str);
     let mut state = before.clone();
+    tidy::starts(&mut state);
     let mut said = Vec::new();
     // Given again as it starts, once it's summarised, on another computer, with another agent.
     let renew = field("told").is_none()
@@ -236,6 +244,9 @@ pub(crate) fn at_start(
     if start.prompt && plain_file(&start.folder.join(SORT)) {
         said.push(words.sort.replace("⟦folder⟧", &start.folder.display().to_string()));
         state.insert("asking".into(), true.into());
+    } else if start.prompt {
+        // (Not in the turn that sorts what was brought over: what it leaves is what counts.)
+        said.extend(tidy::ask(start.folder, words, &mut state, start.now));
     }
     let changed = state != before;
     if changed {
@@ -249,7 +260,8 @@ pub(crate) fn at_start(
 /// As a turn of a bot's conversation ends: what's in `MEMORY.md` now is what the bot knows (its
 /// own edits are in its conversation), unless it changed outside it before this turn or during it,
 /// or this turn, which was to say a change, `failed`: that's said with its next message. And the
-/// ask to sort what was brought over, made, unless it failed. Whether `agent` changed.
+/// ask to sort what was brought over, made, unless it failed. The ask to tidy is made once the turn is
+/// `done`: neither failed nor stopped. Whether `agent` changed.
 ///
 /// An edit is the bot's own if a tool call of its naming the file ended as the file was last
 /// written or after (`named(ms)`: whether one ended at `ms` or later). Where that isn't known, it's
@@ -258,6 +270,7 @@ pub(crate) fn at_end(
     agent: &mut Map<String, Value>,
     folder: &Path,
     failed: bool,
+    done: bool,
     named: &dyn Fn(u64) -> io::Result<bool>,
 ) -> io::Result<bool> {
     let Some(state) = agent.get_mut(STATE).and_then(Value::as_object_mut) else {
@@ -297,6 +310,7 @@ pub(crate) fn at_end(
             kuvo_store::files::remove_file_synced(&flag)?;
         }
     }
+    tidy::ends(folder, state, done);
     Ok(*state != before)
 }
 

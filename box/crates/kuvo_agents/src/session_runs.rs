@@ -2873,7 +2873,8 @@ impl Service {
             result,
             Err(_) | Ok(Some(Outcome::Failed(_) | Outcome::AgentExited(_)))
         );
-        if let Err(error) = self.store.memory_at_end(session, &self.settings.home, failed).await {
+        let done = matches!(result, Ok(Some(Outcome::Succeeded)));
+        if let Err(error) = self.store.memory_at_end(session, &self.settings.home, failed, done).await {
             eprintln!("Kuvo could not note the bot's memory in {session}: {error}");
         }
         let conversation = state.conversation(session);

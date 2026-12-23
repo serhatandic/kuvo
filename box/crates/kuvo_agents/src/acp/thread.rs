@@ -995,13 +995,13 @@ impl Actor {
         if sent.as_deref() != Some(instructions)
             && (!instructions.is_empty() || sent.as_ref().is_some_and(|sent| !sent.is_empty()))
         {
-            if !instructions.is_empty() {
-                let changed = if sent.as_ref().is_some_and(|sent| !sent.is_empty()) {
-                    format!("{}\n\n", crate::told::CHANGED)
-                } else {
-                    String::new()
-                };
-                text = format!("{changed}{instructions}\n\n{text}");
+            // (All of them again, not only what's new: its own summary may have taken the rest.)
+            let said = match sent.as_deref().filter(|sent| !sent.is_empty()) {
+                Some(sent) => crate::told::whole_note(sent, instructions),
+                None => Some(instructions.to_owned()),
+            };
+            if let Some(said) = said {
+                text = format!("{said}\n\n{text}");
             }
             instructed = Some(instructions.to_owned());
         }
