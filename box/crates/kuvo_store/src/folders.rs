@@ -36,9 +36,9 @@ impl Default for Inner {
 #[derive(Default)]
 struct State {
     next: u64,
-    inside: BTreeMap<u64, PathBuf>,
-    closed: BTreeMap<u64, PathBuf>,
-    waiting: BTreeMap<u64, PathBuf>,
+    inside: BTreeMap<u64, Place>,
+    closed: BTreeMap<u64, Place>,
+    waiting: BTreeMap<u64, Place>,
 }
 
 /// Someone works in a folder, until this is dropped.
@@ -72,7 +72,7 @@ impl Closed {
     pub fn wanted(&self) -> bool {
         let state = self.folders.state();
         let root = state.closed.get(&self.id);
-        root.is_some_and(|root| state.waiting.values().any(|folder| folder.starts_with(root)))
+        root.is_some_and(|root| state.waiting.values().any(|folder| root.holds(folder)))
     }
 }
 
@@ -112,14 +112,14 @@ impl Folders {
     }
 
     async fn wait_inside(&self, folder: &Path) -> Inside {
-        let folder = real(folder);
+        let folder = Place::of(folder);
         let mut changed = self.0.changed.subscribe();
         let mut waiting = None;
         loop {
             changed.borrow_and_update();
             {
                 let mut state = self.0.state();
-                if !state.closed.values().any(|root| folder.starts_with(root)) {
+                if !state.closed.values().any(|root| root.holds(&folder)) {
                     state.next += 1;
                     let id = state.next;
                     state.inside.insert(id, folder);
@@ -141,10 +141,10 @@ impl Folders {
 
     /// Nobody starts working in `root` from here on. `None` while someone does.
     pub fn close(&self, root: &Path) -> Option<Closed> {
-        let root = real(root);
+        let root = Place::of(root);
         let mut state = self.0.state();
-        let taken = state.inside.values().any(|folder| folder.starts_with(&root))
-            || state.closed.values().any(|closed| closed.starts_with(&root) || root.starts_with(closed));
+        let taken = state.inside.values().any(|folder| root.holds(folder))
+            || state.closed.values().any(|closed| root.holds(closed) || closed.holds(&root));
         if taken {
             return None;
         }
@@ -152,6 +152,23 @@ impl Folders {
         let id = state.next;
         state.closed.insert(id, root);
         Some(Closed { folders: self.0.clone(), id })
+    }
+}
+
+/// A folder as it's compared with others: what it really is, whatever link or capitals it was
+/// written with.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place(PathBuf);
+
+impl Place {
+    pub fn of(path: &Path) -> Self {
+        let real = real(path);
+        Self(if kuvo_os::files::capitals_matter(&real) { real } else { PathBuf::from(real.to_string_lossy().to_lowercase()) })
+    }
+
+    /// `other` is this folder, or in it.
+    pub fn holds(&self, other: &Self) -> bool {
+        other.0.starts_with(&self.0)
     }
 }
 
@@ -228,5 +245,25 @@ mod tests {
         std::fs::create_dir(home.path().join("trees")).unwrap();
         std::os::unix::fs::symlink(home.path().join("trees"), home.path().join("link")).unwrap();
         assert_eq!(real(&home.path().join("link/away/web")), real(&home.path().join("trees/away/web")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_the_same_place_through_a_link_and_in_the_capitals_its_disk_has_alike() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("Trees/one");
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(home.path().join("Trees"), home.path().join("link")).unwrap();
+        let link = home.path().join("link/one/web");
+        let other = home.path().join("trees/ONE/web");
+        for gone in [false, true] {
+            if gone {
+                std::fs::remove_dir(&root).unwrap();
+            }
+            let place = Place::of(&root);
+            assert!(place.holds(&Place::of(&link)), "gone: {gone}");
+            assert_eq!(place.holds(&Place::of(&other)), !kuvo_os::files::capitals_matter(home.path()), "gone: {gone}");
+            assert!(!place.holds(&Place::of(&home.path().join("Trees/one-2"))));
+        }
     }
 }
