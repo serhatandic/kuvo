@@ -55,6 +55,8 @@ pub enum Tool {
 
 /// A computer that takes `Tool::Bots`.
 pub const BOTS_FEATURE: &str = "bots.by-agents";
+/// Checks the name on the person's delete card under the bot's edit lock.
+pub const DELETE_NAMED: &str = "bots.delete-named";
 
 impl Tool {
     fn name(self) -> &'static str {

@@ -33,6 +33,7 @@ attention
 auto.lists
 bots
 bots.by-agents
+bots.delete-named
 bots.deletes
 bots.describe
 bots.edit

@@ -193,6 +193,7 @@ pub struct Row {
 
 /// The person's yes.
 pub struct Answer {
+    pub session: String,
     /// The rows it's for, by their ids. Empty where there are none to pick.
     pub picked: Vec<String>,
     /// What they changed on the card, by change key.
@@ -705,7 +706,7 @@ impl Proposals {
             }
             let base = view.base.clone();
             let keep = Keep { proposals: self.clone(), id: record.id.clone(), revision: record.revision.clone() };
-            let done = kind.apply(&record.payload, Answer { picked, edited, base, request, keep }).await.inspect_err(|_| self.changed())?;
+            let done = kind.apply(&record.payload, Answer { session: record.session.clone(), picked, edited, base, request, keep }).await.inspect_err(|_| self.changed())?;
             let mut shown = json!({ "words": done.words });
             if let Some(open) = done.open { shown["open"] = json!(open); }
             if let Some(title) = done.title { record.title = title; }

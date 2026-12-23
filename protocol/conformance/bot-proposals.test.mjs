@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { boxBinary, readJSON, relayAddress, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const app = { "x-kuvo-from": "app" };
@@ -47,7 +47,7 @@ function calling(toolCallId, name, args) {
 
 /** A computer with a conversation that may use every tool without asking. */
 async function desk(t, { ready = () => {} } = {}) {
-  const { computer, leases } = await bench(t, { agents: true });
+  const { computer, leases, relay } = await bench(t, { agents: true });
   const box = await computer("Studio");
   prepared(box);
   const directory = path.join(box.home, "..", "work");
@@ -59,7 +59,7 @@ async function desk(t, { ready = () => {} } = {}) {
   const bots = () => fs.existsSync(path.join(box.home, "bots"))
     ? fs.readdirSync(path.join(box.home, "bots")).filter(id => !id.startsWith("bot_primary") && fs.existsSync(path.join(box.home, "bots", id, "bot.json"))) : [];
   const d = {
-    box, computer, leases, bots,
+    box, computer, leases, relay, bots,
     call: (...args) => call(...args),
     bot: async id => (await call("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.id === id),
     async start() {
@@ -762,14 +762,81 @@ test("a bot is made and changed on another computer, and undone there", { timeou
   assert.match(alone.proposal.note, /^Lab is offline\./);
 });
 
+test("remote Delete waits for the owner and checks the name there", { timeout: 300000 }, async t => {
+  const d = await desk(t);
+  const { lab, ask, resident } = await add(d, "Lab");
+  await until(async () => !(await d.agent(propose({ computer: "Lab" })))[0].isError, "No proposal.", 90000, 500);
+  assert.equal((await d.yes(await d.card())).status, 200);
+  const bot = (await ask("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.name === "Scout");
+  await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.some(row => row.id === bot.id),
+    "Scout was never listed.", 90000, 500);
+  const [deletion] = await d.agent(["bot_delete", { bot: bot.id }]);
+  assert.match(deletion.text, /^Asked the user/);
+  const first = await d.card();
+  await resident.stop();
+  const away = await until(async () => {
+    const card = await d.card();
+    return !card.proposal.accept && card;
+  }, "Delete still offered while offline.", 90000, 500);
+  assert.match(away.proposal.note, /Lab.*offline/);
+  assert.equal((await d.yes(first)).status, 409);
+  const back = lab.start();
+  const there = lab.connect(await back.ready());
+  const ready = await until(async () => {
+    const card = await d.card();
+    return card.proposal.accept && card;
+  }, "Delete never came back.", 90000, 500);
+  // The user pressed Delete while it was Scout. Rename it on Lab before the request arrives.
+  const address = box => relayAddress(Buffer.from(readJSON(path.join(box.home, "run/link.json")).secret, "base64url"));
+  const packets = [];
+  const resume = d.relay.intercept(address(d.box), address(lab), packet => { packets.push(packet); return true; });
+  const pending = d.yes(ready);
+  try {
+    const sending = path.join(d.box.home, "run/outbox/sending");
+    await until(() => fs.readdirSync(sending).some(name => name.startsWith("cal_") && name.endsWith(".json") &&
+      readJSON(path.join(sending, name)).call?.args?.do === "delete"), "Delete never left Studio.", 15000);
+    assert.equal((await there("PATCH", "kuvo/bots/" + bot.id, { name: "Ranger" }, app, 30000)).status, 200);
+  } finally {
+    resume();
+    packets.forEach(d.relay.replay);
+  }
+  assert.equal((await pending).status, 409);
+  assert.equal((await there("GET", "kuvo/bots", undefined, app)).json.bots.find(row => row.id === bot.id).name, "Ranger");
+  const renamed = await until(async () => {
+    const card = await d.card();
+    return card.title === "Ranger" && card;
+  }, "The new name never reached the card.", 60000, 500);
+  assert.equal((await d.yes(renamed)).status, 200);
+  const home = path.join(lab.home, "bots", bot.id);
+  const listed = (await there("GET", "kuvo/bots", undefined, app)).json.bots;
+  assert.ok(!listed.some(row => row.id === bot.id), JSON.stringify(listed));
+  assert.ok(!fs.existsSync(path.join(home, "bot.json")), "the owner still has the bot");
+  const trash = path.join(lab.home, "trash");
+  const moved = fs.readdirSync(trash).map(batch => path.join(trash, batch, bot.id, "bot.json")).filter(file => fs.existsSync(file));
+  assert.deepEqual(moved.map(file => readJSON(file).name), ["Ranger"], "only the approved version was deleted");
+});
+
 const older = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 test("an older computer can't make a bot from here: the agent hears so in words, and of New Bot", { timeout: 240000, skip: !older && "no previous release (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN)" }, async t => {
   const d = await desk(t);
-  await add(d, "Attic", boxBinary(older));
+  const { ask } = await add(d, "Attic", boxBinary(older));
   // (Once its own list has come: it's the older release that can't, not one that's still unheard.)
   await until(async () => (await d.agent(["list_models", { computer: "Attic" }]))[0].isError === false, "Attic never answered.", 90000, 500);
   const [refused] = await d.agent(propose({ computer: "Attic" }));
   assert.equal(refused.isError, true, refused.text);
   assert.match(refused.text, /Attic can’t do this from here yet[^]*New Bot[^]*Attic under Runs on/);
   assert.deepEqual(await d.cards(), []);
+
+  const created = await ask("POST", "kuvo/bots", { name: "Archive", job: "File old reports." }, app, 30000);
+  assert.ok(created.status < 300, created.text);
+  const id = created.json.bot.id;
+  await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.some(row => row.id === id),
+    "Archive was never listed.", 90000, 500);
+  const [deletion] = await d.agent(["bot_delete", { bot: id }]);
+  assert.match(deletion.text, /^Asked the user/);
+  const card = await d.card();
+  assert.equal(card.proposal.accept, undefined);
+  assert.match(card.proposal.note, /Update Kuvo on Attic/);
+  assert.equal((await d.yes(card)).status, 409);
+  assert.ok((await ask("GET", "kuvo/bots", undefined, app)).json.bots.some(bot => bot.id === id));
 });

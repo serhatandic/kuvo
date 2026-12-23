@@ -9,7 +9,7 @@ use kuvo_protocol::bot_words;
 use serde_json::{Map, Value, json};
 
 use super::{
-    BOT_GONE, Bots, edit, held,
+    BOT_GONE, Bots, edit,
     here::{BotHere, MOVING, bot_id, plain_name_of},
     import::words::schedule,
     job::{Job, first_message_of, trimmed},
@@ -48,6 +48,13 @@ impl Bots {
             Some("make") => self.make_planned(&args["plan"]).await,
             Some("change") => self.change_by_agent(text(args, "bot").unwrap_or_default(), args).await,
             Some("undo") => self.undo_by_person(args).await,
+            Some("delete") => {
+                let Some(id) = text(args, "bot").filter(|id| bot_id(id)) else { return no(400, BOT_GONE) };
+                let Some(name) = args.get("name").and_then(Value::as_str) else { return no(400, "Missing approved name.") };
+                if let Some(why) = self.deleting_while_moving(id) { return no(409, why); }
+                if self.lives_elsewhere(id) { return no(409, "The bot moved. Check its computer and try again."); }
+                self.delete_named(id, Some(name)).await
+            }
             _ => no(400, "This computer can't do that yet."),
         }
     }
@@ -408,21 +415,6 @@ impl Bots {
         patch.retain(|field, value| field != "model" || !value.is_null());
         self.change_and_pause(&state.here, patch, paused).await?;
         Ok(json!({ "name": self.state_of(&state.here.id)?.here.listed_name() }))
-    }
-
-    /// The person's yes to deleting a bot, here or on another computer (`caller`: theirs). Whether
-    /// it waits for that computer.
-    pub(crate) async fn delete_for(&self, id: &str, caller: &kuvo_server::Caller) -> Result<bool, (u16, String)> {
-        if let Some(moving) = self.deleting_while_moving(id) {
-            return no(409, moving);
-        }
-        if self.lives_elsewhere(id) {
-            let owner = self.owner_elsewhere(id);
-            self.hold(id, held::Given::Delete, owner.as_deref(), false, caller).await?;
-            return Ok(true);
-        }
-        self.delete(id).await?;
-        Ok(false)
     }
 }
 

@@ -6,7 +6,7 @@
 
 use http::StatusCode;
 use kuvo_engine::{ProposalPress, folded};
-use kuvo_peers::{calls::BOTS_FEATURE, directory::Member};
+use kuvo_peers::{calls::{BOTS_FEATURE, DELETE_NAMED}, directory::Member, reach::Standing};
 use kuvo_server::Refusal;
 use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, Named, Offered, ProposalKind, Row, Style, View, refused_text};
 use kuvo_setup::bot_suggestions::{self, Suggestions};
@@ -234,16 +234,20 @@ impl Work {
         tokio::spawn(async move {
             let mut seen = None;
             let mut preferences = work.suggestions.as_ref().map(|settings| settings.subscribe());
+            let mut peers = work.peers.clone();
+            let mut waiting = proposals.waiting();
             loop {
                 let open: Vec<Value> = {
-                    let asking: std::collections::BTreeSet<String> = proposals.waiting().borrow().iter().map(|ask| ask.session.clone()).collect();
+                    let asking: std::collections::BTreeSet<String> = waiting.borrow().iter().map(|ask| ask.session.clone()).collect();
                     asking.iter().flat_map(|session| proposals.open_with(session, KIND)).map(|open| open.payload).collect()
                 };
+                let deleting = open.iter().any(|payload| payload["do"] == "delete");
                 let undos = proposals.undo_payloads(KIND);
                 let mut limit = None;
                 if !open.is_empty() || !undos.is_empty() {
-                    let mut now: Vec<Value> = work.all_bots().iter().map(|row| json!([row["id"], row["name"]])).collect();
+                    let mut now: Vec<Value> = work.all_bots().iter().map(|row| json!([row["id"], row["name"], row["box"]])).collect();
                     for payload in &open {
+                        if payload["do"] == "delete" { now.push(json!(work.deletion_view(payload).stale)); }
                         now.push(json!(work.holds(payload).await));
                         for member in members(payload) {
                             let ends = work.limit_of(&member);
@@ -265,6 +269,8 @@ impl Work {
                             None => std::future::pending::<()>().await,
                         }
                     } => proposals.changed(),
+                    heard = waiting.changed() => if heard.is_err() { return },
+                    heard = peers.changed(), if deleting => if heard.is_err() { return },
                     heard = changed.changed() => if heard.is_err() { return },
                     heard = sessions.changed_beyond_moments() => if !heard { return },
                     () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkOfferEnd, wait), if limit.is_some() => {},
@@ -898,13 +904,29 @@ impl Work {
             return View { stale: Some(GONE.into()), base: "gone".into(), ..shown };
         };
         let found = self.found(row);
+        let stale = found.row["box"].as_str().and_then(|key| {
+            let Some(peer) = &found.there else { return Some("Checking where this bot runs.".into()) };
+            let view = self.peers.view();
+            let on = name_of(peer);
+            let standing = view.standing(peer.key, self.peers.now());
+            if !view.relay_connected || standing.away() {
+                Some(format!("{} is on {on}, which is offline. Delete it when it’s back.", found.name))
+            } else if matches!(standing, Standing::Updating) {
+                Some(format!("{on} is updating. Delete {} when it’s back.", found.name))
+            } else if view.confirmed_announcement(key).is_none() {
+                Some(format!("Waiting for {on} to answer."))
+            } else if !view.advertises(&peer.key, DELETE_NAMED) {
+                Some(format!("Update Kuvo on {on} to check the name before deleting {}.", found.name))
+            } else { None }
+        });
         let takes: Vec<&str> = found.row["deletes"].as_array().into_iter().flatten().filter_map(|line| line["words"].as_str()).collect();
         let mut changes = vec![Change { style: Style::Text, ..line("deletes", "What goes", &takes.join("\n")) }];
         if let Some(on) = found.row["computer"].as_str() { changes.insert(0, line("computer", "Runs on", on)); }
         View {
             asks: Some((format!("Delete {}?", found.name), "This can’t be undone.".into())),
             look: found.row.get("look").cloned(),
-            verb: Some("Delete".into()),
+            verb: stale.is_none().then(|| "Delete".into()),
+            stale,
             reject: Some("Keep".into()),
             named: Some(not_deleted(&found.name)),
             base: found.name,
@@ -1082,19 +1104,15 @@ impl Work {
     async fn delete_proposed(&self, payload: &Value, answer: &Answer) -> Result<Done, Refusal> {
         // (The name they saw: an answer to an older one isn't taken.)
         let name = answer.base.as_str();
-        let waits = match self.list.delete_for(payload["bot"].as_str().unwrap_or_default(), &answer.request.caller).await {
-            Ok(waits) => waits,
-            // (Gone already: a first answer that was cut short.)
-            Err((404, _)) => false,
-            Err((status, why)) => {
-                let status = if status == 503 { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::CONFLICT };
-                return Err(Refusal::new(status, why));
-            }
-        };
-        let words = if waits { "Deleted. It goes from its computer once that’s connected." } else { "Deleted." };
+        let conflict = |why: String| Refusal::new(StatusCode::CONFLICT, why);
+        let found = self.all_bots().into_iter().find(|row| row["id"] == payload["bot"])
+            .map(|row| self.found(row)).ok_or_else(|| conflict(GONE.into()))?;
+        let caller = if found.there.is_some() { self.asking(&answer.session).await } else { None };
+        let given = Map::from_iter([("bot".into(), json!(found.id)), ("name".into(), json!(name))]);
+        self.bots_do(found.there.as_ref(), caller.as_ref(), "delete", given).await.map_err(|failed| conflict(failed.why))?;
         Ok(Done {
             line: format!("You deleted the bot {name}."),
-            words: words.into(),
+            words: "Deleted.".into(),
             told: format!("The user deleted the bot {name}."),
             ..Done::default()
         })

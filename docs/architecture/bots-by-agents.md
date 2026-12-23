@@ -75,5 +75,7 @@ since is never undone. A change whose Undo can't be kept is taken back.
 **On another computer** all of it goes through one peer call (`Tool::Bots`, feature
 `bots.by-agents`) to the computer the bot is on, which checks models, projects and wake-ups by its
 own clock. That computer trusts the one with the card for the person's yes. An older computer can't
-take the call: the agent says so and points to New Bot. Deleting uses the ordinary deletion, which
-waits for a computer that's away.
+take the call. The agent points to New Bot. Delete on a card waits for the owner to advertise
+`bots.delete-named`. Once available, a press sends the approved name to the owner, which checks it
+under the bot’s edit lock. A rename leaves the card open for another answer. Delete in Bot Settings
+can still queue a deletion while that computer is away.
