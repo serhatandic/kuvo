@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - A group chat now waits for a bot or session to start answering. It could close or skip a member while their turn was still starting.
+- Storage lists your worktrees while Kuvo checks which ones can be put away. If it can’t check their sessions, every worktree stays in place.
 - On a computer with many sessions, Kuvo no longer reads all of them again and again for Usage Insights. That kept one to two cores busy all day and slowed the whole computer. Each session is now read once after it changes. After this update, many of them are read one more time.
 - Kuvo connects sooner after it starts on a Mac whose disk is busy. It used to wait for macOS to start watching each of its folders, 20 seconds and more at times.
 - The steps of a reply, like “12 steps”, now open right above the line you press, and that line stays where it is. They used to open further up, between the paragraphs, and push the line out of view. A quiet line says what the agent wrote before each run of steps. A long turn shows its latest 20 steps first, with **Show 39 earlier steps** above them. You can open them with the keyboard too.

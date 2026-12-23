@@ -34,6 +34,42 @@ impl Here {
 }
 
 #[tokio::test]
+async fn storage_finishes_with_a_reason_when_the_inventory_never_answers() {
+    let here = Here::new().await;
+    let second = here.another("second", 1).await;
+    here.agents.stalled.store(true, Ordering::SeqCst);
+    tokio::time::pause();
+    let catalog = kuvo_engine::SessionCatalog::default();
+    let mut changes = here.owner.merges.changed.subscribe();
+    let (first, ready) = here.owner.for_storage(&catalog).unwrap();
+    assert!(!ready);
+    assert_eq!(first[0].root, here.root);
+    assert!(matches!(first[0].stands, Stands::Stays(_)));
+    // A changed list mustn't start the wait over.
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(20)).await;
+    std::fs::rename(&second, second.with_file_name("elsewhere")).unwrap();
+    let (updated, ready) = here.owner.for_storage(&catalog).unwrap();
+    assert!(!ready);
+    assert_eq!(updated.len(), 1);
+    tokio::time::timeout(Duration::from_secs(15), changes.changed()).await.unwrap().unwrap();
+    let (failed, finished) = here.owner.for_storage(&catalog).unwrap();
+    assert!(finished);
+    assert_eq!(failed[0].root, here.root);
+    assert!(matches!(failed[0].stands, Stands::Stays(_)));
+    assert_ne!(failed[0].stands, first[0].stands);
+}
+
+#[tokio::test]
+async fn an_unreadable_session_keeps_even_old_worktrees_on_a_full_disk() {
+    let here = Here::new().await;
+    here.agents.unreadable.store(true, Ordering::SeqCst);
+    let full = |_: &Path| Some(DiskSpace { available: GB, total: 500 * GB });
+    here.round_in(20, &full, &|| false).await;
+    assert!(here.root.join("code.txt").exists());
+}
+
+#[tokio::test]
 async fn a_round_puts_away_what_nobody_used_for_two_weeks_and_nothing_else() {
     let here = Here::new().await;
     let lately = here.another("lately", 3).await;

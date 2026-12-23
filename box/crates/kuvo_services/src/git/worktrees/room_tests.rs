@@ -22,6 +22,7 @@ pub(super) struct Agents {
     pub(super) told: Mutex<BTreeMap<(String, String), Option<String>>>,
     /// One of their sessions can't be read.
     pub(super) unreadable: AtomicBool,
+    pub(super) stalled: AtomicBool,
 }
 
 impl AgentSessionSource for Agents {
@@ -41,6 +42,9 @@ impl AgentSessionSource for Agents {
         })
     }
     fn worktree_inventory(&self) -> AgentSessionRead<'_> {
+        if self.stalled.load(Ordering::SeqCst) {
+            return Box::pin(std::future::pending());
+        }
         if self.unreadable.load(Ordering::SeqCst) {
             return Box::pin(async { Err(std::io::Error::other("ses_one can't be read")) });
         }
@@ -126,6 +130,7 @@ impl Here {
             left_running: Mutex::default(),
             told: Mutex::default(),
             unreadable: AtomicBool::default(),
+            stalled: AtomicBool::default(),
         });
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
         let here = Self { owner: on(engine, home.path()), home, _base: base, project, root, agents };

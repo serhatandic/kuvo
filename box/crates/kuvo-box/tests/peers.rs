@@ -6139,26 +6139,68 @@ async fn storage_lists_every_worktree_before_it_knows_their_sizes() {
     }).collect::<Vec<_>>();
     write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":trees}));
     let (_resident, record) = start(home.path()).await;
+    let at = time::Instant::now();
     let (status, mut stream) = request_start(&record, "GET", "kuvo/settings/tabs/storage/events", None, true).await;
     assert_eq!(status, 200);
-    let items = |tab: &Value| {
-        let row = tab["sections"][0]["groups"].as_array().unwrap().iter()
+    let row = |tab: &Value, id: &str| {
+        tab["sections"][0]["groups"].as_array().unwrap().iter()
             .flat_map(|group| group["rows"].as_array().unwrap())
-            .find(|row| row["id"] == "worktrees-in-use").unwrap();
-        row["pick"]["items"].as_array().unwrap().clone()
+            .find(|row| row["id"] == id).cloned().unwrap_or_default()
     };
+    let items = |tab: &Value| row(tab, "worktrees-in-use")["pick"]["items"].as_array().unwrap().clone();
     let first = next_line(&mut stream).await;
+    eprintln!("First Storage event with 270 worktrees in {:?}", at.elapsed());
     assert_ne!(first["sections"][0]["timedOut"], true);
     assert_eq!(items(&first).len(), trees.len());
+    assert_eq!(row(&first, "worktrees-done")["state"], "going");
     // Nothing is known to have been worked on in them, so none can go from here.
     assert!(items(&first).iter().all(|item| item["can"]["why"].is_string()));
     let measured = time::timeout(Duration::from_secs(120), async {
         loop {
-            let items = items(&next_line(&mut stream).await);
+            let tab = next_line(&mut stream).await;
+            if row(&tab, "worktrees-done")["state"] == "going" { continue; }
+            let items = items(&tab);
             if items.iter().all(|item| item["value"].as_u64().is_some_and(|bytes| bytes >= 10_000)) { break items; }
         }
     }).await.unwrap();
     assert_eq!(measured.len(), trees.len());
+    assert!(measured.iter().all(|item| item["can"]["why"].is_string()));
+}
+
+#[tokio::test]
+async fn storage_keeps_worktrees_when_a_session_cannot_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    fixture(home.path(), "", 1, None);
+    let root = home.path().join("trees/project");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("work"), b"keep").unwrap();
+    write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":[
+        {"project":home.path(),"root":root,"branch":"kuvo/project"}
+    ]}));
+    seed_read_session(home.path(), "ses_old", None, root.to_str().unwrap(), None);
+    write(home.path(), "agents/sessions/ses_unreadable/session.json", json!("broken"));
+    let (_resident, record) = start(home.path()).await;
+    let (code, mut stream) = request_start(&record, "GET", "kuvo/settings/tabs/storage/events", None, true).await;
+    assert_eq!(code, 200);
+    time::timeout(Duration::from_secs(60), async {
+        loop {
+            let tab = next_line(&mut stream).await;
+            let rows = tab["sections"][0]["groups"].as_array().unwrap().iter()
+                .flat_map(|group| group["rows"].as_array().unwrap()).collect::<Vec<_>>();
+            let work = rows.iter().find(|row| row["id"] == "worktrees-in-use").expect("worktree stays listed");
+            let items = work["pick"]["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1);
+            assert!(items[0]["can"]["why"].is_string());
+            let done = rows.iter().find(|row| row["id"] == "worktrees-done");
+            assert!(done.is_none_or(|row| row.get("actions").is_none()));
+            if done.is_none_or(|row| row["state"] != "going") {
+                let (status, _) = request(&record, "POST", "kuvo/settings/storage/worktrees-in-use/put-away",
+                    Some(json!({"was":work["revision"],"values":{"trees":[items[0]["id"]]}})), true).await;
+                assert_eq!(status, 403);
+                break;
+            }
+        }
+    }).await.expect("the check reported that the sessions could not be read");
 }
 
 #[tokio::test]

@@ -226,14 +226,90 @@ pub(crate) struct Seen {
     pub(crate) unused: Option<Duration>,
 }
 
+#[derive(Clone, Default)]
+struct Assessment {
+    seen: Vec<Seen>,
+    look: Vec<(usize, Tree)>,
+}
+
+/// A display read only. Putting a worktree away always asks for a fresh inventory.
+struct Check {
+    trees: Vec<Tree>,
+    revision: Option<(String, u64)>,
+    job: Job,
+    result: tokio::sync::watch::Receiver<Option<(Instant, Option<Assessment>)>>,
+}
+
+/// The sessions whose pull request is merged.
+pub(crate) fn merged(catalog: &kuvo_engine::SessionCatalog) -> BTreeSet<String> {
+    catalog.rows().filter(|(_, row)| row.fact("pull").is_some_and(|pull| pull["state"] == "merged"))
+        .map(|(id, _)| id.to_owned()).collect()
+}
+
 impl Owner {
-    /// The worktrees whose folders are here. `merged`: the sessions whose pull request is. Whether
-    /// Git sees one's work merged is looked up behind, so the second answer says if all of it's in.
-    pub(crate) async fn seen(&self, merged: &BTreeSet<String>) -> std::io::Result<(Vec<Seen>, bool)> {
+    fn present(&self) -> std::io::Result<Vec<Tree>> {
         let records = read(&self.home).map_err(|_| std::io::Error::other("The worktree records can't be read."))?;
-        let trees: Vec<_> = records.worktrees.into_iter().filter(|tree| !left_empty(&tree.root)).collect();
+        Ok(records.worktrees.into_iter().filter(|tree| !left_empty(&tree.root)).collect())
+    }
+
+    /// The list never waits for session files, their watches, or Git. Until the sessions
+    /// are checked, even a worktree that looks unused stays.
+    pub(crate) fn for_storage(&self, catalog: &kuvo_engine::SessionCatalog) -> std::io::Result<(Vec<Seen>, bool)> {
+        let trees = self.present()?;
+        let revision = catalog.revision().map(|at| (at.epoch.to_owned(), at.seq));
+        let job = self.job();
+        let mut current = self.merges.check.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if trees.is_empty() {
+            *current = None;
             return Ok((Vec::new(), true));
+        }
+        let disabled = |why: &str, finished| {
+            let seen = trees.iter().map(|tree| Seen {
+                root: tree.root.clone(), project: tree.project.clone(), branch: tree.branch.clone(),
+                title: None, used: None, stands: Stands::Stays(why.to_owned()), unused: None,
+            }).collect();
+            Ok((seen, finished))
+        };
+        let checking = || disabled("Looking for worktrees you’re done with…", false);
+        if let Some(check) = current.as_ref() {
+            // A busy session list mustn't restart the wait on every change. Only
+            // use a successful answer for the trees and revision it checked.
+            match &*check.result.borrow() {
+                None => return checking(),
+                Some((at, None)) if at.elapsed() < Duration::from_secs(10) =>
+                    return disabled("The sessions here couldn’t be read.", true),
+                Some((at, Some(checked))) if at.elapsed() < Duration::from_secs(10)
+                    && check.trees == trees && check.revision == revision && check.job == job =>
+                    return Ok(self.with_merges(checked.clone())),
+                _ => {}
+            }
+        }
+        let (send, result) = tokio::sync::watch::channel(None);
+        *current = Some(Check { trees: trees.clone(), revision, job, result });
+        let owner = self.clone();
+        let pending = checking();
+        let merged = merged(catalog);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = send.closed() => {}
+                checked = tokio::time::timeout(Duration::from_secs(30), owner.assess(trees, &merged)) => {
+                    if send.send(Some((Instant::now(), checked.ok().and_then(Result::ok)))).is_ok() {
+                        owner.merges.changed.send_replace(());
+                    }
+                }
+            }
+        });
+        pending
+    }
+
+    pub(crate) async fn seen(&self, merged: &BTreeSet<String>) -> std::io::Result<(Vec<Seen>, bool)> {
+        let checked = self.assess(self.present()?, merged).await?;
+        Ok(self.with_merges(checked))
+    }
+
+    async fn assess(&self, trees: Vec<Tree>, merged: &BTreeSet<String>) -> std::io::Result<Assessment> {
+        if trees.is_empty() {
+            return Ok(Assessment::default());
         }
         let rows = self.engine.worktree_sessions().await?;
         let now = SystemTime::now();
@@ -269,6 +345,10 @@ impl Owner {
                 unused,
             });
         }
+        Ok(Assessment { seen, look })
+    }
+
+    fn with_merges(&self, Assessment { mut seen, look }: Assessment) -> (Vec<Seen>, bool) {
         let (at, trees): (Vec<_>, Vec<_>) = look.into_iter().unzip();
         let merged = self.merges.of(trees);
         for (at, merged) in at.into_iter().zip(merged.iter().flatten()) {
@@ -277,7 +357,7 @@ impl Owner {
                 seen[at].unused = None;
             }
         }
-        Ok((seen, merged.is_some()))
+        (seen, merged.is_some())
     }
 }
 
@@ -285,6 +365,7 @@ impl Owner {
 /// since, looked up behind the page that asks.
 #[derive(Default)]
 pub(crate) struct Merges {
+    check: std::sync::Mutex<Option<Check>>,
     scan: std::sync::Mutex<Option<Scan>>,
     pub(crate) changed: tokio::sync::watch::Sender<()>,
 }
