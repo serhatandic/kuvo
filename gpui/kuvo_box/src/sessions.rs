@@ -68,6 +68,10 @@ pub struct Facts {
     /// first, then the newest).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Vec<String>>,
+    /// Its sub-sessions, as the box orders them (`SUB_SESSIONS`): its subagents, its side chats, and
+    /// the sessions and reviews it started. None when it has none.
+    #[serde(default, rename = "subSessions", skip_serializing_if = "Option::is_none")]
+    pub sub_sessions: Option<Vec<String>>,
     /// How a subagent takes your messages, as its box says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub messages: Option<Messages>,
@@ -476,14 +480,19 @@ pub const SETUP_LISTS: &str = "line.setup-lists";
 
 /// The setup's sessions and projects, across your computers.
 pub const MERGED_SESSIONS: &str = "line.merged-sessions";
-pub const MERGED_SESSIONS_ROUTE: &str = "kuvo/setup/sessions/list/events";
+/// (With a session another started only under that one, where the box says sub-sessions; an
+/// earlier one reads the route without it.)
+pub const MERGED_SESSIONS_ROUTE: &str = "kuvo/setup/sessions/list/events?started=under";
+
+/// Whether the merged list says each session's sub-sessions (`subSessions`).
+pub const SUB_SESSIONS: &str = "sessions.sub-sessions";
 
 /// Whether the merged list can say only what changed: each line after the first has only the
 /// sessions changed since the one before, rather than every one again.
 pub const MERGED_SESSIONS_CHANGES: &str = "line.merged-sessions.changes";
 
 /// The merged list, each line after the first with only the sessions changed.
-pub const MERGED_SESSIONS_CHANGES_ROUTE: &str = "kuvo/setup/sessions/list/events?changes=rows";
+pub const MERGED_SESSIONS_CHANGES_ROUTE: &str = "kuvo/setup/sessions/list/events?started=under&changes=rows";
 
 fn start_project<'de, D: serde::Deserializer<'de>>(decoder: D) -> std::result::Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(decoder).map(Some)
@@ -580,6 +589,19 @@ impl Listing {
     /// What its box says of session `id`: as it's listed, else as it was before it was let go.
     pub fn facts(&self, id: &str) -> Option<&Facts> {
         self.sessions.get(id).or_else(|| self.former.get(id))
+    }
+
+    /// Session `id`'s sub-sessions, in the box's order.
+    pub fn sub_sessions(&self, id: &str) -> &[String] {
+        self.facts(id).and_then(|facts| facts.sub_sessions.as_deref()).unwrap_or_default()
+    }
+
+    /// The session `id` is a sub-session of, as the box lists them.
+    pub fn lead_of(&self, id: &str) -> Option<&str> {
+        self.sessions
+            .iter()
+            .find(|(_, facts)| facts.sub_sessions.as_ref().is_some_and(|subs| subs.iter().any(|sub| sub == id)))
+            .map(|(lead, _)| lead.as_str())
     }
 
     /// The unread targets in the order supplied by the box.

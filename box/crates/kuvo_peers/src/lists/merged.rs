@@ -16,6 +16,8 @@ type ArchivedGroup = GetKuvoSessionsListStatus200ArchivedGroupsItem;
 pub(super) struct Made {
     pub(super) line: SidebarLine,
     pub(super) peers: PeerParts,
+    /// Whose sub-session each row is.
+    pub(super) leads: sub_sessions::Leads,
     /// This computer's archived groups.
     pub(super) local_archived: Vec<ArchivedGroup>,
 }
@@ -33,6 +35,8 @@ pub(super) struct PeerParts {
 #[derive(Default)]
 pub struct MergedList {
     kept: Option<Kept>,
+    /// Its lists have a session another started only under that one (`list_under`).
+    under: bool,
     /// How many times it was made whole.
     #[cfg(test)]
     wholes: usize,
@@ -47,6 +51,7 @@ struct Kept {
     /// Those Chats lists, and those Pinned lists.
     chats: BTreeSet<String>,
     pinned: BTreeSet<String>,
+    under: bool,
     from: MadeFrom,
 }
 
@@ -149,6 +154,11 @@ pub enum Next {
 }
 
 impl MergedList {
+    /// The list for a follower that draws what a session started `under` it, or beside it.
+    pub fn new(under: bool) -> Self {
+        Self { under, ..Self::default() }
+    }
+
     /// The list as it is now.
     pub fn line(&self) -> Option<&SidebarLine> {
         self.kept.as_ref().map(|kept| &kept.made.line)
@@ -165,11 +175,14 @@ impl MergedList {
         {
             self.wholes += 1;
         }
-        let Some(made) = view.sidebar_made(now) else {
+        let Some(mut made) = view.sidebar_made(now) else {
             self.kept = None;
             return Next::Unlisted;
         };
-        let kept = Kept::new(made, MadeFrom::of(view, now));
+        if self.under {
+            list_under(&made.leads, &made.line.sessions, &mut made.line.projects, &mut made.line.chats);
+        }
+        let kept = Kept::new(made, self.under, MadeFrom::of(view, now));
         let next = match self.kept.take() {
             None => Next::Whole,
             Some(before) => match sidebar_changes(&before.made.line, &kept.made.line) {
@@ -213,13 +226,13 @@ impl MergedList {
 }
 
 impl Kept {
-    fn new(made: Made, from: MadeFrom) -> Self {
+    fn new(made: Made, under: bool, from: MadeFrom) -> Self {
         let rows = |keep: fn(&Facts) -> bool| -> BTreeSet<String> {
             made.line.sessions.iter().filter(|(_, facts)| keep(facts)).map(|(id, _)| id.clone()).collect()
         };
         let (unread, asked) = (rows(|facts| facts.unread.is_some()), rows(|facts| facts.asked.is_some()));
         let (chats, pinned) = (rows(in_chats), rows(in_pinned));
-        Self { made, unread, asked, chats, pinned, from }
+        Self { made, unread, asked, chats, pinned, under, from }
     }
 
     /// The list after a change of this computer's rows alone, applied to it row by row; none
@@ -240,10 +253,13 @@ impl Kept {
         let mut sessions = BTreeMap::new();
         let mut left = Vec::new();
         let mut archived_touched = false;
+        // (Sessions whose sub-sessions may have changed with these rows.)
+        let mut touched = BTreeSet::new();
         for (id, row) in changed {
             let mut facts = named_session(row.facts.clone());
             facts.computer = Some(self.from.local.clone());
             let was = line.sessions.get(id);
+            facts.sub_sessions = was.and_then(|was| was.sub_sessions.clone());
             archived_touched |= facts.archived == Some(true) || was.is_some_and(|was| was.archived == Some(true));
             if was == Some(&facts) {
                 continue;
@@ -256,6 +272,7 @@ impl Kept {
             ] {
                 if on { set.insert(id.clone()) } else { set.remove(id) };
             }
+            self.made.leads.change(id, was, Some(&facts), &mut touched);
             line.sessions.insert(id.clone(), facts.clone());
             sessions.insert(id.clone(), facts);
         }
@@ -266,7 +283,17 @@ impl Kept {
                 self.asked.remove(id);
                 self.chats.remove(id);
                 self.pinned.remove(id);
+                self.made.leads.change(id, Some(&was), None, &mut touched);
                 left.push(id.clone());
+            }
+        }
+        for id in touched {
+            let told = self.made.leads.subs(&id, &line.sessions);
+            if let Some(facts) = line.sessions.get_mut(&id)
+                && facts.sub_sessions != told
+            {
+                facts.sub_sessions = told;
+                sessions.insert(id, facts.clone());
             }
         }
         // (The rest of the list whole, as `View::sidebar` makes it, with the other computers'
@@ -328,7 +355,10 @@ impl Kept {
         let cut = |ids: &BTreeSet<String>| {
             cut_list(ids.iter().filter_map(|id| line.sessions.get_key_value(id)), FIRST_SHOWN)
         };
-        let (chats, pinned) = (cut(&self.chats), cut(&self.pinned));
+        let (mut chats, pinned) = (Some(cut(&self.chats)), cut(&self.pinned));
+        if self.under {
+            list_under(&self.made.leads, &line.sessions, &mut projects, &mut chats);
+        }
         let mut pull_reasons = BTreeMap::new();
         if let Some(reason) = &list.pull_reason {
             pull_reasons.insert(local.id.clone(), reason.clone());
@@ -338,7 +368,7 @@ impl Kept {
             unread_sessions: Some(unread.into_iter().map(|target| GetKuvoSessionsListStatus200UnreadSessionsItem {
                 session: target.session, root: target.root, project: target.project, unread: target.unread.into(),
             }).collect()),
-            chats: Some(chats),
+            chats,
             pinned: Some(pinned),
             at: format!("{}.{}", list.epoch, list.seq),
             full: Some(true),

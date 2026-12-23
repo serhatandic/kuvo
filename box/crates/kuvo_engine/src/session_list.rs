@@ -2888,7 +2888,7 @@ fn sides_answer(snapshot: &Arc<Snapshot>, main: &str) -> Value {
 pub(crate) fn register(
     list: LocalSessions,
     routes: &mut Registry,
-    merged_page: impl Fn(&str, usize, u32) -> Option<page::Status200> + Send + Sync + 'static,
+    merged_page: impl Fn(&str, usize, u32, bool) -> Option<page::Status200> + Send + Sync + 'static,
 ) {
     let local = list.clone();
     routes.register::<sides::Spec, _, _>(Access::Any, move |call| {
@@ -2975,10 +2975,12 @@ pub(crate) fn register(
                 })?;
             let cut = CutList::named(&project);
             let cursor = crate::query(&call.request.path, "cursor").filter(|value| !value.is_empty());
-            // (Chats and Pinned are in the setup's list too, by the same key: its cursor says so.)
-            let setup = cut.is_some() && cursor.as_deref().is_some_and(|cursor| cursor.starts_with('m'));
+            // (Chats and Pinned are in the setup's list too, by the same key: its cursor says so. So
+            // does one of a list with the sessions another started under it, `started=under`.)
+            let under = cursor.as_deref().is_some_and(|cursor| cursor.starts_with('u'));
+            let setup = under || (cut.is_some() && cursor.as_deref().is_some_and(|cursor| cursor.starts_with('m')));
             let (shown, step) = cursor
-                .map_or(Some((FIRST_SHOWN, 0)), |cursor| parse_cursor(&cursor, if setup { 'm' } else { 's' }))
+                .map_or(Some((FIRST_SHOWN, 0)), |cursor| parse_cursor(&cursor, if under { 'u' } else if setup { 'm' } else { 's' }))
                 .ok_or_else(|| {
                     Refusal::new(StatusCode::BAD_REQUEST, "That cursor isn't one this box gave. Read the list again.")
                 })?;
@@ -2998,7 +3000,7 @@ pub(crate) fn register(
             }
             // Page keys only select facts from the local or merged inventory.
             if peer_project.is_some() || setup {
-                return merged_page(&project, shown, step)
+                return merged_page(&project, shown, step, under)
                     .map(RouteReply::json::<200>)
                     .ok_or_else(|| {
                         Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The session list isn’t ready.")

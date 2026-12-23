@@ -359,3 +359,236 @@ fn a_sandbox_is_on_standby_only_while_it_said_so_and_its_plan_is_live() {
     view.rental_plans = Some(Arc::new([(PEER, plan("paused"))].into()));
     assert!(away(&view));
 }
+
+/// A session's sub-sessions are its subagents, side chats, and the sessions and reviews it
+/// started, wherever they run: those waiting on you first, then at work, then the newest. They're
+/// told when they change and only then, and never to another computer.
+#[test]
+fn a_session_lists_everything_it_started_and_says_so_only_when_that_changes() {
+    let run = tempfile::tempdir().unwrap();
+    let member = Member { id: None, key: PEER, address: None, name: "Other".into(), kind: ComputerKind::Machine };
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![member] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let mut list = LocalList { epoch: "fixture".into(), seq: 1, needs_you: Some(vec![]), ..LocalList::default() };
+    let put = |list: &mut LocalList, id: &str, kind: &str, more: Value| {
+        list.sessions.insert(id.into(), here(kind, id, more));
+        list.seq += 1;
+    };
+    put(&mut list, "ses_lead", "project", json!({"project": "/work/app"}));
+    put(&mut list, "ses_talk", "chat", json!({}));
+    put(&mut list, "ses_alone", "chat", json!({}));
+    put(&mut list, "ses_agent", "subagent", json!({"parent": "ses_lead", "created": 5}));
+    put(&mut list, "ses_side", "hidden", json!({"sideOf": "ses_lead", "created": 6}));
+    put(&mut list, "ses_started", "project", json!({"project": "/work/app", "line": ["ses_first", "ses_lead"], "created": 7}));
+    put(&mut list, "ses_review", "hidden", json!({"reviewPart": true, "line": ["ses_lead"], "created": 8}));
+    // Not among them: one archived, one that moved away, a run of Kuvo's own, one a sub-session
+    // started, and what a bot started.
+    put(&mut list, "ses_old", "subagent", json!({"parent": "ses_lead", "archived": true}));
+    put(&mut list, "ses_moved", "chat", json!({"line": ["ses_lead"], "away": true}));
+    put(&mut list, "ses_own", "hidden", json!({"line": ["ses_lead"]}));
+    put(&mut list, "ses_deeper", "subagent", json!({"parent": "ses_started"}));
+    put(&mut list, "ses_bot", "bot", json!({"bot": "bot_mira"}));
+    put(&mut list, "ses_bots", "chat", json!({"line": ["ses_bot"]}));
+    put(&mut list, "ses_chats", "subagent", json!({"parent": "ses_talk"}));
+    // One of them runs on the other computer.
+    let copy = |rows: Vec<Arc<Session>>| Arc::new(ListCopy {
+        at: NOW,
+        seen: NOW,
+        value: Lists {
+            sessions: rows, projects: vec![], waiting: vec![], queues: vec![], catalog: Catalog::default(),
+            agent_signed_in: None, bots: None, pull_reason: None,
+        },
+    });
+    view.lists.insert(PEER, copy(vec![there("ses_there", "Over there", json!({"line": ["ses_lead"], "created": 9}))]));
+    let mut merged = MergedList::default();
+    let mut told = BTreeMap::new();
+    let mut step = |merged: &mut MergedList, view: &mut View, list: &LocalList| -> Vec<String> {
+        view.local = Arc::new(Local { list: Some(list.clone()), ..(*view.local).clone() });
+        let next = merged.next(view, NOW);
+        let said = if let Next::Changed { sessions, .. } = &next { sessions.keys().cloned().collect() } else { vec![] };
+        take(&mut told, merged, next);
+        holds(merged, &told, view);
+        said
+    };
+    let subs = |merged: &MergedList, id: &str| merged.line().unwrap().sessions[id].sub_sessions.clone().unwrap_or_default();
+
+    step(&mut merged, &mut view, &list);
+    assert_eq!(subs(&merged, "ses_lead"), ["ses_there", "ses_review", "ses_started", "ses_side", "ses_agent"]);
+    assert_eq!(subs(&merged, "ses_talk"), ["ses_chats"], "a chat's too");
+    assert_eq!(subs(&merged, "ses_started"), ["ses_deeper"]);
+    for none in ["ses_alone", "ses_bot", "ses_agent"] {
+        assert_eq!(merged.line().unwrap().sessions[none].sub_sessions, None, "{none}");
+    }
+    // One at work, then another waiting on you: in front, and the lead's row told with theirs.
+    put(&mut list, "ses_agent", "subagent", json!({"parent": "ses_lead", "created": 5, "atWork": true}));
+    assert_eq!(step(&mut merged, &mut view, &list), ["ses_agent", "ses_lead"]);
+    assert_eq!(subs(&merged, "ses_lead")[0], "ses_agent");
+    put(&mut list, "ses_side", "hidden", json!({"sideOf": "ses_lead", "created": 6, "asked": 30}));
+    assert_eq!(step(&mut merged, &mut view, &list), ["ses_lead", "ses_side"]);
+    assert_eq!(subs(&merged, "ses_lead")[..2], ["ses_side", "ses_agent"]);
+    // Active again with the order the same: its own row alone.
+    put(&mut list, "ses_agent", "subagent", json!({"parent": "ses_lead", "created": 5, "atWork": true, "updated": 50}));
+    assert_eq!(step(&mut merged, &mut view, &list), ["ses_agent"]);
+    // The lead's own row written again keeps them.
+    put(&mut list, "ses_lead", "project", json!({"project": "/work/app", "updated": 60}));
+    assert_eq!(step(&mut merged, &mut view, &list), ["ses_lead"]);
+    assert_eq!(subs(&merged, "ses_lead").len(), 5);
+    // One archived, one deleted: gone from it. The last of a chat's: the field goes too.
+    put(&mut list, "ses_started", "project", json!({"project": "/work/app", "line": ["ses_lead"], "created": 7, "archived": true}));
+    list.sessions.remove("ses_review");
+    list.sessions.remove("ses_chats");
+    assert_eq!(step(&mut merged, &mut view, &list), ["ses_lead", "ses_started", "ses_talk"]);
+    assert_eq!(subs(&merged, "ses_lead"), ["ses_side", "ses_agent", "ses_there"]);
+    assert_eq!(merged.line().unwrap().sessions["ses_talk"].sub_sessions, None);
+    assert_eq!(merged.wholes, 1, "all of it row by row");
+    // The lead deleted, and back.
+    let lead = list.sessions.get("ses_lead").unwrap().clone();
+    list.sessions.remove("ses_lead");
+    list.seq += 1;
+    step(&mut merged, &mut view, &list);
+    list.sessions.insert("ses_lead".into(), lead);
+    list.seq += 1;
+    step(&mut merged, &mut view, &list);
+    assert_eq!(subs(&merged, "ses_lead"), ["ses_side", "ses_agent", "ses_there"]);
+    // The other computers are told none of it.
+    let published = serde_json::to_string(&view.local.publication().unwrap()).unwrap();
+    assert!(!published.contains("subSessions"), "{published}");
+}
+
+/// What a list of 100 sessions costs with its sub-sessions: nothing between computers, and on this
+/// computer's own line only the ids. (`--nocapture` prints the bytes.)
+#[test]
+fn sub_sessions_cost_the_relay_nothing() {
+    let run = tempfile::tempdir().unwrap();
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let mut list = LocalList { epoch: "fixture".into(), seq: 1, needs_you: Some(vec![]), ..LocalList::default() };
+    // 100 sessions, every fourth with three subagents.
+    let id = |n: usize| format!("ses_{n:026}");
+    for n in 0..100 {
+        list.sessions.insert(id(n), here("project", &format!("Review the release changes, part {n}"), json!({"project": "/work/app"})));
+        for sub in (0..3).filter(|_| n % 4 == 0) {
+            list.sessions.insert(id(1000 + n * 10 + sub), here("subagent", "Check one part of it", json!({"parent": id(n), "created": sub})));
+        }
+    }
+    view.local = Arc::new(Local { list: Some(list), ..(*view.local).clone() });
+    let mut line = view.sidebar(NOW).unwrap();
+    let size = |line: &SidebarLine| serde_json::to_vec(line).unwrap().len();
+    let with = size(&line);
+    for facts in line.sessions.values_mut() {
+        facts.sub_sessions = None;
+    }
+    let without = size(&line);
+    let relay = serde_json::to_vec(&view.local.publication().unwrap()).unwrap();
+    println!("this computer's line: {without} bytes before, {with} after; to another computer: {} before and after", relay.len());
+    assert!(!String::from_utf8(relay).unwrap().contains("subSessions"));
+    // (An id and its quotes and comma for each of 75, and the field's name for each of 25.)
+    assert!(with - without <= 75 * 33 + 25 * 20, "{}", with - without);
+}
+
+/// For an app that draws what a session started under it (`started=under`), that row is only there:
+/// out of its project's list and Chats, their totals and pages. One keeps its own row while it's
+/// pinned, or when its starter is a bot, archived, in another list or itself under another. Any
+/// other app's lists are as they were.
+#[test]
+fn a_started_session_is_only_under_its_starter_for_an_app_that_draws_it_there() {
+    let run = tempfile::tempdir().unwrap();
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let mut list = LocalList { epoch: "fixture".into(), seq: 1, needs_you: Some(vec![]), ..LocalList::default() };
+    let put = |list: &mut LocalList, id: &str, kind: &str, updated: u64, more: Value| {
+        let mut facts = json!({"updated": updated});
+        if kind == "project" {
+            facts["project"] = json!("/work/app");
+        }
+        facts.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        list.sessions.insert(id.into(), here(kind, id, facts));
+        // (Its project as this computer's own list says it: every row beside the others.)
+        let rows: BTreeMap<_, _> = list.sessions.iter().map(|(id, row)| (id.clone(), row.facts.clone())).collect();
+        for key in ["/work/app", "/work/site"] {
+            let first = serde_json::to_value(page(&rows, key, 6, 0)).unwrap();
+            let mut facts = json!({"asking": 0, "working": 0, "shown": first["sessions"], "total": first["total"]});
+            if !first["more"].is_null() {
+                facts["more"] = first["more"].clone();
+            }
+            list.projects.insert(key.into(), serde_json::from_value(facts).unwrap());
+        }
+        list.seq += 1;
+    };
+    put(&mut list, "ses_lead", "project", 10, json!({}));
+    for n in 0..8 {
+        put(&mut list, &format!("ses_other{n}"), "project", 20 + n, json!({}));
+    }
+    put(&mut list, "ses_part", "project", 90, json!({"line": ["ses_lead"]}));
+    // What keeps its own row.
+    put(&mut list, "ses_deeper", "project", 80, json!({"line": ["ses_lead", "ses_part"]}));
+    put(&mut list, "ses_bot", "bot", 1, json!({"bot": "bot_mira"}));
+    put(&mut list, "ses_bots", "project", 70, json!({"line": ["ses_bot"]}));
+    put(&mut list, "ses_site", "project", 60, json!({"project": "/work/site", "line": ["ses_lead"]}));
+    put(&mut list, "ses_old", "project", 1, json!({"archived": true}));
+    put(&mut list, "ses_olds", "project", 50, json!({"line": ["ses_old"]}));
+    // Two that say they started each other: neither goes missing.
+    put(&mut list, "ses_round1", "project", 41, json!({"line": ["ses_round2"]}));
+    put(&mut list, "ses_round2", "project", 40, json!({"line": ["ses_round1"]}));
+    put(&mut list, "ses_talk", "chat", 5, json!({}));
+    put(&mut list, "ses_talks", "chat", 6, json!({"line": ["ses_talk"]}));
+
+    let (mut merged, mut told) = (MergedList::new(true), BTreeMap::new());
+    let mut step = |merged: &mut MergedList, view: &mut View, list: &LocalList| {
+        view.local = Arc::new(Local { list: Some(list.clone()), ..(*view.local).clone() });
+        let next = merged.next(view, NOW);
+        take(&mut told, merged, next);
+        // (Row by row or made whole, the same; its rows are every follower's.)
+        let mut whole = MergedList::new(true);
+        whole.next(view, NOW);
+        assert_eq!(merged.line(), whole.line());
+        assert_eq!(told, view.sidebar(NOW).unwrap().sessions);
+    };
+    let app = |line: &SidebarLine| serde_json::to_value(&line.projects["/work/app"]).unwrap();
+
+    step(&mut merged, &mut view, &list);
+    let line = merged.line().unwrap();
+    let listed = app(line);
+    assert_eq!(listed["shown"], json!(["ses_deeper", "ses_bots", "ses_olds", "ses_round1", "ses_round2", "ses_other7"]));
+    assert_eq!((&listed["total"], &listed["more"]), (&json!(14), &json!({"cursor": "u14.1", "count": 8})));
+    assert_eq!(line.projects["/work/site"].shown.as_ref().unwrap(), &["ses_site"]);
+    assert_eq!(line.chats.as_ref().unwrap().shown, ["ses_talk"]);
+    let subs = line.sessions["ses_lead"].sub_sessions.as_ref().unwrap();
+    assert!(subs.contains(&"ses_part".to_owned()) && subs.contains(&"ses_site".to_owned()), "each under its starter all the same");
+    // Its next page, by its own cursor.
+    let next = serde_json::to_value(page_under(&view, NOW, "/work/app", 14, 1).unwrap()).unwrap();
+    assert_eq!((next["sessions"].as_array().unwrap().len(), &next["total"], &next["more"]), (14, &json!(14), &Value::Null));
+    assert!(!next["sessions"].as_array().unwrap().contains(&json!("ses_part")));
+    // Another app's list: beside each other, by its own cursor.
+    let before = view.sidebar(NOW).unwrap();
+    assert_eq!((&app(&before)["shown"][0], &app(&before)["total"]), (&json!("ses_part"), &json!(15)));
+    assert_eq!(app(&before)["more"]["cursor"], "s15.1");
+    assert_eq!(before.chats.unwrap().shown, ["ses_talks", "ses_talk"]);
+
+    // At work, it brings the session over it up; pinned, it has its own row, and Pinned has it.
+    put(&mut list, "ses_part", "project", 90, json!({"line": ["ses_lead"], "atWork": true}));
+    step(&mut merged, &mut view, &list);
+    assert_eq!(app(merged.line().unwrap())["shown"][0], "ses_lead");
+    put(&mut list, "ses_part", "project", 90, json!({"line": ["ses_lead"], "pinned": true}));
+    step(&mut merged, &mut view, &list);
+    let line = merged.line().unwrap();
+    assert_eq!(app(line)["shown"][0], "ses_part");
+    // (And what it started is under it now that it has a row.)
+    assert!(!app(line)["shown"].as_array().unwrap().contains(&json!("ses_deeper")));
+    assert_eq!(line.pinned.as_ref().unwrap().shown, ["ses_part"]);
+    // The starter archived, then a chat's deleted: each has its own row again.
+    put(&mut list, "ses_part", "project", 90, json!({"line": ["ses_lead"]}));
+    put(&mut list, "ses_lead", "project", 10, json!({"archived": true}));
+    list.sessions.remove("ses_talk");
+    step(&mut merged, &mut view, &list);
+    let line = merged.line().unwrap();
+    assert_eq!(app(line)["shown"][0], "ses_part");
+    assert_eq!(line.chats.as_ref().unwrap().shown, ["ses_talks"]);
+    assert_eq!(merged.wholes, 1, "all of it row by row");
+}

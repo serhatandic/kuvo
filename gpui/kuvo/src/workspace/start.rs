@@ -38,6 +38,61 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether the box says each session's sub-sessions; an older one says only its subagents.
+    pub(crate) fn lists_sub_sessions(&self) -> bool {
+        self.info.as_ref().is_some_and(|info| info.has(kuvo_box::sessions::SUB_SESSIONS))
+    }
+
+    /// Whether session `id`'s sub-sessions show under it.
+    pub fn is_unfolded(&self, id: &str) -> bool {
+        self.unfolded.contains_key(id)
+    }
+
+    pub(crate) fn shows_all_subs(&self, id: &str) -> bool {
+        self.unfolded.get(id) == Some(&true)
+    }
+
+    /// The arrow on a session's row: shows its sub-sessions under it, or folds them away again.
+    /// The keyboard, on one of them, goes up to it.
+    pub fn toggle_subs(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.unfolded.contains_key(id) {
+            let lines = crate::sidebar::lines(self, cx);
+            if let Some(at) = self.walked.as_ref().and_then(|key| lines.iter().position(|line| &line.key() == key))
+                && let Some(lead) = crate::sidebar::lead_line(&lines, at)
+                && matches!(&lines[lead], crate::sidebar::Line::Session { id: over, .. } if over == id)
+            {
+                self.walked = Some(lines[lead].key());
+            }
+            self.unfolded.remove(id);
+        } else {
+            self.unfolded.insert(id.to_owned(), false);
+        }
+        self.prune_session_popover(cx);
+        cx.notify();
+    }
+
+    /// "Show all" under a session's first sub-sessions. Folding it goes back to the first ones.
+    pub fn show_all_subs(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.unfolded.insert(id.to_owned(), true);
+        cx.notify();
+    }
+
+    /// A sub-session about to open, from anywhere: its session unfolds, so its row shows. One with
+    /// a row of its own in the list (pinned, or in another project than its starter) shows already.
+    pub(super) fn unfold_to(&mut self, session: &str) {
+        let list = match kuvo_box::sessions::place(self.listing.facts(session)) {
+            Some(kuvo_box::sessions::Place::Project(project)) => self.project_list(&project),
+            Some(kuvo_box::sessions::Place::Chat) => self.project_list(crate::sidebar::CHATS),
+            None => None,
+        };
+        if list.is_some_and(|list| list.iter().any(|id| id == session)) {
+            return;
+        }
+        let Some(lead) = self.listing.lead_of(session).map(str::to_owned) else { return };
+        let past = self.listing.sub_sessions(&lead).iter().position(|sub| sub == session).is_some_and(|at| at >= crate::sidebar::SHOWN);
+        *self.unfolded.entry(lead).or_insert(false) |= past;
+    }
+
     pub fn shows_all_needs(&self) -> bool {
         self.all_needs
     }
