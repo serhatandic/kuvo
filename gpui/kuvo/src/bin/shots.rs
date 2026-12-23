@@ -2038,7 +2038,10 @@ fn landed(stand_in: &StandIn, slug: &str) {
     }
     if slug == "landed-steps" {
         let ran = |id: &str, command: &str, said: &str| json!({ "type": "tool", "id": id, "name": "bash", "youAnswered": said, "state": { "status": "completed", "input": { "command": command }, "content": [{ "type": "text", "text": "ok" }] } });
-        stand_in.add_message("ses_dark", step("m2", 50_000., json!([ran("t1", "redis-cli flushdb", "You allowed it once"), ran("t2", "rm -rf build", "You said no")]), json!([])));
+        let mut refused = ran("t2", "rm -rf build", "You didn’t allow it");
+        refused["notDone"] = json!("Didn’t run");
+        refused["state"]["content"] = json!([]);
+        stand_in.add_message("ses_dark", step("m2", 50_000., json!([ran("t1", "redis-cli flushdb", "You allowed it once"), refused]), json!([])));
         return;
     }
     stand_in.add_message("ses_dark", step("m2", 50_000., says("Meanwhile I moved the counter out of the request handler."), json!([])));

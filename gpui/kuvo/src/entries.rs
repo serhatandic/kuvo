@@ -694,6 +694,8 @@ fn refused(content: &Content) -> Option<&kuvo_box::messages::SendResult> {
 pub(crate) fn step_failed(content: &Content) -> bool {
     match content {
         Content::Tool { sent: Some(sent), .. } => sent.outcome == kuvo_box::messages::SendOutcome::Failed,
+        // (One you didn't allow never ran.)
+        Content::Tool { not_done: Some(_), .. } => false,
         Content::Tool { state, .. } => call_status(state).1,
         _ => false,
     }
@@ -1969,9 +1971,11 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                 blocks.push(Opened::new(key, thought, looks.list.clone()).into_any_element());
             }
         }
-        Content::Tool { name, state, title, doing, failure, .. } => {
+        Content::Tool { name, state, title, doing, failure, not_done, .. } => {
             let refused = refused(&step.content[n]);
             let (busy, failed) = call_status(state);
+            // (One you didn't allow is over at once, before its agent says so.)
+            let busy = busy && not_done.is_none();
             // (A message refused before anything was sent is no failure: one quiet line, who it
             // was for and the box's words, and nothing to open, never the tool's own reply.)
             let failed = failed && step_failed(&step.content[n]);
@@ -1979,6 +1983,11 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             if let Some(refused) = refused {
                 pres.label = format!("To {} · {}", refused.target, refused.words).into();
                 pres.target = None;
+            }
+            // What you didn't allow never ran: its box's words for that, and nothing to open.
+            if let Some(not_done) = not_done {
+                pres.label = not_done.clone().into();
+                pres.target = pres.target.filter(|_| crate::tool_step::is_engine_tool(name));
             }
             let failure = failure.as_ref().filter(|_| failed);
             // A failed step's row is its box's one short line; all it said shows once it's opened
@@ -1992,7 +2001,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                     command: state.pointer("/input/command").and_then(Value::as_str).map(|command| command.trim().to_owned()),
                     text: failure.error.clone(),
                 }),
-                _ if refused.is_some() => None,
+                _ if refused.is_some() || not_done.is_some() => None,
                 _ => details(name, state),
             };
             let error = match failure {
@@ -2002,13 +2011,13 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             };
             let fold = Fold::Step(step.id.clone(), n);
             // (What it brought back for itself shows once it's opened, and so does why it failed.)
-            let opens = shown.is_some() || error.is_some() || pictures::has_own(name, state);
+            let opens = shown.is_some() || error.is_some() || not_done.is_none() && pictures::has_own(name, state);
             let opened = opens && open.contains(&fold);
             // A file it read or changed opens in its own tab in the side panel, by its name.
             let file = looks.file_actions.preview_file.clone().and_then(|preview| step_file(name, state).map(|path| (path, preview)));
             let target = if file.is_some() { None } else { pres.target.clone() };
             // A Work Queue step's item, as its chip in its row ("Updated [○ #954 Remove slash…]").
-            let item = (failure.is_none()).then(|| crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(&step.content[n]))).flatten()
+            let item = (failure.is_none() && not_done.is_none()).then(|| crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(&step.content[n]))).flatten()
                 .and_then(|number| looks.items.as_ref().and_then(|items| Some((items.row_chip(number, &key, cx)?, number))));
             let mut said = [Some(&pres.label), pres.target.as_ref()].into_iter().flatten().map(|words| words.as_ref()).collect::<Vec<_>>().join(" ");
             // What you answered when it asked, in the box's words.

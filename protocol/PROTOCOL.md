@@ -892,6 +892,10 @@ carries `wakeAt`, when the wake-up is due in milliseconds since the epoch. Clien
 either from the step's text; from older boxes they show no answer and no time.
 A step the person was asked about carries `youAnswered`, what they answered in words ("You allowed it
 once"): show it on the step. Without it nobody was asked, or an older computer didn't keep it.
+One they didn't allow never ran: it carries `notDone` ("Didn’t run", "Didn’t make a project") in
+place of what it did, followed by its command or file where the client words the step itself, and
+none of what its agent wrote for a result. Clients draw it as neither run nor failed, with nothing
+to open. The group's counted line says it as "1 step not allowed".
 Completed `cancel_wake_up` and `queue_add` steps optionally carry `cancelSummary` (the
 wake-up's summary) and `queueNumber` (the new item's number). Missing fields mean no summary
 or number is known; clients never extract them from reply text.

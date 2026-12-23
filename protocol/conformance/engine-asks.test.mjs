@@ -95,6 +95,21 @@ test("ask cards show the files it edits, its whole command and its question, and
   assert.deepEqual((await marks()).filter(Boolean), ["You allowed it once", "You allowed it once"]);
 });
 
+test("a command the person didn't allow never says it ran, and shows no result", { timeout: 60000 }, async t => {
+  const id = "ses_refused";
+  const { record, go, card, answer } = await asking(t, "engine-ask-refused", { [id]: { steps: [...running("t1", "rm -rf build", "Run `rm`"), words("I left it.")] } });
+  await go(id);
+  const command = await card(id, ask => ask.kind === "permission", "No card for the command.");
+  assert.equal((await answer(id, command.id, { answer: "reject" })).status, 200);
+  const step = () => request(record, "GET", `kuvo/agents/api/session/${id}/message?limit=50`, undefined, headers)
+    .then(read => (read.json?.data ?? []).flatMap(row => row.content ?? []).find(each => each.type === "tool" && each.youAnswered));
+  const refused = await until(step, "The step doesn't say what was answered.", 20000);
+  assert.equal(refused.youAnswered, "You didn’t allow it");
+  assert.equal(refused.notDone, "Didn’t run");
+  assert.deepEqual(refused.state.content, []);
+  assert.ok(!/ran /i.test(refused.failure?.line ?? ""), JSON.stringify(refused.failure));
+});
+
 test("asks report a missing conversation, and an answer to an ask no longer waiting", { timeout: 45000 }, async t => {
   const id = "ses_errors";
   const { record, go, card, answer } = await asking(t, "engine-ask-errors", { [id]: { steps: [...running("t1", "make", "Run `make`"), words("Made.")] } });

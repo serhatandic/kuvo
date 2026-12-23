@@ -226,10 +226,8 @@ impl Inventory {
             }
         }
         let gone = runs.delete_idle(id.to_owned(), updated, sides, self.held().await?, decided).await?;
-        if let (Some(gone), Some(feed)) = (&gone, self.feed()) {
-            for one in gone {
-                feed.emit_from("session.deleted", serde_json::json!({ "sessionID": one }), directories.remove(one).flatten());
-            }
+        for one in gone.iter().flatten() {
+            self.tell_deleted(one, directories.remove(one).flatten(), false);
         }
         Ok(gone)
     }
@@ -260,10 +258,23 @@ impl Inventory {
                 }
             }
         }?;
-        if deleted && let Some(feed) = self.feed() {
-            feed.emit_from("session.deleted", serde_json::json!({ "sessionID": id }), directory);
+        if deleted {
+            self.tell_deleted(id, directory, moved);
         }
         Ok(deleted)
+    }
+
+    /// A conversation is gone from here: told to the clients, and to what follows the
+    /// conversations on this computer (its queue, its asks). One that only moved to another
+    /// computer isn't over, so nothing here ends what it left.
+    fn tell_deleted(&self, id: &str, directory: Option<String>, moved: bool) {
+        let data = serde_json::json!({ "sessionID": id });
+        if !moved && let Some(hub) = self.events.get() {
+            hub.send(AgentEvent { session: id.to_owned(), kind: "session.deleted", data: data.clone(), sequence: None });
+        }
+        if let Some(feed) = self.feed() {
+            feed.emit_from("session.deleted", data, directory);
+        }
     }
 }
 

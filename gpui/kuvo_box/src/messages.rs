@@ -420,7 +420,7 @@ pub enum Content {
     /// says them for a tool that isn't the engine's own. The next page read can add a failed
     /// step's `failure`, a session it started or answered, a send's result or reply, or the
     /// scheduled time of a wake-up. See "Tool steps" in PROTOCOL.md.
-    Tool { id: String, name: String, state: Value, integration: Option<String>, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64>, cancel_summary: Option<String>, queue_number: Option<u64>, you_answered: Option<String> },
+    Tool { id: String, name: String, state: Value, integration: Option<String>, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult>, reply: Option<SendReply>, wake_at: Option<i64>, cancel_summary: Option<String>, queue_number: Option<u64>, you_answered: Option<String>, not_done: Option<String> },
     Other { kind: String, raw: Value },
 }
 
@@ -518,6 +518,7 @@ impl<'de> Deserialize<'de> for Content {
                 wake_at: raw.get("wakeAt").and_then(Value::as_i64).filter(|at| *at > 0),
                 cancel_summary: raw.get("cancelSummary").and_then(Value::as_str).map(str::to_owned),
                 you_answered: raw.get("youAnswered").and_then(Value::as_str).map(str::to_owned),
+                not_done: raw.get("notDone").and_then(Value::as_str).map(str::to_owned),
                 queue_number: raw.get("queueNumber").and_then(Value::as_u64)
                     .or_else(|| {
                         (matches!(raw["name"].as_str(), Some("kuvo-browser_queue_add" | "kuvo_queue_add" | "queue_add"))
@@ -1111,7 +1112,7 @@ impl Conversation {
                 *previous = name.to_owned();
             } else {
                 step.content.push(Content::Tool {
-                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), integration: None, title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None, cancel_summary: None, queue_number: None, you_answered: None,
+                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), integration: None, title: None, doing: None, failure: None, started: None, answered: None, sent: None, reply: None, wake_at: None, cancel_summary: None, queue_number: None, you_answered: None, not_done: None,
                 });
             }
             return Applied::Changed;
