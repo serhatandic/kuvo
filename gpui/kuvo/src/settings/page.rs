@@ -238,6 +238,9 @@ impl SettingsView {
             Layout::Alone => return self.alone(row, cx),
             Layout::Beside => {}
         }
+        if matches!(&row.control,Control::Busy(words) if words=="Reading…") {
+            return kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("{}-reading",row.key)),format!("Reading {}…",row.title)).compact().into_any_element();
+        }
         if let Control::Parts(parts) = &row.control {
             return parts_card(&row, parts, first, last, cx);
         }
@@ -491,6 +494,14 @@ impl SettingsView {
     fn heading(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let Row { key, title, detail, aside, control, .. } = row;
         let control = self.control(&key, control, cx);
+        if key=="vault-back" {
+            return div().pt(space::S6).flex().child(control).into_any_element();
+        }
+        if matches!(key.as_str(),"row-items-heading"|"vault-name") && self.section()=="vault" {
+            return div().pt(space::S8).flex().items_center().gap(space::S2)
+                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Title).medium().text_color(cx.theme().colors.text).child(title))
+                .child(control).into_any_element();
+        }
         // (What its button is about: "2 updates".)
         let words = (!detail.is_empty()).then(|| {
             let selector = format!("{key}-words");
@@ -507,6 +518,9 @@ impl SettingsView {
     /// Over a list's card: its filters on the left, its search on the right.
     fn above(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let Row { key, control, chips, .. } = row;
+        if key=="row-items" && self.section()=="vault" {
+            return div().pt(space::S5).pb(space::S2).child(self.control(&key,control,cx)).into_any_element();
+        }
         let chips: Vec<AnyElement> = chips.into_iter().enumerate().map(|(ix, Chip { label, on, act })| {
             kuvo_ui::small::FilterChip::new(format!("{key}-chip-{ix}"), label).on(on).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element()
         }).collect();
@@ -537,9 +551,13 @@ impl SettingsView {
     fn steps(&mut self, key: &str, steps: Vec<Step>, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let buttons: Vec<AnyElement> = steps.into_iter().map(|step| {
-            let id = SharedString::from(format!("{key}-{}", step.label.to_lowercase().replace([' ', '…'], "-").trim_end_matches('-')));
+            let more=step.label=="…";
+            let suffix=if more {"more".to_owned()} else {step.label.to_lowercase().replace([' ', '…'], "-").trim_end_matches('-').to_owned()};
+            let id=SharedString::from(format!("{key}-{suffix}"));
             let leads = step.act.as_ref().map_or(kuvo_ui::Leads::Here, Act::leads);
-            let button = Button::new(id.clone(), step.label).size(ButtonSize::Row).leads(leads);
+            let button = if more {Button::icon_only(id.clone(),IconName::More,"More")} else {
+                Button::new(id.clone(),step.label).when(key=="row-items-heading" && suffix=="add",|button|button.icon(IconName::Plus))
+            }.size(ButtonSize::Row).leads(leads);
             let button = match step.style {
                 Style::Primary => button.primary(),
                 Style::Quiet => button.ghost().quiet(),
@@ -674,6 +692,10 @@ impl SettingsView {
                     else if matches!(&push.act, Some(Act::AddAgent { .. })) || key.starts_with("row-program-") && matches!(&push.act, Some(Act::SignIn { .. })) { button.ghost() }
                     else { button.outlined() };
                 match push.act {
+                    Some(act) if key=="vault-recipient" => button.ghost().icon(IconName::Plus).on_click(cx.listener(move |this,_,window,cx|{
+                        this.act(act.clone(),cx);
+                        if let Some(sheet)=&this.form {sheet.update(cx,|sheet,cx|sheet.open_picker(window,cx));}
+                    })).into_any_element(),
                     Some(act) => button.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element(),
                     None => button.disabled(true).into_any_element(),
                 }

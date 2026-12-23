@@ -26,7 +26,7 @@ pub async fn accounts(ctx: &Context) -> Value {
     } else {
         "kuvo/accounts/catalog?layout=rows&deferVersions=1"
     };
-    let mut catalog = match ctx.ask(Method::GET, route, None).await {
+    let mut catalog = match ctx.primary(route).await {
         Ok(catalog) => catalog,
         Err(e) => {
             return page(
@@ -244,8 +244,9 @@ fn notifications(data: &Value) -> Option<Value> {
     }
 }
 pub async fn usage(ctx: &Context) -> Value {
-    let (read, name, accounts) = tokio::join!(ctx.ask(Method::GET, USAGE, None), computer_title(ctx),
-        ctx.ask(Method::GET, "kuvo/agents/api/kuvo/limits", None));
+    let (read, name, accounts) = tokio::join!(ctx.detail(USAGE), computer_title(ctx),
+        ctx.detail("kuvo/agents/api/kuvo/limits"));
+    let Some(read) = read else { return tabs::waiting(Section::Usage) };
     let answer = match read {
         Ok(v) => v,
         Err(e) => {
@@ -255,7 +256,7 @@ pub async fn usage(ctx: &Context) -> Value {
                 vec![unavailable(
                     "notices",
                     "Notices",
-                    &said(e, "Usage notices couldn’t be read.").await,
+                    &e,
                 )],
             );
         }
@@ -287,11 +288,19 @@ pub async fn usage(ctx: &Context) -> Value {
             cap_rows("cap-default-", &caps.default, None, &can, based));
         defaults["note"] = json!("Work under way finishes; the next turn waits until the limit resets, or until you send it. A bot or session can set its own on its Activity card.");
         groups.push(defaults);
+        // A cached limits response may predate the sign-in check in this
+        // snapshot. Preserve the rows, but don't claim the check is done.
+        let unchecked = ctx.parts.as_ref().is_some_and(|parts| {
+            parts.primary_matches(|catalog| catalog["agents"].as_array().is_some_and(|agents| agents.iter().any(|a| a["state"] == "unchecked")))
+        });
+        let waiting = || card("cap-accounts-pending", "Account caps", vec![
+            json!({"id":"cap-accounts-waiting","kind":"status","title":"Waiting for account limits…"}),
+        ]);
         match accounts {
-            Ok(answer) => {
+            Some(Ok(answer)) => {
                 if let Some(rows) = answer["data"]["rows"].as_array() {
-                    if answer["data"]["pendingComputers"].as_array().is_some_and(|pending| !pending.is_empty()) {
-                        groups.push(unavailable("cap-accounts-pending", "Account caps", "Waiting for limits from your other computers."));
+                    if unchecked || answer["data"]["pendingComputers"].as_array().is_some_and(|pending| !pending.is_empty()) {
+                        groups.push(waiting());
                     }
                     for row in rows {
                         let Some(id) = row["id"].as_str() else { continue; };
@@ -317,15 +326,8 @@ pub async fn usage(ctx: &Context) -> Value {
                     groups.push(unavailable("cap-accounts", "Account caps", "Account limits couldn’t be read."));
                 }
             }
-            // Limits verifies the same local sign-ins as Accounts. On the
-            // auto-refreshing tab, keep its wait visible without a second
-            // warning asking the user to retry a slow sign-in.
-            Err(error) if ctx.tab_read && error.status() == StatusCode::GATEWAY_TIMEOUT => {
-                groups.push(card("cap-accounts", "Account caps", vec![
-                    json!({"id":"cap-accounts-waiting","kind":"status","title":"Waiting for account limits…"}),
-                ]));
-            }
-            Err(error) => groups.push(unavailable("cap-accounts", "Account caps", &said(error, "Account limits couldn’t be read.").await)),
+            None => groups.push(waiting()),
+            Some(Err(error)) => groups.push(unavailable("cap-accounts", "Account caps", &error)),
         }
     } else {
         groups.push(unavailable("pause-caps", "Pause Before a Limit", "Usage caps couldn’t be read."));

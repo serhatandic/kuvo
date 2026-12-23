@@ -136,7 +136,8 @@ impl Lookup {
             state.looking = true;
             state.again = false;
             let mut ctx = ctx.clone();
-            (ctx.tab_read, ctx.cancel) = (false, CancellationToken::new());
+            ctx.parts = None;
+            ctx.cancel = CancellationToken::new();
             tokio::spawn(async move {
                 let found = match old_ones(&ctx).await {
                     Ok(old) => Ok(old),
@@ -258,10 +259,12 @@ pub async fn read(ctx: &Context) -> Value {
     let (sizes, mut measuring, problem) = if ctx.searching { (super::sizes::kept(&ctx.settings.home), false, None) } else { ctx.settings.measurement.read(&ctx.settings.home, false) };
     let (computer, kept, trees, place) = tokio::join!(
         computer_title(ctx),
-        async { if ctx.searching { None } else { Some(ctx.ask(Method::GET, "kuvo/artifacts/storage", None).await) } },
+        async { if ctx.searching { None } else { ctx.detail("kuvo/artifacts/storage").await } },
         // (A search doesn't read through every session, or every worktree.)
         async { if ctx.searching { None } else { Some(trees(ctx, sizes.as_ref())) } },
-        super::worktrees::place(ctx)
+        ctx.deferred("worktrees-folder", |ctx| async move {
+            Ok(json!(super::worktrees::place(&ctx).await?))
+        })
     );
     let (trees, room) = match trees {
         None => (None, None),
@@ -285,7 +288,7 @@ pub async fn read(ctx: &Context) -> Value {
     let older = match kept {
         None => None,
         Some(Ok(kept)) => Some(Ok(kept["older"].as_u64().unwrap_or(0))),
-        Some(Err(refusal)) => Some(Err(said(refusal, "They couldn’t be read.").await)),
+        Some(Err(why)) => Some(Err(why)),
     };
     let disk = disk(ctx);
     stamped(storage::page(&storage::Read {
@@ -306,10 +309,7 @@ pub async fn read(ctx: &Context) -> Value {
         downloads: (!ctx.searching).then(|| Inventory::read(&ctx.settings.home)
             .map(|files| files.summary())
             .map_err(|e| format!("Kuvo couldn’t check downloads. {e}"))),
-        place: match place {
-            Ok(place) => Ok(place),
-            Err(refusal) => Err(said(refusal, "This computer’s settings couldn’t be read.").await),
-        },
+        place: place.map(|read| read.and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()))),
     }))
 }
 
@@ -502,7 +502,7 @@ mod reading_tests {
                 downloads: None,
                 yours: Vec::new(),
                 worth_a_row: storage::WORTH_A_ROW,
-                place: Ok(storage::Place::default()),
+                place: Some(Ok(storage::Place::default())),
             }));
             let row = super::super::kit::find_row(&page, "old-sessions").unwrap();
             super::super::kit::revision(row, Some(&row["actions"][0])).clone()
