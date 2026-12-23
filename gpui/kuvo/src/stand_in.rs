@@ -328,6 +328,8 @@ struct State {
     live_group_chat: Option<Value>,
     /// More of them in the list: each a summary.
     group_chat_rows: Vec<Value>,
+    /// What a member did for one of its messages, newest first; none: it isn't found.
+    group_steps: Option<Vec<Value>>,
     group_followers: HashMap<u64, (String, Sender<String>)>,
     /// Those following the chats' list (`kuvo/groups/events`).
     groups_followers: HashMap<u64, Sender<String>>,
@@ -2242,6 +2244,7 @@ impl StandIn {
         let leader = &mut detail["members"][0]["person"];
         leader["member"] = json!({"bot":"bot_mira"});
         leader["name"] = "Mira".into();
+        leader["conversation"] = "ses_mira".into();
         leader["look"] = json!({"color":"sky","shape":"round","face":"calm"});
         detail["members"][1]["person"]["provider"] = "codex".into();
         detail["speaker"] = json!({"session":"ses_neon"});
@@ -2270,6 +2273,11 @@ impl StandIn {
             for (field, value) in said.as_object().unwrap() { row[field] = value.clone(); }
             row
         }).collect();
+    }
+
+    /// What its members did for each of their messages, newest first.
+    pub fn set_group_steps(&self, steps: Option<Vec<Value>>) {
+        self.state().group_steps = steps;
     }
 
     /// The same chat, waiting.
@@ -5141,6 +5149,10 @@ impl StandIn {
                     { "group": "Work Queue", "title": "Items like an issue tracker's", "body": "Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments." },
                 ] },
             })),
+            ("GET", ["kuvo", "sessions", _, "group-steps"] | ["kuvo", "peer-session", _, _, "group-steps"]) => match &state.group_steps {
+                Some(steps) => answer(200, json!({ "data": steps })),
+                None => answer(404, json!({ "message": "Its steps aren’t there any more." })),
+            },
             ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
                 let rows = [&[chat["summary"].clone()], state.group_chat_rows.as_slice()].concat();
                 answer(200, json!({"sequence":1,"computers":[chat["members"][0]["person"]["computer"]],"groupChats":rows}))

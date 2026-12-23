@@ -174,6 +174,21 @@ impl TurnSteps {
         TurnSteps { items, whole }
     }
 
+    /// What `messages` (newest first) did, all of a turn.
+    pub fn of_messages(messages: Vec<Message>) -> TurnSteps {
+        let mut turn = Conversation::new("", kuvo_box::Where::Agents);
+        turn.catch_up(messages, None, &[], Some(false));
+        let (rows, _) = entries(turn);
+        TurnSteps { items: rows.iter().filter_map(Entry::line).flat_map(|(_, did)| did.items.clone()).collect(), whole: true }
+    }
+
+    /// What it did, each step's text by where it's drawn: from `base` on.
+    fn did_from(&self, base: u32) -> Vec<Did<'_>> {
+        let mut did = self.did();
+        for each in &mut did { each.at += base; }
+        did
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -2740,6 +2755,17 @@ fn opened_steps(turn: &str, did: &[Did], whole: bool, open: &HashSet<Fold>, togg
         .gap(GAP)
         .children(rows)
         .into_any_element()
+}
+
+/// The steps behind a message drawn on its own (a group chat's), as a turn's open: under its words.
+pub fn message_steps(key: &str, steps: &TurnSteps, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, selection: &SelectionState, cx: &App) -> AnyElement {
+    let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.to_owned()), base);
+    opened_steps(key, &steps.did_from(STEPS), true, open, toggle, &Around::none(), &sel, &Looks::none(), cx)
+}
+
+/// Their selectable text, after the message's own.
+pub fn message_step_units(key: &str, steps: &TurnSteps, open: &HashSet<Fold>) -> Vec<Unit> {
+    did_units(key, &steps.did_from(STEPS), true, open)
 }
 
 /// How much of what the agent wrote its one quiet line is made from: more than the widest shows.
