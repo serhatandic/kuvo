@@ -8,6 +8,8 @@ struct Shelf {
     refuses: Mutex<Option<&'static str>>,
     /// What the shelf is called now, where that has changed.
     called: Mutex<Option<&'static str>>,
+    /// How many more steps what was said yes to takes (`Then::GoesOn`).
+    steps: Mutex<u32>,
 }
 
 impl ProposalKind for Shelf {
@@ -49,6 +51,14 @@ impl ProposalKind for Shelf {
     fn offered<'a>(&'a self, _payload: &'a Value, action: ProposalPress) -> Later<'a, Result<Offered, Refusal>> {
         Box::pin(async move {
             Ok(if action == ProposalPress::Show { Offered::Card(Desk::draft("Milk")) } else { Offered::Stays(json!({ "no": action == ProposalPress::Undo })) })
+        })
+    }
+
+    fn go_on<'a>(&'a self, payload: &'a Value) -> Later<'a, Option<Value>> {
+        Box::pin(async move {
+            let mut steps = self.steps.lock().unwrap();
+            *steps = steps.checked_sub(1)?;
+            Some(json!({ "note": payload["note"], "at": *steps }))
         })
     }
 
@@ -395,4 +405,31 @@ async fn an_offer_waits_for_no_answer_and_opens_a_card_once_its_wanted() {
         kind: "note", title: "The note".into(), words: "Changed.".into(), look: None, undo: "Undo", show: None, changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
     }).unwrap();
     assert!(desk.proposals.press("ses_a", done["id"].as_str().unwrap(), ProposalPress::Show).await.is_err());
+}
+
+/// What goes on after its answer is kept until it's over, also while Kuvo is still starting and
+/// can't follow it yet, and only once its conversation has the answer.
+#[tokio::test]
+async fn what_goes_on_after_its_answer_is_kept_until_its_over() {
+    let desk = Desk::new();
+    desk.propose("Milk").await;
+    let card = desk.cards().await.remove(0);
+    desk.answer(&card, ExternalDecision::Once, saw(&card)).await.unwrap();
+    let mut record = desk.proposals.kept().remove(0);
+    record.answered.as_mut().unwrap().then = Then::GoesOn;
+    desk.proposals.write(&record).unwrap();
+    *desk.shelf.steps.lock().unwrap() = 1;
+    assert_eq!(desk.proposals.go_on().await, None);
+    assert_eq!(*desk.shelf.steps.lock().unwrap(), 1, "its conversation doesn't have the answer yet");
+
+    record.answered.as_mut().unwrap().delivered = true;
+    desk.proposals.write(&record).unwrap();
+    let starting = Proposals::new(desk._home.path());
+    assert!(starting.go_on().await.is_some());
+    assert_eq!(starting.kept()[0].payload, json!({ "note": "Milk" }));
+
+    assert!(desk.proposals.go_on().await.is_some());
+    assert_eq!(desk.proposals.kept()[0].payload, json!({ "note": "Milk", "at": 0 }));
+    assert_eq!(desk.proposals.go_on().await, None);
+    assert!(desk.proposals.kept().is_empty());
 }

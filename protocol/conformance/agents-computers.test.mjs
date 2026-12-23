@@ -26,7 +26,7 @@ async function computers(t, { older, seed = () => {} } = {}) {
   const { main, member, spare, save } = seedPeerSetup(studio.home, relay.url, 1, 3);
   seedPeerSetup(lab.home, relay.url, 2, 3);
   const heard = Date.now() - 3 * 60 * 60 * 1000;
-  save("run/peer-agents.json", { [spare.key]: { at: heard, heard, list: [], kind: spare.kind } });
+  save("run/peer-agents.json", { [spare.key]: { at: heard, heard, list: [], kind: spare.kind, features: ["moves", "moves.two-computers", "moves.agents", "moves.side-chats"] } });
   save("run/peer-reach.json", { [spare.key]: heard });
   save("run/peer-reach-checked.json", { [spare.key]: Date.now() });
   const add = (box, id, title, more = {}) => {
@@ -64,7 +64,8 @@ async function computers(t, { older, seed = () => {} } = {}) {
     let last;
     return until(async () => (last = await tool("move_session", args, session)).isError === false && last, () => JSON.stringify(last) + "\n" + logs(), 30000);
   };
-  return { studio, lab, onStudio, onLab, main, member, spare, ask, tool, cards, card, answer, asksToMove, logs };
+  const restart = async () => { await a.stop(); await studio.start().ready(); };
+  return { restart, studio, lab, onStudio, onLab, main, member, spare, ask, tool, cards, card, answer, asksToMove, logs };
 }
 
 test("an agent reads how each computer stands: on with what runs there, and out of reach since when", { timeout: 180000 }, async t => {
@@ -119,7 +120,7 @@ test("a session on another computer moves here from its card, once the turn it r
   await asksToMove({ session: "ses_build", computer: "Studio" }, "ses_full");
   const shown = await card("ses_full");
   assert.deepEqual([shown.shown.title, shown.shown.line], ["Move “Long build” to Studio?", "From Lab"]);
-  assert.match(shown.proposal.changes[0].now, /A turn is running\. The move waits up to a minute for it to finish\./);
+  assert.match(shown.proposal.changes[0].now, /If a turn is running, the move waits up to a minute for it to finish\./);
   const yes = answer("ses_full", shown, "once");
   await until(() => fs.readdirSync(path.join(lab.home, "run/moves")).some(name => name.startsWith("mov_")), logs, 30000);
   assert.ok(!kept(studio, "ses_build"), "It waits for the turn.");
@@ -149,6 +150,31 @@ test("a conversation that couldn't move itself stays, and its agent is told why"
   } });
   await asksToMove({ computer: "Lab" }, "ses_full");
   assert.equal((await answer("ses_full", await card("ses_full"), "once")).status, 200);
+  await until(() => studio.agents.prompts().some(text => text.includes("This conversation didn't move to Lab:")), () => JSON.stringify(studio.agents.prompts()) + logs(), 60000);
+  assert.ok(kept(studio, "ses_full") && !kept(lab, "ses_full"));
+});
+
+test("a move that fails after its card was answered is told to the one who asked", { timeout: 240000 }, async t => {
+  const { studio, lab, card, answer, asksToMove, logs } = await computers(t);
+  await lab.agents.holdTurn("ses_build");
+  await asksToMove({ session: "ses_build", computer: "Studio" }, "ses_full");
+  // (The turn outlasts the minute a move waits for it, and the card's answer waits less.)
+  assert.equal((await answer("ses_full", await card("ses_full"), "once")).status, 200);
+  await until(() => studio.agents.prompts().some(text => text.includes("“Long build” is moving to Studio, which isn't done yet.")), () => JSON.stringify(studio.agents.prompts()) + logs(), 30000);
+  await until(() => studio.agents.prompts().some(text => text.includes("“Long build” didn't move to Studio:")), () => JSON.stringify(studio.agents.prompts()) + logs(), 90000);
+  assert.ok(kept(lab, "ses_build") && !kept(studio, "ses_build"));
+  await lab.agents.finishTurn("ses_build");
+});
+
+test("a restart in the middle of its own move leaves the conversation where it is, and its agent is told", { timeout: 240000 }, async t => {
+  const { studio, lab, card, answer, asksToMove, restart, logs } = await computers(t);
+  await studio.agents.holdTurn("ses_full");
+  await asksToMove({ computer: "Lab" }, "ses_full");
+  assert.equal((await answer("ses_full", await card("ses_full"), "once")).status, 200);
+  await until(() => fs.readdirSync(path.join(studio.home, "run/moves")).some(name => name.startsWith("mov_")), logs, 30000);
+  await restart();
+  // (Its turn goes on after the restart, and it's told once that's over.)
+  await studio.agents.finishTurn("ses_full");
   await until(() => studio.agents.prompts().some(text => text.includes("This conversation didn't move to Lab:")), () => JSON.stringify(studio.agents.prompts()) + logs(), 60000);
   assert.ok(kept(studio, "ses_full") && !kept(lab, "ses_full"));
 });

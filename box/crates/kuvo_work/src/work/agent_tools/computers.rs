@@ -1,7 +1,7 @@
 //! The person's computers, for any agent: how each stands (`computers_read`, as the Computers page
 //! has it, from what this one already heard), and one of their conversations moved to another of
 //! them (`move_session`). A move is always the person's to decide, on a card, in every approval
-//! mode: the tool only proposes it, and only `Moves::apply` or `Moves::kept` begins one.
+//! mode: the tool only proposes it, and only `Moves::apply` or `Moves::go_on` begins one.
 //!
 //! Nothing here wakes, stops, adds or removes a computer: no agent does.
 
@@ -10,10 +10,10 @@ use std::{sync::Arc, time::Duration};
 use http::{Method, StatusCode};
 use http_body_util::BodyExt as _;
 use kuvo_engine::bot_turns::ON_A_CARD;
-use kuvo_peers::{calls::COMPUTERS_FEATURE, directory::Member};
+use kuvo_peers::{calls::COMPUTERS_FEATURE, directory::Member, moves::TURN_RUNS};
 use kuvo_protocol::display_words::age;
 use kuvo_server::{Caller as Requester, DispatchRequest, Dispatcher, LocalOrigin, Refusal, Transport, WeakDispatcher};
-use kuvo_services::proposals::{Answer, Asker, Change, Done, Draft, Later, ProposalKind, Style, View};
+use kuvo_services::proposals::{Answer, Asker, Change, Done, Draft, Later, ProposalKind, Style, Then, View};
 use kuvo_wire::keys::encode;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
@@ -23,12 +23,14 @@ use crate::work::Work;
 
 const KIND: &str = "move";
 const STARTING: &str = "Kuvo is still starting on this computer. Try again in a moment.";
+/// The same of one on another computer, which isn't asked again: true whether or not it still runs.
+const TURN_WAITS: &str = " If a turn is running, the move waits up to a minute for it to finish.";
 /// How many conversations at work a list of every computer says of each.
 const AT_WORK: usize = 5;
 /// How long a yes waits for how the move went, before it says it's under way.
 const WAITS: Duration = Duration::from_secs(45);
-/// A turn may go on for a minute before its conversation moves, and a large one takes a while.
-const FOLLOWS: Duration = Duration::from_secs(30 * 60);
+/// How long a move that never says how it went is followed, in ms.
+const FOLLOWS: i64 = 24 * 60 * 60 * 1000;
 const LOOKS: Duration = Duration::from_secs(2);
 
 /// How a move stands, as the computer it leaves says it.
@@ -36,6 +38,8 @@ enum Stands {
     Moving,
     Done(Option<String>),
     Failed(String),
+    /// Its computer has nothing on it, or never said.
+    Unknown,
 }
 
 impl Stands {
@@ -44,6 +48,7 @@ impl Stands {
         match receipt["state"].as_str() {
             Some("done") => Self::Done(text("note")),
             Some("failed") => Self::Failed(text("message").unwrap_or_else(|| "The move didn’t finish.".into())),
+            Some("unknown") => Self::Unknown,
             _ => Self::Moving,
         }
     }
@@ -199,7 +204,10 @@ impl Work {
         if args.get("do").and_then(Value::as_str) == Some("stands") {
             let id = given("move")?;
             if !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') { return Err(Refusal::new(StatusCode::BAD_REQUEST, "That isn't a move.")); }
-            return self.own_route(Method::GET, format!("kuvo/moves/receipt?id={id}"), None, None).await;
+            return match self.own_route(Method::GET, format!("kuvo/moves/receipt?id={id}"), None, None).await {
+                Err(refusal) if refusal.status() == StatusCode::NOT_FOUND => Ok(json!({ "state": "unknown" })),
+                stands => stands,
+            };
         }
         let (session, to) = (given("session")?, given("to")?);
         if !session_id(session) { return Err(Refusal::new(StatusCode::BAD_REQUEST, "session is a conversation's address, like ses_…")); }
@@ -238,12 +246,14 @@ impl Work {
         let older = format!("The conversation is on {name}, whose Kuvo is too old to move it from here, or hasn’t answered since this computer started. It updates by itself. Until then the user can move it in the app, from the conversation’s menu.");
         if !self.peers.view().advertises(&peer.key, COMPUTERS_FEATURE) { return Err(older); }
         let caller = caller.ok_or("Only a conversation on this computer can reach another.")?;
+        let moves = args.get("do").is_some_and(|what| what == "move");
         match self.call_peer(peer, "computers", args, caller, Keep::No, None).await {
             Went::Answer(answer) if answer.refused => Err(answer.text),
             Went::Answer(answer) => serde_json::from_str(&answer.text).map_err(|_| format!("{name}’s answer couldn’t be read.")),
             Went::Failed(why) => Err(why),
             Went::Older => Err(older),
             Went::Offline { .. } => Err(self.offline_words(&name)),
+            Went::Away { sent: true, .. } if moves => Err(format!("{name} didn’t answer in time, so it may be moving already. Check where it is before you try again: nothing moves twice.")),
             Went::Away { why, .. } => Err(format!("The conversation is on {name}, which isn’t answering ({why}), so it can’t be moved now. Try again once it’s back.")),
         }
     }
@@ -370,7 +380,7 @@ impl Work {
                 return Err(format!("{name} isn’t one of your computers any more."));
             };
             // (A rented one on standby is woken for it.)
-            if view.away(&member.key) && !view.advertises(&member.key, "rental.guest") { return Err(format!("{name} isn’t connected. It can move once it’s back.")); }
+            if view.away(&member.key) && !view.wakes_by_itself(&member.key) { return Err(format!("{name} isn’t connected. It can move once it’s back.")); }
         }
         Ok(json!({ "ok": true, "confirm": payload["confirm"] }))
     }
@@ -391,35 +401,47 @@ impl Work {
         };
         let confirm = &place["confirm"];
         view.asks = Some((confirm["title"].as_str().map_or_else(|| format!("Move “{title}” to {to}?"), str::to_owned), format!("From {from}")));
-        view.changes = vec![Change {
-            key: "goes".into(),
-            title: "What moves and what stays".into(),
-            style: Style::Text,
-            now: confirm["message"].as_str().map(str::to_owned),
-            ..Change::default()
-        }];
+        let goes = confirm["message"].as_str().unwrap_or_default();
+        // (A yes is to what they read. A turn that ends or starts meanwhile changes none of it.)
+        view.base = json!([view.base, goes.replace(TURN_RUNS, "")]).to_string();
+        // One on another computer is said as that one said it, which isn't asked again.
+        let (heading, goes) = if payload["from"].is_null() {
+            ("What moves and what stays".to_owned(), goes.to_owned())
+        } else {
+            (format!("What moves and what stays, as {from} said when this was asked"), goes.replace(TURN_RUNS, TURN_WAITS))
+        };
+        view.changes = vec![Change { key: "goes".into(), title: heading, style: Style::Text, now: Some(goes), ..Change::default() }];
         view.verb = Some(confirm["label"].as_str().unwrap_or("Move").into());
         Ok(view)
     }
 
-    /// Begins the move, and how it stands after at most `waits`. An error: it didn't begin.
-    async fn move_now(&self, payload: &Value, by: Option<Requester>, waits: Duration) -> Result<Stands, String> {
-        let there = match payload["from"].as_str() {
-            None => None,
-            Some(key) => Some(self.peers.view().roster.members.iter().find(|member| encode(&member.key) == key).cloned()
-                .ok_or("The computer it was on isn’t one of yours any more.")?),
-        };
-        // (One moving itself is found by its own conversation too, until it's gone.)
-        let caller = if there.is_some() { self.asking(payload["asker"].as_str().unwrap_or_default()).await } else { None };
+    /// The computer the conversation is on (`None`: this one), and the one that asks it.
+    async fn move_from(&self, payload: &Value) -> Result<(Option<Member>, Option<Caller>), String> {
+        let Some(key) = payload["from"].as_str() else { return Ok((None, None)) };
+        let there = self.peers.view().roster.members.iter().find(|member| encode(&member.key) == key).cloned()
+            .ok_or("The computer it was on isn’t one of yours any more.")?;
+        Ok((Some(there), self.asking(payload["asker"].as_str().unwrap_or_default()).await))
+    }
+
+    /// Begins the move: the payload with its id, to follow it by. An error: it didn't begin.
+    async fn begin_move(&self, payload: &Value, by: Option<Requester>) -> Result<Value, String> {
+        let (there, caller) = self.move_from(payload).await?;
         let begun = self.move_do(there.as_ref(), caller.as_ref(), by, json!({ "do": "move", "session": payload["session"], "to": payload["to"] })).await?;
-        let since = tokio::time::Instant::now();
-        loop {
-            let asked = json!({ "do": "stands", "move": begun["move"] });
-            // (One that can't be read now is still under way: its computer has it.)
-            let stands = self.move_do(there.as_ref(), caller.as_ref(), None, asked).await.map_or(Stands::Moving, |receipt| Stands::read(&receipt));
-            if !matches!(stands, Stands::Moving) || since.elapsed() >= waits { return Ok(stands); }
-            kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::MoveTransferHeartbeat, LOOKS).await;
-        }
+        let mut payload = payload.clone();
+        payload["move"] = begun["move"].clone();
+        payload["since"] = json!(self.peers.now());
+        Ok(payload)
+    }
+
+    async fn how_it_went(&self, payload: &Value) -> Stands {
+        let stands = match self.move_from(payload).await {
+            Ok((there, caller)) => self.move_do(there.as_ref(), caller.as_ref(), None, json!({ "do": "stands", "move": payload["move"] })).await,
+            Err(why) => Err(why),
+        };
+        // (While its computer can't say, it's still under way there.)
+        let stands = stands.map_or(Stands::Moving, |receipt| Stands::read(&receipt));
+        let since = payload["since"].as_i64().unwrap_or_default();
+        if matches!(stands, Stands::Moving) && self.peers.now().saturating_sub(since) > FOLLOWS { Stands::Unknown } else { stands }
     }
 }
 
@@ -440,11 +462,20 @@ impl ProposalKind for Moves {
                     line: format!("You said yes to moving this conversation to {to}."),
                     words: format!("Moves to {to} now."),
                     told: format!("The user said yes: this conversation moves to {to}."),
-                    kept_first: true,
+                    then: Then::Begins,
                     ..Done::default()
                 });
             }
-            match self.0.move_now(payload, Some(answer.request.caller.clone()), WAITS).await.map_err(bad)? {
+            let begun = self.0.begin_move(payload, Some(answer.request.caller.clone())).await.map_err(bad)?;
+            // (It's under way whether or not this is kept: then only its end isn't told.)
+            if let Err(error) = answer.keep.payload(begun.clone()) { eprintln!("A move's id couldn't be kept: {}", words_of(error).await); }
+            let since = tokio::time::Instant::now();
+            let stands = loop {
+                let stands = self.0.how_it_went(&begun).await;
+                if !matches!(stands, Stands::Moving) || since.elapsed() >= WAITS { break stands; }
+                kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::MoveTransferHeartbeat, LOOKS).await;
+            };
+            match stands {
                 Stands::Failed(why) => Err(bad(why)),
                 Stands::Done(note) => {
                     let note = note.map(|note| format!(" {note}")).unwrap_or_default();
@@ -455,30 +486,51 @@ impl ProposalKind for Moves {
                         ..Done::default()
                     })
                 }
-                Stands::Moving => Ok(Done {
+                Stands::Moving | Stands::Unknown => Ok(Done {
                     line: format!("You said yes to moving “{title}” to {to}."),
                     words: format!("Moving to {to}. It shows there once it’s done."),
-                    told: format!("The user said yes: “{title}” is moving to {to}. list_agents shows where it is once that's done."),
+                    told: format!("The user said yes: “{title}” is moving to {to}, which isn't done yet. You get a message if it fails."),
+                    then: Then::GoesOn,
                     ..Done::default()
                 }),
             }
         })
     }
 
-    fn kept<'a>(&'a self, payload: &'a Value) -> Later<'a, ()> {
-        let (work, payload) = (self.0.clone(), payload.clone());
+    fn go_on<'a>(&'a self, payload: &'a Value) -> Later<'a, Option<Value>> {
         Box::pin(async move {
-            tokio::spawn(async move {
-                let why = match work.move_now(&payload, None, FOLLOWS).await {
-                    Ok(Stands::Failed(why)) | Err(why) => why,
-                    Ok(_) => return,
+            let work = &self.0;
+            if work.routes.get().and_then(WeakDispatcher::upgrade).is_none() { return Some(payload.clone()); }
+            let to = payload["toName"].as_str().unwrap_or_default();
+            let what = if payload["own"] == true { "This conversation".to_owned() } else { format!("“{}”", payload["title"].as_str().unwrap_or_default()) };
+            let mut payload = payload.clone();
+            if payload["failed"].is_null() {
+                let why = if payload["move"].is_null() {
+                    match work.begin_move(&payload, None).await {
+                        Ok(begun) => return Some(begun),
+                        Err(why) => Some(why),
+                    }
+                } else {
+                    match work.how_it_went(&payload).await {
+                        Stands::Moving => return Some(payload),
+                        Stands::Done(_) => return None,
+                        Stands::Failed(why) => Some(why),
+                        Stands::Unknown => None,
+                    }
                 };
-                let to = payload["toName"].as_str().unwrap_or_default();
-                let told = format!("This conversation didn't move to {to}: {why} It's still here. Tell the user, and propose it again (move_session) once that's settled if they still want it.");
-                if let Err(error) = work.tell_lead(payload["session"].as_str().unwrap_or_default(), &told).await {
-                    eprintln!("A conversation couldn't be told that it didn't move: {error}");
+                payload["failed"] = json!(match why {
+                    Some(why) => format!("{what} didn't move to {to}: {why} Tell the user, and propose it again (move_session) once that's settled if they still want it."),
+                    None => format!("It isn't known whether {what} moved to {to}: its computer didn't say. Look where it is (list_agents) and tell the user."),
+                });
+            }
+            // (One that can't be told now is told the next time.)
+            match work.tell_lead(payload["asker"].as_str().unwrap_or_default(), payload["failed"].as_str().unwrap_or_default()).await {
+                Ok(()) => None,
+                Err(error) => {
+                    eprintln!("A conversation couldn't be told that a move failed: {error}");
+                    Some(payload)
                 }
-            });
+            }
         })
     }
 }

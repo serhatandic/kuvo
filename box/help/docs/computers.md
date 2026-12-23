@@ -6,7 +6,7 @@ updated: 2026-12-12
 
 Every computer you add is yours, and each runs Kuvo on its own: its own sessions, bots and coding agents. Use **Runs on** to choose where to start work.
 
-Open **Computers** to see them all: how each is doing, what's at work there, and which version of Kuvo it runs.
+Open **Settings** to see them all: how each is doing, what's at work there, and which version of Kuvo it runs.
 
 <!-- picture: the Computers area with two computers side by side -->
 

@@ -14,7 +14,7 @@ Sessions can't start and usage circles go quiet. Kuvo says why where you'd use t
 
 ## A computer can't be reached
 
-In **Computers**, a computer says **Can't be reached**. Check that it's on and online. Then open its page and click **Connect**. Its sessions and bots carry on once it's back.
+In **Settings**, a computer says **Can't be reached**. Check that it's on and online. Then open its page and click **Connect**. Its sessions and bots carry on once it's back.
 
 ## An agent needs a sign-in or an update
 
@@ -22,7 +22,7 @@ If an agent stops with a sign-in that's over, or says it **Needs an update**, op
 
 ## A computer's Kuvo is older than the app
 
-In **Computers**, a computer says **Older than this app**. Kuvo updates itself on every computer. Leave it on, and it catches up.
+In **Settings**, a computer says **Older than this app**. Kuvo updates itself on every computer. Leave it on, and it catches up.
 
 ## The browser isn't showing anything
 
