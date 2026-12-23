@@ -3199,6 +3199,23 @@ function codexWithKey(box) {
 // only the last known key, never the agent's name or its slot again.
 const UNCONFIRMED_CODEX = "Couldn’t check the sign-in · last known: OpenAI API key";
 
+function holdCodexConfig(codex) {
+  const config = path.join(codex, "config.toml");
+  execFileSync("mkfifo", [config]);
+  const held = openSync(config, "r+");
+  return () => {
+    try {
+      // Install the readable file atomically so the sign-in watcher sees
+      // a change even if it coalesces creation and removal of the pipe.
+      write(config + ".new", "\n");
+      renameSync(config + ".new", config);
+      writeSync(held, "\n");
+    } finally {
+      closeSync(held);
+    }
+  };
+}
+
 // The native account probe and its name lookup both read Codex's local settings.
 // A pipe holds that file read open until the tab has answered. Only the vendor
 // programs stand in. The resident serves integration, catalog and the whole tab.
@@ -3232,24 +3249,25 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
   assert.equal(known.value.chip, "API key");
   const healthy = row(before.sections[0], provider);
   assert.equal(healthy.value.state, "signedIn");
-  const config = path.join(codex, "config.toml");
-  execFileSync("mkfifo", [config]);
-  const held = openSync(config, "r+");
+  const release = holdCodexConfig(codex);
   let frames;
   try {
-    const integration = await read("kuvo/agents/api/integration?deferVersions=1");
+    // Observe the same held read through all three routes.
+    const [integration, delayed, stream] = await Promise.all([
+      read("kuvo/agents/api/integration?deferVersions=1"),
+      read("kuvo/accounts/catalog?layout=rows&deferVersions=1"),
+      openLine(record, "", tab + "/events"),
+    ]);
+    t.after(() => stream.close());
+    frames = stream.frames();
+    const pending = (await frames.next()).value;
     const raw = integration.data.find(entry => entry.id === "codex-cli");
     assert.equal(raw.metadata.unchecked, true);
     assert.deepEqual(raw.connections, []);
-    const delayed = await read("kuvo/accounts/catalog?layout=rows&deferVersions=1");
     assert.equal(delayed.agentsDown, undefined);
     const entry = delayed.agents.find(entry => entry.id === "codex-cli");
     assert.equal(entry.state, "unchecked");
     assert.deepEqual(entry.actions, []);
-    const stream = await openLine(record, "", tab + "/events");
-    t.after(() => stream.close());
-    frames = stream.frames();
-    const pending = (await frames.next()).value;
     assert.equal(pending.retryAfter, 2000);
     const account = row(pending.sections[0], agent);
     assert.deepEqual([known.title, known.value.glyph, known.value.chip], ["OpenAI", "key", "API key"]);
@@ -3270,11 +3288,7 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
     assert.notEqual(limits.tone, "warning");
     assert.equal(row(pending.sections[1], "cap-accounts-unavailable"), undefined);
   } finally {
-    rmSync(config);
-    // Finish the pending read with a valid empty config. On macOS just
-    // closing the FIFO can leave a concurrent reader asleep.
-    writeSync(held, "\n");
-    closeSync(held);
+    release();
   }
   // Stay on the same open tab. A frame already being read may still be
   // unchecked, but it must never replace the known account with Sign In.
@@ -3329,9 +3343,7 @@ test("a slow Codex sign-in on another computer says what couldn't be checked, on
   const known = row(labBefore.sections[0], agent);
   assert.equal(known.value.state, "signedIn");
   const studioBefore = await read(main, tab);
-  const config = path.join(codex, "config.toml");
-  execFileSync("mkfifo", [config]);
-  const held = openSync(config, "r+");
+  const release = holdCodexConfig(codex);
   let frames;
   try {
     const stream = await openLine(record, "", tab + "/events");
@@ -3351,11 +3363,7 @@ test("a slow Codex sign-in on another computer says what couldn't be checked, on
     assert.deepEqual(warnings(studioDuring), warnings(studioBefore));
     assert.ok(!JSON.stringify(studioDuring).includes("Couldn’t check the sign-in"));
   } finally {
-    rmSync(config);
-    // Finish the pending read with a valid empty config. On macOS just
-    // closing the FIFO can leave a concurrent reader asleep.
-    writeSync(held, "\n");
-    closeSync(held);
+    release();
   }
   for await (const after of frames) {
     const recovered = row(after.sections[0], agent);
