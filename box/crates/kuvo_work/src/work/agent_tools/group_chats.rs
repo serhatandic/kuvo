@@ -60,6 +60,21 @@ impl Work {
         Ok(session)
     }
 
+    /// Why a conversation of this computer can't work any more, once that's certain. One it can't
+    /// read, or that nothing is known of yet, says nothing.
+    pub(crate) async fn group_chat_ended(&self, member: &MemberId) -> Option<&'static str> {
+        let MemberId::Session(id) = member else { return None };
+        match self.list.engine().letter_lookup(id).await {
+            Ok(Some(data)) => crate::work::watch::is_archived(&data).then_some("This conversation was archived."),
+            Ok(None) => {
+                let local = &self.peers.view().local;
+                let read = !local.from_last_run && local.list.as_ref().is_some_and(|list| !list.sessions.contains_key(id));
+                read.then_some("This conversation was deleted.")
+            }
+            Err(_) => None,
+        }
+    }
+
     pub(crate) fn group_chat_computer(&self) -> Reply<String> {
         self.peers
             .view()

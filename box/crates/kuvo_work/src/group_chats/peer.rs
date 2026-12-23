@@ -556,11 +556,11 @@ impl GroupChats {
         })
     }
 
-    /// Whether that task was handed to the computer `peer`.
-    pub(super) fn handed(&self, peer: &str, group_chat: &GroupChatRef, task: &str) -> bool {
-        self.0.network.book.lock().unwrap().sent.values().any(|j| {
-            j.peer == peer && matches!(&j.mail.body, MailKind::StartTask { part } if part.group_chat == *group_chat && part.task == task)
-        })
+    /// The start of that task sent to another computer, and which one that is.
+    pub(super) fn handed(&self, group_chat: &GroupChatRef, task: &str) -> Option<(String, String)> {
+        self.0.network.book.lock().unwrap().sent.iter()
+            .find(|(_, j)| matches!(&j.mail.body, MailKind::StartTask { part } if part.group_chat == *group_chat && part.task == task))
+            .map(|(key, _)| key.clone())
     }
 
     pub(super) async fn noting_limits<T>(&self, key: &GrantKey, work: Pending<'_, T>) -> Reply<T> {

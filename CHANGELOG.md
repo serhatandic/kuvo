@@ -41,6 +41,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - What a group chat asks you is in the bell too, on every computer, also after you’ve left the chat. It opens the chat, and goes from every bell once it’s answered.
 - Whoever you mention in a group chat’s first message now answers first, before the leader plans.
 - A group chat hears how work went that stopped at a usage limit, once Kuvo has gone on with it. It used to call it failed right away and drop the work after it.
+- Work you hand out in a group chat waits for a computer that’s away and starts once it’s back. It could be called off after 15 seconds, or be shown as declined and still get done.
 - In a bot’s own chat, a group chat’s turn now says which group chat it’s for and gives no unread dot. The bot you asked tells you the group’s result there, once.
 - On a computer with many sessions, Kuvo no longer reads all of them again and again for Usage Insights. That kept one to two cores busy all day and slowed the whole computer. Each session is now read once after it changes. After this update, many of them are read one more time.
 - Kuvo connects sooner after it starts on a Mac whose disk is busy. It used to wait for macOS to start watching each of its folders, 20 seconds and more at times.

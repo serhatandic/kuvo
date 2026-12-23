@@ -29,7 +29,7 @@ pub trait Host: Send + Sync {
     fn running(&self, _group_chat: &GroupChat, _wait: &Wait) -> bool {
         false
     }
-    /// Check the exact saved assignment. For bots require takesWorkFrom
+    /// Before work is handed out, check the exact saved assignment. For bots require takesWorkFrom
     /// on the destination. For automatic session work verify the leader's
     /// existing task and session lineage independently of the group chat.
     fn allows(&self, _group_chat: &GroupChat, _task: &Task, _mode: work::Start) -> bool {
@@ -249,7 +249,7 @@ impl Actor {
         >::new();
         let mut active = HashMap::<String, AbortHandle>::new();
         let mut alarm = None;
-        // When to try again to tell the bot the person asked.
+        // When to try again to tell the bot the person asked, or to hand out work.
         let mut again = None;
         let mut retry = Duration::from_secs(1);
         let mut reload = false;
@@ -267,8 +267,15 @@ impl Actor {
                     let Some(Ok((mut delivery,error)))=done else {continue};
                     if let Some(handle)=active.get(&delivery.id){handle.abort()}
                     let Some(error)=error else {continue};
-                    if matches!(error,GroupChatError::Unavailable(_)) && matches!(delivery.effect,Effect::Note{..}|Effect::Card{..}|Effect::Cancel(_)){
-                        if matches!(delivery.effect,Effect::Card{tell:true,..}){
+                    // Only its recipient's own no declines work. Anything else says nothing of
+                    // it, so it stays handed out and is tried again.
+                    let waits=match &delivery.effect{
+                        Effect::Task(_)=>!matches!(error,GroupChatError::Refused(_)),
+                        Effect::Note{..}|Effect::Card{..}|Effect::Cancel(_)=>matches!(error,GroupChatError::Unavailable(_)),
+                        _=>false,
+                    };
+                    if waits{
+                        if matches!(delivery.effect,Effect::Card{tell:true,..}|Effect::Task(_)){
                             let at=Instant::now()+Duration::from_secs(60);
                             again=Some(at);
                             alarm=Some(alarm.map_or(at,|old:Instant|old.min(at)));
@@ -360,22 +367,10 @@ impl Actor {
                 if active.contains_key(&d.id) && !(resume && active[&d.id].is_aborted()) {
                     continue;
                 }
-                let (dispatch, host, snapshot, delivery) = (
-                    self.dispatch.clone(),
-                    self.host.clone(),
-                    group_chat.clone(),
-                    d.clone(),
-                );
+                let (dispatch, snapshot, delivery) =
+                    (self.dispatch.clone(), group_chat.clone(), d.clone());
                 let (job, handle) = abortable(async move {
-                    let error = if matches!(delivery.effect, Effect::Task(_))
-                        && !work::dispatch_allowed(&snapshot, host.as_ref(), &delivery)
-                    {
-                        Some(GroupChatError::Refused(
-                            "Permission to start this work changed.".into(),
-                        ))
-                    } else {
-                        dispatch.deliver(snapshot, delivery.clone()).await.err()
-                    };
+                    let error = dispatch.deliver(snapshot, delivery.clone()).await.err();
                     (delivery, error)
                 });
                 active.insert(d.id.clone(), handle);
@@ -399,6 +394,8 @@ mod tests {
         moved: AtomicBool,
         /// `far`, on another computer, has joined.
         joined: AtomicBool,
+        /// It isn't known where anyone is.
+        unknown: AtomicBool,
     }
     impl Host for Directory {
         fn member(&self, _: &GroupChatRef, spec: &MemberSpec, op: &str) -> Reply<Member> {
@@ -446,7 +443,7 @@ mod tests {
             w.operation.computer == "B" && w.operation.event == "feed"
         }
         fn allows(&self, _: &GroupChat, task: &Task, mode: work::Start) -> bool {
-            matches!(&task.assignment.member,MemberId::Session(id) if id=="builder" || mode==work::Start::User)
+            !self.unknown.load(Ordering::SeqCst) && matches!(&task.assignment.member,MemberId::Session(id) if id=="builder" || mode==work::Start::User)
         }
     }
     struct Mail(mpsc::UnboundedSender<(Arc<GroupChat>, Delivery)>);
@@ -1601,6 +1598,46 @@ mod tests {
         assert_eq!(s.group_chat().messages.iter().filter(|m| m.text == "late joined the group chat.").count(), 1);
     }
 
+
+    /// Its answers to a task it's given, one after another. Then it takes it.
+    struct Answers(Mutex<std::collections::VecDeque<GroupChatError>>, mpsc::UnboundedSender<String>);
+    impl Dispatch for Answers {
+        fn deliver(&self, _: Arc<GroupChat>, d: Delivery) -> Pending<'_, ()> {
+            Box::pin(async move {
+                let Effect::Task(id) = d.effect else { return Ok(()) };
+                let _ = self.1.send(id);
+                self.0.lock().unwrap().pop_front().map_or(Ok(()), Err)
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn handed_out_work_waits_for_a_computer_that_is_away_and_only_a_no_declines_it() {
+        let mut s = Script::new();
+        s.open(json!([{"session":"builder"},{"session":"review"}])).await;
+        s.act("group_chat_finish",json!({"summary":"Build then review","decided":[],"open":[],"assignments":[
+            {"member":{"session":"builder"},"task":"Build"},{"member":{"session":"review"},"task":"Review","dependsOn":[{"session":"builder"}]}]})).await;
+        let ask = format!("split:{}", s.group_chat().result().unwrap().id);
+        let (tx, mut tried) = mpsc::unbounded_channel();
+        let away = || GroupChatError::Unavailable("Waiting for the recipient’s computer.".into());
+        let answers = Arc::new(Answers(Mutex::new([away(), away()].into()), tx));
+        s.actor = Runner::new(Arc::new(store::Store::new(s.home.path())), answers.clone(), s.directory.clone());
+        s.send(s.client("answer", json!({"operation":"start","ask":ask,"yes":true}))).await;
+        let statuses = |s: &Script| s.group_chat().tasks().map(|t| t.status).collect::<Vec<_>>();
+        for _ in 0..3 {
+            tokio::time::timeout(Duration::from_secs(600), tried.recv()).await.expect("it isn't tried again").unwrap();
+            assert_eq!(statuses(&s), [TaskStatus::Pending, TaskStatus::Pending]);
+        }
+        // Where it is isn't known after a restart either. That's no refusal.
+        s.directory.unknown.store(true, Ordering::SeqCst);
+        answers.0.lock().unwrap().push_back(GroupChatError::Refused("This bot doesn’t take work.".into()));
+        s.actor = Runner::new(Arc::new(store::Store::new(s.home.path())), answers, s.directory.clone());
+        let mut chat = s.actor.watch(&s.key).unwrap();
+        s.send(Command::Resume).await;
+        chat.wait_for(|c| c.tasks().all(|t| t.status != TaskStatus::Pending)).await.unwrap();
+        assert_eq!(statuses(&s), [TaskStatus::Refused, TaskStatus::Cancelled]);
+        assert_eq!(s.group_chat().tasks().next().unwrap().report.as_deref(), Some("This bot doesn’t take work."));
+    }
     #[tokio::test(start_paused = true)]
     async fn a_turn_sent_again_carries_only_what_there_was_when_it_was_given() {
         let s = Script::new();

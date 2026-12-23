@@ -1243,14 +1243,25 @@ async fn reopening_both_stores_recovers_the_question_and_the_original_send_recei
     .unwrap();
 }
 
-fn forward(mut one: TestRelay, mut two: TestRelay) -> tokio::task::JoinHandle<()> {
+fn forward(one: TestRelay, two: TestRelay) -> tokio::task::JoinHandle<()> {
+    forward_while(one, two, watch::channel(true).1)
+}
+
+/// What's sent while `connected` is false is lost.
+fn forward_while(mut one: TestRelay, mut two: TestRelay, connected: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
     let task = tokio::spawn(async move {
         loop {
-            let (frame, from, to) = tokio::select! {
-                frame=one.binary()=>(frame,STUDIO,&mut two),
-                frame=two.binary()=>(frame,ATLAS,&mut one),
+            let (frame, from) = tokio::select! {
+                frame=one.binary()=>(frame,STUDIO),
+                frame=two.binary()=>(frame,ATLAS),
             };
-            if frame.first() == Some(&2) {
+            let (back, to) = if from == STUDIO { (&mut one, &mut two) } else { (&mut two, &mut one) };
+            // A computer that doesn't hear itself through its relay for long gives that connection up.
+            if frame.get(1..17) == Some(&address_of(&from)[..]) {
+                back.send(frame).await;
+                continue;
+            }
+            if frame.first() == Some(&2) && *connected.borrow() {
                 to.send(frames::relay_send(&address_of(&from), &frame[17..]))
                     .await;
             }

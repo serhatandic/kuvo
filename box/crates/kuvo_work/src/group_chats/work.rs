@@ -159,24 +159,6 @@ pub fn start_mode(delivery: &Delivery) -> Start {
     }
 }
 
-/// Check again immediately before dispatch. A receiving computer must
-/// also check its own records before accepting this exact task ID.
-pub fn dispatch_allowed(group_chat: &GroupChat, host: &dyn Host, d: &Delivery) -> bool {
-    let Effect::Task(id) = &d.effect else {
-        return false;
-    };
-    let mode = start_mode(d);
-    group_chat.outbox.contains(d)
-        && d.status == DeliveryStatus::Pending
-        && group_chat.task(id).is_some_and(|(r, t)| {
-            t.status == TaskStatus::Pending
-                && r.tasks
-                    .iter()
-                    .filter(|t| t.status == TaskStatus::Pending)
-                    .all(|t| allowed(group_chat, host, t, mode))
-        })
-}
-
 pub(super) fn report(group_chat: &mut GroupChat, task: Task) -> Reply<()> {
     let d = group_chat
         .outbox
