@@ -171,7 +171,8 @@ same functions as the page's buttons:
 | | |
 |---|---|
 | `skill_add`, `skill_change` with `update` | Asks on a card: it brings text agents follow, and may bring scripts. |
-| `skill_change` with `turn_off`, `turn_on`, `delete`, `restore` | Done at once, with Undo in the chat: each can be put back. |
+| `skill_change` with `turn_off`, `delete` | Done at once, with Undo in the chat: each can be put back. |
+| `skill_change` with `turn_on`, `restore` | Asks on a card: it gives agents something to use. |
 
 An add card holds each file as the agent's request found it, and the yes adds exactly that: a
 repository is fetched again at the same commit, and a folder or ZIP that says something else by then

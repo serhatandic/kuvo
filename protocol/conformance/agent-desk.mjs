@@ -9,9 +9,11 @@ import { bench } from "./bench.mjs";
 
 export const app = { "x-kuvo-from": "app" };
 export const SESSION = "ses_writer";
+/** One like it that asks before each step. */
+export const CAREFUL = "ses_careful";
 export const ASKS = `kuvo/sessions/${SESSION}/asks`;
 
-/** A computer with one conversation that may use every tool without asking. */
+/** A computer with conversations that may use every tool without asking, and one that asks first. */
 export async function desk(t, env = {}) {
   const { computer, leases } = await bench(t, { agents: true, presenceEvents: true });
   const box = await computer("Studio");
@@ -21,6 +23,7 @@ export async function desk(t, env = {}) {
   for (const id of [SESSION, "ses_other"]) {
     box.agents.seed(id, { title: "Skill for our releases", directory, metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } });
   }
+  box.agents.seed(CAREFUL, { title: "Asks first", directory, metadata: { kuvo: { approval: "askFirst", applied: "askFirst" } } });
   let resident, record, call, turns = 0;
   const desk = {
     box, computer, leases,
@@ -63,8 +66,8 @@ export async function desk(t, env = {}) {
       return said;
     },
     rows: () => box.agents.rows(record, SESSION),
-    async cards() {
-      const said = await call("GET", ASKS, undefined, app);
+    async cards(session = SESSION) {
+      const said = await call("GET", `kuvo/sessions/${session}/asks`, undefined, app);
       assert.equal(said.status, 200, said.text);
       return said.json.asks;
     },

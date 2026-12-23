@@ -13,6 +13,8 @@ export const tokenFixture = "token-mcp-fixture-5571-only-for-this-test";
 
 export async function oauth(t, {cloudflareRecording = false} = {}) {
   const codes = new Map(), issued = [], tokenCalls = [];
+  // What the one without a sign-in says of itself: its tools, and what each answers.
+  const open = {instructions: undefined, tools: [], answer: ""};
   let refuse = false;
   let origin;
   let initializers = 0;
@@ -47,7 +49,8 @@ export async function oauth(t, {cloudflareRecording = false} = {}) {
         for await (const chunk of req) chunks.push(chunk);
         const message = JSON.parse(Buffer.concat(chunks).toString() || "{}");
         if (message.method === "notifications/initialized") { res.writeHead(202); return res.end(); }
-        const result = message.method === "initialize" ? {protocolVersion:"2025-06-18", capabilities:{tools:{}}, serverInfo:{name:"Tide Tables",version:"1"}} : {tools:[]};
+        const result = message.method === "initialize" ? {protocolVersion:"2025-06-18", capabilities:{tools:{}}, serverInfo:{name:"Tide Tables",version:"1"}, instructions:open.instructions}
+          : message.method === "tools/call" ? {content:[{type:"text", text:open.answer}]} : {tools:open.tools};
         return json(200, {jsonrpc:"2.0", id:message.id, result});
       }
       case "/github-mcp/":
@@ -154,7 +157,7 @@ export async function oauth(t, {cloudflareRecording = false} = {}) {
     }).on("error", reject);
   });
   return {
-    url: origin + "/mcp", openUrl: origin + "/open-mcp", tokenUrl: origin + "/token-mcp", tokenCalls, issued, browser, get initializers() { return initializers; },
+    open, url: origin + "/mcp", openUrl: origin + "/open-mcp", tokenUrl: origin + "/token-mcp", tokenCalls, issued, browser, get initializers() { return initializers; },
     refuse(on) { refuse = on; },
   };
 }

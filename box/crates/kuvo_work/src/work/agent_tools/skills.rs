@@ -4,7 +4,7 @@
 //! asks them on a card, or is done at once with its Undo in the chat.
 
 use kuvo_engine::bot_turns::ON_A_CARD;
-use kuvo_services::{marketplace::skill_tools::Came, proposals::Asker};
+use kuvo_services::{marketplace::routes::skill_tools::Came, proposals::Asker};
 use serde_json::{Map, Value, json};
 
 use super::{Caller, Said, refused, said};

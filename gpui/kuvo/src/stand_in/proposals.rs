@@ -44,6 +44,10 @@ pub enum Proposal {
     /// Several from one repository.
     SkillsFrom,
     SkillUpdate,
+    /// One of the person's that's off.
+    SkillTurnOn,
+    /// One of theirs in Recently Deleted.
+    SkillRestore,
     /// A service with a sign-in, not added yet.
     ServiceConnect,
     /// One that's added, and isn't signed in on this computer.
@@ -177,6 +181,12 @@ fn market_card(which: Proposal, base: &dyn Fn(&str, &str, &str, Vec<Value>) -> V
             card["shown"] = json!({ "note": "Every agent uses the new version from its next message." });
             card
         }
+        Proposal::SkillTurnOn | Proposal::SkillRestore => {
+            let on = which == Proposal::SkillTurnOn;
+            let mut card = base("Release notes", if on { "It’s off now" } else { "From Recently Deleted" }, if on { "Turn On" } else { "Restore" }, vec![read("description", "Used when", "text", WRITES)]);
+            card["shown"] = json!({ "note": if on { "Every agent on this Mac can use it again." } else { "Every agent on your computers can use it again." } });
+            card
+        }
         Proposal::ServiceConnect | Proposal::ServiceSignIn => {
             let had = which == Proposal::ServiceSignIn;
             let mut card = service(if had { "Sign in to Linear?" } else { "Connect Linear?" }, "mcp.linear.app", if had { "Sign In" } else { "Connect" }, vec![], Some(sign));
@@ -229,7 +239,7 @@ pub fn ask(which: Proposal, session: &str) -> Value {
         Proposal::Bot | Proposal::BotChanged | Proposal::BotHeld | Proposal::BotCutShort => bot_card(which, base("Digest", "New bot", "Create", vec![])),
         Proposal::BotTeam => team_card(false, base("3 new bots", "All use your Claude account, on studio-mini", "Create 3 Bots", vec![])),
         Proposal::BotTeamPart => team_card(true, base("2 of 3 bots created", "All use your Claude account, on studio-mini", "Try Again", vec![])),
-        Proposal::SkillFrom | Proposal::SkillsFrom | Proposal::SkillUpdate | Proposal::ServiceConnect | Proposal::ServiceSignIn | Proposal::ServiceKey | Proposal::ServiceOpen
+        Proposal::SkillFrom | Proposal::SkillsFrom | Proposal::SkillUpdate | Proposal::SkillTurnOn | Proposal::SkillRestore | Proposal::ServiceConnect | Proposal::ServiceSignIn | Proposal::ServiceKey | Proposal::ServiceOpen
             | Proposal::ServiceCommand | Proposal::ServiceAway | Proposal::ServiceTurnOn | Proposal::ServiceRemove => market_card(which, &base),
         Proposal::New => {
             let mut card = base("Release checklist", "New skill", "Add Skill", texts());
@@ -322,6 +332,11 @@ pub fn record(ask: &Value, added: bool, edited: &Value, picked: &Value) -> Value
             Some("Turn On") => ("Turned on. Agents can use it from their next message.", Some("service:linear")),
             _ => ("Added. Every agent can use it from its next message.", Some("service:linear")),
         };
+        match proposal["accept"].as_str() {
+            Some("Remove") => kept["line"] = json!("From all your computers"),
+            Some("Turn On") => kept["line"] = json!("On this Mac"),
+            _ => {}
+        }
         kept["words"] = json!(words);
         if let Some(open) = open { kept["open"] = json!(open); }
     } else if added && proposal["kind"] == "skill" && proposal["rows"].is_array() {
@@ -345,10 +360,10 @@ pub fn record(ask: &Value, added: bool, edited: &Value, picked: &Value) -> Value
         kept["words"] = json!("Created.");
         kept["open"] = json!("bot:bot_digest");
     } else if added {
-        kept["words"] = json!(format!("{}. Every agent uses it from its next message.", if new { "Added" } else { "Saved" }));
+        kept["words"] = json!(format!("{}. Every agent uses it from its next message.", match proposal["accept"].as_str() { Some("Turn On") => "Turned on", Some("Restore") => "Restored", _ if new => "Added", _ => "Saved" }));
         kept["open"] = json!("skill:release-checklist");
     } else {
-        kept["words"] = json!(if proposal["accept"] == "Remove" { "Kept" } else if proposal["kind"] == "service" { "Not added" } else if proposal["destructive"] == true { "Not deleted" } else if proposal["kind"] == "bot" { "Not created" } else if new { "Not added" } else { "Not saved" });
+        kept["words"] = json!(if proposal["accept"] == "Remove" { "Kept" } else if proposal["accept"] == "Turn On" { "Stays off" } else if proposal["accept"] == "Restore" { "Not restored" } else if proposal["kind"] == "service" { "Not added" } else if proposal["destructive"] == true { "Not deleted" } else if proposal["kind"] == "bot" { "Not created" } else if new { "Not added" } else { "Not saved" });
         kept["again"] = json!("Show Again");
     }
     kept
@@ -553,6 +568,8 @@ impl StandIn {
             Proposal::SkillFrom => ("Add the release notes skill from rivertown/skills", "It’s one skill with a small script. Have a look at it first."),
             Proposal::SkillsFrom => ("Add the skills from rivertown/skills", "There are three. Leave out what you don’t want."),
             Proposal::SkillUpdate => ("Update my release notes skill", "The new version changes one line."),
+            Proposal::SkillTurnOn => ("Turn the release notes skill on again", "It’s off on this Mac."),
+            Proposal::SkillRestore => ("I deleted my release notes skill by mistake", "It’s still in Recently Deleted."),
             Proposal::ServiceConnect => ("Connect Linear", "It’s in Kuvo’s list, so you only sign in."),
             Proposal::ServiceSignIn => ("Which issues are assigned to me in Linear?", "Linear isn’t signed in on this Mac yet."),
             Proposal::ServiceKey => ("Add the MCP server at search.example.com/mcp", "It wants a key."),

@@ -327,6 +327,12 @@ impl MarketplaceService {
         }
     }
 
+    /// The computer a server runs on, or this one for what every computer has.
+    fn where_it_runs(&self, id: &str) -> String {
+        let Some((computer, _)) = custom::local_id(id) else { return self.computer_name.clone() };
+        self.peers.computers(&self.computer_name).into_iter().find(|other| other.key == computer).map_or_else(|| "that computer".to_owned(), |other| other.name)
+    }
+
     /// Why a computer can't be asked now.
     fn unreachable(&self, id: &str) -> Option<String> {
         let (key, _) = custom::local_id(id)?;
@@ -396,7 +402,7 @@ impl MarketplaceService {
                 let missing = self.missing(id) || *only && self.is_off(id) == Some(true);
                 let signs_in = self.had(Some(id), "").is_some_and(|app| app.auth != "open");
                 let where_from = match custom::local_id(id) {
-                        Some((computer, _)) => format!("Removes it from {}", self.peers.computers(here).into_iter().find(|other| other.key == computer).map_or_else(|| "that computer".to_owned(), |other| other.name)),
+                        Some(_) => format!("Removes it from {}", self.where_it_runs(id)),
                         None if *only => format!("Turns it off on {here}"),
                         None => "Removes it from all your computers".into(),
                 };
@@ -445,19 +451,20 @@ impl MarketplaceService {
             }
             Act::TurnOn { id, title } => {
                 self.switch(&id, true).await.map_err(refusal)?;
-                Done { line: format!("You turned on {title}."), words: "Turned on. Agents can use it from their next message.".into(), open: Some(format!("service:{id}")), told: format!("Turned on {title}. Agents can use it from their next message."), ..Done::default() }
+                Done { line: format!("You turned on {title}."), brief: Some(format!("On {}", self.where_it_runs(&id))), words: "Turned on. Agents can use it from their next message.".into(), open: Some(format!("service:{id}")), told: format!("Turned on {title}. Agents can use it from their next message."), ..Done::default() }
             }
             Act::Remove { id, title, here: true } => {
                 self.switch(&id, false).await.map_err(refusal)?;
-                Done { line: format!("You turned off {title} on {here}."), words: format!("Turned off on {here}"), open: Some(format!("service:{id}")), told: format!("Turned off {title} on {here}, and deleted its sign-in there."), ..Done::default() }
+                Done { line: format!("You turned off {title} on {here}."), brief: Some(format!("On {here}")), words: "Turned off".into(), open: Some(format!("service:{id}")), told: format!("Turned off {title} on {here}, and deleted its sign-in there."), ..Done::default() }
             }
             Act::Remove { id, title, here: false } => {
+                let from = if custom::local_id(&id).is_some() { format!("From {}", self.where_it_runs(&id)) } else { "From all your computers".into() };
                 let removed = match custom::local_id(&id) {
                     Some((computer, server)) => self.local_on(computer, "remove-local", json!({ "server": server })).await,
                     None => self.remove_app_scope(&id, "all").await,
                 };
                 done(removed).map_err(refusal)?;
-                Done { line: format!("You removed {title}."), words: "Removed".into(), told: format!("Removed {title}. No agent can use it any more."), ..Done::default() }
+                Done { line: format!("You removed {title}."), brief: Some(from), words: "Removed".into(), told: format!("Removed {title}. No agent can use it any more."), ..Done::default() }
             }
             Act::TurnOff { .. } => return Err(conflict("This was done already.")),
         })

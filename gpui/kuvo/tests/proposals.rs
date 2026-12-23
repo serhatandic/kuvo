@@ -483,3 +483,13 @@ fn several_skills_are_added_without_the_one_left_out(cx: &mut TestAppContext) {
     desk.click("proposal-accept");
     assert_eq!(desk.sent(), vec![json!({ "answer": "once", "version": "1.a", "picked": ["release-notes", "ui-review"] })]);
 }
+
+#[gpui::test]
+fn a_skills_script_can_be_read_before_its_added(cx: &mut TestAppContext) {
+    let mut desk = proposed(cx, Proposal::SkillFrom);
+    assert!(desk.shows("proposal-file:SKILL.md") && !desk.shows("proposal-file:scripts/collect.sh"));
+    desk.click("proposal-more");
+    assert!(desk.shows("proposal-file:scripts/collect.sh"));
+    desk.click("proposal-more");
+    assert!(!desk.shows("proposal-file:scripts/collect.sh"));
+}

@@ -28,7 +28,7 @@ A skill is a set of instructions, and sometimes scripts, that an agent loads whe
 
 To write one yourself, use **Marketplace › Add › New Skill**. A new session opens with “Write a skill for” typed: finish the sentence, and the agent shows you the skill before you add it. To change one, open it and use **Change…**. A chat opens with the skill as it is, for you to edit and save, or to tell an agent what should be different.
 
-An agent does all of this too when you ask: “Add the skills from this repository”, “Turn off the release skill here” or “Update my skills”. New skills and updates come on a card with their text and scripts, for you to add or not. Turning a skill off or on, removing and restoring happen at once, with **Undo** in the chat.
+An agent does all of this too when you ask: “Add the skills from this repository”, “Turn off the release skill here” or “Update my skills”. New skills and updates come on a card with their text and scripts, for you to add or not. Turning a skill on again and restoring one ask on a card too. Turning one off and deleting it happen at once, with **Undo** in the chat.
 
 Turn a skill off or open it in **Marketplace › Yours**. Its page shows its files and where it came from, with **Check for Update** and **Remove…** in the **…** menu. A skill you removed stays under **Recently Deleted**, at the foot of **Yours**, for 30 days. Kuvo's own are in **Marketplace › Browse**, and under them collections by others, which Kuvo hasn't checked.
 

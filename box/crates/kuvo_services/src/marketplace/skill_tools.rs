@@ -75,11 +75,12 @@ pub(super) enum Act {
         revision: String,
         files: Vec<Shown>,
     },
+    /// `used`: when agents use it.
+    TurnOn { skill: String, used: Option<String> },
+    Restore { skill: String, used: Option<String> },
     /// Done already: these are what Undo takes back.
     TurnOff { skill: String },
-    TurnOn { skill: String },
     Delete { skill: String },
-    Restore { skill: String },
 }
 
 impl Act {
@@ -102,9 +103,13 @@ fn size_words(size: u64) -> String {
     if size >= 1024 * 1024 { format!("{:.1} MB", size as f64 / 1_048_576.) } else { format!("{} KB", size.div_ceil(1024).max(1)) }
 }
 
+fn used_when(used: Option<&str>) -> Vec<Change> {
+    used.map(|used| Change { key: "description".into(), title: "Used when".into(), style: Style::Text, now: Some(used.to_owned()), ..Change::default() }).into_iter().collect()
+}
+
 /// A skill's files as a card has them: when it's used, its instructions, and the rest by name.
 fn contents(skill: &Adding) -> Vec<Change> {
-    let mut changes = vec![Change { key: "description".into(), title: "Used when".into(), style: Style::Text, now: Some(skill.description.clone()), ..Change::default() }];
+    let mut changes = used_when(Some(&skill.description));
     for file in skill.files.iter().take(FILES_NAMED) {
         let main = file.path.eq_ignore_ascii_case("SKILL.md");
         let mut change = Change { key: format!("file:{}", file.path), title: file.path.clone(), style: Style::Text, more: !main, first: Some(12), ..Change::default() };
@@ -230,16 +235,16 @@ impl MarketplaceService {
         })
     }
 
-    /// `skill_change`: updates it on a card, or does the rest at once.
+    /// `skill_change`: what gives agents more is asked on a card, and the rest is done at once.
     pub async fn change_skill(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
         let named = word(args, "skill").ok_or("Give skill: its name, as skill_read lists it.")?;
         self.refresh_installations().await.map_err(message)?;
         let act = word(args, "do").unwrap_or_default();
+        let why = word(args, "why").map(str::to_owned);
         if act == "restore" {
             let entry = self.trashed(named).ok_or_else(|| format!("There's no deleted skill called {named}. skill_read without a name lists those that can be restored."))?;
             let skill = str_at(&entry, "folder").to_owned();
-            self.bring_back(&skill).await.map_err(message)?;
-            return Ok(self.at_once(Act::Restore { skill }));
+            return Ok(Came::Ask(give_draft(&skill, "wasn't restored", "Not restored", Act::Restore { skill: skill.clone(), used: opt(&entry, "description").map(str::to_owned) }, why)));
         }
         let state = self.read_state().map_err(message)?;
         let (builtins, folders) = self.discover_skills().await;
@@ -252,20 +257,31 @@ impl MarketplaceService {
                 if self.skill_is_on(&skill)? == on {
                     return Ok(Came::Said(format!("{skill} is {} on {} already.", if on { "on" } else { "off" }, self.computer_name)));
                 }
-                done(self.skill_enabled(&skill, on).await)?;
-                Ok(self.at_once(if on { Act::TurnOn { skill } } else { Act::TurnOff { skill } }))
+                if on {
+                    let used = state.skills.iter().find(|had| had.name == skill).and_then(|had| skill_about(&skill_text(had)).description)
+                        .or_else(|| folders.iter().find(|folder| folder.id == skill).map(|folder| folder.summary.clone()))
+                        .or_else(|| builtins.iter().find(|builtin| builtin.skill.id == skill).map(|builtin| builtin.skill.summary.clone()))
+                        .filter(|used| !used.is_empty());
+                    return Ok(Came::Ask(give_draft(&skill, "stays off", "Stays off", Act::TurnOn { skill: skill.clone(), used }, why)));
+                }
+                done(self.skill_enabled(&skill, false).await)?;
+                Ok(self.at_once(Act::TurnOff { skill }))
             }
             "delete" => {
                 self.delete_now(&skill).await.map_err(message)?;
                 Ok(self.at_once(Act::Delete { skill }))
             }
-            "update" => self.update_card(&state, &skill, word(args, "why").map(str::to_owned)).await,
+            "update" => self.update_card(&state, &skill, why).await,
             _ => Err("Give do: turn_off, turn_on, update, delete or restore.".into()),
         }
     }
 
     fn skill_is_on(&self, skill: &str) -> Result<bool, String> {
         Ok(!self.skills_here()?.denied.contains(skill))
+    }
+
+    fn skill_is_there(&self, skill: &str) -> Result<bool, String> {
+        Ok(self.read_state().map_err(message)?.skills.iter().any(|had| had.name == skill) || self.files_on_this_box(skill))
     }
 
     fn trashed(&self, named: &str) -> Option<Value> {
@@ -302,10 +318,8 @@ impl MarketplaceService {
         let here = &self.computer_name;
         let (skill, words, told) = match &act {
             Act::TurnOff { skill } => (skill, format!("Turned off on {here}"), format!("Turned off {skill} on {here}: no agent there uses it from its next message.")),
-            Act::TurnOn { skill } => (skill, format!("Turned on on {here}"), format!("Turned on {skill} on {here}: every agent there can use it from its next message.")),
             Act::Delete { skill } => (skill, "Deleted. You can restore it for 30 days.".into(), format!("Deleted {skill}. The user can restore it for 30 days.")),
-            Act::Restore { skill } => (skill, "Restored".into(), format!("Restored {skill}: every agent can use it from its next message.")),
-            Act::Add { .. } | Act::Update { .. } => return Came::Said("That's asked on a card.".into()),
+            _ => return Came::Said("That's asked on a card.".into()),
         };
         let step = AtOnce {
             kind: KIND, title: plain_title(skill), words, look: None, undo: "Undo", show: None, changes: Vec::new(),
@@ -322,39 +336,29 @@ impl MarketplaceService {
     pub(super) async fn undo_act(&self, act: &Act) -> Result<Done, (u16, Value)> {
         let here = &self.computer_name;
         let (skill, words, did) = match act {
-            Act::TurnOff { skill } | Act::TurnOn { skill } => {
-                let on = matches!(act, Act::TurnOff { .. });
-                let (status, answer) = self.skill_enabled(skill, on).await;
+            Act::TurnOff { skill } => {
+                let (status, answer) = self.skill_enabled(skill, true).await;
                 if status != 200 { return Err((status, answer)); }
-                let word = if on { "on" } else { "off" };
-                (skill, format!("Turned {word} again on {here}"), format!("turned {skill} {word} again on {here}"))
+                (skill, format!("Turned on again on {here}"), format!("turned {skill} on again on {here}"))
             }
             Act::Delete { skill } => {
                 self.bring_back(skill).await?;
                 (skill, "Restored".to_owned(), format!("restored the skill {skill}"))
             }
-            Act::Restore { skill } => {
-                self.delete_now(skill).await?;
-                (skill, "Deleted again".to_owned(), format!("deleted the skill {skill} again"))
-            }
-            Act::Add { .. } | Act::Update { .. } => return Err(no(409, "This can't be undone any more.")),
+            _ => return Err(no(409, "This can't be undone any more.")),
         };
         Ok(Done {
             line: format!("You {did}."), told: format!("The user undid that: they {did}."), words, title: Some(plain_title(skill)),
-            open: (!matches!(act, Act::Restore { .. })).then(|| format!("skill:{skill}")), ..Done::default()
+            open: Some(format!("skill:{skill}")), ..Done::default()
         })
     }
 
     /// Why what was done at once can't be taken back now.
     pub(super) fn act_past(&self, act: &Act) -> Option<String> {
-        let state = self.read_state().ok()?;
-        let there = |skill: &str| state.skills.iter().any(|had| had.name == skill) || self.files_on_this_box(skill);
         match act {
             Act::TurnOff { skill } => self.skill_is_on(skill).ok()?.then(|| "Turned on since".to_owned()),
-            Act::TurnOn { skill } => (!self.skill_is_on(skill).ok()?).then(|| "Turned off since".to_owned()),
-            Act::Delete { skill } => there(skill).then(|| "There again since".to_owned()),
-            Act::Restore { skill } => (!there(skill)).then(|| "Deleted since".to_owned()),
-            Act::Add { .. } | Act::Update { .. } => None,
+            Act::Delete { skill } => self.skill_is_there(skill).ok()?.then(|| "There again since".to_owned()),
+            _ => None,
         }
     }
 
@@ -448,6 +452,24 @@ impl MarketplaceService {
                     base: now.unwrap_or_else(|| "gone".into()), ..View::default()
                 })
             }
+            Act::TurnOn { skill, used } => {
+                let (there, on) = (self.skill_is_there(skill)?, self.skill_is_on(skill)?);
+                Ok(View {
+                    line: Some("It’s off now".into()), notice: Some(format!("Turn on the skill {}?", plain_title(skill))),
+                    verb: (there && !on).then(|| "Turn On".to_owned()), changes: used_when(used.as_deref()),
+                    stale: if there { on.then(|| "It’s on already.".to_owned()) } else { Some("It’s been deleted since.".into()) },
+                    note: Some(format!("Every agent on {} can use it again.", self.computer_name)), base: format!("{there}{on}"), ..View::default()
+                })
+            }
+            Act::Restore { skill, used } => {
+                let (there, kept) = (self.skill_is_there(skill)?, self.trashed(skill).is_some());
+                Ok(View {
+                    line: Some("From Recently Deleted".into()), notice: Some(format!("Restore the skill {}?", plain_title(skill))),
+                    verb: (kept && !there).then(|| "Restore".to_owned()), changes: used_when(used.as_deref()),
+                    stale: if there { Some("You have it again already.".into()) } else { (!kept).then(|| "It’s no longer in Recently Deleted.".to_owned()) },
+                    note: Some("Every agent on your computers can use it again.".into()), base: format!("{there}{kept}"), ..View::default()
+                })
+            }
             _ => Err("This was done already.".into()),
         }
     }
@@ -527,6 +549,21 @@ impl MarketplaceService {
                     told: format!("Updated {skill}. Every agent on the user's computers uses the new version from its next message."), ..Done::default()
                 })
             }
+            Act::TurnOn { skill, .. } => {
+                done(self.skill_enabled(&skill, true).await).map_err(|why| Refusal::new(StatusCode::CONFLICT, why))?;
+                let here = &self.computer_name;
+                Ok(Done {
+                    line: format!("You turned on the skill {skill} on {here}."), brief: Some(format!("On {here}")), words: format!("Turned on. Every agent on {here} uses it from its next message."), open: Some(format!("skill:{skill}")),
+                    told: format!("Turned on {skill} on {here}. Every agent there can use it from its next message."), ..Done::default()
+                })
+            }
+            Act::Restore { skill, .. } => {
+                self.bring_back(&skill).await.map_err(refusal)?;
+                Ok(Done {
+                    line: format!("You restored the skill {skill}."), words: format!("Restored. {NEXT}"), open: Some(format!("skill:{skill}")),
+                    told: format!("Restored {skill}. Every agent on the user's computers can use it from its next message."), ..Done::default()
+                })
+            }
             _ => Err(Refusal::new(StatusCode::CONFLICT, "This was done already.")),
         }
     }
@@ -572,6 +609,14 @@ fn differing(had: &[SkillFile], new: &[Shown]) -> Vec<Change> {
         };
         Some(Change { style: Style::Line, now: Some(words), ..field })
     }).collect()
+}
+
+/// The card that gives agents a skill the person has, or had.
+fn give_draft(skill: &str, no: &str, words: &str, act: Act, reason: Option<String>) -> Draft {
+    Draft {
+        kind: KIND, key: format!("skill:{skill}"), title: plain_title(skill), quiet: false, reason,
+        declined: format!("The skill {skill} {no}."), declined_words: words.into(), payload: json!(act),
+    }
 }
 
 fn add_draft(skills: Vec<Adding>, reason: Option<String>) -> Draft {

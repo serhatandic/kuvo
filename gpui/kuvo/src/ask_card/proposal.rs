@@ -299,7 +299,9 @@ impl AskCard {
         if one.is_some() { (says.line, says.note) = (None, None); }
         let opened = one.is_some();
         let proposal = one.unwrap_or_else(|| Proposal { changes: if all.rows.is_empty() { all.changes.clone() } else { Vec::new() }, ..all.clone() });
-        let title = says.title.clone();
+        // (Its own name, where no field of it is that.)
+        let title = self.proposing.as_ref()?.row.as_ref().and_then(|open| all.rows.iter().find(|row| row.id == *open))
+            .map_or_else(|| says.title.clone(), |row| row.title.clone().into());
         let failed = self.failure().is_some();
         let (busy, rests) = (self.answering.is_some(), self.rests());
         let presentation = self.presentation;
@@ -384,6 +386,20 @@ impl AskCard {
 
         if let Some(facts) = facts.take() {
             card = card.text(self.facts(&facts, folds, proposing, cx));
+        }
+
+        // (Where there are no facts to have it, the way to what's folded has a line of its own.)
+        if folds && !opened && proposal.changes.iter().all(|change| change.fact.is_none()) {
+            let behind: Vec<_> = proposal.changes.iter().filter(|change| change.more).collect();
+            let label = match behind.as_slice() {
+                _ if proposing.open => "Show Less".to_owned(),
+                [one] => format!("Show {}", one.title),
+                more => format!("Show {} More Files", more.len()),
+            };
+            let open = !proposing.open;
+            let button = self.button("proposal-more", label).ghost().hanging().on_click(cx.listener(move |this, _, _, cx| this.open_proposal(open, None, cx)));
+            let selector = self.named("proposal-more");
+            card = card.part(div().flex().child(div().debug_selector(move || selector).child(button)));
         }
 
         for row in &proposal.rows {
