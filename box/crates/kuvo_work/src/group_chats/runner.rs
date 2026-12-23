@@ -1653,6 +1653,21 @@ mod tests {
         s.finish().await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_question_nobody_got_to_before_the_result_is_said_to_be_unanswered() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.plan(sources()).await;
+        let ToolOutcome::Added { admissions, .. } = s.act("group_chat_add", invites("late", "a")).await else { panic!() };
+        s.finish().await;
+        let chat = s.group_chat();
+        let question = chat.agenda[0].needs.iter().find(|o| o.need == need("a")).unwrap();
+        assert_eq!(question.missed.iter().map(|m| (m.member.as_ref(), m.how)).collect::<Vec<_>>(), [(admissions[0].member.as_ref(), Settlement::Skipped)]);
+        assert!(question.grant.is_none());
+        let said = chat.messages.iter().rev().take(2).map(|m| m.text.as_str()).collect::<Vec<_>>();
+        assert_eq!(said, ["Hold.", "The chat went on without late."]);
+    }
+
     /// Its answers to a task it's given, one after another. Then it takes it.
     struct Answers(Mutex<std::collections::VecDeque<GroupChatError>>, mpsc::UnboundedSender<String>);
     impl Dispatch for Answers {

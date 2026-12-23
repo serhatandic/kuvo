@@ -224,6 +224,17 @@ impl GroupChat {
         });
     }
 
+    /// Questions kept for someone still joining that the leader no longer waits for.
+    pub(super) fn go_without(&mut self, which: impl Fn(&Reserved) -> bool) {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.reserved).into_iter().partition(which);
+        self.reserved = kept;
+        for r in gone {
+            rules::miss(self, &r.needs, &r.member, Settlement::Skipped);
+            let text = format!("The chat went on without {}.", self.name_of(&r.member));
+            self.post(MessageKind::Notice, Some(r.member), text);
+        }
+    }
+
     /// Asked by you or the leader, and still on its way into the chat: it's waited for.
     pub(super) fn joining(&self) -> impl Iterator<Item = &Member> {
         self.asked.iter().flat_map(|a| &a.to)

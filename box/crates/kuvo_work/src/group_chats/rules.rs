@@ -110,10 +110,10 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan, fresh: bool) -> R
             decision: None,
             recorded: None,
         };
+        group_chat.go_without(|r| r.needs.iter().any(|n| n.point == point.id));
         if let Some(previous) = group_chat.agenda.iter_mut().find(|p| p.plan.id == point.id) {
             *previous = entry;
             group_chat.requests.retain(|r| r.point != point.id);
-            group_chat.reserved.retain(|r| r.needs.iter().all(|n| n.point != point.id));
         } else {
             group_chat.agenda.push(entry);
         }
