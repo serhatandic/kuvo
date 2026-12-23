@@ -1059,7 +1059,7 @@ fn read_tool(name: Option<&str>, args: Option<&Value>) -> bool {
     match name {
         Some(
             "list_agents" | "read_conversation" | "list_sessions" | "list_models" | "list_projects"
-            | "settings_read" | "plan_limits" | "list_wake_ups" | "show_in_panel" | "show_file" | "show_widget"
+            | "settings_read" | "computers_read" | "plan_limits" | "list_wake_ups" | "show_in_panel" | "show_file" | "show_widget"
             | "mark_final" | "queue_list" | "queue_show" | "vault_items",
         ) => true,
         Some("queue_labels") => !["add", "rename", "recolor", "remove"].iter().any(|key| {

@@ -30,7 +30,7 @@ After setup, Kuvo opens your conversation with Chief. You can use bots without a
 
 ## Add your other computers
 
-Open **Computers** and click **Add a Computer…** to add a Mac or Linux server you reach with SSH. Its sessions and bots keep running there while this computer is off. See [Computers](/docs/computers/).
+Open **Settings** and click **Add a Computer…** to add a Mac, a Windows PC or a Linux computer, with a setup code or over SSH. Its sessions and bots keep running there while this computer is off. See [Computers](/docs/computers/).
 
 ## Uninstall
 

@@ -975,6 +975,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "proposal-left-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting-delete", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-move", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-move-away", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Where what you answered lands.
     Screen { slug: "landed-answer", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-answer-narrow", width: 760., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -7434,6 +7436,8 @@ fn main() -> anyhow::Result<()> {
                     "theirs" => Proposal::Theirs,
                     "by-hand" | "by-hand-changed" => Proposal::ByHand,
                     "setting" => Proposal::Setting,
+                    "move" => Proposal::Move,
+                    "move-away" => Proposal::MoveAway,
                     "setting-delete" => Proposal::SettingDelete,
                     "setting-gone" => Proposal::SettingGone,
                     _ => Proposal::New,

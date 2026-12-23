@@ -1,0 +1,163 @@
+// An agent looks after the person's computers: `computers_read` says how each stands, and
+// `move_session` moves a conversation to another of them once the person said yes on a card, in
+// Full Access too. Real: the boxes, their relay link, moves, tools and cards. Stand-ins: the
+// scripted Grok each conversation runs on, and for the older computer a released box
+// (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN).
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { boxBinary, readJSON, request, until } from "./adapter.mjs";
+import { bench } from "./bench.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
+import { seedAcpSession } from "./acp.mjs";
+import { provider as codex } from "./codex.mjs";
+import { transcript } from "./claude.mjs";
+
+const app = { "x-kuvo-from": "app" };
+const everything = [{ action: "*", resource: "*", effect: "allow" }];
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+const kept = (box, id) => fs.existsSync(path.join(box.home, "agents/sessions", id, "session.json"));
+
+/** Studio, whose agents ask, and Lab, joined through a relay; Spare is in the setup and out of reach. */
+async function computers(t, { older, seed = () => {} } = {}) {
+  const { computer, relay } = await bench(t, { agents: true });
+  const studio = await computer("Studio"), lab = await computer("Lab", older ? boxBinary(older) : undefined);
+  const { main, member, spare, save } = seedPeerSetup(studio.home, relay.url, 1, 3);
+  seedPeerSetup(lab.home, relay.url, 2, 3);
+  const heard = Date.now() - 3 * 60 * 60 * 1000;
+  save("run/peer-agents.json", { [spare.key]: { at: heard, heard, list: [], kind: spare.kind } });
+  save("run/peer-reach.json", { [spare.key]: heard });
+  save("run/peer-reach-checked.json", { [spare.key]: Date.now() });
+  const add = (box, id, title, more = {}) => {
+    const directory = path.join(box.home, "chats");
+    fs.mkdirSync(directory, { recursive: true });
+    box.agents.seed(id, { directory, title, metadata: { kuvo: { chat: directory } }, created: 10, updated: 10,
+      messages: [{ type: "user", text: `About ${title}` }, { type: "assistant", content: [{ type: "text", text: "Done." }] }], ...more });
+  };
+  add(studio, "ses_asks", "Asks first");
+  add(studio, "ses_full", "Full access", { permissions: everything });
+  add(studio, "ses_task", "Fix login");
+  add(lab, "ses_build", "Long build");
+  seed({ studio, lab, add });
+  const a = studio.start(), b = lab.start();
+  const [onStudio, onLab] = await Promise.all([a.ready(), b.ready()]);
+  const logs = () => a.log() + "\n" + b.log();
+  const hears = (box, key) => until(() => {
+    try { return readJSON(path.join(box.home, "run/peer-agents.json"))[key]?.features?.includes("moves.two-computers"); } catch { return false; }
+  }, logs, 30000);
+  await Promise.all([hears(studio, member.key), hears(lab, main.key)]);
+  const ask = studio.connect(onStudio);
+  const tool = async (name, args = {}, session = "ses_full") => {
+    const answer = await ask("POST", "kuvo/agent-tools", { name, arguments: args, session }, {}, 90000);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  const cards = async session => ((await ask("GET", `kuvo/sessions/${session}/asks`, undefined, app)).json?.asks ?? []).filter(each => each.proposal?.kind === "move");
+  const card = (session, fits = card => card.proposal.accept) => {
+    let last;
+    return until(async () => (last = await cards(session)).find(fits), () => `No card: ${JSON.stringify(last)}\n${logs()}`, 30000);
+  };
+  const answer = (session, card, said) => ask("POST", `kuvo/sessions/${session}/asks/${card.id}`, { answer: said, version: card.proposal.version }, app, 90000);
+  /** Asks once Lab is ready to take one: right after a start it says it's still getting ready. */
+  const asksToMove = (args, session) => {
+    let last;
+    return until(async () => (last = await tool("move_session", args, session)).isError === false && last, () => JSON.stringify(last) + "\n" + logs(), 30000);
+  };
+  return { studio, lab, onStudio, onLab, main, member, spare, ask, tool, cards, card, answer, asksToMove, logs };
+}
+
+test("an agent reads how each computer stands: on with what runs there, and out of reach since when", { timeout: 180000 }, async t => {
+  const { lab, tool, logs } = await computers(t);
+  await lab.agents.holdTurn("ses_build");
+  let said;
+  await until(async () => (said = (await tool("computers_read")).text).includes("Long build"), () => said + "\n" + logs(), 30000);
+  const line = name => said.split("\n").find(line => line.startsWith(`- ${name}`));
+  assert.match(line("Studio"), /^- Studio \(this computer, the main computer\): on\..*Nothing at work$/);
+  assert.match(line("Lab"), /^- Lab: on\..* At work: “Long build” \(ses_build, Grok, /);
+  assert.match(line("Spare"), /^- Spare: out of reach, last heard from 3h ago: it may be asleep, off or offline, which isn't known from here/);
+  assert.match(said, /Kuvo can't wake, put to sleep or turn off the user's own computers/);
+  const one = await tool("computers_read", { computer: "lab" });
+  assert.ok(one.text.startsWith("- Lab: on"), one.text);
+  assert.ok(!one.text.includes("Studio"), one.text);
+  const none = await tool("computers_read", { computer: "Attic" });
+  assert.equal(none.isError, true);
+  assert.match(none.text, /There's no computer called Attic\. Your other computers: Lab, Spare\./);
+  await lab.agents.finishTurn("ses_build");
+});
+
+test("a session moves only once the person says yes, in full access too, and one that can't is refused with why", { timeout: 240000 }, async t => {
+  const { studio, lab, tool, card, cards, answer, asksToMove, logs } = await computers(t);
+  for (const session of ["ses_asks", "ses_full"]) {
+    const asked = await asksToMove({ session: "ses_task", computer: "Lab", reason: "The user told me to." }, session);
+    assert.match(asked.text, /is for the user to decide: asked them, on a card in this conversation\. Nothing has moved yet\./);
+    const shown = await card(session);
+    assert.deepEqual([shown.shown.title, shown.shown.line, shown.proposal.reason], ["Move “Fix login” to Lab?", "From Studio", "The user told me to."]);
+    assert.match(shown.proposal.changes[0].now, /^Its conversation and wake-ups move with it\. .*Vault items, integrations and browser sign-ins stay on Studio\./);
+    assert.ok(kept(studio, "ses_task") && !kept(lab, "ses_task"), "Asking moves nothing.");
+  }
+  // Not Now leaves it where it is.
+  assert.equal((await answer("ses_asks", await card("ses_asks"), "reject")).status, 200);
+  assert.ok(kept(studio, "ses_task"));
+
+  const yes = await answer("ses_full", await card("ses_full"), "once");
+  assert.equal(yes.status, 200, yes.text);
+  await until(() => kept(lab, "ses_task") && !kept(studio, "ses_task"), logs, 60000);
+  await until(() => studio.agents.prompts().some(text => text.includes("“Fix login” moved to Lab.")), () => JSON.stringify(studio.agents.prompts()) + logs(), 30000);
+
+  const away = await tool("move_session", { session: "ses_asks", computer: "Spare" });
+  assert.equal(away.isError, true);
+  assert.match(away.text, /^It can't be moved to Spare: Spare isn’t connected\./);
+  assert.deepEqual(await cards("ses_full"), [], "What can't move puts up no card.");
+  assert.match((await tool("move_session", { session: "ses_asks", computer: "Studio" })).text, /It's on Studio already\./);
+  assert.match((await tool("move_session", { session: "ses_none", computer: "Lab" })).text, /There's no conversation ses_none/);
+});
+
+test("a session on another computer moves here from its card, once the turn it runs has ended", { timeout: 240000 }, async t => {
+  const { studio, lab, card, answer, asksToMove, logs } = await computers(t);
+  await lab.agents.holdTurn("ses_build");
+  await asksToMove({ session: "ses_build", computer: "Studio" }, "ses_full");
+  const shown = await card("ses_full");
+  assert.deepEqual([shown.shown.title, shown.shown.line], ["Move “Long build” to Studio?", "From Lab"]);
+  assert.match(shown.proposal.changes[0].now, /A turn is running\. The move waits up to a minute for it to finish\./);
+  const yes = answer("ses_full", shown, "once");
+  await until(() => fs.readdirSync(path.join(lab.home, "run/moves")).some(name => name.startsWith("mov_")), logs, 30000);
+  assert.ok(!kept(studio, "ses_build"), "It waits for the turn.");
+  await lab.agents.finishTurn("ses_build");
+  const done = await yes;
+  assert.equal(done.status, 200, done.text);
+  await until(() => kept(studio, "ses_build") && !kept(lab, "ses_build"), logs, 60000);
+});
+
+test("a conversation that asks to move itself takes its answered card along, and nobody is woken for it", { timeout: 240000 }, async t => {
+  const { studio, lab, onLab, card, answer, asksToMove, logs } = await computers(t);
+  const asked = await asksToMove({ computer: "Lab" }, "ses_full");
+  assert.match(asked.text, /this conversation moves once your turn is over/);
+  const yes = await answer("ses_full", await card("ses_full"), "once");
+  assert.equal(yes.status, 200, yes.text);
+  await until(() => kept(lab, "ses_full") && !kept(studio, "ses_full"), logs, 60000);
+  const rows = await transcript(onLab, "kuvo/agents/api/session/ses_full");
+  const answered = rows.map(row => row.metadata?.kuvo?.proposal).filter(Boolean);
+  assert.deepEqual(answered.map(card => [card.title, card.words]), [["Move “Full access” to Lab?", "Moves to Lab now."]]);
+  assert.deepEqual([...studio.agents.prompts(), ...lab.agents.prompts()], [], "Its agent wasn't woken.");
+});
+
+test("a conversation that couldn't move itself stays, and its agent is told why", { timeout: 240000 }, async t => {
+  // (Its side chat talks with Codex, which isn't installed on Lab.)
+  const { studio, lab, card, answer, asksToMove, logs } = await computers(t, { seed: ({ studio }) => {
+    seedAcpSession(studio.home, "ses_side", codex, { directory: path.join(studio.home, "chats"), title: "Aside", metadata: { kuvo: { sideOf: "ses_full" } }, model: "gpt-test", messages: [{ type: "user", text: "Why?" }] });
+  } });
+  await asksToMove({ computer: "Lab" }, "ses_full");
+  assert.equal((await answer("ses_full", await card("ses_full"), "once")).status, 200);
+  await until(() => studio.agents.prompts().some(text => text.includes("This conversation didn't move to Lab:")), () => JSON.stringify(studio.agents.prompts()) + logs(), 60000);
+  assert.ok(kept(studio, "ses_full") && !kept(lab, "ses_full"));
+});
+
+test("a session on a computer whose Kuvo is older is refused in plain words", { timeout: 180000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN." }, async t => {
+  const { tool, cards, logs } = await computers(t, { older: previous });
+  let said;
+  await until(async () => (said = (await tool("move_session", { session: "ses_build", computer: "Studio" })).text).includes("ses_build") === false, () => said + logs(), 30000);
+  assert.match(said, /^It can't be moved: The conversation is on Lab, whose Kuvo is too old to move it from here/);
+  assert.deepEqual(await cards("ses_full"), []);
+  assert.match((await tool("computers_read", { computer: "Lab" })).text, /^- Lab: on\./);
+});

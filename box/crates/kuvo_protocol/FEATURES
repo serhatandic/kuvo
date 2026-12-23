@@ -89,6 +89,7 @@ computers.add
 computers.add.credentials
 computers.add.from-any-client
 computers.add.short-code
+computers.by-agents
 computers.facts
 computers.join
 computers.manage

@@ -116,6 +116,14 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
         reply["setup"]["accountsOnAgentComputer"].is_null(),
         "unrelated question must not read accounts"
     );
+    // Any of the person's computers, a Windows PC too: the button, and the way that needs no SSH.
+    for (question, platform) in [("How do I add my PC?", None), ("How do I add my PC?", Some("mac")), ("How do I add my Windows laptop to Kuvo?", Some("windows"))] {
+        let answer = ask(json!({"question":question, "platform":platform})).await;
+        let text = answer["content"][0]["text"].as_str().unwrap();
+        for step in ["Add a Computer…", "With a setup code", "Join your setup", "Enter a code", "Request approval", "Approve"] {
+            assert!(text.contains(step), "{question} doesn't say {step}: {text}");
+        }
+    }
     let answer =
         ask(json!({"question":"Where do I sign in to my Claude account and connect Notion?"}))
             .await;

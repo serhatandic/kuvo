@@ -86,6 +86,7 @@ pub(crate) fn tool_of(name: &str) -> Option<Tool> {
         "list_projects" => Tool::ListProjects,
         "stop_work" => Tool::StopWork,
         "bots" => Tool::Bots,
+        "computers" => Tool::Computers,
         _ => return None,
     })
 }

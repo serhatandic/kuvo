@@ -57,6 +57,12 @@ not as the authority for the library.
   action is marked beside its page (`MARKS`): an agent does it, it asks the person on a card, or
   it's never an agent's. One without a mark asks. The box judges the mark in every permission mode,
   and no setting changes one. A new row that an agent may change by itself is the user's to decide.
+- **Computers for agents:** `computers_read` says how each computer stands from the Computers page's own
+  row (`kuvo/computers`), so it asks the others nothing; `move_session` moves a conversation to another
+  one, always on a card the person answers, in every permission mode
+  (`box/crates/kuvo_work/src/work/agent_tools/computers.rs`). One on another computer is moved by its
+  own, through one peer call (`Tool::Computers`, `computers.by-agents`). No agent wakes, stops, adds or
+  removes a computer.
 - **Side panel:** files, terminals, Changes and the browser. Each is a box route that the app draws (`box/crates/kuvo_services`; `gpui/kuvo`).
 
 ## Where new code goes

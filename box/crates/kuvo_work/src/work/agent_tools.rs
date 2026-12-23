@@ -5,6 +5,7 @@
 
 mod bots;
 mod calls;
+mod computers;
 mod letters;
 mod limits;
 mod listing;
@@ -25,6 +26,7 @@ use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
+pub(super) use computers::words_of;
 pub(crate) use listing::{PAGE_CHARS, page_of, search_finds};
 
 use super::{Work, watch::tools::Said};
@@ -47,6 +49,8 @@ pub const AGENT_TOOLS: &[&str] = &[
     "group_hand_out",
     "settings_read",
     "settings_change",
+    "computers_read",
+    "move_session",
     "list_models",
     "make_project",
     "list_projects",
@@ -239,6 +243,7 @@ impl Work {
                             | "read_conversation"
                             | "list_sessions"
                             | "settings_read"
+                            | "computers_read"
                             | "list_models"
                             | "list_projects"
                             | "plan_limits"
@@ -640,6 +645,8 @@ impl Work {
         Ok(match name {
             "settings_read" => self.settings_read_tool(args).await,
             "settings_change" => self.settings_change_tool(caller.as_ref(), args).await,
+            "computers_read" => self.computers_read_tool(args).await,
+            "move_session" => self.move_session_tool(caller.as_ref(), args).await,
             "use_limit_reset" => self.use_reset(caller.as_ref(), args).await,
             "list_models" | "list_projects" => match self.computer_of(args.get("computer")) {
                 Err(why) => refused(why),

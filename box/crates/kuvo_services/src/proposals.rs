@@ -59,6 +59,11 @@ pub trait ProposalKind: Send + Sync {
     fn view<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<View, String>>;
     /// The person said yes. A refusal is shown on the card, which stays to try again.
     fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>>;
+    /// The answer is kept in the conversation (`Done::kept_first`): what it said yes to is begun.
+    /// Cut short before it's noted, this comes once more.
+    fn kept<'a>(&'a self, _payload: &'a Value) -> Later<'a, ()> {
+        Box::pin(async {})
+    }
     /// The person takes back what was done at once (`Proposals::done_at_once`).
     fn undo<'a>(&'a self, _payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async { Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)) })
@@ -246,6 +251,9 @@ pub struct Done {
     pub rows: Vec<Row>,
     /// What the agent reads.
     pub told: String,
+    /// The answer is kept in the conversation before anything is carried out, and nobody is woken
+    /// for it: what it said yes to takes the conversation away (`ProposalKind::kept`).
+    pub kept_first: bool,
 }
 
 /// Who proposes: its conversation (the root one, for a subagent), and a bot's name.
@@ -369,6 +377,9 @@ struct Answered {
     /// Nobody answered: it ended by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     left: bool,
+    /// (`Done::kept_first`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    kept_first: bool,
 }
 
 struct Inner {
@@ -586,7 +597,7 @@ impl Proposals {
             if let Some(open) = done.open { shown["open"] = json!(open); }
             record.answered = Some(Answered {
                 accepted: true, line: done.line, told: done.told, at: now_ms(),
-                card: kept_card(&record, &View { look: done.look, ..View::default() }, shown), delivered: false, left: false,
+                card: kept_card(&record, &View { look: done.look, ..View::default() }, shown), delivered: false, left: false, kept_first: false,
             });
             {
                 let _writing = proposals.0.writing.lock().expect("proposals");
@@ -680,6 +691,7 @@ impl Proposals {
                 card: kept_card(&record, &view, json!({ "words": record.declined_words, "again": "Show Again" })),
                 delivered: false,
                 left: false,
+                kept_first: false,
             }
         } else {
             let kind = self.kind(&record.kind).ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, UNREAD))?;
@@ -714,7 +726,7 @@ impl Proposals {
                 view = View { line: done.brief.or(view.line), look: view.look, rows: done.rows, ..View::default() };
             }
             let card = kept_card(&record, &view, shown);
-            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false, left: false }
+            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false, left: false, kept_first: done.kept_first }
         };
         record.answered = Some(answered);
         {
@@ -771,7 +783,7 @@ impl Proposals {
             }
             let line = format!("{}: {}, no answer in 3 days.", record.title, record.declined_words.to_lowercase());
             let card = kept_card(&record, &view, json!({ "words": format!("{}: no answer in 3 days", record.declined_words), "again": "Show Again" }));
-            record.answered = Some(Answered { accepted: false, told: line.clone(), line, at: now, card, delivered: false, left: true });
+            record.answered = Some(Answered { accepted: false, told: line.clone(), line, at: now, card, delivered: false, left: true, kept_first: false });
             if let Err(error) = self.write(&record) {
                 eprintln!("A proposal nobody answered couldn't be ended: {error}");
             }
@@ -899,7 +911,10 @@ impl Proposals {
                     card: Some(&answered.card),
                     group: record.group.as_deref(),
                 };
-                told = if answered.left { wake.keep_unanswered(answer).await.is_ok() } else { wake.tell_answer(answer).await.is_ok() };
+                told = if answered.left || answered.kept_first { wake.keep_unanswered(answer).await.is_ok() } else { wake.tell_answer(answer).await.is_ok() };
+            }
+            if told && answered.kept_first && !answered.delivered && let Some(kind) = self.kind(&record.kind) {
+                kind.kept(&record.payload).await;
             }
             let _writing = self.0.writing.lock().expect("proposals");
             // (Opened again meanwhile: it waits on the person, not on this. Or gone with its
