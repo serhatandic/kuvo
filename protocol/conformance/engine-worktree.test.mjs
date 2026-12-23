@@ -210,6 +210,8 @@ test("session Delete and Delete All confirm which worktrees and saved changes go
   here.agents.seed("ses_live", { title: "Keep the launch", directory: live });
   here.agents.seed("ses_goneTree", { title: "Earlier work", directory: gone, metadata: { "kuvo.archived": true } });
   here.agents.seed("ses_hiddenRun", { directory: live, metadata: { kuvo: { engineFor: "ses_live" } } });
+  // (A side chat goes with its conversation: it keeps no worktree.)
+  here.agents.seed("ses_side", { directory: live, metadata: { kuvo: { sideOf: "ses_live" } } });
   const record = await start();
   const confirm = async id => {
     const reply = await request(record, "GET", `kuvo/sessions/${id}/actions`, undefined, headers);
@@ -219,6 +221,12 @@ test("session Delete and Delete All confirm which worktrees and saved changes go
   const clean = await confirm("ses_live");
   assert.deepEqual(clean, { title: "Delete “Keep the launch”?", message: "Its worktree is deleted too.", label: "Delete" });
   assert.equal((await confirm("ses_goneTree")).message, "The changes kept to restore its worktree are deleted too.");
+  // What someone wrote that Git ignores is named where it's all there is to lose; not what a tool made.
+  write(path.join(live, ".git", "info", "exclude"), ".env\nnotes/\nnode_modules/\n*.log\n");
+  for (const file of ["node_modules/left/index.js", "build.log"]) write(path.join(live, file), "Made\n");
+  assert.deepEqual(await confirm("ses_live"), clean);
+  for (const file of [".env", "notes/today.md"]) write(path.join(live, file), "Mine\n");
+  assert.equal((await confirm("ses_live")).message, "Its worktree is deleted too, with files that aren’t in Git: “.env” and “notes”.");
   write(path.join(live, "draft.md"), "Hasn't been committed.");
   assert.equal((await confirm("ses_live")).message, "Its worktree and changes that weren’t committed are deleted too.");
   const stale = await request(record, "DELETE", "kuvo/sessions/ses_live", {
@@ -278,6 +286,7 @@ test("deleting a session whose worktree is put away names only what's nowhere el
   const loose = commit(same, head);
   const cases = {
     clean: [kept(head, same, same), "This can’t be undone."],
+    ignored: [kept(head, same, same), "The files kept to restore its worktree, which aren’t in Git, are deleted too: “.env”."],
     changed: [kept(head, `${changed}^{tree}`, same), "The changes kept to restore its worktree are deleted too."],
     staged: [kept(head, same, `${changed}^{tree}`), "The changes kept to restore its worktree are deleted too."],
     loose: [kept(loose, same, same), "Commits of its worktree that are on no branch are deleted too."],
@@ -289,6 +298,8 @@ test("deleting a session whose worktree is put away names only what's nowhere el
     return { root, folder: root, project, branch: name, id: `kept-${name}`, ...saved };
   });
   write(path.join(home, "box", "worktrees.json"), JSON.stringify({ formatVersion: 1, worktrees: [], restorable }));
+  // (Also there: a file Git has, kept for how it was written.)
+  for (const file of [".env", "file"]) write(path.join(home, "box/put-away/kept-ignored/files", file), "Mine\n");
   const record = await start();
   for (const [name, [, message]] of Object.entries(cases)) {
     const reply = await request(record, "GET", `kuvo/sessions/ses_${name}/actions`, undefined, headers);
