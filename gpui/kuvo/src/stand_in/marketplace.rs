@@ -1188,9 +1188,10 @@ impl Market {
                     return json_answer(400, json!({ "message": "That isn’t an entry in Recently Deleted." }));
                 };
                 let entry = self.deleted.remove(at);
-                let name = entry["title"].as_str().unwrap_or_default().to_owned();
+                let (title, id) = (entry["title"].as_str().unwrap_or_default(), entry["id"].as_str().unwrap_or_default());
+                let name = id.rsplit_once('-').map_or(id, |(name, _)| name).to_owned();
                 let summary = entry["summary"].as_str().unwrap_or_default().to_owned();
-                self.skills.push(json!({ "id": name, "title": name, "summary": summary, "category": "Your skills", "origin": "local", "files": [file("SKILL.md", &skill_md(&name, &summary, "Instructions."))] }));
+                self.skills.push(json!({ "id": name, "title": title, "summary": summary, "category": "Your skills", "origin": "local", "files": [file("SKILL.md", &skill_md(&name, &summary, "Instructions."))] }));
                 json_answer(200, json!({}))
             }
             ("POST", ["skills", "places"]) => match body["place"].as_str().map(str::trim).filter(|place| !place.is_empty()) {

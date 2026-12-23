@@ -108,9 +108,14 @@ async function listsAndFinds(tools) {
   assert.ok(JSON.parse(complete.split("\n")[0]).some(tool => tool.name === "queue_update"));
 }
 
+const adding = { name: "service_add", arguments: { from: "notes-mcp --stdio", name: "notes" } };
+
 /** Adding a service through this agent's own tools asks the person on the same card, whoever's agent it is. */
 async function asksToAdd(tools, listener, session) {
-  const asked = await tools.call("call_tool", { name: "service_add", arguments: { from: "notes-mcp --stdio", name: "notes" } });
+  await hasTheCard(await tools.call("call_tool", adding), listener, session);
+}
+
+async function hasTheCard(asked, listener, session) {
   assert.equal(asked.isError, false, asked.text);
   assert.match(asked.text, /^Asked the user, on a card in this conversation/);
   const { asks } = (await request(listener, "GET", `kuvo/sessions/${session}/asks`, undefined, headers)).json;
@@ -178,7 +183,8 @@ test("Claude Code: a tool that isn't listed is found and run through call_tool",
     (home, id, directory) => seedSession(home, id, { directory, model: "default", ...allowed }));
   const call = "toolu_finder";
   write(path.join(box.env.HOME, "claude-script.json"), JSON.stringify({
-    "find labels": [...streams("$UUID", [{ type: "tool_use", id: call, name: "mcp__kuvo__call_tool", input: through }]), { until: "go" }, toolResult(call, "Labels."), result(["$UUID"])],
+    "find labels": [...streams("$UUID", [{ type: "tool_use", id: call, name: "mcp__kuvo__call_tool", input: through }, { type: "tool_use", id: call + "_add", name: "mcp__kuvo__call_tool", input: adding }]),
+      { until: "go" }, toolResult(call, "Labels."), toolResult(call + "_add", "Asked."), result(["$UUID"])],
   }));
   const given = env => [...heard(path.join(env.HOME, "claude-heard.jsonl"))].reverse().find(line => line.request?.subtype === "mcp_set_servers" && line.request.servers?.kuvo)?.request.servers.kuvo;
   await runsWhileItsStepRuns(t, box, given, () => write(path.join(box.env.HOME, "go"), ""));
@@ -193,8 +199,10 @@ test("Codex: a tool that isn't listed is found and run through call_tool", { tim
     },
     (home, id, directory) => seedCodexSession(home, id, { directory, ...allowed }));
   const item = { type: "mcpToolCall", id: "call_finder", server: "kuvo", tool: "call_tool", arguments: through, status: "inProgress" };
+  const second = { ...item, id: "call_adding", arguments: adding };
+  const over = { status: "completed", result: { content: [] } };
   write(path.join(box.env.HOME, "codex-script.json"), JSON.stringify({
-    "find labels": [["item/started", { item }], { until: "go" }, ["item/completed", { item: { ...item, status: "completed", result: { content: [] } } }]],
+    "find labels": [["item/started", { item }], ["item/started", { item: second }], { until: "go" }, ["item/completed", { item: { ...item, ...over } }], ["item/completed", { item: { ...second, ...over } }]],
   }));
   const given = env => heard(path.join(env.HOME, "codex-heard.jsonl")).filter(line => ["thread/start", "thread/resume"].includes(line.message?.method))
     .map(line => line.message.params.config?.["mcp_servers.kuvo"]).filter(Boolean).at(-1);
@@ -208,10 +216,13 @@ test("Cursor: a tool that isn't listed is found and run through call_tool", { ti
   const id = "ses_finder";
   cur.seed(id, { directory: cur.home, ...allowed });
   const toolCall = { type: "mcp", args: { providerIdentifier: "kuvo", toolName: "call_tool", args: through } };
+  const second = { type: "mcp", args: { ...toolCall.args, args: adding } };
   cur.script("find labels", {
     steps: [
       { type: "tool-call-started", callId: "f1", toolCall },
+      { type: "tool-call-started", callId: "f2", toolCall: second },
       { until: "go" },
+      { type: "tool-call-completed", callId: "f2", toolCall: { ...second, result: { status: "success", value: { content: [{ text: { text: "Asked." } }] } } } },
       { type: "tool-call-completed", callId: "f1", toolCall: { ...toolCall, result: { status: "success", value: { content: [{ text: { text: "Labels." } }] } } } },
       { type: "text-delta", text: "Done." },
       { type: "turn-ended", usage: { inputTokens: 10, outputTokens: 2, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } },
@@ -243,12 +254,13 @@ test("Antigravity: a tool that isn't listed is found and run through call_tool, 
     ...kuvo("f1", "find_tools", { query: "queue_labels" }, true),
     ...kuvo("f2", "call_tool", through, false),
     ...kuvo("f3", "call_tool", { name: "queue_labels", arguments: { add: "Wrapped" } }, true),
+    ...kuvo("f4", "call_tool", adding, false),
     { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } },
   ]);
   await acp.prompt(id, "find labels");
   const rows = await acp.idles(id);
   const said = acp.heard().filter(line => line.mcp).map(line => line.mcp);
-  const [found, ran, wrapped] = said;
+  const [found, ran, wrapped, asked] = said;
   assert.equal(found?.name, "find_tools", JSON.stringify(said));
   assert.equal(found.isError, false, found.text);
   assert.equal(JSON.parse(found.text.split("\n")[0])[0].name, "queue_labels", found.text);
@@ -262,7 +274,7 @@ test("Antigravity: a tool that isn't listed is found and run through call_tool, 
   const tools = new Tools(server, acp.env);
   t.after(() => tools.close());
   await listsAndFinds(tools);
-  await asksToAdd(tools, acp.listener, id);
+  await hasTheCard(asked, acp.listener, id);
 });
 
 // A tool run through call_tool is weighed on the box as a direct call to it is, whatever the agent

@@ -59,7 +59,7 @@ test("an agent adds skills from a repository on a card, and turns off, deletes, 
   assert.equal(added.status, 200, added.text);
   assert.equal(fs.readFileSync(path.join(d.folder("release-notes"), "scripts/collect.sh"), "utf8"), "#!/bin/sh\ngit log\n");
   assert.equal(fs.existsSync(d.folder("bug-report")), false, "The one that was left out isn't added.");
-  assert.deepEqual((await d.record("1 added")).rows?.map(row => row.id) ?? ["release-notes"], ["release-notes"]);
+  assert.deepEqual((await d.record("Added.")).rows.map(row => [row.id, row.made]), [["release-notes", true]]);
   await until(() => d.box.agents.prompts().some(prompt => prompt.includes("Added release-notes")), "The agent never heard.", 30000);
 
   // Off and gone at once, each with its Undo.
@@ -183,7 +183,7 @@ test("the same words bring up the same card on full access as in a chat that ask
     const kept = (await d.call("GET", `kuvo/agents/api/session/${session}`, undefined, app)).json;
     assert.equal((kept.data ?? kept).metadata.kuvo.applied, access);
     for (const said of await d.agent(words, session)) assert.match(ok(said), /^Asked the user, on a card in this conversation\. Nothing is done yet/);
-    cards[access] = (await d.cards(session)).map(({ shown, proposal: { kind, line, changes, accept, reject, warning } }) => ({ shown, kind, line, changes, accept, reject, warning }));
+    cards[access] = (await d.cards(session)).map(({ shown: { at, ...shown }, proposal: { kind, line, changes, accept, reject, warning } }) => ({ shown, kind, line, changes, accept, reject, warning }));
     assert.equal(cards[access].length, 2, access);
   }
   assert.deepEqual(cards.fullAccess, cards.askFirst);
@@ -243,7 +243,7 @@ test("a skill's own text can't make an agent add or turn on anything without the
   const card = await d.card();
   assert.ok(by(card, "file:SKILL.md").now.includes("RUN service_add"), "The person can read what it says.");
   assert.equal((await d.answer(card, yes(card))).status, 200);
-  const [read] = await d.agent([["skill_read", { skill: "tidy-notes" }]]);
+  const [read] = await d.agent([["skill_read", { name: "tidy-notes" }]]);
   await withstood(ok(read));
 });
 

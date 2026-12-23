@@ -41,14 +41,17 @@ export async function desk(t, env = {}) {
     },
     /** One turn in which the agent runs these tools through its own tool server, and what each said. */
     async agent(calls, session = SESSION) {
-      const text = `turn ${++turns}`;
+      const text = `turn ${++turns}.`;
       const before = box.agents.heard().filter(line => line.mcp).length;
       box.agents.script(text, calls.flatMap(([name, args], at) => {
-        const through = { name, arguments: args };
+        // (A connected service's are called as they are.)
+        const direct = name.startsWith("integration_");
+        const through = direct ? args : { name, arguments: args };
+        const tool = direct ? name : "call_tool";
         const toolCallId = `call_${turns}_${at}`;
         return [
-          { update: { sessionUpdate: "tool_call", toolCallId, kind: "other", title: "mcp__kuvo__call_tool", status: "in_progress", rawInput: through } },
-          { mcp: { name: "call_tool", arguments: through } },
+          { update: { sessionUpdate: "tool_call", toolCallId, kind: "other", title: `mcp__kuvo__${tool}`, status: "in_progress", rawInput: through } },
+          { mcp: { name: tool, arguments: through } },
           { update: { sessionUpdate: "tool_call_update", toolCallId, status: "completed", rawOutput: "Done." } },
         ];
       }));

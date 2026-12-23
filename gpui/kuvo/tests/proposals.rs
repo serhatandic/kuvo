@@ -466,7 +466,7 @@ fn a_service_kuvo_doesnt_know_is_looked_at_in_marketplace(cx: &mut TestAppContex
 #[gpui::test]
 fn a_server_for_a_computer_thats_off_cant_be_added_yet(cx: &mut TestAppContext) {
     let mut desk = proposed(cx, Proposal::ServiceAway);
-    assert!(desk.shows("proposal-command"));
+    assert!(desk.shows("proposal-accept") && desk.shows("proposal-reject"));
     desk.cx.executor().advance_clock(std::time::Duration::from_secs(1));
     desk.click("proposal-accept");
     assert!(desk.sent().is_empty());
