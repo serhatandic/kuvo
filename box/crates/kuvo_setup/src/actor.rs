@@ -802,6 +802,7 @@ struct Owner {
     /// The setup reports' revision this computer last sent its Chief report against: one the
     /// main refused as out of date is sent again only once that copy has changed.
     primary_report_base: Option<String>,
+    primary_bot_dirty: bool,
 }
 
 impl Owner {
@@ -992,7 +993,8 @@ impl Owner {
         // (Chief: a new main or computer decides or reports again; a member whose report was
         // refused as out of date sends it again on the newer copy.)
         if position_changed || membership_changed || reports_changed {
-            self.next = Some(Instant::now());
+            // A new report needs a decision, without advancing the relay lease deadline.
+            self.primary_bot_dirty = true;
             self.next_edits = Some(Instant::now());
         }
         if let (Some(network), Some(own), Ok(roster)) =
@@ -1423,11 +1425,8 @@ impl Owner {
                 if let Err(error) = self.peers_changed().await {
                     eprintln!("Sharing the setup document inventory: {error}");
                 }
-                self.next = Some(Instant::now());
                 self.next_edits = Some(Instant::now());
-                if let Err(error) = self.primary_bot_work().await {
-                    eprintln!("checking Chief after computers changed: {error}");
-                }
+                self.primary_bot_tick().await;
                 Ok(Response::ok(json!({})))
             }
             Command::Handover { .. }
