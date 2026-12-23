@@ -193,6 +193,10 @@ pub struct Recorded {
     pub answers: Vec<Answered>,
     /// The person doesn't want its work handed out now.
     pub aside: bool,
+    /// What gave the go-ahead for each of its assignments when the leader finished with `go`. It
+    /// covers those assignments as the result has them, however long one waits for another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<WorkSource>,
 }
 
 /// `question` is its place among the open ones. None: the person skipped it.
@@ -270,6 +274,10 @@ pub struct GroupChat {
     pub reserved: Vec<Reserved>,
     /// Something new happened that the leader hasn't had a turn for.
     pub leader_due: bool,
+    /// The leader's turns in a row in which nobody answered and nothing else came in. One whose
+    /// question is still open isn't counted.
+    #[serde(default)]
+    pub alone: u32,
     pub grant: Option<Grant>,
     /// The live turn's conversation stopped at a usage limit.
     pub limited: Option<Limited>,

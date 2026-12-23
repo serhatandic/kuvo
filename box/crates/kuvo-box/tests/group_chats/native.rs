@@ -1,7 +1,7 @@
 //! Script only the agent. Both computers run the production service, session
 //! queues, authenticated tool bridge, work queue, disk store and actor.
 use super::*;
-use kuvo_agents::session_store::{MessageOrder, NewSession, SessionStore};
+use kuvo_agents::session_store::{MessageOrder, NewSession, SessionPatch, SessionStore};
 use kuvo_engine::{AgentCall, AgentLinePrompt, AgentSessionRead, AgentSessionSource, Engine};
 use kuvo_work::{
     bots::{Bots, Setting, setup::NoSetup},
@@ -24,6 +24,8 @@ const MANAGER: &str = "ses_manager";
 const EXPERT: &str = "ses_expert";
 const UNUSED: &str = "ses_unused";
 const LIMIT: Duration = Duration::from_secs(60);
+/// Where `pass` moves the clock, which counts for a test's own limit too.
+const LONG: Duration = Duration::from_secs(1200);
 
 struct Agent {
     store: SessionStore,
@@ -375,7 +377,7 @@ impl Machine {
             store.begin(NewSession{
                 id:id.clone(),title:Some(id.clone()),directory:root.join("chats").display().to_string(),agent:None,
                 model:json!({"providerID":"claude-code","id":if studio{"first"}else{"second"}}),permissions:None,
-                metadata:json!({"kuvo":{"startedBy":if id==BUILD{LEAD}else{"ses_parent"}}}).as_object().unwrap().clone()
+                metadata:json!({"kuvo":{"startedBy":if id==BUILD||id==UNUSED{LEAD}else{"ses_parent"}}}).as_object().unwrap().clone()
             }).await.unwrap();
         }
         let (tx, messages) = mpsc::unbounded_channel();
@@ -526,6 +528,17 @@ impl Machine {
         self.agent.start(session);
         row
     }
+    /// As `take`, for what another computer only tries again after a while.
+    async fn take_later(&mut self, session: &str) {
+        let (id, _) = loop {
+            match timeout(Duration::from_millis(50), self.messages.recv()).await {
+                Ok(row) => break row.unwrap(),
+                Err(_) => pass(15).await,
+            }
+        };
+        assert_eq!(id, session);
+        self.agent.start(session);
+    }
     async fn answer(&self, session: &str, name: &str, args: Value) -> kuvo_work::work::watch::tools::Said {
         let n = self.agent.tick();
         let step = json!({"id":format!("msg_step{n}"),"type":"assistant","time":{"created":n},
@@ -628,6 +641,9 @@ impl Machine {
         assert!(saved.grant.is_none());
         result
     }
+    async fn joined(&self, r: &GroupChatRef) {
+        self.wait_saved(r, |chat| chat.members.iter().all(|m| m.admission.status == Admission::Joined)).await;
+    }
     /// What `session` did for what it posted to the chat, as its computer answers that: each tool
     /// it ran, newest first.
     async fn steps(&self, session: &str, r: &GroupChatRef, post: &str) -> (u16, Vec<String>) {
@@ -667,6 +683,21 @@ async fn machines() -> (Machine, Machine, tokio::task::JoinHandle<()>) {
     let bridge = forward(one.unwrap(), two.unwrap());
     tokio::join!(a.ready(), b.ready());
     (a, b, bridge)
+}
+
+/// As `machines`, on a connection that can be cut.
+async fn machines_on(connected: watch::Receiver<bool>) -> (Machine, Machine, tokio::task::JoinHandle<()>) {
+    let (a, one) = Machine::boot(tempfile::tempdir().unwrap(), true, true).await;
+    let (b, two) = Machine::boot(tempfile::tempdir().unwrap(), false, true).await;
+    let bridge = forward_while(one.unwrap(), two.unwrap(), connected);
+    tokio::join!(a.ready(), b.ready());
+    (a, b, bridge)
+}
+
+async fn pass(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
 }
 
 #[tokio::test]
@@ -1024,11 +1055,14 @@ async fn a_remote_witness_that_goes_offline_is_waited_for_until_you_stop() {
 // Drop the whole runtime between steps. Only the scratch home and the
 // public reference cross the boundary, including at an outstanding grant.
 fn run_cold<T>(f: impl std::future::Future<Output = T>) -> T {
+    run_cold_within(LIMIT, f)
+}
+fn run_cold_within<T>(limit: Duration, f: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(async { timeout(LIMIT, f).await.unwrap() })
+        .block_on(async { timeout(limit, f).await.unwrap() })
 }
 #[test]
 fn design_critique_recovers_draft_and_prompt_then_a_mention_follows_the_leaders_turn() {
@@ -1480,6 +1514,7 @@ async fn a_task_check_waits_locally_for_the_result_before_giving_permission() {
         let (mut a, b, relay) = machines().await;
         let group_chat = a.open("Review", json!([{"session":NEON}])).await;
         a.take(LEAD).await;
+        a.joined(&group_chat).await;
         let member = MemberId::Session(NEON.into());
         let assignment = Assignment {
             member: member.clone(),
@@ -1584,4 +1619,319 @@ async fn a_sleeping_sandbox_is_said_asleep_as_its_bots_say_it() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn work_waits_for_a_computer_that_was_away_when_its_turn_came() {
+    timeout(LONG, async {
+        let link = watch::channel(true).0;
+        let (mut a, mut b, relay) = machines_on(link.subscribe()).await;
+        let r = a.open("Plan the handoff", json!([{"session":BUILD},{"session":NEON}])).await;
+        a.take(LEAD).await;
+        a.joined(&r).await;
+        let result = a.finish_now(json!({"summary":"Build then review","decided":[],"open":[],
+            "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":NEON},"task":"Review","dependsOn":[{"session":BUILD}]}]})).await;
+        a.delivered(&r).await;
+        let body = json!({"groupChat":r,"ask":format!("split:{}", result.id),"yes":true,"operation":"start"});
+        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
+        a.take(BUILD).await;
+        link.send_replace(false);
+        a.complete(BUILD).await;
+        a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Completed).await;
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            pass(20).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(a.saved(&r).tasks().nth(1).unwrap().status, TaskStatus::Pending);
+        link.send_replace(true);
+        b.take_later(NEON).await;
+        b.complete(NEON).await;
+        a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Completed)).await;
+        assert!(b.messages.try_recv().is_err());
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+// Studio kept the start and stopped before it heard back. As it starts again the other computer
+// is still away.
+#[test]
+fn a_start_already_on_its_way_is_never_said_to_be_declined() {
+    let (one, two, r) = run_cold(async {
+        let (mut a, b, _relay) = machines().await;
+        let r = a.open("Review", json!([{"session":NEON}])).await;
+        a.take(LEAD).await;
+        a.joined(&r).await;
+        a.finish_now(json!({"summary":"Review","decided":[],"open":[],"assignments":[{"member":{"session":NEON},"task":"Review"}]})).await;
+        a.delivered(&r).await;
+        let store = Store::new(a.home.path());
+        let mut chat = a.saved(&r);
+        let revision = chat.revision;
+        chat.revision += 1;
+        chat.results[0].tasks[0].status = TaskStatus::Pending;
+        let task = chat.results[0].tasks[0].clone();
+        chat.outbox.push(Delivery { id: format!("user_{}", task.id), effect: Effect::Task(task.id.clone()), status: DeliveryStatus::Pending, reason: None });
+        let part = GroupChatAssignment {
+            group_chat: r.clone(), leader: "bot_ivy".into(), result: chat.results[0].result.id.clone(), task: task.id,
+            conversation: NEON.into(), assignment: task.assignment,
+        };
+        let peer = b.here();
+        let (one, two) = (a.home, b.home);
+        store.save(&chat, Some(revision)).unwrap();
+        store.save_journal(&PeerJournal {
+            kuvo: 2, peer, direction: Direction::Outgoing, digest: "start".into(), acknowledged: false,
+            mail: GroupChatMail { kuvo: 1, delivery: "q_start".into(), body: MailKind::StartTask { part } },
+        }).unwrap();
+        (one, two, r)
+    });
+    run_cold_within(LONG, async {
+        let (a, one) = Machine::boot(one, true, true).await;
+        let status = |a: &Machine| a.saved(&r).results[0].tasks[0].status;
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            pass(20).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(status(&a), TaskStatus::Pending);
+        let (mut b, two) = Machine::boot(two, false, true).await;
+        let relay = forward(one.unwrap(), two.unwrap());
+        b.take_later(NEON).await;
+        b.complete(NEON).await;
+        a.wait_saved(&r, |chat| chat.results[0].tasks[0].status == TaskStatus::Completed).await;
+        assert!(b.messages.try_recv().is_err(), "it was started twice");
+        relay.abort();
+    });
+}
+
+// Written, then stopped, on a computer that couldn't reach the chat's.
+#[tokio::test]
+async fn a_message_from_before_you_stopped_the_chat_never_starts_it_again() {
+    timeout(LONG, async {
+        let link = watch::channel(true).0;
+        let (mut a, b, relay) = machines_on(link.subscribe()).await;
+        let r = a.open("Is it ready?", json!([{"session":BUILD}])).await;
+        a.take(LEAD).await;
+        let mut chat = b.group_chats.detail(r.clone(), 0).await.unwrap();
+        link.send_replace(false);
+        for (what, mut body) in [("send", json!({"operation":"words","text":"And the date?"})), ("stop", json!({"operation":"stop"}))] {
+            body["groupChat"] = json!(r);
+            let said = request(b.group_chats.clone(), b.here(), &format!("kuvo/group_chats/{}/{what}", r.id), Some(body), 200).await;
+            assert_eq!(said["status"], "pending");
+        }
+        link.send_replace(true);
+        let of = |chat: &GroupChatDetail, operation: &str| {
+            chat.deliveries.iter().find(|d| d.operation == operation).map(|d| (d.status, d.words.clone()))
+        };
+        for operation in ["stop", "words"] {
+            loop {
+                if of(&chat.borrow_and_update(), operation).is_some_and(|d| d.0 != DeliveryStatus::Pending) {
+                    break;
+                }
+                pass(20).await;
+                let _ = timeout(Duration::from_millis(100), chat.changed()).await;
+            }
+        }
+        let saved = a.saved(&r);
+        assert_eq!(saved.rest.as_ref().map(|r| r.reason), Some(RestReason::Stopped));
+        assert!(saved.grant.is_none());
+        assert_eq!(of(&chat.borrow(), "words"), Some((DeliveryStatus::Failed, Some("You stopped the chat before this was sent.".into()))));
+        assert!(a.messages.try_recv().is_err());
+        // What you write now is new.
+        let body = json!({"operation":"more","text":"Go on.","groupChat":r});
+        request(b.group_chats.clone(), b.here(), &format!("kuvo/group_chats/{}/send", r.id), Some(body), 200).await;
+        a.take(LEAD).await;
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+// It moved after the result, so the computer it's on now has never heard of that result.
+#[tokio::test]
+async fn work_goes_to_a_member_where_it_is_now() {
+    timeout(LIMIT, async {
+        let (mut a, mut b, relay) = machines().await;
+        let r = a.open("Who builds it?", json!([{"session":BUILD}])).await;
+        a.take(LEAD).await;
+        let result = a.finish_now(json!({"summary":"Builder does.","decided":[],"open":[],
+            "assignments":[{"member":{"session":BUILD},"task":"Build"}]})).await;
+        a.delivered(&r).await;
+        let mut old = (*a.peers.reader().view().local).clone();
+        let mut new = (*b.peers.reader().view().local).clone();
+        let record = (RecordScope::Session, BUILD.to_string());
+        old.ownership.held.remove(&record);
+        new.ownership.held.insert(record);
+        let row = old.list.as_mut().unwrap().sessions.remove(BUILD).unwrap();
+        new.list.as_mut().unwrap().sessions.insert(BUILD.into(), row);
+        b.agent.store.begin(NewSession {
+            id: BUILD.into(), title: Some("Builder".into()), directory: b.home.path().join("chats").display().to_string(), agent: None,
+            model: json!({"providerID":"claude-code","id":"second"}), permissions: None, metadata: Default::default(),
+        }).await.unwrap();
+        a.peers.local(old).await;
+        b.peers.local(new).await;
+        let mut reader = a.peers.reader();
+        while !a.group_chats.candidates().await.unwrap().candidates.iter()
+            .any(|p| p.can_join && p.person.name == "Builder" && p.person.computer.key == b.here())
+        {
+            reader.changed().await.unwrap();
+        }
+        let body = json!({"groupChat":r,"ask":format!("split:{}", result.id),"yes":true,"operation":"start"});
+        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
+        b.take(BUILD).await;
+        b.complete(BUILD).await;
+        a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Completed)).await;
+        assert!(a.messages.try_recv().is_err() && b.messages.try_recv().is_err());
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+// Nobody is left to do it, so that's said instead of waiting for good.
+#[tokio::test]
+async fn work_for_a_conversation_you_archived_or_deleted_is_declined() {
+    timeout(LONG, async {
+        for deleted in [false, true] {
+            let (mut a, _b, relay) = machines().await;
+            let r = a.open("Plan the handoff", json!([{"session":BUILD},{"session":UNUSED}])).await;
+            a.take(LEAD).await;
+            a.joined(&r).await;
+            let result = a.finish_now(json!({"summary":"Build then review","decided":[],"open":[],
+                "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":UNUSED},"task":"Review","dependsOn":[{"session":BUILD}]}]})).await;
+            a.delivered(&r).await;
+            let body = json!({"groupChat":r,"ask":format!("split:{}", result.id),"yes":true,"operation":"start"});
+            request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
+            a.take(BUILD).await;
+            if deleted {
+                assert!(a.agent.store.delete(UNUSED).await.unwrap());
+                let mut local = (*a.peers.reader().view().local).clone();
+                local.ownership.held.remove(&(RecordScope::Session, UNUSED.to_string()));
+                local.list.as_mut().unwrap().sessions.remove(UNUSED).unwrap();
+                a.peers.local(local).await;
+            } else {
+                let metadata = json!({"kuvo.archived":true}).as_object().cloned();
+                a.agent.store.update(UNUSED, SessionPatch { title: None, permissions: None, metadata }).await.unwrap().unwrap();
+            }
+            a.complete(BUILD).await;
+            a.wait_saved(&r, |chat| chat.tasks().nth(1).unwrap().status == TaskStatus::Refused).await;
+            assert!(a.messages.try_recv().is_err());
+            relay.abort();
+        }
+    })
+    .await
+    .unwrap()
+}
+
+impl Machine {
+    /// The leader finishes with `go`: Builder first, then the other session it had started before,
+    /// both with work it gave them itself. Builder's has begun.
+    async fn goes_on(&mut self, first: &str, then: &str) -> GroupChatRef {
+        let starts = |id: &str, session: &str, task: &str| {
+            json!({"id":format!("msg_start_{id}"),"type":"assistant","time":{"created":self.agent.tick()},
+                "metadata":{"kuvo":{"startedSessions":{id:{"session":session}}}},
+                "content":[{"type":"tool","name":kuvo_store::own_tools::named("start_session"),"id":id,"state":{"status":"completed","input":{"task":task}}}]})
+        };
+        let rows = vec![starts("call_first", BUILD, first), starts("call_then", UNUSED, then)];
+        self.agent.store.write_messages(LEAD, rows).await.unwrap();
+        let r = self.open("Is it ready?", json!([{"session":BUILD},{"session":UNUSED}])).await;
+        self.take(LEAD).await;
+        self.joined(&r).await;
+        self.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":true,
+            "assignments":[{"member":{"session":BUILD},"task":first},{"member":{"session":UNUSED},"task":then,"dependsOn":[{"session":BUILD}]}]})).await;
+        self.delivered_but_work(&r).await;
+        assert_eq!(self.take(BUILD).await["metadata"]["kuvo"]["groupChatTask"], self.saved(&r).results[0].tasks[0].id);
+        r
+    }
+    async fn delivered_but_work(&self, r: &GroupChatRef) {
+        self.wait_saved(r, |chat| {
+            chat.tasks().all(|t| t.status != TaskStatus::Proposed)
+                && chat.outbox.iter().all(|d| d.status != DeliveryStatus::Pending || matches!(d.effect, Effect::Task(_)))
+        }).await;
+    }
+}
+
+// Builder took hours, and the leader's conversation went on so far meanwhile that what let it
+// hand out this work can't be read any more. That was settled when it finished.
+#[tokio::test]
+async fn work_let_start_at_the_finish_starts_hours_later() {
+    timeout(LONG, async {
+        let mut a = Machine::single().await;
+        let r = a.goes_on("Build the index", "Review the index").await;
+        let since = (0..300).map(|n| json!({"id":format!("msg_since_{n}"),"type":"assistant","time":{"created":a.agent.tick()},"content":[{"type":"text","text":"Something else"}]}));
+        a.agent.store.write_messages(LEAD, since.collect()).await.unwrap();
+        a.clock.fetch_add(5 * 3_600_000, Ordering::SeqCst);
+        a.complete(BUILD).await;
+        assert!(a.take(UNUSED).await["text"].as_str().unwrap().contains("Review the index"));
+        a.complete(UNUSED).await;
+        a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Completed)).await;
+        assert!(a.messages.try_recv().is_err());
+    })
+    .await
+    .unwrap()
+}
+
+// The go-ahead was for these words, for this member and after that work. A task that says
+// anything else was never let start.
+#[test]
+fn a_changed_task_isnt_covered_by_the_go_ahead() {
+    type Change = fn(&mut Task);
+    let changes: [Change; 3] = [
+        |t| t.assignment.task = "Deploy the index".into(),
+        |t| t.assignment.member = MemberId::Bot("bot_expert".into()),
+        |t| t.assignment.depends_on.clear(),
+    ];
+    for change in changes {
+        let (home, r) = run_cold(async {
+            let mut a = Machine::single().await;
+            let r = a.goes_on("Build the index", "Review the index").await;
+            a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Started).await;
+            (a.home, r)
+        });
+        let store = Store::new(home.path());
+        let mut chat = store.load(&r.id).unwrap();
+        let before = chat.revision;
+        chat.revision += 1;
+        change(&mut chat.results[0].tasks[1]);
+        store.save(&chat, Some(before)).unwrap();
+        drop(store);
+        run_cold(async {
+            let mut a = Machine::boot(home, true, false).await.0;
+            a.complete(BUILD).await;
+            a.wait_saved(&r, |chat| chat.tasks().nth(1).unwrap().status == TaskStatus::Refused).await;
+            assert!(a.messages.try_recv().is_err());
+        });
+    }
+}
+
+// Both do what the leader's own job says. The person then changes that job.
+#[tokio::test]
+async fn work_whose_go_ahead_you_took_back_never_starts() {
+    timeout(LONG, async {
+        const JOB: &str = "Check the screenshot";
+        for (job, starts) in [(format!("{JOB}\nAnd the logs."), true), ("Only answer questions.".to_owned(), false)] {
+            let mut a = Machine::single().await;
+            let r = a.open(JOB, json!([{"session":BUILD},{"session":UNUSED}])).await;
+            a.take(LEAD).await;
+            a.joined(&r).await;
+            a.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":true,
+                "assignments":[{"member":{"session":BUILD},"task":JOB},{"member":{"session":UNUSED},"task":JOB,"dependsOn":[{"session":BUILD}]}]})).await;
+            a.delivered_but_work(&r).await;
+            a.take(BUILD).await;
+            let about = a.home.path().join("bots/bot_ivy/bot.json");
+            let mut bot: Value = serde_json::from_slice(&std::fs::read(&about).unwrap()).unwrap();
+            bot["offlineJob"]["details"] = json!(job);
+            std::fs::write(&about, bot.to_string()).unwrap();
+            a.complete(BUILD).await;
+            if starts {
+                a.take(UNUSED).await;
+            } else {
+                a.wait_saved(&r, |chat| chat.tasks().nth(1).unwrap().status == TaskStatus::Refused).await;
+                assert!(a.messages.try_recv().is_err());
+            }
+        }
+    })
+    .await
+    .unwrap()
 }

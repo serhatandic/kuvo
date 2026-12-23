@@ -166,6 +166,8 @@ Reading one starts nothing: a closed chat rests until someone writes in it.
   `asked` (the person’s messages, with who is still to answer), `reserved` (questions given to
   someone, who may still be joining) and `scopes` (messages that allow a new plan) are what a
   next turn can come from. With none of them no turn is given, also after a restart.
+  `alone` counts the leader’s turns in a row in which nobody answered, without those whose question
+  is still open. After five the chat rests.
 - `messages` holds public rows in host sequence order, with references for
   attachments. `viewedThrough` tracks the user.
   `grant` fences one live prompt by group chat, revision, grant ID, member, computer,
@@ -176,7 +178,9 @@ Reading one starts nothing: a closed chat rests until someone writes in it.
   in one replacement. `results` keeps every one in order, each immutable, with the time and the
   leader that wrote it. A task, a card and a Work Queue note name their own result.
   What the person answered to a result’s questions, and whether its work was handed out, is
-  kept beside that result. Asks aren’t stored: they’re what is still unanswered. `limited` keeps
+  kept beside that result. `allowed` keeps what gave the go-ahead for each assignment when the leader
+  finished with `go`. That covers each task only as the immutable result has it, however late it
+  starts, until the person takes it back. Asks aren’t stored: they’re what is still unanswered. `limited` keeps
   a turn that stopped at a usage limit, with its reset.
   Each operation receipt binds origin, ID, request digest and response.
   A changed request under the same key conflicts. Delivery progress and task
@@ -191,6 +195,11 @@ dispatch work from there. The ordinary home wipe covers the entire directory.
 The peer journal filename is the lowercase hex SHA-256 digest of the compact
 JSON array `[peer,direction,delivery]`. Retries may only advance the acknowledgement.
 A `kuvo:1` journal in `group_chats/peer/` has the same name and still counts, so no delivery is taken twice.
+
+A start in the outgoing journal is its recipient’s to settle: the host never declines that task
+itself, nor sends it to another computer. A computer that’s away or not yet known makes work wait.
+A stop goes before what the same computer still has to send, and names it in `before`. The host
+never applies one of those once it has the stop.
 
 A `q_` delivery ID opts a grant, task check, start or report into two receipts.
 The destination seals the incoming request before sending an ephemeral

@@ -521,7 +521,8 @@ impl GroupChatService for GroupChats {
             {
                 return Err(GroupChatError::Unavailable(computer.notice.unwrap_or_default()));
             }
-            self.enqueue(host.clone(), id.clone(), MailKind::Client { command })?;
+            let before = group_chat.as_ref().filter(|_| stop).map(|chat| self.unanswered(&host, &id, chat)).unwrap_or_default();
+            self.enqueue(host.clone(), id.clone(), MailKind::Client { command, before })?;
             let pending = || ClientReceipt {
                 group_chat: group_chat.as_ref().map(view::link),
                 operation: op,

@@ -132,7 +132,7 @@ pub(super) fn committed_job(here: &BotHere) -> io::Result<Job> {
     }
 }
 
-pub(super) fn job_checked(here: &BotHere) -> io::Result<Job> {
+pub(crate) fn job_checked(here: &BotHere) -> io::Result<Job> {
     if let Some(atomic) = here.described.get("offlineJob") {
         let canonical = checked(atomic, true)?;
         if here.described.get("jobPending") != Some(&Value::Bool(true))
