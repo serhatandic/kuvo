@@ -416,13 +416,18 @@ fn replace_checked(path: &Path, bytes: &[u8], ours: &[PathBuf]) -> Result<(), Er
     written
 }
 
-/// An owner's file with its rows in it, as before each had one of its own (none: no file).
+/// An owner's file with its rows in it, as before each had one of its own, and what else it says:
+/// the highest number an older record gave out isn't given out again. (No rows and no such number:
+/// no file.)
 fn encoded_owner(folder: &Path, owner: &str, rows: &[Value]) -> Result<(PathBuf, Option<Vec<u8>>), Error> {
-    let bytes = if rows.is_empty() { None } else {
-        let fields = Fields::from_iter([("owner".into(), owner.into()), ("items".into(), rows.into())]);
+    let path = owner_path(folder, owner);
+    let mut fields = header(&path, owner)?.map(|header| header.record.fields.clone()).unwrap_or_default();
+    fields.insert("owner".into(), owner.into());
+    fields.insert("items".into(), rows.into());
+    let bytes = if highest_of(|name| fields.get(name)) == 0 && rows.is_empty() { None } else {
         Some(serde_json::to_vec(&QUEUE.encode(fields)).map_err(io::Error::other)?)
     };
-    Ok((owner_path(folder, owner), bytes))
+    Ok((path, bytes))
 }
 
 fn write_item(folder: &Path, owner: &str, item: &Value) -> Result<(), Error> {

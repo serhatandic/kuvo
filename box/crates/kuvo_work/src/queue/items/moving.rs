@@ -119,6 +119,18 @@ fn write_moved(store: &Store, moved: &Moved) -> Result<(), Error> {
     Ok(())
 }
 
+/// Sets this computer's own items aside as moved, unless they've changed since the move was named:
+/// the main doesn't have those, so they stay, and go as another move. (Under the queue's lock, from
+/// each file as it is now.)
+fn set_aside(store: &Store, known: &Mutex<Option<(u64, String)>>, moved: &Moved) -> Result<bool, Error> {
+    memory::look_over(&store.root.join("queues"))?;
+    if queue_contents(store, known)? != moved.stamp {
+        return Ok(false);
+    }
+    write_moved(store, moved)?;
+    Ok(true)
+}
+
 /// The folder a move's attachments arrive in on the main, before they're placed.
 fn arriving_folder(store: &Store, sender: &ComputerKey, id: &str) -> PathBuf {
     let sender = kuvo_wire::keys::encode(sender);
@@ -261,9 +273,13 @@ impl Writer {
                 }
             };
             let moved = Moved { setup: setup.clone(), main: sender.clone(), at: kuvo_store::now_ms(), items: own, stamp };
-            let store = self.store.clone();
-            tokio::task::spawn_blocking(move || write_moved(&store, &moved)).await.map_err(io::Error::other)??;
+            let writer = self.clone();
+            let aside = tokio::task::spawn_blocking(move || set_aside(&writer.store, &writer.moving.contents, &moved))
+                .await.map_err(io::Error::other)??;
             *self.moving.sent.lock().expect("move") = None;
+            if !aside {
+                return Ok(Some(kuvo_store::now_ms()));
+            }
             self.waiting_changed.notify_one();
             eprintln!("Work Queue: this computer's own items are on the main computer now.");
             return Ok(None);
@@ -825,6 +841,35 @@ mod tests {
         // Asking whether they moved reads nothing again while the queue is as it was.
         let reads = memory::lookups(|| for _ in 0..20 { queue_contents(&store, &known).unwrap(); });
         assert!(reads <= 40, "{reads} lookups to ask 20 times");
+    }
+
+    /// The main's answer is about what was sent to it. Items changed while the answer waited for the
+    /// queue's lock are still this computer's: shown here, and sent as another move.
+    #[test]
+    fn items_changed_as_their_move_is_answered_arent_set_aside() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        files::write_atomic(&store.root.join("model.json"), br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#).unwrap();
+        let row = json!({"id":format!("wqi_{:020}", 1),"title":"Before","status":"todo","number":1});
+        copy_files::save_local_owner(&store, "usr_you", &[], &[row]).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let known = Mutex::default();
+        let answered = |stamp| Moved { setup: "lab".into(), main: "main".into(), at: 1, items: 1, stamp };
+        let sent = answered(queue_contents(&store, &known).unwrap());
+
+        let file = store.root.join("queues").join(format!("usr_you~{}.json", hex::encode(format!("wqi_{:020}", 1))));
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, text.replace("Before", "Changed")).unwrap();
+        let _lock = lock_queue_wait(&store, Duration::from_secs(3)).unwrap();
+        assert!(!set_aside(&store, &known, &sent).unwrap());
+        assert!(!moved_path(&store).exists());
+        assert_eq!(store.shared_items().unwrap()[0].title, "Changed");
+
+        let next = answered(queue_contents(&store, &known).unwrap());
+        assert_ne!(next.stamp, sent.stamp);
+        assert!(set_aside(&store, &known, &next).unwrap());
+        assert_eq!(read_moved(&store).unwrap().stamp, next.stamp);
+        assert!(store.shared_items().unwrap().is_empty());
     }
 
     #[test]

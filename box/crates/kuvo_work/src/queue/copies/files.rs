@@ -441,11 +441,17 @@ pub fn replace_marked(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), E
     validate_rows(&rows)?;
     let folder = copy_queues(store);
     memory::plan_whole(&folder)?;
-    if checked_mark(store)?.is_some_and(|kept| kept.setup == mark.setup && kept.term < mark.term) {
-        keep_merges(store, &mark.setup, newer_than(copy_rows(store)?, &rows))?;
-    }
+    let setup = mark.setup.clone();
+    let later = if checked_mark(store)?.is_some_and(|kept| kept.setup == setup && kept.term < mark.term) {
+        newer_than(copy_rows(store)?, &rows)
+    } else { Vec::new() };
     let transition = copied(store, mark, replace_plan(&folder, rows)?, Vec::new())?;
-    begin_transition(store, transition, || storage::check_folders(&[folder]), None)
+    begin_transition(store, transition, || {
+        storage::check_folders(&[folder])?;
+        // (Only once it goes ahead: of a refused one they'd be sent to the new main later, with
+        // what was taken out meanwhile among them.)
+        keep_merges(store, &setup, later)
+    }, None)
 }
 
 fn copied(store: &Store, mark: Mark, changes: Changes, gone: Vec<String>) -> Result<Transition, Error> {
@@ -1717,6 +1723,59 @@ mod tests {
                 assert!(kept(rows), "{case}: the edit is kept");
             }
         }
+    }
+
+    /// What only this copy has is sent to a new main. A row taken out while the new main's copy was
+    /// being taken isn't: the refused copy leaves nothing of it to send.
+    #[test]
+    fn a_refused_copy_leaves_nothing_to_send_to_the_new_main() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, _lock) = per_item_store(home.path());
+        let (gone, kept) = (row("usr_you", "a", 5, "Taken out"), row("usr_you", "b", 5, "Only here"));
+        replace_marked(&store, copy_mark(1), vec![gone.clone(), kept]).unwrap();
+        let file = copy_queues(&store).join(storage::item_name("usr_you", gone.id().unwrap()));
+        storage::kill::once(&store.root, "planned", 1, move || fs::remove_file(&file).unwrap());
+        let take = || replace_marked(&store, Mark { term: 3, main: "other".into(), ..copy_mark(5) }, vec![row("usr_you", "c", 1, "The new main's")]);
+        let result = take();
+        assert!(matches!(result, Err(Error::Busy)), "{result:?}");
+        assert!(pending_merges(&store, "lab").unwrap().is_empty());
+        take().unwrap();
+        assert_eq!(titles(&pending_merges(&store, "lab").unwrap()), [("usr_you".into(), "Only here".into())]);
+    }
+
+    /// While an update can still go back, an owner's rows are in its own file, as is the highest
+    /// number an older record says it gave out: writing the rows again keeps it, or the number is
+    /// given to another item.
+    #[test]
+    fn writing_an_owners_rows_whole_keeps_the_rest_of_its_file() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        assert!(!migration::split(&store.root).unwrap());
+        let file = own_queues(&store).join("usr_you.json");
+        let items = [("a", 1), ("b", 5)].map(|(id, number)| {
+            let mut item = row("usr_you", id, 1, "Before").item;
+            item["number"] = number.into();
+            item
+        });
+        disk::write_atomic(&file, &serde_json::to_vec(&json!({
+            "formatVersion":1, "owner":"usr_you", "items":items, "number":70, "top":90, "later":{"kept":true},
+        })).unwrap()).unwrap();
+        let mut edited = items.clone();
+        edited[0]["title"] = "Edited".into();
+        // Edited, one of them removed, then the last.
+        for (before, after) in [(&items[..], &edited[..]), (&edited[..], &edited[..1]), (&edited[..1], &[][..])] {
+            save_local_owner(&store, "usr_you", before, after).unwrap();
+            let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert_eq!(saved["items"], json!(after));
+            assert_eq!((&saved["number"], &saved["top"], &saved["later"]), (&json!(70), &json!(90), &json!({"kept":true})));
+            memory::look_again(&store.root);
+            assert_eq!(memory::highest_number(home.path()).unwrap(), 90);
+        }
+        // One with nothing else to keep goes with its last row.
+        let other = row("ses_other", "c", 1, "Alone").item;
+        save_local_owner(&store, "ses_other", &[], std::slice::from_ref(&other)).unwrap();
+        save_local_owner(&store, "ses_other", &[other], &[]).unwrap();
+        assert!(!own_queues(&store).join("ses_other.json").exists());
     }
 
     #[test]
