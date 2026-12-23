@@ -347,6 +347,7 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
         add(card, &[], "of", r#""string""#)?;
         // (The group chat whose turn asks it, where one does: shown and answered there too.)
         add(card, &[], "group", r#""string""#)?;
+        add(card, &[], "shown", SHOWN)?;
         if named["object"]["kind"]["literal"] == "permission" {
             // (Asked by a tool that went on: the answer comes to it as a message.)
             add(card, &[], "posted", r#""bool""#)?;
@@ -372,6 +373,15 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+/// What every ask says in the same way, so a client draws them all alike: the ask (`title`), the
+/// `line` under it, who asks (`from`: a bot, or the coding agent `provider` is), the agent's own
+/// reason (`why`, which `line` quotes), what it's `about` (for its icon: `command`, `files`,
+/// `folder`, `page`, `question`, `vault`, `integration`, `reset`, `delete`, a proposal's kind or
+/// `other`), whether something stands still for it (`waits`), since when (`at`), a `note` on what
+/// an answer does, when it ends by itself (`until`), and its buttons' words where it has no choices.
+const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","why?":"string","about":"string","waits":"bool","at?":"number",
+    "from?":{"object":{"name":"string","provider?":"string","bot?":"string"}},"note?":"string","until?":"number","yes?":"string","no?":"string"}}"#;
 
 /// A proposal's card: what changes, as things are now, and the answers it takes. `accept` is
 /// absent where it can't be carried out now (`note` says why). `edit` opens the whole text of a

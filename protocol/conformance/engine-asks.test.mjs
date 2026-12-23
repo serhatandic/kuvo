@@ -57,7 +57,7 @@ test("ask cards show the files it edits, its whole command and its question, and
   here.agents.script(`go ${id}`, [...editing("t1", file), ...running("t2", "cd app && git status --short", "Run `git status`"), question("q1", asked), words("Done.")]);
   await go(id);
   const change = await card(id, ask => ask.kind === "permission", "No card for the edit.");
-  assert.equal(change.title, "Allow editing src/app.txt?");
+  assert.equal(change.title, "Edit src/app.txt?");
   assert.deepEqual(change.resources, ["src/app.txt"]);
   assert.deepEqual(change.files.map(each => [each.file, each.additions, each.deletions, each.status]), [[file, 1, 1, "modified"]]);
   assert.deepEqual(change.choices.map(choice => choice.answer), ["once", "always", "reject", "instead"]);
@@ -67,7 +67,7 @@ test("ask cards show the files it edits, its whole command and its question, and
 
   const command = await card(id, ask => ask.kind === "permission" && ask.id !== change.id, "No card for the command.");
   assert.equal(command.session, id);
-  assert.equal(command.title, "Allow running this command?");
+  assert.equal(command.title, "Run this command?");
   assert.equal(command.message, "Run `git status`");
   assert.equal(command.command, "cd app && git status --short");
   assert.deepEqual(command.choices[1], { answer: "always", title: "Always Allow", named: "git status", placeholder: null,

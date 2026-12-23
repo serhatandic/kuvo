@@ -125,7 +125,7 @@ fn a_request_from_the_night_stays_in_the_bell_through_seen_a_click_and_clear_all
     click(cx, "notice-open-ntc_night");
     told(&notifier, cx);
     assert_eq!(listed(&notifier, cx), ["ntc_night", "ntc_limit"]);
-    assert!(shown(cx, "group-ask-bot_mira-ask-card"));
+    to_bot(cx, "bot_mira");
     // Clear All: the limit's notice goes; the request stays.
     if !shown(cx, "notifications-card") {
         click(cx, "notifications");
@@ -202,6 +202,16 @@ fn chat(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, id: &str) -> 
     groups.read_with(cx, |groups, _| groups.chat(id).cloned()).expect("its conversation")
 }
 
+/// Pages the chat's one card to what `bot` asks.
+fn to_bot(cx: &mut VisualTestContext, bot: &str) {
+    for card in ["bot_release", "bot_mira"] {
+        if card != bot && shown(cx, &format!("group-ask-{card}-ask-card")) {
+            click(cx, &format!("group-ask-{card}-ask-after"));
+        }
+    }
+    assert!(shown(cx, &format!("group-ask-{bot}-ask-card")), "{bot}'s ask");
+}
+
 /// What `session` asked in Launch crew's turn.
 fn of_launch(mut ask: Value, session: &str) -> Value {
     ask["group"] = json!("grp_launch");
@@ -221,20 +231,23 @@ fn launch_crew_still_asking(stand_in: &StandIn) -> StandIn {
     devbox
 }
 
-/// The turns that asked are over; both cards are in the chat, each told apart by its bot, and each
-/// answer goes to the computer its bot is on.
+/// The turns that asked are over; what both asked is in the chat as one card, never a pile: the one
+/// a bot stands still for first, though the other is older. Each answer goes to the computer its
+/// bot is on.
 #[gpui::test]
 fn two_bots_cards_stay_after_their_turns_and_each_is_answered_on_its_own_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = launch_crew_still_asking(&stand_in);
     let (workspace, cx) = open(cx, stand_in.clone());
     chat(&workspace, cx, "grp_launch");
-    assert!(shown(cx, "group-ask-bot_mira-ask-card"), "Mira's card, from Devbox");
-    assert!(shown(cx, "group-ask-bot_release-ask-card"), "Release Captain's card, from here");
-    // Mira's answer goes to Devbox, Release Captain's stays here.
+    assert!(shown(cx, "group-ask-bot_release-ask-card"), "Release Captain waits: its card, from here");
+    assert!(shown(cx, "group-ask-bot_release-ask-pager") && !shown(cx, "group-ask-bot_mira-ask-card"), "1 of 2");
+    // Mira's answer goes to Devbox, Release Captain's stays here, and shows again meanwhile.
+    to_bot(cx, "bot_mira");
     click(cx, "group-ask-bot_mira-ask-choice-once-itm_redis");
     assert_eq!(devbox.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").len(), 1);
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").is_empty());
+    assert!(!shown(cx, "group-ask-bot_release-ask-pager"), "the only one now");
     click(cx, "group-ask-bot_release-ask-choice-reject");
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").len(), 1);
     assert!(devbox.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").is_empty());
@@ -256,6 +269,7 @@ fn a_group_member_with_only_a_computer_name_is_answered_there(cx: &mut TestAppCo
     let view = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).groups().unwrap().clone());
     view.update(cx, |view, cx| view.set_listed(groups, bots.bots, &bots.elsewhere, cx));
     cx.run_until_parked();
+    to_bot(cx, "bot_mira");
     click(cx, "group-ask-bot_mira-ask-choice-once-itm_redis");
     assert_eq!(devbox.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").len(), 1);
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").is_empty());
@@ -275,7 +289,7 @@ fn a_chats_cards_leave_the_message_box_the_keyboard_until_one_is_opened(cx: &mut
     cx.simulate_input("1");
     cx.run_until_parked();
     assert_eq!(typed(cx), "1", "the digit is the message's");
-    assert!(shown(cx, "group-ask-bot_release-ask-stack") && shown(cx, "group-ask-bot_mira-ask-stack"));
+    assert!(shown(cx, "group-ask-bot_release-ask-stack") && !shown(cx, "group-ask-bot_mira-ask-stack"), "one line for both");
     assert!(!shown(cx, "group-ask-bot_release-ask-card"));
     click(cx, "group-ask-bot_release-ask-stack");
     assert!(!shown(cx, "group-ask-bot_mira-ask-card"));

@@ -1627,6 +1627,25 @@ impl ConversationView {
         &self.asks
     }
 
+    /// Whose asks these are, and whether their computer can take an answer.
+    fn wire_asks(&mut self, cx: &mut Context<Self>) {
+        let away = self.away.as_ref().filter(|away| !away.standby && self.wake.is_none()).map(|away| {
+            let name = &away.computer.name;
+            let why = match away.last_seen.filter(|_| !away.updating) {
+                _ if away.updating => format!("{name} is updating."),
+                Some(seen) => format!("{name} hasn’t answered since {}.", crate::time::when(seen, self.now())),
+                None => format!("{name} isn’t answering."),
+            };
+            format!("{why} You can answer once it’s back.")
+        });
+        let name = self.away.as_ref().map(|away| away.computer.name.clone()).or_else(|| self.computer_name.clone());
+        let (id, look) = (self.session.clone(), self.bot.clone());
+        self.asks.update(cx, |card, cx| {
+            card.on_computer(name, away, cx);
+            card.set_asker(look.map(|look| crate::ask_card::Asker { name: None, face: Rc::new(move |size| crate::areas::bot_face(&id, &look, size)) }));
+        });
+    }
+
     /// What the box says it waits on you for: a card over the composer while anything does.
     pub fn take_asks(&mut self, asks: Asks, cx: &mut Context<Self>) {
         // (Some couldn't be read: said over the composer, with those that could still there.)
@@ -1714,6 +1733,13 @@ impl ConversationView {
                 }
             }
         }));
+    }
+
+    /// Reads it again at once from `nearest`, as its follow would (for tests and pictures).
+    #[cfg(feature = "stand-in")]
+    pub fn read_again_now(&mut self, nearest: &BoxClient, cx: &mut Context<Self>) {
+        let Ok(read) = read_now(nearest, &self.session) else { return };
+        self.take(ConversationUpdate::Conversation(read), cx);
     }
 
     /// Shows what `updates` say from now on, as a follow of it would (for tests).
@@ -2894,6 +2920,7 @@ impl ConversationView {
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_references.refresh(self.entries.iter().rev().flat_map(Entry::reference_text), &self.session, &self.client, self.live, self.list.clone(), cx);
+        self.wire_asks(cx);
         self.beside.keep(std::slice::from_ref(&self.asks), &self.composer, window, cx);
         self.give_back_keys(window, cx);
         let find = self.find_bar(cx);

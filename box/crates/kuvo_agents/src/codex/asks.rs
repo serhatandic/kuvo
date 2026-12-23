@@ -46,7 +46,7 @@ fn ask(
         resources,
         save: Vec::new(),
         message: message.as_str().map(str::to_owned),
-        metadata: Map::new(),
+        metadata: message.as_str().map(|why| ("why".to_owned(), json!(why))).into_iter().collect(),
         already_weighed: false,
         unclassified: false,
     }

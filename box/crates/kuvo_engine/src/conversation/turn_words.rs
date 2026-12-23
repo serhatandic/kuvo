@@ -234,7 +234,7 @@ fn agent_name(provider: &str) -> Option<String> {
 }
 
 /// The coding agent a model's `provider` is, by its name.
-pub(super) fn agent_title(provider: &str) -> Option<&'static str> {
+pub(crate) fn agent_title(provider: &str) -> Option<&'static str> {
     match provider.split('@').next()? {
         "claude-code" => Some("Claude Code"),
         "codex-cli" => Some("Codex"),

@@ -12,6 +12,8 @@ mod folder;
 mod integration;
 mod key;
 mod proposal;
+mod rest;
+mod several;
 mod vault;
 
 use std::collections::HashMap;
@@ -22,13 +24,14 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
-use kuvo_box::asks::{Answer, Ask, Asks, Choice, Permission, Question, Vault};
+use kuvo_box::asks::{Answer, Ask, Asks, Choice, Permission, Question, Shown, Vault};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, IconName, StyledType, TextField, TextFieldEvent, TextRow, TypeSize,
     output::{DiffView, OutputWell, parse_patch},
     theme::space,
 };
 pub use fold::{Beside, over};
+pub use several::Several;
 use sha2::{Digest as _, Sha256};
 
 /// How long the card shown stays still before its keys answer.
@@ -138,9 +141,10 @@ struct Line {
     _changes: Subscription,
 }
 
-/// Whose ask it is, where several can ask in one chat.
+/// The bot that asks.
 pub struct Asker {
-    pub name: SharedString,
+    /// Its name, where others can ask in the same chat too: said wherever its box doesn't.
+    pub name: Option<SharedString>,
     /// Its face, at a size.
     pub face: Rc<dyn Fn(gpui::Pixels) -> AnyElement>,
 }
@@ -188,7 +192,7 @@ pub struct AskCard {
     /// Local draft keys for this computer and conversation, then each pending question.
     scope: Option<String>,
     prefixes: HashMap<String, String>,
-    /// The line of a permission's "Tell It What to Do Instead…", open while `instead`.
+    /// The line of a permission's "Something Else…", open while `instead`.
     words: Entity<TextField>,
     key: Option<key::KeyFields>,
     /// The folder a permission asks for, as it's edited.
@@ -210,8 +214,10 @@ pub struct AskCard {
     /// The button that sent it.
     pressed: Option<String>,
     /// Why the last answer didn't go, and which ask it was for (said only on that one).
-    failed: Option<String>,
+    failed: Option<rest::Failed>,
     failed_for: Option<String>,
+    /// The button that answer was pressed on.
+    failed_press: Option<String>,
     /// Since when the card shown has been still: its keys answer only once it's been a moment
     /// ([`QUIET`]), so a key meant for the one before it
     /// never answers it.
@@ -225,6 +231,17 @@ pub struct AskCard {
     /// One of several cards (a group chat's): its parts are named under this.
     beside: Option<String>,
     asker: Option<Asker>,
+    /// The computer that asks, by its name.
+    computer: Option<String>,
+    /// Why nothing can be answered now, while that computer is away.
+    away: Option<String>,
+    /// The ask shown though nobody waits for it any more: the person was at it as it went.
+    taken_back: Option<String>,
+    /// Whether the pointer is on the card, and the keyboard in it.
+    pointed: bool,
+    keys_in: bool,
+    /// Which of a whole chat's asks this is, where it's drawn as one of those.
+    among: Option<several::Among>,
     tasks: Vec<Task<()>>,
     _words: Subscription,
 }
@@ -276,6 +293,13 @@ impl AskCard {
             pressed: None,
             failed: None,
             failed_for: None,
+            failed_press: None,
+            computer: None,
+            away: None,
+            taken_back: None,
+            pointed: false,
+            keys_in: false,
+            among: None,
             quiet_since: None,
             refocus: false,
             focus: cx.focus_handle().tab_stop(true),
@@ -294,8 +318,8 @@ impl AskCard {
     }
 
     /// Whose asks these are, as they look now.
-    pub fn asked_by(&mut self, asker: Asker) {
-        self.asker = Some(asker);
+    pub fn set_asker(&mut self, asker: Option<Asker>) {
+        self.asker = asker;
     }
 
     /// One of its parts' names, under the card's own where it's one of several.
@@ -339,8 +363,11 @@ impl AskCard {
             self.quiet_since = Some(cx.background_executor().now());
         }
         let told = asks.asks.len();
-        self.asks = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
+        let whole = asks.unreadable.is_none();
+        let now: Vec<Ask> = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
+        let was = std::mem::replace(&mut self.asks, now);
         self.as_told = self.asks.len() == told;
+        self.keep_taken_back(was, whole);
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
         self.arrived(&known, cx);
         self.held.retain(|(held, _)| self.asks.contains(held));
@@ -364,7 +391,7 @@ impl AskCard {
 
     /// Whether something stands still until one of these is answered.
     pub(crate) fn waits_for_answer(&self) -> bool {
-        self.asks.iter().any(waits)
+        self.asks.iter().any(|ask| self.taken_back.as_deref() != Some(ask.id()) && ask.shown().waits)
     }
 
     pub fn place(&self) -> &AskPlace {
@@ -376,6 +403,11 @@ impl AskCard {
         self.asks.iter().find(|ask| ask.id() == shown)
     }
 
+    /// What the card says of the ask shown.
+    fn says(&self) -> Shown {
+        self.shown().map(Ask::shown).unwrap_or_default()
+    }
+
     fn shown_question(&self) -> Option<&Question> {
         match self.shown()? {
             Ask::Question(question) | Ask::Browser(question) => Some(question),
@@ -384,7 +416,7 @@ impl AskCard {
     }
 
     pub fn failed(&self) -> Option<&str> {
-        self.failed.as_deref()
+        self.failed.as_ref().map(|failed| failed.words.as_str())
     }
 
     fn shown_prefix(&self) -> Option<&str> {
@@ -520,7 +552,7 @@ impl AskCard {
     /// word says what waits).
     fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
         let Some(ask) = self.place.shown().map(str::to_owned) else { return };
-        if self.answering.is_some() {
+        if self.still() {
             return;
         }
         if let Some(fields) = &self.key {
@@ -552,17 +584,15 @@ impl AskCard {
 
     fn answered(&mut self, ask: &str, result: kuvo_box::Result<()>, cx: &mut Context<Self>) {
         self.answering = None;
-        self.pressed = None;
+        let pressed = self.pressed.take();
         match result {
             // (Answered meanwhile elsewhere: gone all the same.)
             Ok(()) => self.drop_ask(ask, cx),
             Err(kuvo_box::Error::Refused(refusal)) if refusal.status == 404 => self.drop_ask(ask, cx),
             Err(error) => {
-                // (As its box said it beforehand: it may not be there to ask now.)
-                // COMPAT(2027-03-11): a box before `answerFailed` doesn't; goes with the app's other old-box fallbacks.
-                let said = self.client.answer_failed().unwrap_or_else(|| "The answer didn’t go".into());
-                self.failed = Some(format!("{said}: {error}"));
+                self.failed = Some(self.unanswered_for(&error));
                 self.failed_for = Some(ask.to_owned());
+                self.failed_press = pressed;
                 if self.place.shown() == Some(ask) {
                     self.proposal_refused(&error, cx);
                 }
@@ -577,6 +607,7 @@ impl AskCard {
         }
         let before = self.asks.len();
         self.asks.retain(|each| each.id() != ask);
+        if self.taken_back.as_deref() == Some(ask) { self.taken_back = None; }
         self.as_told &= self.asks.len() == before;
         let before = self.place.shown().map(str::to_owned);
         self.place.update(self.asks.iter().map(|ask| ask.id().to_owned()).collect());
@@ -599,7 +630,7 @@ impl AskCard {
     /// line for your words first.
     pub fn choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let choices = self.choices();
-        let Some(choice) = choices.get(at) else { return };
+        let Some(choice) = choices.get(at).filter(|_| !self.rests()) else { return };
         if choice.answer == "instead" {
             self.instead = true;
             window.focus(&self.words.focus_handle(cx), cx);
@@ -639,7 +670,7 @@ impl AskCard {
                     Said::Yes | Said::NoCheck => this.answer(answer, cx),
                     Said::No => {}
                     Said::CantAsk => {
-                        this.failed = Some("Kuvo couldn’t make sure it’s you, so nothing was allowed from now on.".into());
+                        this.failed = Some("Kuvo couldn’t make sure it’s you, so nothing was allowed from now on.".to_owned().into());
                         this.failed_for = Some(ask);
                         cx.notify();
                     }
@@ -653,7 +684,8 @@ impl AskCard {
     pub fn pick(&mut self, at: usize, n: usize, cx: &mut Context<Self>) {
         let Some(question) = self.shown_question().cloned() else { return };
         let Some((asked, option)) = question.questions.get(at).and_then(|asked| Some((asked, asked.options.get(n)?))) else { return };
-        if self.answering.is_some() {
+        // (While its computer is away it's picked, and sent once that's back.)
+        if self.answering.is_some() || self.is_taken_back() || self.rests() && question.questions.len() == 1 && !asked.multiple {
             return;
         }
         self.at = at;
@@ -736,7 +768,7 @@ impl AskCard {
     }
 
     fn can_go(&self) -> bool {
-        self.answering.is_none() && self.shown_question().is_some_and(|question| {
+        !self.still() && self.shown_question().is_some_and(|question| {
             question.questions.iter().any(|asked| self.answered_question(&asked.key)) && question.questions.iter().all(|asked| !asked.required || self.answered_question(&asked.key))
         })
     }
@@ -841,20 +873,8 @@ impl AskCard {
         cx.stop_propagation();
     }
 
-    fn failure(&self) -> Option<String> {
+    fn failure(&self) -> Option<rest::Failed> {
         self.failed.clone().filter(|_| self.failed_for.as_deref() == self.place.shown())
-    }
-}
-
-/// Whether something stands still until `ask` is answered: not for what an agent asked and went on
-/// from.
-fn waits(ask: &Ask) -> bool {
-    match ask {
-        Ask::Question(question) => !question.posted,
-        Ask::Vault(vault) => !vault.posted,
-        Ask::Permission(permission) => !permission.posted,
-        Ask::Other { posted, .. } => !posted,
-        _ => true,
     }
 }
 
@@ -876,10 +896,11 @@ impl Render for AskCard {
             Some(Ask::Vault(vault)) => self.vault(&vault, window, cx).into_any_element(),
             Some(Ask::Elicitation(ask)) => self.integration(&ask, window, cx).into_any_element(),
             Some(Ask::Other { proposal: Some(_), .. }) => self.proposal_card(window, cx).unwrap_or_else(|| div().into_any_element()),
-            Some(Ask::Other { title, message, dismiss, .. }) => self.other(title, message, dismiss, window, cx).into_any_element(),
+            Some(Ask::Other { dismiss, .. }) => self.other(dismiss, window, cx).into_any_element(),
             Some(Ask::Unknown) | None => div().into_any_element(),
         };
-        let name = self.shown().map(fold::title).unwrap_or_default();
+        let name = self.shown().map(|ask| ask.shown().title).unwrap_or_default();
+        self.keys_in = self.focus.contains_focused(window, cx);
         let selector = self.named("ask-card");
         div()
             // (A press begun on one ask is never the next one's.)
@@ -890,6 +911,7 @@ impl Render for AskCard {
             .key_context("AskCard")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.key_down(event, window, cx)))
+            .on_hover(cx.listener(|this, on: &bool, _, _| this.pointed = *on))
             .min_h_0()
             .flex()
             .flex_col()

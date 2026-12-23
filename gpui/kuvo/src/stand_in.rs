@@ -29,6 +29,7 @@ mod contract;
 pub mod first_run;
 pub mod permissions;
 pub mod proposals;
+mod shown;
 pub mod pulls;
 pub mod git;
 pub mod groups;
@@ -2762,6 +2763,11 @@ impl StandIn {
 
     /// What `session` waits on you for, from now on (as the box words each ask).
     pub fn set_asks(&self, session: &str, asks: Vec<Value>) {
+        self.set_asks_before_shown(session, asks.into_iter().enumerate().map(|(at, ask)| shown::complete(session, at, ask)).collect());
+    }
+
+    /// The same from a computer whose Kuvo doesn't send `shown` yet.
+    pub fn set_asks_before_shown(&self, session: &str, asks: Vec<Value>) {
         let mut state = self.state();
         state.asks.insert(session.to_owned(), asks);
         state.told(session, Followed::Asks);
@@ -3111,7 +3117,7 @@ impl StandIn {
         state.messages.insert("ses_limits".into(), limits(now));
         state.messages.insert("ses_lighthouse".into(), long_history(now));
         state.messages.insert("ses_recipes".into(), recipes(now));
-        state.asks.insert("ses_cms".into(), vec![cms_question()]);
+        state.asks.insert("ses_cms".into(), vec![shown::complete("ses_cms", 0, cms_question())]);
         state.queues.insert("ses_signup".into(), signup_queue());
         // Dark mode is worked on in a worktree of the website, on a branch of its own.
         if let Some(facts) = state.sessions.get_mut("ses_dark") {
@@ -3128,13 +3134,13 @@ impl StandIn {
 /// A permission waiting in the rate limits' conversation: to install Redis's client.
 pub fn redis_permission() -> Value {
     json!({
-        "id": "per_redis", "kind": "permission", "keys": { "return": "once", "escape": "instead" }, "session": "ses_limits", "title": "Allow running this command?",
+        "id": "per_redis", "kind": "permission", "keys": { "return": "once", "escape": "instead" }, "session": "ses_limits", "title": "Run this command?",
         "message": null, "command": "npm install ioredis@5 --save", "files": [], "resources": ["npm install ioredis@5 --save"],
         "choices": [
             { "answer": "once", "title": "Allow Once", "named": null, "placeholder": null, "help": null, "spoken": null },
             { "answer": "always", "title": "Always Allow", "named": "npm install", "placeholder": null, "help": null, "spoken": null },
             { "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": null, "spoken": null },
-            { "answer": "instead", "title": "Tell It What to Do Instead…", "named": null, "placeholder": "Tell it what to do instead…", "help": null, "spoken": null }
+            { "answer": "instead", "title": "Something Else…", "named": null, "placeholder": "Tell it what to do instead…", "help": null, "spoken": null }
         ]
     })
 }
@@ -3162,7 +3168,7 @@ pub fn project_ask(picks: bool) -> Value {
 /// grant, which a client makes sure is you first.
 pub fn vault_ask() -> Value {
     json!({
-        "id": "q_redis", "kind": "vault", "posted": true, "suggestedItem": "itm_redis", "suggestedTitle": "Let Scout use Staging Redis?", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs the staging Redis password",
+        "id": "q_redis", "kind": "vault", "posted": true, "suggestedItem": "itm_redis", "suggestedTitle": "Let Scout use Staging Redis?", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "shown": { "from": { "name": "Scout", "provider": "claude-code", "bot": "bot_scout" } }, "title": "Scout needs the staging Redis password",
         "message": "To run the load test against staging.", "site": "redis.staging.example.com", "note": null,
         "choices": [
             { "answer": "once", "title": "Give", "named": "Staging Redis", "placeholder": null, "help": "Gives it “Staging Redis” this once", "spoken": "Give Staging Redis, this once", "item": "itm_redis" },
@@ -3186,15 +3192,15 @@ pub fn vault_ask_for_key(has_key: bool) -> Value {
     };
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
     let mut card = json!({
-        "id": "q_openai", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs an OpenAI API key",
+        "id": "q_openai", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "shown": { "from": { "name": "Scout", "provider": "claude-code", "bot": "bot_scout" } }, "title": "Scout needs an OpenAI API key",
         "message": "To run the embeddings check before the load test.", "site": null, "note": note, "choices": choices
     });
     card["addApiKey"] = json!({
         "name": if has_key { "OPENAI_API_KEY (2)" } else { "OPENAI_API_KEY" },
-        "title": "Let Scout use an OpenAI API key once?",
+        "title": "Add an OpenAI API key for Scout?",
         "placeholder": "Paste API key", "saveAs": "Save in Vault as", "rename": "Rename", "done": "Done",
-        "onlyHere": false, "storage": "Kuvo will keep this item on all your computers.",
-        "save": "Save and Allow Once", "saveFailed": "Check Vault before trying again.",
+        "onlyHere": false, "storage": "Goes into your Vault, never into the chat.",
+        "save": "Add and Allow", "saveFailed": "Check Vault before trying again.",
         "answerFailed": "The item is saved. Check the request in Vault."
     });
     card
@@ -3210,6 +3216,7 @@ pub fn vault_run_ask(long: bool, asks: bool) -> Value {
     } else {
         request.to_owned()
     };
+    let asks_title = if asks { "Let Scout use “OPENAI_API_KEY” and “GCP service account” for this command?" } else { "Let Scout use “OPENAI_API_KEY” for this command?" };
     let (title, once, always) = if asks {
         ("Scout wants to run a command with “OPENAI_API_KEY” and “GCP service account”", "Runs this command with “OPENAI_API_KEY” and “GCP service account”, this once", true)
     } else {
@@ -3221,7 +3228,7 @@ pub fn vault_run_ask(long: bool, asks: bool) -> Value {
     }
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
     json!({
-        "id": "q_run", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "use", "title": title,
+        "id": "q_run", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "use", "shown": { "from": { "name": "Scout", "provider": "claude-code", "bot": "bot_scout" }, "title": asks_title }, "title": title,
         "message": "To seed the staging search index before the load test.", "site": null, "note": null,
         "command": command, "choices": choices
     })
