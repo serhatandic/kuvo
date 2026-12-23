@@ -23,11 +23,11 @@ const words = (text, session) => ({
 });
 
 async function withChild(check, stopped = false) {
-  const acp = await scriptedAcp({ names: ["grok"], agy: false });
+  const acp = await scriptedAcp();
   const parent = "ses_parent";
   const native = "native-child";
   try {
-    acp.seed(parent, providers.grok);
+    acp.seed(parent, providers.agy);
     acp.script("Count the files", [
       { session: native, update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Count the files" } } },
       words("There are three.", native),
@@ -330,7 +330,7 @@ test("Cursor inherits history and offers a configured child its own transcript",
 });
 
 test("Antigravity's own record gives each started child its own steps but not a refused task", {timeout:120000},async()=>{
-  const acp=await scriptedAcp({names:["agy"],grok:false});const parent="ses_agyChildren";
+  const acp=await scriptedAcp();const parent="ses_agyChildren";
   const provider=providers.agy;
   const parentSteps=[
     {type:"USER_INPUT",source:"USER_EXPLICIT",content:"Ask two workers."},
@@ -752,11 +752,11 @@ test("a Claude background child's first words and native permission still belong
 test("a child whose streamed reply cannot be saved reports the failure", {
   timeout: 60000,
 }, async () => {
-  const acp = await scriptedAcp({ names: ["grok"], agy: false });
+  const acp = await scriptedAcp();
   const parent = "ses_child_failed_save";
   const native = "native-failed-save";
   try {
-    acp.seed(parent, providers.grok);
+    acp.seed(parent, providers.agy);
     acp.script("Write in the child", [
       { session: native, update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Write in the child" } } },
       words("The first words.", native),

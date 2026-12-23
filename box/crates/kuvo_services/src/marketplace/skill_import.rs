@@ -69,7 +69,7 @@ fn program_on_path(name: &str, env: &Environment, account_home: &Path, extra: &[
     which(OsStr::new(name), env, &folders).is_some()
 }
 
-/// Which of the six coding agents are installed here. The same places each agent's own
+/// Which of the five coding agents are installed here. The same places each agent's own
 /// adapter finds its program.
 pub(crate) fn installed_agents_with(
     account_home: &Path,
@@ -86,7 +86,6 @@ pub(crate) fn installed_agents_with(
                     || has_dir(Path::new("/Applications/Cursor.app"))
                     || has_dir(Path::new("/Applications/Cursor.app/Contents"))
             }
-            AgentKind::Grok => program_on_path("grok", env, account_home, &[".grok/bin", ".local/bin"]),
             AgentKind::Antigravity => program_on_path("agy", env, account_home, &[".local/bin"]),
             AgentKind::OpenCode => program_on_path("opencode", env, account_home, &[".opencode/bin"]),
         };
@@ -124,19 +123,6 @@ fn agent_roots(
             roots.push(env_dir(env, "CODEX_HOME", home).unwrap_or_else(|| account_home.join(".codex")).join("skills"));
         }
         AgentKind::Cursor => roots.push(account_home.join(".cursor/skills")),
-        AgentKind::Grok => {
-            let base = env_value(Platform::current(), env, "GROK_HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .map(|path| {
-                    if path == Path::new("~") { account_home.to_owned() }
-                    else if let Ok(rest) = path.strip_prefix("~/") { account_home.join(rest) }
-                    else if path.is_absolute() { path }
-                    else { home.join(path) }
-                })
-                .unwrap_or_else(|| account_home.join(".grok"));
-            roots.push(base.join("skills"));
-        }
         AgentKind::Antigravity => {
             let profile = home.join("agents/antigravity/profile");
             roots.push(profile.join("antigravity-cli/skills"));
@@ -453,7 +439,7 @@ fn rewrite_skill_name(text: &str, new_name: &str) -> String {
     format!("---\n{}{}", lines.join("\n"), &rest[end..])
 }
 
-fn renamed_files(package: &SkillPackage, target: &str) -> Result<Vec<SkillFile>, SkillFailure> {
+pub(super) fn renamed_files(package: &SkillPackage, target: &str) -> Result<Vec<SkillFile>, SkillFailure> {
     let bad = || SkillFailure::new(422, "SKILL.md of the chosen skill isn’t readable text.");
     let mut files = Vec::with_capacity(package.files.len());
     for file in &package.files {
@@ -669,15 +655,9 @@ impl MarketplaceService {
                     );
                 }
                 (false, Some("keepBoth")) => alternative_name(&name, agent_id, &reserved),
-                (false, _) => {
-                    if reserved.contains(&name) {
-                        return refshape(
-                            409,
-                            &format!("Two chosen skills are named {name}. Rename or skip one of them."),
-                        );
-                    }
-                    name.clone()
-                }
+                // (Two agents each have one by this name: both come, the second named after its agent.)
+                (false, _) if reserved.contains(&name) => alternative_name(&name, agent_id, &reserved),
+                (false, _) => name.clone(),
             };
             if reserved.contains(&target) || std::fs::symlink_metadata(self.skills.skills_dir.join(&target)).is_ok() {
                 return refshape(409, &format!("A skill named {target} already exists in Kuvo."));
@@ -843,8 +823,8 @@ mod tests {
         write_skill(&account.join(".claude/elsewhere/outside-skill"), "outside-skill", "Outside", &[]);
         write_skill(&tmp.path().join("random/random-skill"), "random-skill", "Random", &[]);
 
-        let agents = scan_local(&home, &account, None, &[AgentKind::Claude, AgentKind::Grok], &clean_env()).unwrap();
-        assert_eq!(agents.iter().map(|agent| agent.kind).collect::<Vec<_>>(), [AgentKind::Claude, AgentKind::Grok]);
+        let agents = scan_local(&home, &account, None, &[AgentKind::Claude, AgentKind::Antigravity], &clean_env()).unwrap();
+        assert_eq!(agents.iter().map(|agent| agent.kind).collect::<Vec<_>>(), [AgentKind::Claude, AgentKind::Antigravity]);
         let claude = &agents[0];
         assert_eq!(
             claude.skills.iter().map(|skill| (skill.id.as_str(), skill.name.as_str(), skill.synced)).collect::<Vec<_>>(),
@@ -953,7 +933,7 @@ mod tests {
         symlink(outside.join("linked-notes"), root.join("linked-notes")).unwrap();
         let (status, scanned) = scan(&svc).await;
         assert_eq!(status, 200, "{scanned}");
-        let cursor = scanned["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        let cursor = scanned["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Grok Build is installed");
         assert_eq!(
             cursor["skills"].as_array().unwrap().iter().map(|skill| skill["id"].as_str()).collect::<Vec<_>>(),
             [Some("real-notes")]
@@ -1122,13 +1102,13 @@ mod tests {
         let (status, scan) = scan(&svc).await;
         assert_eq!(status, 200, "{scan}");
         let agents = scan["agents"].as_array().unwrap();
-        let cursor = agents.iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        let cursor = agents.iter().find(|agent| agent["id"] == "cursor").expect("Grok Build is installed");
         assert_eq!(cursor["skills"][0]["id"], "notes");
         assert_eq!(cursor["skills"][0]["clash"], false);
 
         let (status, out) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "notes" }] })).await;
         assert_eq!(status, 200, "{out}");
-        assert_eq!(out["copied"], json!([{ "agent": "cursor", "source": "Cursor", "name": "notes", "from": "notes" }]));
+        assert_eq!(out["copied"], json!([{ "agent": "cursor", "source": "Grok Build", "name": "notes", "from": "notes" }]));
         assert_eq!(out["skipped"], json!([]));
         assert_eq!(out["failed"], json!([]));
         let destination = tmp.path().join("box/config/opencode/skills/notes");
@@ -1153,7 +1133,7 @@ mod tests {
         std::fs::hard_link(&shared, source.join("shared.txt")).unwrap();
         let (status, scan) = scan(&svc).await;
         assert_eq!(status, 200, "{scan}");
-        let cursor = scan["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        let cursor = scan["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Grok Build is installed");
         assert_eq!(cursor["skills"][0]["id"], "hardlinked-notes");
         let (status, out) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "hardlinked-notes" }] })).await;
         assert_eq!(status, 200, "{out}");
@@ -1181,11 +1161,11 @@ mod tests {
         assert_eq!(std::fs::read(kuvo_folder.join("SKILL.md")).unwrap(), existing_md);
 
         let source = tmp.path().join("home/.cursor/skills/frontend-design");
-        write_skill(&source, "frontend-design", "Cursor's version", &[("theme.txt", b"blue")]);
+        write_skill(&source, "frontend-design", "Grok Build's version", &[("theme.txt", b"blue")]);
         let source_before = walk_bytes(&source);
         let (status, scan) = scan(&svc).await;
         assert_eq!(status, 200, "{scan}");
-        let cursor = scan["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        let cursor = scan["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Grok Build is installed");
         let skill = &cursor["skills"][0];
         assert_eq!((skill["clash"].as_bool(), skill["alternative"].as_str()), (Some(true), Some("frontend-design-cursor")));
 
@@ -1199,7 +1179,7 @@ mod tests {
         let (status, skipped) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design", "choice": "skip" }] })).await;
         assert_eq!(status, 200, "{skipped}");
         assert_eq!(skipped["copied"], json!([]));
-        assert_eq!(skipped["skipped"], json!([{ "agent": "cursor", "source": "Cursor", "name": "frontend-design" }]));
+        assert_eq!(skipped["skipped"], json!([{ "agent": "cursor", "source": "Grok Build", "name": "frontend-design" }]));
         assert_eq!(std::fs::read(kuvo_folder.join("SKILL.md")).unwrap(), existing_md);
         assert!(!tmp.path().join("box/config/opencode/skills/frontend-design-cursor").exists());
 
@@ -1208,7 +1188,7 @@ mod tests {
         assert_eq!(status, 200, "{kept}");
         assert_eq!(
             kept["copied"],
-            json!([{ "agent": "cursor", "source": "Cursor", "name": "frontend-design-cursor", "from": "frontend-design" }])
+            json!([{ "agent": "cursor", "source": "Grok Build", "name": "frontend-design-cursor", "from": "frontend-design" }])
         );
         assert_eq!(std::fs::read(kuvo_folder.join("SKILL.md")).unwrap(), existing_md);
         assert_eq!(walk_bytes(&source), source_before);
@@ -1260,10 +1240,10 @@ mod tests {
         assert!(svc.installations.read().unwrap().removed_skills.iter().flatten().any(|r| r.name == "frontend-design" && r.restored != Some(true)));
 
         let source = tmp.path().join("home/.cursor/skills/frontend-design");
-        write_skill(&source, "frontend-design", "Cursor's version", &[]);
+        write_skill(&source, "frontend-design", "Grok Build's version", &[]);
         let (status, scanned) = scan(&svc).await;
         assert_eq!(status, 200, "{scanned}");
-        let cursor = scanned["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        let cursor = scanned["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Grok Build is installed");
         let skill = &cursor["skills"][0];
         assert_eq!((skill["clash"].as_bool(), skill["alternative"].as_str()), (Some(true), Some("frontend-design-cursor")), "a deleted name still needs a decision");
 
@@ -1284,7 +1264,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_picks_with_the_same_name_are_refused() {
+    async fn two_picks_with_the_same_name_are_both_added_under_names_of_their_own() {
         let tmp = tempfile::tempdir().unwrap();
         let svc = service(tmp.path());
         assert_eq!(
@@ -1293,10 +1273,10 @@ mod tests {
                 .0,
             200
         );
-        // Keep Both would rename the first to frontend-design-cursor; the second already has that name.
+        // Keep Both renames the first to frontend-design-cursor, the name the second already has.
         write_skill(&tmp.path().join("home/.cursor/skills/frontend-design"), "frontend-design", "First", &[]);
         write_skill(&tmp.path().join("home/.cursor/skills/frontend-design-cursor"), "frontend-design-cursor", "Second", &[]);
-        let (status, refused) = apply(
+        let (status, done) = apply(
             &svc,
             json!({ "picks": [
                 { "agent": "cursor", "skill": "frontend-design", "choice": "keepBoth" },
@@ -1304,11 +1284,11 @@ mod tests {
             ] }),
         )
         .await;
-        assert_eq!(status, 409, "{refused}");
-        assert_eq!(refused["message"], "Two chosen skills are named frontend-design-cursor. Rename or skip one of them.");
-        let state = svc.installations.read().unwrap();
-        assert_eq!(state.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["frontend-design"]);
-        assert!(!tmp.path().join("box/config/opencode/skills/frontend-design-cursor").exists());
+        assert_eq!(status, 200, "{done}");
+        let names: Vec<&str> = done["copied"].as_array().unwrap().iter().map(|copied| copied["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["frontend-design-cursor", "frontend-design-cursor-cursor"]);
+        let kept = |name: &str| std::fs::read_to_string(tmp.path().join(format!("box/config/opencode/skills/{name}/SKILL.md"))).unwrap();
+        assert!(kept("frontend-design-cursor").contains("First") && kept("frontend-design-cursor-cursor").contains("Second"));
     }
 
     #[tokio::test]
@@ -1325,7 +1305,7 @@ mod tests {
         write_skill(&tmp.path().join("home/.cursor/skills/frontend-design"), "frontend-design", "Cursor's version", &[]);
         let (status, scanned) = scan(&svc).await;
         assert_eq!(status, 200, "{scanned}");
-        let cursor = scanned["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Cursor is installed");
+        let cursor = scanned["agents"].as_array().unwrap().iter().find(|agent| agent["id"] == "cursor").expect("Grok Build is installed");
         assert_eq!(cursor["skills"][0]["alternative"], "frontend-design-cursor-2");
         let (status, kept) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "frontend-design", "choice": "keepBoth" }] })).await;
         assert_eq!(status, 200, "{kept}");
@@ -1367,13 +1347,13 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200, "{out}");
-        assert_eq!(out["copied"], json!([{ "agent": "cursor", "source": "Cursor", "name": "alpha", "from": "alpha" }]));
+        assert_eq!(out["copied"], json!([{ "agent": "cursor", "source": "Grok Build", "name": "alpha", "from": "alpha" }]));
         assert_eq!(out["failed"].as_array().unwrap().len(), 1);
         assert_eq!(out["failed"][0]["agent"], "cursor");
-        assert_eq!(out["failed"][0]["source"], "Cursor");
+        assert_eq!(out["failed"][0]["source"], "Grok Build");
         assert_eq!(out["failed"][0]["name"], "beta");
         assert!(out["failed"][0]["reason"].as_str().is_some_and(|reason| !reason.is_empty()));
-        assert_eq!(out["notTried"], json!([{ "agent": "cursor", "source": "Cursor", "name": "gamma" }]));
+        assert_eq!(out["notTried"], json!([{ "agent": "cursor", "source": "Grok Build", "name": "gamma" }]));
         assert_eq!(out["skipped"], json!([]));
         let saved = svc.installations.read().unwrap();
         assert!(saved.skills.iter().any(|skill| skill.name == "alpha"));

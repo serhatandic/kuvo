@@ -454,7 +454,7 @@ mod tests {
 
     const NOW: u64 = 100 * AT_WORK_LIMIT;
     /// Each coding agent that reports subagents, by the provider its rows carry.
-    const AGENTS: [&str; 6] = ["claude-code", "codex", "opencode", "cursor", "grok", "antigravity"];
+    const AGENTS: [&str; 5] = ["claude-code", "codex", "opencode", "cursor", "antigravity"];
 
     /// The first of `rows` listed, each as the list keeps it on disk.
     fn listed(row: impl Fn(&str) -> Option<Value>, models: &Models, session: &str, helpers: Vec<(String, String, u64)>, now: u64) -> (panel::Status200, Option<u64>) {

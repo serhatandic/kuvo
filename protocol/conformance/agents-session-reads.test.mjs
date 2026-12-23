@@ -390,8 +390,8 @@ for (const [name, make, seed, prompts] of [
     (agent, id) => agent.seed(id),
     (agent) => agent.heard().filter((line) => line.type === "user").map((line) =>
       line.message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n"))],
-  ...[["Grok", "grok", providers.grok], ["Antigravity", "agy", providers.agy]].map(([name, cli, provider]) => [
-    name, () => scriptedAcp({ names: [cli], grok: cli === "grok", agy: cli === "agy" }),
+  ...[["Antigravity", "agy", providers.agy]].map(([name, cli, provider]) => [
+    name, () => scriptedAcp({ names: [cli] }),
     (agent, id) => agent.seed(id, provider),
     (agent) => agent.sent("session/prompt").map((line) =>
       line.params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n")),
@@ -469,56 +469,29 @@ test("Branch from a user message copies only earlier rows and gives the copy its
 });
 
 test("A model switch leaves its synthetic carry-on note for the next turn, not the old agent", {timeout:120000}, async()=>{
-  const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);
+  const codex=await scriptedCodex();const agy=agentsOn(codex.home,codex.env);Object.assign(codex.env,agy.env);
   const session="ses_midSwitch";const route=(suffix,body)=>request(codex.listener,"POST",codex.route(session)+suffix,body,headers,45000);
   try{
     codex.seed(session);
     codex.script("Start the lexer",[[ "item/agentMessage/delta",{itemId:"started",delta:"I prepared the grammar."}],{untilTold:true}]);
-    grok.script("Finish with another approach",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"I finished the lexer."}}}]);
+    agy.script("Finish with another approach",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"I finished the lexer."}}}]);
     await codex.start();await codex.prompt(session,"Start the lexer");
     await until(async()=>(await codex.rows(session)).some(row=>row.type==="assistant"&&JSON.stringify(row).includes("prepared the grammar")),()=>codex.log(),20000);
-    const selected=await route("/model",{model:{providerID:providers.grok,id:"acp-test"}});assert.equal(selected.status,200,selected.text);
-    const note=await route("/synthetic",{text:"Finish with another approach",description:"Going on with Grok"});assert.equal(note.status,200,note.text);
+    const selected=await route("/model",{model:{providerID:providers.agy,id:"acp-test"}});assert.equal(selected.status,200,selected.text);
+    const note=await route("/synthetic",{text:"Finish with another approach",description:"Going on with Antigravity"});assert.equal(note.status,200,note.text);
     assert.equal(codex.sent("turn/steer").length,0);
     assert.equal(codex.sent("turn/interrupt").length,0);
     const line=await request(codex.listener,"GET",codex.route(session)+"/inbox",undefined,headers);
     assert.equal(line.status,200,line.text);
     assert.match(line.text,/Finish with another approach/);
     const stopped=await route("/interrupt?resume=true",{});assert.equal(stopped.status,200,stopped.text);
-    const heard=await until(()=>grok.prompts().at(-1),()=>codex.log(),20000);
+    const heard=await until(()=>agy.prompts().at(-1),()=>codex.log(),20000);
     assert.match(heard,/I prepared the grammar/);assert.match(heard,/Start the lexer/);assert.match(heard,/Finish with another approach/);
     const rows=await codex.idles(session,2);
     assert.equal(rows.filter(row=>row.type==="user").length,1);
-    assert.equal(rows.filter(row=>row.type==="synthetic"&&row.description==="Going on with Grok").length,1);
+    assert.equal(rows.filter(row=>row.type==="synthetic"&&row.description==="Going on with Antigravity").length,1);
     assert.equal(rows.at(-1).outcome,"succeeded");
   }catch(error){throw new Error(error.message+"\n"+codex.log()+"\n"+JSON.stringify(codex.heard().slice(-8)),{cause:error});}finally{await codex.close();}
-});
-
-
-test("an earlier maker can carry on by itself without claiming messages it never saw",{timeout:120000},async()=>{
- const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);const id="ses_ownMissedHistory";
- try{
-  grok.seed(id);const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
-  grok.script("For Grok",[words("Grok did the first part."),{own:{until:"own-after-other",steps:[words("A background task finished."),{ext:["_x.ai/session/prompt_complete",{promptId:"task-completed-own-missed",stopReason:"end_turn"}]}]}}]);
-  codex.script("For Codex",[["item/completed",{item:{type:"agentMessage",id:"other-part",text:"Codex did the intervening part."}}]]);
-  await codex.start();await codex.prompt(id,"For Grok");await codex.idles(id,1);
-  const choose=async(providerID,model)=>{const r=await request(codex.listener,"POST",codex.route(id)+"/model",{model:{providerID,id:model}},headers);assert.equal(r.status,200,r.text);};
-  await choose(provider,"gpt-test");
-  await codex.prompt(id,"For Codex",{id:"msg_intervening"});
-  const intervening=await codex.idles(id,2);
-  assert.equal(intervening.findLast(row=>row.type==="user").id,"msg_intervening");
-  assert.equal(intervening.at(-1).outcome,"succeeded");
-  // The idle row is saved before the session releases the turn. While Codex still
-  // owns it, the session must decline a turn started by a different agent.
-  await until(async()=>{
-   const active=await request(codex.listener,"GET","kuvo/agents/api/session/active",undefined,headers);
-   assert.equal(active.status,200,active.text);
-   return !Object.hasOwn(active.json.data,id);
-  },"Codex never released the conversation.");
-  grok.go("own-after-other");const own=await codex.idles(id,3);assert.equal(own.at(-1).outcome,"succeeded");assert.match(texts(own).join(""),/A background task finished/);assert.equal(codex.saved(id).model.providerID,provider);
-  await choose(providers.grok,"acp-test");grok.script("Back to Grok",[words("Grok did the last part.")]);await codex.prompt(id,"Back to Grok");const final=await codex.idles(id,4);
-  assert.equal(final.at(-1).outcome,"succeeded");const sent=grok.prompts().at(-1);assert.match(sent,/For Codex/);assert.match(sent,/Codex did the intervening part/);assert.match(sent,/Back to Grok/);assert.doesNotMatch(sent,/For Grok\n/);
- }finally{await codex.close();}
 });
 
 
@@ -597,13 +570,8 @@ for (const [maker, make, seed, expected] of [
     write(path.join(f.root, "codex-thread-effort.json"), JSON.stringify({model: "gpt-test", reasoningEffort: "high"}));
   }, "high"],
   ["Claude Code", scriptedClaude, (f, id) => f.seed(id), "default"],
-  ["Grok", () => scriptedAcp({names: ["grok"], agy: false}), (f, id) => f.seed(id, providers.grok), "high"],
-  ["Grok whose model doesn't mark a default", () => scriptedAcp({names: ["grok"], agy: false}), (f, id) => {
-    f.seed(id, providers.grok);
-    write(path.join(f.root, "acp-models.json"), JSON.stringify([{modelId: "acp-test", name: "ACP Test"}]));
-  }, "high"],
-  ["Antigravity", () => scriptedAcp({names: ["agy"], grok: false}), (f, id) => f.seed(id, providers.agy), "high"],
-  ["Antigravity on a model other than its initial one", () => scriptedAcp({names: ["agy"], grok: false}), (f, id) => {
+  ["Antigravity", () => scriptedAcp(), (f, id) => f.seed(id, providers.agy), "high"],
+  ["Antigravity on a model other than its initial one", () => scriptedAcp(), (f, id) => {
     f.seed(id, providers.agy, {model: "acp-fast"});
     write(path.join(f.root, "agy-model-defaults.json"), JSON.stringify({"acp-fast": "low"}));
   }, "low"],

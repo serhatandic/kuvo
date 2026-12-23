@@ -64,67 +64,10 @@ pub(crate) enum Line {
     AsksSignIn,
 }
 
-/// Something the agent keeps going in the background, which wakes it as it ends.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Task {
-    pub id: String,
-    pub command: Option<String>,
-    pub description: Option<String>,
-    pub kind: Option<String>,
-    /// When it started (ms).
-    pub started: Option<u64>,
-    pub output_file: Option<String>,
-}
-
-/// A notification of the agent's own.
-#[derive(Clone, Debug)]
-pub(crate) enum Extension {
-    /// What it keeps going, listed whole at each change (`replayed`: a load's, from before).
-    Background {
-        session: Option<String>,
-        tasks: Vec<Task>,
-        replayed: bool,
-    },
-    /// A prompt is over (it can say so before answering): one of its own (`own`) or one sent.
-    PromptComplete {
-        own: bool,
-        stop: String,
-        error: Option<String>,
-        prompt: Option<String>,
-    },
-}
-
-/// A question of the agent's own.
-#[derive(Clone, Debug)]
-pub(crate) struct Question {
-    pub id: String,
-    pub question: String,
-    pub header: Option<String>,
-    pub options: Vec<(String, Option<String>)>,
-    pub multiple: bool,
-}
-
-/// A request of the agent's own.
-#[derive(Clone, Debug)]
-pub(crate) enum OwnRequest {
-    Questions {
-        tool_call: Option<String>,
-        questions: Vec<Question>,
-    },
-    /// Its plan, done in plan mode.
-    ExitPlan { plan: Option<String> },
-}
-
-/// How an own request was answered: values by question ID, or turned down (with words, or none).
-pub(crate) enum OwnAnswer {
-    Answered(serde_json::Map<String, Value>),
-    Declined(Option<String>),
-}
-
 pub(crate) trait Flavour: Send + Sync + 'static {
     fn kind(&self) -> AgentKind;
 
-    /// As people read it: "Grok".
+    /// As people read it: "Antigravity".
     fn name(&self) -> &'static str;
 
     // Its account: never starts a session's process.
@@ -146,8 +89,6 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     fn program(&self) -> Option<Definition>;
     /// What its sign-in is now, never the secret: a process started on another is started again.
     fn credential(&self) -> Option<String>;
-    fn account_identity(&self) -> Option<String> { None }
-    fn inherited_identity(&self) -> Option<String> { None }
     /// The files `credential` reads.
     fn sign_in_files(&self) -> Vec<std::path::PathBuf> {
         Vec::new()
@@ -188,9 +129,6 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     fn reads_unsaid(&self) -> bool {
         false
     }
-    fn initialize_meta(&self) -> Option<Value> {
-        None
-    }
     /// The way it signs in when asked to (`authenticate`).
     fn auth_method(&self, capabilities: &Capabilities) -> Option<String>;
     /// Signs in before its first session, not only when it asks.
@@ -199,10 +137,6 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     }
     /// Prefers `session/resume` over `session/load` (which replays the conversation).
     fn resumes(&self) -> bool {
-        false
-    }
-    /// Can't go on after a stop: started again for the next message.
-    fn restarts_after_stop(&self) -> bool {
         false
     }
     fn limit_scope(&self) -> LimitScope {
@@ -241,18 +175,6 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     ) -> BoxFuture<'a, io::Result<()>> {
         Box::pin(async { Ok(()) })
     }
-    fn prompt_meta(&self) -> Option<Value> {
-        None
-    }
-    fn extension(&self, _method: &str, _params: &Value) -> Option<Extension> {
-        None
-    }
-    fn own_request(&self, _method: &str, _params: &Value) -> Option<OwnRequest> {
-        None
-    }
-    fn answer_own(&self, _request: &OwnRequest, _answer: OwnAnswer) -> Value {
-        Value::Null
-    }
     /// A call not worth a row.
     fn hides(&self, _call: &Call) -> bool {
         false
@@ -277,11 +199,6 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     /// Takes another prompt while one only waits on a command or subagent it left running (its
     /// record says so): it answers that one at once and goes on with that work.
     fn prompts_while_left_running(&self) -> bool {
-        false
-    }
-    /// Takes a message into the turn under way at its next step through its own extension
-    /// (Grok's `_x.ai/interject`).
-    fn steers_mid_turn(&self) -> bool {
         false
     }
     /// How much the model holds, as it said.

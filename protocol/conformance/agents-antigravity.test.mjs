@@ -30,7 +30,7 @@ const account = async (listener) => {
 
 /** A resident of its own for one case. */
 async function withAgy(options, check, prepare = () => {}) {
-  const acp = await scriptedAcp({ names: ["agy"], grok: false, ...options });
+  const acp = await scriptedAcp({ ...options });
   try {
     prepare(acp);
     await acp.start();
@@ -237,9 +237,9 @@ describe("Antigravity's turns", () => {
   let acp;
   const pool = { plain: [], ask: [] };
   before(async () => {
-    acp = await scriptedAcp({ names: ["agy"], grok: false });
+    acp = await scriptedAcp();
     for (const [kind, permissions] of [["plain"], ["ask", askFirst]]) {
-      for (let index = 1; index <= 6; index++) {
+      for (let index = 1; index <= 7; index++) {
         const id = `ses_agy_${kind}_${index}`;
         const directory = path.join(acp.home, "projects", id);
         write(path.join(directory, "notes.txt"), "line one\nline two\n");
@@ -269,6 +269,29 @@ describe("Antigravity's turns", () => {
     } finally {
       remove();
     }
+  });
+
+  test("instructions that no longer hold are named", { timeout: 60000 }, async () => {
+    const said = (words) => acp.sent("session/prompt").map((message) => message.params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n")).find((text) => text.endsWith(words));
+    let remove = yourInstructions(acp.home, "Never push.\n\nAnswer in Turkish.");
+    let id;
+    try {
+      id = (await begin([words("Done.")])).id;
+      await acp.idles(id);
+    } finally {
+      remove();
+    }
+    remove = yourInstructions(acp.home, "Answer in Turkish.");
+    try {
+      acp.script(`less ${id}`, [words("Done.")]);
+      await acp.prompt(id, `less ${id}`);
+      await acp.idles(id, 2);
+    } finally {
+      remove();
+    }
+    const told = said(`less ${id}`);
+    assert.match(told, /no longer hold at all, each named by how it starts: [^\n]*“Never push\.”/);
+    assert.ok(told.includes("Answer in Turkish."), told);
   });
 
   test("Approve All puts it in its yolo mode, and its words show", { timeout: 60000 }, async () => {

@@ -40,7 +40,6 @@ fn accounts_offer_the_installer_for_the_computer_running_the_agent() {
     for (kind, url, shell) in [
         (Claude, "claude.ai", "bash"),
         (Codex, "chatgpt.com/codex", "sh"),
-        (Grok, "x.ai/cli", "bash"),
         (Antigravity, "antigravity.google/cli", "bash"),
     ] {
         let Some(Installer::PowerShell(command)) = Installer::for_platform(kind, Platform::Windows)

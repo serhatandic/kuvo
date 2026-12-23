@@ -88,7 +88,7 @@ import Testing
             long: .init(used: 0.19, level: "calm")
         )
         let remoteOnly = AtWork.Account(
-            service: "cursor", title: "Cursor · atlas",
+            service: "cursor", title: "Grok Build · atlas",
             short: .init(used: 0.5, level: "calm")
         )
         let endedPlan = AtWork.Account(

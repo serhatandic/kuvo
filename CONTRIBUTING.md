@@ -153,14 +153,14 @@ uses numpy, OpenCV and Xcode.
 
 ### The coding agents
 
-Claude Code, Codex, Cursor, Grok, Antigravity and OpenCode are coding agents, each run as its
+Claude Code, Codex, Grok Build, Antigravity and OpenCode are coding agents, each run as its
 maker built it, signed in as you. The Rust box runs them in `box/crates/kuvo_agents` (OpenCode through its server, in
 `src/opencode`). The box routes sessions by their agent metadata (`kuvoAgent`).
 
 - **Claude Code**: your `claude`, over its command line (stream-json), with its sign-in.
 - **Codex**: `codex app-server`, JSON-RPC over stdio.
-- **Cursor**: Cursor's SDK (`@cursor/sdk`), in a small pinned Bun sidecar; its sign-in and agents in `agents/cursor`.
-- **Grok** and **Antigravity**: the Agent Client Protocol (`kuvo_agents/src/acp`).
+- **Grok Build** (called Cursor until November 2026, and still `cursor` in code and saved files): Cursor's SDK (`@cursor/sdk`), in a small pinned Bun sidecar; its sign-in and agents in `agents/cursor`.
+- **Antigravity**: the Agent Client Protocol (`kuvo_agents/src/acp`).
 - **OpenCode**: the computer's own install, run through its server.
 
 Cursor's SDK is installed from npm the first time it is needed (`runtime/<agent>`), at the

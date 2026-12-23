@@ -70,7 +70,7 @@ async fn a_plain_session_is_offered_no_bot_only_tools_and_a_bot_is_offered_them_
     }
     // (A plain session still starts sessions, follows and answers them, and runs long commands in
     // the background.)
-    for tool in ["start_session", "list_sessions", "answer_ask", "list_models", "list_projects", "list_wake_ups", "cancel_wake_up", "send_message", "show_file", "run_in_background", "kuvo_help", "browser_navigate", "skill_read", "skill_propose", "bot_read", "bot_propose", "bot_change", "bot_delete"] {
+    for tool in ["start_session", "list_sessions", "answer_ask", "list_models", "list_projects", "list_wake_ups", "cancel_wake_up", "send_message", "show_file", "run_in_background", "kuvo_help", "browser_navigate", "skill_read", "skill_propose", "bot_read", "bot_propose", "bot_change", "bot_delete", "computers_read", "move_session"] {
         assert!(plain_found.iter().any(|name| name == tool), "{tool} not offered to a plain session: {plain_found:?}");
     }
     assert!(plain.iter().any(|name| name == "run_in_background"), "run_in_background not listed for a plain session");
@@ -82,6 +82,10 @@ async fn a_plain_session_is_offered_no_bot_only_tools_and_a_bot_is_offered_them_
     assert!(plain_words.contains("suggest a bot") && !plain_words.contains("schedule_wake_up"), "{plain_words}");
     assert!(plain_words.contains("find_tools describes it, call_tool runs it"), "{plain_words}");
     let (bot, bot_words, _) = offered(Some("ses_bot")).await;
+    // Every agent is told to keep a command's output out of its context.
+    for words in [&plain_words, &bot_words] {
+        assert!(words.contains("print only what you need, long output to a file"), "{words}");
+    }
     for tool in kuvo_store::own_tools::LISTED.iter().chain(kuvo_store::own_tools::LISTED_BOT).filter(|tool| !tool.starts_with("queue_")) {
         assert!(bot.iter().any(|name| name == tool), "{tool} not listed for a bot");
     }
@@ -103,6 +107,7 @@ async fn a_plain_session_is_offered_no_bot_only_tools_and_a_bot_is_offered_them_
     wanted.sort();
     shared_sorted.sort();
     assert_eq!(shared_sorted, wanted);
+    assert!(shared_words.contains("print only what you need, long output to a file"), "{shared_words}");
     assert!(!shared_words.contains("schedule_wake_up") && !shared_words.contains("suggest a bot"), "{shared_words}");
 }
 

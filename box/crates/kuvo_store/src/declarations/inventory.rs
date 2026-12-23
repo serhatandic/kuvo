@@ -829,6 +829,11 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
             Location::bytes("bots/*/MEMORY.md"),
             Location::bytes("bots/*/memory/"),
             Location::bytes("bots/*/memory-brought"),
+            Location::bytes("bots/*/memory-tidied"),
+            Location {
+                inventory: Some(PayloadInventory::Whole),
+                ..Location::bytes("bots/*/memory-copies/*/")
+            },
             Location::bytes("bots/*/session"),
             Location::bytes("bots/*/directory"),
             Location::bytes("bots/*/via"),
@@ -1616,6 +1621,18 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         backup: Backup::Disabled,
         restore: Restore::MachineLocal,
         families: &["Skill update check"],
+        shared: None,
+        external: None,
+    },
+    // run/marketplace-waits.json holds the links GitHub made this computer wait for, until it has
+    // looked at them and the person has seen what they lead to, or said to stop.
+    DataDeclaration {
+        kind: "marketplaceWaits",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Marketplace waits"],
         shared: None,
         external: None,
     },

@@ -33,7 +33,7 @@ Each computer keeps these for itself. Pick the computer in the sidebar, then a t
 - **Storage**: how much is free, what Kuvo takes, its worktrees and where new ones go, old sessions and downloads.
 - **Advanced**: removing Kuvo from the computer, and anything else.
 
-MCP servers and skills are in **Marketplace › Integrations** and **Marketplace › Skills**.
+MCP servers and skills are in **Marketplace**.
 
 ## Permissions
 

@@ -25,8 +25,10 @@ fn text_of(parts: &[&Value]) -> String {
 
 /// A row found where all the words are in its own title, line and what else it's found by, or in them with its card's
 /// title and its page's (at least one in its own: a page's name alone finds the page, not each row).
+/// Grok Build is found by its earlier name, Cursor, too.
 fn row_found(row: &Value, around: &str, words: &[String]) -> bool {
-    let own = text_of(&[&row["title"], &row["line"]].into_iter().chain(row["keywords"].as_array().into_iter().flatten()).collect::<Vec<_>>());
+    let earlier = if row["title"] == "Grok Build" { json!("Cursor") } else { Value::Null };
+    let own = text_of(&[&row["title"], &row["line"], &earlier].into_iter().chain(row["keywords"].as_array().into_iter().flatten()).collect::<Vec<_>>());
     !own.trim().is_empty() && words.iter().any(|word| own.contains(word.as_str())) && has_all(&format!("{own} {around}"), words)
 }
 
@@ -107,6 +109,13 @@ mod tests {
         assert!(!row_found(&json!({"id":"x","title":""}), "awake", &words("awake")), "nothing of its own to show");
         assert!(row_found(&json!({"id":"keep-awake","title":"Keep awake while agents work","keywords":["sleep"]}), "", &words("sleep")), "by a word it doesn't show");
         assert!(words("   ").is_empty());
+    }
+
+    #[test]
+    fn grok_build_is_found_by_its_earlier_name() {
+        let row = json!({"id":"program-cursor","title":"Grok Build","line":""});
+        assert!(row_found(&row, "accounts", &words("cursor")) && row_found(&row, "accounts", &words("grok build")));
+        assert!(!row_found(&json!({"id":"program-codex-cli","title":"Codex"}), "accounts", &words("cursor")));
     }
 
     #[test]

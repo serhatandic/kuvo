@@ -1463,6 +1463,7 @@ mod live {
             kuvo::bind_keys(cx);
         });
         let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.set_agent_metadata("cursor", json!({ "installed": false, "install": "npm install -g @stand-in/agent" }));
         let client = BoxClient::new(RequestBox(stand_in.clone()));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let settings = cx.new(|cx| SettingsView::new(client, true, cx));
@@ -1472,10 +1473,12 @@ mod live {
         cx.simulate_resize(size(px(1280.), px(1400.)));
         host.update(cx, |host, cx| host.settings.update(cx, |settings, cx| settings.set_place("Accounts", cx)));
         park(cx);
-        add_account(cx, "Grok");
+        add_account(cx, "Grok Build");
         park(cx);
-        assert_eq!(acted(&stand_in, "add-account", "add-grok").len(), 1);
+        assert_eq!(acted(&stand_in, "add-account", "add-cursor").len(), 1);
         assert!(shown(cx, "sign-in"), "on to signing in");
+        click(cx, "sign-in-way-0");
+        park(cx);
         assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 1, "its sign-in started");
     }
 }
@@ -2284,7 +2287,7 @@ fn the_vault_lists_integration_tokens_and_each_opens_its_integration(cx: &mut Te
 /// Opened from a Vault row whose computer is low in a long sheet (eight computers: more rows than
 /// the sheet shows), the sheet scrolls so that computer's row is in view, its action on it (#5638).
 #[gpui::test]
-fn the_sheet_opened_from_a_vault_row_scrolls_to_its_computer(cx: &mut TestAppContext) {
+fn the_page_opened_from_a_vault_row_scrolls_to_its_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.show_vault();
     stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
@@ -2294,17 +2297,18 @@ fn the_sheet_opened_from_a_vault_row_scrolls_to_its_computer(cx: &mut TestAppCon
         stand_in.marketplace_sign_in_refused("sentry", computer);
     }
     let (workspace, cx) = open(cx, stand_in.clone());
-    // (As its row in the Vault opens it: the first test clicks one.)
+    // (As its row in the Vault opens it: the first test clicks one. The window is shorter than the page.)
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(520.)));
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.marketplace().update(cx, |view, cx| view.open_integration("sentry", Some("air-key"), window, cx));
         workspace.show_area(Area::Marketplace, window, cx);
     });
     park(cx);
-    let body = bounds(cx, "market-app-sheet-body").expect("Sentry's sheet");
+    let body = bounds(cx, "market-page-scroll").expect("Sentry's page");
     let first = bounds(cx, "market-signins-row-here-key").expect("this computer's row");
     let row = bounds(cx, "market-signins-row-air-key").expect("air's row");
-    assert!(first.top() < body.top(), "the sheet is scrolled: its first row {first:?} is above its view {body:?}");
-    assert!(row.top() >= body.top() && row.bottom() <= body.bottom(), "air's row {row:?} in the sheet's view {body:?}");
+    assert!(first.top() < body.top(), "the page is scrolled: its first row {first:?} is above its view {body:?}");
+    assert!(row.top() >= body.top() && row.bottom() <= body.bottom(), "air's row {row:?} in the page's view {body:?}");
     assert!(shown(cx, "market-signin-air-key-try-again"), "its Try Again on it");
 }
 

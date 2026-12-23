@@ -25,7 +25,7 @@ pub(crate) fn spend_title(id: &str) -> String {
     match id {
         "claude" => "Claude",
         "codex" => "Codex",
-        "cursor" => "Cursor",
+        "cursor" => "Grok Build",
         "antigravity" => "Antigravity",
         "copilot" => "Copilot",
         "grok" => "Grok",
@@ -59,7 +59,7 @@ pub fn work_title(provider: &str, name: &str, label: Option<&str>) -> String {
         "claude-code" => "Claude",
         "codex-cli" => "Codex",
         "grok-cli" => "Grok",
-        "cursor" => "Cursor",
+        "cursor" => "Grok Build",
         "antigravity" => "Antigravity",
         "github-copilot" => "Copilot",
         "openrouter" => "OpenRouter",

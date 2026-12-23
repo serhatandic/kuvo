@@ -2,7 +2,7 @@
 // in the same order; one that can't go stops the move before it starts, with nothing moved; and a
 // computer too old to take them is told so, the side chats staying usable where they are.
 // Real: two native boxes joined through a relay, the move worker on each, their session stores and
-// routes. Stand-ins: the scripted Grok each conversation runs on (no account, no model), and for
+// routes. Stand-ins: the scripted Antigravity each conversation runs on (no account, no model), and for
 // the older computer the released beta.62 box (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN).
 import assert from "node:assert/strict";
 import fs from "node:fs";

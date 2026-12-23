@@ -605,6 +605,11 @@ sent to the box that lists `to`.
   short finishes from where it was. Nothing is queued for a box that isn't answering: with no answer
   (45 s for a start, 20 s for a read) the tool says it couldn't confirm, so nothing starts late or
   twice.
+- **A session moved from there** (`computers.by-agents`), for `move_session` on a session that lives on
+  another computer. `computers` with `do`: `place` (`session`, `to`) answers `{title, from, place}`, with
+  `place` as `kuvo/moves/places` has it; `move` begins it and answers `{move}`, its id; `stands` (`move`)
+  answers as `kuvo/moves/receipt` does. The asker's box sends `move` only after the person's yes on the
+  card there. It's taken only while that computer allows work from your other computers.
 - **Rows** push sessions whose lead lives on the receiver; an empty `leads` clears them.
 - **Group chats** (`group_chats.v2`). Each remote host contributes all group chats that work or wait and up to
   32 at rest (`state: "resting"`) to the live list. For more of those, call
@@ -842,7 +847,7 @@ the answer is told to the conversation, for the identical call to use once. The 
 A permission with `folder: {label, path}` takes a folder with its answer: show a field filled in with
 `path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
 An `other` card with `proposal` (`sessions.asks.proposals`) is something an agent proposes (a skill, a
-setting, a bot) for the person to approve: nothing is done until they say yes. It's an offer: no work depends
+setting, a bot, a conversation to move) for the person to approve: nothing is done until they say yes. It's an offer: no work depends
 on it, so it isn't in `needsYou`, its notice has `quiet`, and after three days without an answer it ends
 by itself. The conversation then keeps the card in a `synthetic` row, as below, and its agent isn't woken. With `edit`, show its texts to read first, and as fields once that's pressed. Draw `changes` in order, each by its `style`, and `note` and `warning` where given.
 (`reason` is the agent's why, for a client that shows the card away from the conversation, where the
@@ -1416,12 +1421,8 @@ and another ask names its own news. Other computers receive the same Activity fa
   when resolving a shell by ID after it leaves the active list. Claude Code supplies a live SDK
   tail and a final output file. Codex reports liveness through its terminal list and output
   through command events. The terminal list supplies neither an exit code nor past output.
-  Grok reports background tasks through ACP: each is listed with its session's commands, under an
-  id of its session's own. The optional `grokTask` gives the ID to ask Grok to stop. Show these rows read-only. Its output is `unread`: a file Grok says it prints to is never
-  opened. No request is confirmed to end one task (Grok's guide lists `x.ai/terminal/kill`, not
-  what it takes; `session/cancel` ends the whole turn), so `POST kuvo/shell/<id>/stop` answers
-  409 for it, with why, and ends nothing else. Antigravity tracks background timers as subagent
-  work. Cursor reports subagents within a turn. The agent's final `session.idle` clears the
+  Antigravity tracks background timers as subagent
+  work. Grok Build reports subagents within a turn. The agent's final `session.idle` clears the
   session's turn from Activity. Any remaining background work counts separately.
 
 ## The coding agents' state
@@ -1523,7 +1524,7 @@ handshake; older receivers ignore it.
 - Words: one short sentence, never a command line, a path or code. Bodies are cut at a word to 100
   characters; titles and box-worded lines to 60.
 - Categories: asks are `permission`, `question`, `ask` and `blocked`; news is `finished`, `failed`,
-  `report`, `message`, `update`, `usage` and `skill-updates`. A category a client doesn't know is
+  `report`, `message`, `update`, `usage`, `skill-updates` and `skill-found`. A category a client doesn't know is
   shown plainly.
 - `data.analyticsKind` is the notice's kind as `docs/telemetry.md` words it; a client clicked
   through sends it, as it is, as `notification_acted`'s `kind` (`POST kuvo/analytics/events`), and
@@ -1536,8 +1537,10 @@ handshake; older receivers ignore it.
   system notification use `usage:<limits row>|<computer key>|<Accounts row>` to select that plan
   on the shared rail, falling back to the named computer’s Accounts row. The sender can be a
   different computer. `group_chat:<id>:<host key>` opens a group chat, whose own card has the ask.
-  `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace ›
-  Skills. A `skill-updates` notice has one body naming the skills with new versions; it is told once
+  `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace, at
+  what the setup has, and `look:<text>` opens it on what that text leads to. A `skill-found` notice
+  comes once from a computer that looked again at a pasted link after GitHub made it wait; nothing
+  is added by it. A `skill-updates` notice has one body naming the skills with new versions; it is told once
   per check that finds versions not told before, and never twice for the same versions.
 - An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or
   `"updated"`; `action: "update"` where a client may offer Update (`POST
@@ -1915,8 +1918,8 @@ What a client must know that the routes don't say.
   `{}` for a passive read without starting coding agents; older computers do not have this
   route. The ring uses the supplied `state` and `freshUntil` (including reset and failed
   reads), not a client age threshold. A reset is spent once, journalled first under the maker's request id.
-  Cursor's `grok_bot` window is a Cursor dashboard pool, independent of Grok's own `weekly`
-  subscription window; neither is a reading for the other agent.
+  Grok Build's (`cursor`) `grok_bot` window is a pool of its dashboard, independent of a SuperGrok
+  plan's own `weekly` window (`grok`); neither is a reading for the other.
 - **Usage.** A client takes a service's totals from one box, never adding boxes together. The box
   that read a limit decides its notice. Usage settings are shared in one setup, each part changed
   whole, the newest (`{v, by}`) winning.
@@ -1963,9 +1966,13 @@ What a client must know that the routes don't say.
   `{folder}` (an absolute path to a named skill folder in another coding agent's skills on that
   computer). It copies the skill into Kuvo's store, refuses a name clash (409), and never changes
   the origin. The installed copy follows the ordinary Marketplace skill sharing rules.
-  With `marketplace.skills.editor`, the writing computer keeps drafts, checks editor versions, and
-  submits only explicit Save against the read shared revision. Read again with `after` to receive
-  streaming draft snapshots. See [the editor contract](../docs/architecture/skills.md#the-editor-rust-box-marketplaceskillseditor).
+  With `marketplace.skills.chat`, `skill-chat` begins a chat to write a skill in, or to change the
+  one named (`skill`): `draft` goes in its message box, and with `session` that skill already waits
+  there on a card to fix by hand. See [writing one](../docs/architecture/skills.md#writing-or-changing-one-by-hand).
+  With `marketplace.look`, any pasted text goes to `look`: with `first` it's answered from the text
+  alone, and `kind: "looking"` means asking again without it goes and looks (up to 45 s). An
+  offer's `add` goes back to `look/add` as it came. `page` on the list has every row as it's drawn.
+  See [what a pasted text leads to](../docs/architecture/skills.md#what-a-pasted-text-leads-to).
   See [integration sign-in routes](../docs/architecture/marketplace-sign-in.md).
   An integration's row draws what's missing from `signedIn` (`dots`, `short`, `action`) and its
   sheet's ticks and buttons from `pick`; a box without them is drawn with its `status` words alone.

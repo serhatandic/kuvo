@@ -218,7 +218,7 @@ mod tests {
         let reply = json!({"type":"assistant","id":"c","model":{"providerID":"claude-code","id":"opus"},"content":[{"type":"text","text":"Hello"}]});
         let rows = engine.shown_rows("ses_bot", vec![reply, failed, limit]).await;
         let said = &rows[2]["metadata"]["kuvo"]["limit"]["said"];
-        assert_eq!(said["account"], "Cursor");
+        assert_eq!(said["account"], "Grok Build");
         assert_eq!(said["past"], "continued with Claude Opus 5.5");
         assert_eq!(rows[1]["metadata"]["kuvo"]["stop"]["actions"][0]["id"], "openAccounts");
     }

@@ -23,13 +23,12 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    background::{AgentTask, Helper, WorkOrder},
     hold::TurnNote,
     rpc::{Asked, Failure, RpcError},
     runtime::AdapterCall,
     session::{
         ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind, FormOption, Limit,
-        MessageRead, Outcome, OwnTurns, PermissionAsk, PermissionMode, Preflight, Prompt, PromptFile,
+        Outcome, OwnTurns, PermissionAsk, PermissionMode, Preflight, Prompt, PromptFile,
         QuestionAsk, SessionContext, Steer, Thread, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
@@ -37,7 +36,7 @@ use crate::{
 };
 
 use super::{
-    flavour::{Extension, Mode, OwnAnswer, OwnRequest, Task},
+    flavour::Mode,
     projection::{Context, Projection, Served},
     server::{Event, Exit, Process, Route, Shared, lock, stopped},
     tools::{self, Call, KnownTools},
@@ -47,8 +46,6 @@ use super::{
 /// How long opening a session, choosing its model, or a stop is waited for.
 const OPEN: Duration = Duration::from_secs(120);
 const STOP: Duration = Duration::from_secs(15);
-/// How long an interject into the turn under way is waited for.
-const STEER: Duration = Duration::from_secs(30);
 /// A turn the agent began on its own that goes this long with nothing from it is over; one
 /// turned away is let go after as long.
 pub(super) const OWN_QUIET: Duration = Duration::from_secs(20);
@@ -75,8 +72,7 @@ type Reply<T> = oneshot::Sender<io::Result<T>>;
 
 enum Command {
     Start(Box<TurnInput>, Arc<dyn TurnSink>, Reply<()>),
-    /// A message for the turn under way: at its next step where the agent takes one, or while it
-    /// waits on what it left running.
+    /// A message for the turn under way, while it waits on what it left running.
     Steer(String, Box<Prompt>, Reply<Steer>),
     Interrupt(String, Reply<()>),
     DiscardOwn(Reply<bool>),
@@ -97,14 +93,11 @@ pub(super) struct Conversation {
     _handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
     /// Its turn takes a message now: it only waits on what it left running (#5776).
     steerable: Arc<AtomicBool>,
-    /// Its agent takes a message into a running turn at its next step.
-    steers: bool,
 }
 
 impl Conversation {
     pub fn spawn(shared: Arc<Shared>, relay: Option<ToolRelay>, context: SessionContext) -> Self {
         let (commands, receiver) = mpsc::channel(16);
-        let steers = shared.flavour.steers_mid_turn();
         let (events_in, events) = mpsc::unbounded_channel();
         let busy = Arc::new(AtomicBool::new(false));
         let steerable = Arc::new(AtomicBool::new(false));
@@ -149,7 +142,6 @@ impl Conversation {
                 last_rules: None,
                 records,
                 own: None,
-                tasks: Vec::new(),
                 asks: JoinSet::new(),
                 known: KnownTools::default(),
                 closing: false,
@@ -162,7 +154,6 @@ impl Conversation {
             commands,
             _handed: handed,
             steerable,
-            steers,
         }
     }
 
@@ -224,11 +215,10 @@ impl Thread for Conversation {
         Box::pin(self.send(Command::DiscardOwn))
     }
 
-    /// Grok takes a message into the running turn through `_x.ai/interject`. ACP v1 itself has
-    /// no accepted mid-prompt submission: a message waits for the prompt's own end, except that
-    /// Antigravity takes another prompt while it only waits on work it left running (#5776).
+    /// ACP v1 has no accepted mid-prompt submission: a message waits for the prompt's own end,
+    /// except that Antigravity takes another prompt while it only waits on work it left running (#5776).
     fn takes_steers(&self) -> bool {
-        self.steers || self.steerable.load(Ordering::Relaxed)
+        self.steerable.load(Ordering::Relaxed)
     }
 }
 
@@ -268,7 +258,6 @@ struct Active {
     compact: bool,
     /// The prompt under way (each "carry on" is another): an older one's answer isn't the end.
     prompt: u64,
-    prompt_id: Option<String>,
     /// Its prompt's request under way (one taken up from its holder: the earlier resident's).
     request: Option<Value>,
     /// Its earlier prompts' requests: what their answers say they used is the turn's too.
@@ -319,7 +308,6 @@ impl Active {
             mode: Actor::mode(input, session),
             compact: false,
             prompt: 0,
-            prompt_id: None,
             request: None,
             earlier: Vec::new(),
             instructed: None,
@@ -382,7 +370,6 @@ const RECORD_LOOK: Duration = Duration::from_secs(1);
 struct Own {
     updates: Vec<SessionUpdate>,
     turned_away: bool,
-    ended: bool,
     started: u64,
     /// Let go of once quiet this long.
     forget_at: Option<Instant>,
@@ -451,8 +438,6 @@ struct Actor {
     last_rules: Option<Arc<dyn AskSink>>,
     records: Option<super::records::Records>,
     own: Option<Own>,
-    /// What it keeps going in the background, with when each started and its order.
-    tasks: Vec<(Task, u64, WorkOrder)>,
     asks: JoinSet<Settled>,
     known: KnownTools,
     closing: bool,
@@ -546,7 +531,7 @@ impl Actor {
     }
 
     fn set_busy(&self) {
-        let busy = self.active.is_some() || !self.tasks.is_empty();
+        let busy = self.active.is_some();
         if self.busy.swap(busy, Ordering::Relaxed) != busy {
             if let Some(process) = &self.process {
                 process.touch();
@@ -765,10 +750,7 @@ impl Actor {
         self.process = Some(process.clone());
         self.opened_with = Some((process.id, servers_key));
         let native = self.native.clone().unwrap_or_default();
-        let mut note = json!({"session": self.session, "setup": self.setup.portable()});
-        if !self.tasks.is_empty() {
-            note["backgroundTasks"] = self.task_notes();
-        }
+        let note = json!({"session": self.session, "setup": self.setup.portable()});
         process.note_session(&native, Some(note)).await;
         flavour.note_setup(&self.setup, process.credential.as_deref());
         Ok(started_over)
@@ -1013,13 +995,13 @@ impl Actor {
         if sent.as_deref() != Some(instructions)
             && (!instructions.is_empty() || sent.as_ref().is_some_and(|sent| !sent.is_empty()))
         {
-            if !instructions.is_empty() {
-                let changed = if sent.as_ref().is_some_and(|sent| !sent.is_empty()) {
-                    format!("{}\n\n", crate::told::CHANGED)
-                } else {
-                    String::new()
-                };
-                text = format!("{changed}{instructions}\n\n{text}");
+            // (All of them again, not only what's new: its own summary may have taken the rest.)
+            let said = match sent.as_deref().filter(|sent| !sent.is_empty()) {
+                Some(sent) => crate::told::whole_note(sent, instructions),
+                None => Some(instructions.to_owned()),
+            };
+            if let Some(said) = said {
+                text = format!("{said}\n\n{text}");
             }
             instructed = Some(instructions.to_owned());
         }
@@ -1039,7 +1021,6 @@ impl Actor {
 
     /// Sends a prompt of the turn's: its answer ends the turn, unless a newer one went meanwhile.
     async fn prompt(&mut self, content: Vec<Value>) -> io::Result<()> {
-        let flavour = self.shared.flavour.clone();
         let native = self.native.clone().unwrap_or_default();
         let Some(active) = self.active.as_mut() else {
             return Ok(());
@@ -1047,15 +1028,7 @@ impl Actor {
         active.prompt += 1;
         active.projection.said.clear();
         active.projection.said_length = 0;
-        let meta = flavour.prompt_meta();
-        active.prompt_id = meta
-            .as_ref()
-            .and_then(|meta| meta["promptId"].as_str())
-            .map(str::to_owned);
-        let mut params = json!({"sessionId": native, "prompt": content});
-        if let Some(meta) = meta {
-            params["_meta"] = meta;
-        }
+        let params = json!({"sessionId": native, "prompt": content});
         if let Some(mark) = self.records.as_mut().map(|records| records.begin(&native)) {
             let from = active.record.as_ref().map_or(mark, |record| record.from);
             active.record = Some(Record {
@@ -1249,9 +1222,6 @@ impl Actor {
         for update in own.updates {
             self.update(update).await?;
         }
-        if own.ended {
-            self.end(Outcome::Succeeded).await?;
-        }
         Ok(())
     }
 
@@ -1263,31 +1233,6 @@ impl Actor {
         self.shared
             .opened(&process, &self.session, Some(&native), false);
         self.process = Some(process.clone());
-        self.tasks = note["backgroundTasks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|task| {
-                let id = task["id"].as_str()?.to_owned();
-                let started = task["started"].as_u64().unwrap_or_else(now);
-                let order = serde_json::from_value(task["order"].clone())
-                    .unwrap_or_else(|_| WorkOrder::next());
-                let text = |key: &str| task[key].as_str().map(str::to_owned);
-                Some((
-                    Task {
-                        id,
-                        command: text("command"),
-                        description: text("description"),
-                        kind: text("kind"),
-                        started: Some(started),
-                        output_file: text("outputFile"),
-                    },
-                    started,
-                    order,
-                ))
-            })
-            .collect();
-        self.publish_tasks();
         self.set_busy();
     }
 
@@ -1311,7 +1256,6 @@ impl Actor {
                     }
                 }
             }
-            Event::Extension { extension, .. } => self.extension(extension).await?,
             Event::Request {
                 process,
                 id,
@@ -1474,7 +1418,6 @@ impl Actor {
         self.own = Some(Own {
             updates: vec![update],
             turned_away: false,
-            ended: false,
             started: now(),
             forget_at: None,
         });
@@ -1507,116 +1450,6 @@ impl Actor {
         }
     }
 
-    async fn extension(&mut self, extension: Extension) -> io::Result<()> {
-        match extension {
-            Extension::Background {
-                session,
-                tasks,
-                replayed,
-            } => {
-                if replayed || session.is_some_and(|session| Some(&session) != self.native.as_ref())
-                {
-                    return Ok(());
-                }
-                let before = std::mem::take(&mut self.tasks);
-                self.tasks = tasks
-                    .into_iter()
-                    .map(|task| {
-                        let known = before.iter().find(|(old, _, _)| old.id == task.id);
-                        let started = task
-                            .started
-                            .or(known.map(|(_, started, _)| *started))
-                            .unwrap_or_else(now);
-                        let order =
-                            known.map_or_else(WorkOrder::next, |(_, _, order)| order.clone());
-                        (task, started, order)
-                    })
-                    .collect();
-                self.publish_tasks();
-                self.set_busy();
-                if let (Some(process), Some(native)) = (self.live_process(), self.native.clone()) {
-                    let mut note = process
-                        .session_note(&native)
-                        .unwrap_or_else(|| json!({"session": self.session}));
-                    note["backgroundTasks"] = self.task_notes();
-                    process.note_session(&native, Some(note)).await;
-                }
-            }
-            Extension::PromptComplete { own: true, .. } => {
-                if self.active.as_ref().is_some_and(|active| active.own) {
-                    self.end(Outcome::Succeeded).await?;
-                } else if let Some(own) = &mut self.own {
-                    if own.turned_away {
-                        self.own = None;
-                    } else {
-                        own.ended = true;
-                    }
-                }
-            }
-            Extension::PromptComplete {
-                own: false,
-                stop,
-                error,
-                prompt,
-            } => {
-                let Some(active) = &self.active else {
-                    return Ok(());
-                };
-                if active.own
-                    || (prompt.is_some()
-                        && active.prompt_id.is_some()
-                        && prompt != active.prompt_id)
-                {
-                    return Ok(());
-                }
-                let name = self.shared.name();
-                let outcome = match (error, stop.as_str()) {
-                    (Some(error), "rate_limit") => self.limited(Some(error)),
-                    (Some(error), _) => Outcome::Failed(failure(error)),
-                    (None, "rate_limit") => self.limited(Some(format!(
-                        "You've reached your {name} usage limit for now."
-                    ))),
-                    (None, "cancelled") => Outcome::Interrupted,
-                    (None, _) => Outcome::Succeeded,
-                };
-                self.end(outcome).await?;
-            }
-        }
-        Ok(())
-    }
-
-    fn task_notes(&self) -> Value {
-        Value::Array(
-            self.tasks
-                .iter()
-                .map(|(task, started, order)| {
-                    json!({"id": task.id, "command": task.command, "description": task.description, "kind": task.kind, "started": started, "order": order, "outputFile": task.output_file})
-                })
-                .collect(),
-        )
-    }
-
-    fn publish_tasks(&self) {
-        let tasks = self
-            .tasks
-            .iter()
-            .map(|(task, started, order)| AgentTask {
-                helper: Helper {
-                    id: task.id.clone(),
-                    since: *started,
-                    order: Some(order.clone()),
-                },
-                // (What its agent says of it, where it names no command.)
-                command: [&task.command, &task.description]
-                    .into_iter()
-                    .flatten()
-                    .find(|words| !words.trim().is_empty())
-                    .map_or_else(|| "Background task".into(), |words| words.trim().to_owned()),
-            })
-            .collect();
-        self.background.set_agent_tasks(&self.session, tasks);
-    }
-
     /// The agent's request, answered off this task so what it says meanwhile still comes.
     async fn request(
         &mut self,
@@ -1631,48 +1464,6 @@ impl Actor {
         let stable = process.ask_name(sequence);
         let name = self.shared.name();
         let sink = self.active.as_ref().map(|active| active.sink.clone());
-        if let Some(own) = flavour.own_request(&method, &params) {
-            let flavour = flavour.clone();
-            self.asks.spawn(async move {
-                let answer = match (&own, sink) {
-                    (
-                        OwnRequest::Questions {
-                            tool_call,
-                            questions,
-                        },
-                        Some(sink),
-                    ) => {
-                        let ask = QuestionAsk {
-                            id: stable,
-                            title: "Question".into(),
-                            fields: questions.iter().map(question_field).collect(),
-                            tool_call_id: tool_call.clone(),
-                            metadata: Map::new(),
-                        };
-                        match sink.post_question(ask).await {
-                            Ok(Answer::Submitted(values)) => OwnAnswer::Answered(values),
-                            Ok(Answer::Dismissed { reason }) => OwnAnswer::Declined(reason),
-                            Ok(Answer::Queued { .. }) | Err(_) => OwnAnswer::Declined(None),
-                        }
-                    }
-                    (OwnRequest::ExitPlan { plan }, Some(sink)) => {
-                        if let Some(plan) = plan {
-                            let _ = sink
-                                .event(envelope(TurnEvent::TextDelta {
-                                    kind: crate::session::TextKind::Text,
-                                    block: None,
-                                    delta: plan.clone(),
-                                }))
-                                .await;
-                        }
-                        OwnAnswer::Declined(None)
-                    }
-                    _ => OwnAnswer::Declined(None),
-                };
-                Settled::plain(process, id, flavour.answer_own(&own, answer))
-            });
-            return;
-        }
         match method.as_str() {
             "session/request_permission" => self.permission(process, id, stable, params),
             "fs/read_text_file" | "fs/write_text_file" if flavour.file_system() => {
@@ -2085,15 +1876,6 @@ impl Actor {
         {
             self.process = None;
             self.opened_with = None;
-            if !self.tasks.is_empty() && self.active.is_none() {
-                eprintln!(
-                    "{} stopped between turns with work going in {}.",
-                    self.shared.name(),
-                    self.session
-                );
-            }
-            self.tasks.clear();
-            self.publish_tasks();
             self.set_busy();
         }
         let Some(active) = self.active.as_mut() else {
@@ -2178,12 +1960,9 @@ impl Actor {
             .await
     }
 
-    /// A message for the turn under way: Grok's own interject, or (Antigravity) another prompt
-    /// while it only waits on what it left running.
+    /// A message for the turn under way: another prompt, while it only waits on what it left
+    /// running.
     async fn steer(&mut self, turn: &str, prompt: Prompt) -> io::Result<Steer> {
-        if self.shared.flavour.steers_mid_turn() {
-            return self.interject(turn, prompt).await;
-        }
         let taken = self.steerable.load(Ordering::Relaxed)
             && self.active.as_ref().is_some_and(|active| {
                 active.id == turn && !active.stopping && !active.own && !active.process.closed()
@@ -2243,84 +2022,14 @@ impl Actor {
         Ok(Steer::Accepted)
     }
 
-    /// Grok's `_x.ai/interject`: the message joins the running turn at its next safe point,
-    /// without another prompt. `queued` is its acknowledgement; a refusal declines it.
-    async fn interject(&mut self, turn: &str, prompt: Prompt) -> io::Result<Steer> {
-        let taken = self.active.as_ref().is_some_and(|active| {
-            active.id == turn
-                && !active.stopping
-                && !active.own
-                && active.request.is_some()
-                && !active.process.closed()
-        });
-        let native = self.native.clone().unwrap_or_default();
-        if !taken || native.is_empty() {
-            return Ok(Steer::Declined);
-        }
-        let process = self.active.as_ref().expect("active").process.clone();
-        let images = process.capabilities().images;
-        // (The instructions went with the turn's first prompt: none with this one.)
-        let told = self
-            .state
-            .get("acpInstructions")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let (mut content, _) = self.prompt_content(&prompt, &told, images).await;
-        let Some(first) = content.first().cloned() else {
-            return Ok(Steer::Declined);
-        };
-        let Some(text) = first["text"].as_str().map(str::to_owned) else {
-            return Ok(Steer::Declined);
-        };
-        let attachments: Vec<Value> = content.drain(1..).collect();
-        let mut params = json!({
-            "sessionId": native,
-            "text": text,
-            "interjectionId": prompt.id,
-        });
-        if !attachments.is_empty() {
-            params["content"] = json!(attachments);
-        }
-        match process
-            .rpc
-            .request("_x.ai/interject", Some(params), Some(STEER))
-            .await
-        {
-            Ok(answer) => {
-                let status = answer["result"]["status"]
-                    .as_str()
-                    .or_else(|| answer["status"].as_str());
-                if matches!(
-                    status,
-                    Some("queued" | "delivered" | "accepted" | "injected")
-                ) {
-                    // (It joins at the end of the step under way, and the agent doesn't say when.)
-                    self.emit(vec![TurnEvent::Message { id: prompt.id, read: MessageRead::AfterStep }]).await?;
-                    Ok(Steer::Accepted)
-                } else {
-                    Ok(Steer::Declined)
-                }
-            }
-            Err(_) => Ok(Steer::Declined),
-        }
-    }
-
     /// Stop: what it asks is withdrawn (it hears each was cancelled) and it's told to cancel; a
     /// turn that hasn't ended a while later ends as stopped.
     async fn interrupt(&mut self, turn: &str) -> io::Result<()> {
-        let restarts = self.shared.flavour.restarts_after_stop();
         let Some(active) = self.active.as_mut().filter(|active| active.id == turn) else {
             return Ok(());
         };
         active.stopping = true;
         active.quiet = Some(Instant::now() + STOP);
-        if restarts {
-            // It can't go on after a stop: the next message starts another, and this one stops
-            // once nothing else uses it.
-            self.stale = true;
-            active.process.retire();
-        }
         let _ = active.sink.cancel_asks().await;
         self.cancel_native().await;
         Ok(())
@@ -2660,37 +2369,6 @@ async fn write_file(path: &Path, content: &str) -> io::Result<()> {
         tokio::fs::create_dir_all(folder).await?;
     }
     tokio::fs::write(path, content).await
-}
-
-/// A question of the agent's own, as a card's field.
-fn question_field(question: &super::flavour::Question) -> Field {
-    let options = question
-        .options
-        .iter()
-        .map(|(label, description)| FormOption {
-            value: label.clone(),
-            label: label.clone(),
-            description: description.clone(),
-        })
-        .collect();
-    Field {
-        key: question.id.clone(),
-        title: Some(question.header.clone().unwrap_or_else(|| "Question".into())),
-        description: Some(question.question.clone()),
-        required: true,
-        kind: if question.multiple {
-            FieldKind::MultiSelect {
-                options,
-                custom: true,
-            }
-        } else {
-            FieldKind::String {
-                options,
-                custom: true,
-                format: None,
-            }
-        },
-    }
 }
 
 #[cfg(test)]

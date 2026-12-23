@@ -2,14 +2,13 @@
   "about": "The first run's coding agents, one row each (`kuvo/setup/ready`'s `welcome`, #5629): from the coding agents' accounts as Accounts describes them (each with its `name`, and `removed` for one taken out of Kuvo Code here) and whether any of OpenCode's providers is signed in (`engineReady`; null where they couldn't be read). Read by the box (kuvo_work, first_run_agents.rs) and the desktop app's stand-in box.",
   "cases": [
     {
-      "about": "Two ready, one signed out, three not installed: ready first, then signed out, then those to install behind their fold. An account added beside an agent's own isn't a row of its own, and one removed here isn't listed.",
+      "about": "Two ready, one signed out, two not installed: ready first, then signed out, then those to install behind their fold. An account added beside an agent's own isn't a row of its own, and one removed here isn't listed.",
       "agents": [
         { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "signedIn", "actions": [{ "id": "signInAgain", "label": "Sign In Again" }] },
         { "id": "claude-code@w0rk", "name": "Claude Code · Work", "service": "claude", "state": "signedIn", "added": true, "actions": [] },
         { "id": "codex-cli", "name": "Codex", "service": "codex", "state": "signedOut", "actions": [{ "id": "signIn", "label": "Sign In", "here": true }] },
-        { "id": "cursor", "name": "Cursor", "service": "cursor", "state": "notInstalled", "actions": [{ "id": "install", "label": "Install" }] },
+        { "id": "cursor", "name": "Grok Build", "service": "cursor", "state": "notInstalled", "actions": [{ "id": "install", "label": "Install" }] },
         { "id": "antigravity", "name": "Antigravity", "service": "antigravity", "state": "signedIn", "actions": [] },
-        { "id": "grok-cli", "name": "Grok", "service": "grok", "state": "notInstalled", "actions": [{ "id": "install", "label": "Install" }] },
         { "id": "gemini-cli", "name": "Gemini CLI", "state": "notInstalled", "actions": [{ "id": "install", "label": "Install" }] },
         { "id": "qwen", "name": "Qwen Code", "state": "signedOut", "removed": true, "actions": [{ "id": "install", "label": "Add" }] }
       ],
@@ -20,22 +19,20 @@
           { "id": "claude-code", "name": "Claude Code", "icon": "claude", "state": "ready", "words": "Ready" },
           { "id": "antigravity", "name": "Antigravity", "icon": "antigravity", "state": "ready", "words": "Ready" },
           { "id": "codex-cli", "name": "Codex", "icon": "codex", "state": "signedOut", "words": "Signed out", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…", "here": true } },
-          { "id": "cursor", "name": "Cursor", "icon": "cursor", "state": "notInstalled", "words": "Not installed", "action": { "id": "install", "label": "Install", "busy": "Installing…" } },
-          { "id": "grok-cli", "name": "Grok", "icon": "grok", "state": "notInstalled", "words": "Not installed", "action": { "id": "install", "label": "Install", "busy": "Installing…" } },
+          { "id": "cursor", "name": "Grok Build", "icon": "cursor", "state": "notInstalled", "words": "Not installed", "action": { "id": "install", "label": "Install", "busy": "Installing…" } },
           { "id": "gemini-cli", "name": "Gemini CLI", "state": "notInstalled", "words": "Not installed", "action": { "id": "install", "label": "Install", "busy": "Installing…" } }
         ],
-        "installFold": { "words": "Install more agents (3)" },
+        "installFold": { "words": "Install more agents (2)" },
         "next": { "label": "Continue", "quiet": false }
       }
     },
     {
-      "about": "Six ready: every one its own row, none folded (#5653).",
+      "about": "Five ready: every one its own row, none folded (#5653).",
       "agents": [
         { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "signedIn", "actions": [] },
         { "id": "codex-cli", "name": "Codex", "service": "codex", "state": "signedIn", "actions": [] },
         { "id": "antigravity", "name": "Antigravity", "service": "antigravity", "state": "signedIn", "actions": [] },
-        { "id": "cursor", "name": "Cursor", "service": "cursor", "state": "signedIn", "actions": [] },
-        { "id": "grok-cli", "name": "Grok", "service": "grok", "state": "signedIn", "actions": [] },
+        { "id": "cursor", "name": "Grok Build", "service": "cursor", "state": "signedIn", "actions": [] },
         { "id": "opencode-agent", "name": "OpenCode", "service": "opencode", "state": "signedOut", "actions": [] }
       ],
       "engineReady": true,
@@ -45,8 +42,7 @@
           { "id": "claude-code", "name": "Claude Code", "icon": "claude", "state": "ready", "words": "Ready" },
           { "id": "codex-cli", "name": "Codex", "icon": "codex", "state": "ready", "words": "Ready" },
           { "id": "antigravity", "name": "Antigravity", "icon": "antigravity", "state": "ready", "words": "Ready" },
-          { "id": "cursor", "name": "Cursor", "icon": "cursor", "state": "ready", "words": "Ready" },
-          { "id": "grok-cli", "name": "Grok", "icon": "grok", "state": "ready", "words": "Ready" },
+          { "id": "cursor", "name": "Grok Build", "icon": "cursor", "state": "ready", "words": "Ready" },
           { "id": "opencode-agent", "name": "OpenCode", "icon": "opencode", "state": "ready", "words": "Ready" }
         ],
         "next": { "label": "Continue", "quiet": false }
@@ -94,10 +90,8 @@
       "agents": [
         { "id": "claude-code", "name": "Claude Code", "service": "claude", "state": "ended", "actions": [{ "id": "signInAgain", "label": "Sign In Again", "here": true }] },
         { "id": "codex-cli", "name": "Codex", "service": "codex", "state": "unchecked", "actions": [{ "id": "signIn", "label": "Sign In" }] },
-        { "id": "cursor", "name": "Cursor", "service": "cursor", "state": "problem", "actions": [{ "id": "signInAgain", "label": "Sign In Again" }] },
-        { "id": "opencode-agent", "name": "OpenCode", "service": "opencode", "state": "signedOut", "actions": [] },
-        { "id": "grok-cli", "name": "Grok", "service": "grok", "state": "signedOut", "actions": [{ "id": "signIn", "label": "Sign In" }] },
-        { "id": "grok-cli@a1", "name": "Grok · Work", "service": "grok", "state": "problem", "added": true, "actions": [] }
+        { "id": "cursor", "name": "Grok Build", "service": "cursor", "state": "problem", "actions": [{ "id": "signInAgain", "label": "Sign In Again" }] },
+        { "id": "opencode-agent", "name": "OpenCode", "service": "opencode", "state": "signedOut", "actions": [] }
       ],
       "engineReady": false,
       "welcome": {
@@ -105,9 +99,8 @@
         "agents": [
           { "id": "claude-code", "name": "Claude Code", "icon": "claude", "state": "signedOut", "words": "Sign-in ended", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…", "here": true } },
           { "id": "codex-cli", "name": "Codex", "icon": "codex", "state": "signedOut", "words": "Couldn’t check", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…" } },
-          { "id": "cursor", "name": "Cursor", "icon": "cursor", "state": "signedOut", "words": "Sign-in problem", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…" } },
-          { "id": "opencode-agent", "name": "OpenCode", "icon": "opencode", "state": "signedOut", "words": "Signed out", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…" } },
-          { "id": "grok-cli", "name": "Grok", "icon": "grok", "state": "signedOut", "words": "Signed out", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…" } }
+          { "id": "cursor", "name": "Grok Build", "icon": "cursor", "state": "signedOut", "words": "Sign-in problem", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…" } },
+          { "id": "opencode-agent", "name": "OpenCode", "icon": "opencode", "state": "signedOut", "words": "Signed out", "action": { "id": "signIn", "label": "Sign In", "busy": "Signing in…" } }
         ],
         "next": { "label": "Skip for now", "quiet": true }
       }

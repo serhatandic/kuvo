@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
 import { openLine, request, until, write } from "./adapter.mjs";
@@ -267,7 +268,7 @@ test("auto archive distinguishes merged and closed PRs and respects restore", {t
   const queued = await call("POST","kuvo/sessions/ses_queued/send",{id:"msg_waiting",words:"Wait here",delivery:"queue"});
   assert.equal(queued.status,200,queued.text);
   assert.equal(queued.json.waits,true);
-  here.agents.script("Ask before archive",[{ask:["_x.ai/ask_user_question",{toolCallId:"q1",questions:[{id:"next",question:"Go on?",options:[{label:"Yes"}]}]}]}]);
+  here.agents.script("Ask before archive",[asksWhich("q1", "Go on?", ["Yes"])]);
   assert.equal((await call("POST","kuvo/sessions/ses_asking/send",{id:"msg_asking",words:"Ask before archive"})).status,200);
   await until(async()=>(await local(record,"ses_asking"))?.asked,"Question did not appear");
   const route = "kuvo/agents/api/kuvo/usage/settings";

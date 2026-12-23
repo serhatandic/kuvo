@@ -42,6 +42,7 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan, fresh: bool) -> R
     if let Some(scope) = scope {
         group_chat.scopes.retain(|s| *s > scope);
     }
+    group_chat.alone = 0;
     if plan.points.is_empty() {
         require(group_chat.agenda.is_empty(), "Name the points that changed.")?;
         plan.points.push(Point {
@@ -109,10 +110,10 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan, fresh: bool) -> R
             decision: None,
             recorded: None,
         };
+        group_chat.go_without(|r| r.needs.iter().any(|n| n.point == point.id));
         if let Some(previous) = group_chat.agenda.iter_mut().find(|p| p.plan.id == point.id) {
             *previous = entry;
             group_chat.requests.retain(|r| r.point != point.id);
-            group_chat.reserved.retain(|r| r.needs.iter().all(|n| n.point != point.id));
         } else {
             group_chat.agenda.push(entry);
         }
@@ -282,6 +283,9 @@ pub(super) fn reserve(group_chat: &mut GroupChat, floor: &Floor, member: &Member
 /// They didn't answer. The question stays open for someone else.
 pub(super) fn miss(group_chat: &mut GroupChat, needs: &[Need], member: &MemberId, how: Settlement) {
     let message = group_chat.messages.last().map_or(0, |m| m.sequence);
+    if !needs.is_empty() && group_chat.alone < discussion::ALONE {
+        group_chat.alone = (group_chat.alone + 1).min(discussion::ALONE - 1);
+    }
     for need in needs {
         if let Ok(o) = group_chat.obligation_mut(need) {
             o.grant = None;

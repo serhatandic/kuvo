@@ -23,7 +23,8 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { boxBinary, relayAddress, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { standInAcp } from "./acp.mjs";
+import { claudeEnvironment, seedSession } from "./claude.mjs";
+import { standInCodex } from "./codex.mjs";
 
 const cleanups = [];
 let ending;
@@ -58,10 +59,28 @@ try {
   const a = await computer("A", boxA, () => shell);
   const search = process.env.KUVO_TEST_BROWSER_SEARCH;
   const b = await computer("B", boxB, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600", ...(search ? { KUVO_SEARCH: search } : {}) } : {}) }));
+  for (const { env, agents } of [a, b]) {
+    env.KUVO_CODEX_ROOT = agents.root;
+    // Codex, signed out, whose browser sign-in returns to a page of its own on that computer.
+    agents.browserSignIn = () => {
+      standInCodex(agents.root, { signedIn: null });
+      fs.writeFileSync(path.join(agents.root, "browser-sign-in"), "yes");
+    };
+  }
+  if (process.env.KUVO_TEST_CLAUDE_ON_B === "1") {
+    b.env.PATH = claudeEnvironment(boxB ?? boxBinary(), b.home, b.env, { turns: true }).PATH;
+    b.agents.seed = (id, options) => seedSession(b.home, id, options);
+    b.agents.go = (name) => fs.writeFileSync(path.join(b.env.HOME, name), "");
+    const scripts = {};
+    b.agents.script = (text, steps) => {
+      scripts[text] = steps;
+      fs.writeFileSync(path.join(b.env.HOME, "claude-script.json"), JSON.stringify(scripts));
+    };
+  }
   if (process.env.KUVO_TEST_AGENT_UPDATE === "1") {
-    // Both computers only consult a local registry. Only B has a newer Grok release.
+    // Both computers only consult a local registry. Only B has a newer Codex release.
     const registry = http.createServer((ask, answer) => {
-      const found = ask.url === "/b/@xai-official%2Fgrok/latest";
+      const found = ask.url === "/b/@openai%2Fcodex/latest";
       answer.writeHead(found ? 200 : 404, { "content-type": "application/json" });
       answer.end(found ? JSON.stringify({ version: "2.0.0" }) : "{}");
     });
@@ -69,11 +88,11 @@ try {
     cleanups.unshift(() => new Promise(resolve => registry.close(resolve)));
     for (const [computer, prefix] of [[a, "a"], [b, "b"]]) {
       const root = computer.agents.root;
-      const bin = standInAcp(root, ["grok"], path.join(root, ".grok", "bin"));
+      const bin = standInCodex(root);
       computer.env.PATH = bin + path.delimiter + computer.env.PATH;
       computer.env.KUVO_TEST_NPM_REGISTRY = `http://127.0.0.1:${registry.address().port}/${prefix}`;
-      fs.writeFileSync(path.join(root, "grok-version"), "1.0.0");
-      fs.writeFileSync(path.join(root, "grok-update-to"), "2.0.0");
+      fs.writeFileSync(path.join(root, "codex-version"), "1.0.0");
+      fs.writeFileSync(path.join(root, "codex-update-to"), "2.0.0");
     }
   }
   if (chrome) {

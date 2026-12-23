@@ -51,10 +51,14 @@ pub enum Tool {
     StopWork,
     /// A bot of that computer's, for an agent here: planned, made, read or changed.
     Bots,
+    /// One of that computer's conversations moved to another, once the person said yes.
+    Computers,
 }
 
 /// A computer that takes `Tool::Bots`.
 pub const BOTS_FEATURE: &str = "bots.by-agents";
+/// A computer that takes `Tool::Computers`.
+pub const COMPUTERS_FEATURE: &str = "computers.by-agents";
 /// Checks the name on the person's delete card under the bot's edit lock.
 pub const DELETE_NAMED: &str = "bots.delete-named";
 
@@ -72,6 +76,7 @@ impl Tool {
             Self::ListProjects => "list_projects",
             Self::StopWork => "stop_work",
             Self::Bots => "bots",
+            Self::Computers => "computers",
         }
     }
 
@@ -81,6 +86,7 @@ impl Tool {
                 "work.elsewhere.start"
             }
             Self::Bots => BOTS_FEATURE,
+            Self::Computers => COMPUTERS_FEATURE,
             Self::SwitchModel | Self::ResumeSession => SWITCH_FEATURE,
             _ => FEATURE,
         }
@@ -89,7 +95,7 @@ impl Tool {
     pub(crate) fn waits(self) -> bool {
         matches!(
             self,
-            Self::ListSessions | Self::StartSession | Self::ListModels | Self::ListProjects | Self::Bots
+            Self::ListSessions | Self::StartSession | Self::ListModels | Self::ListProjects | Self::Bots | Self::Computers
         )
     }
 
@@ -97,7 +103,7 @@ impl Tool {
     fn is_list(self) -> bool {
         matches!(
             self,
-            Self::ListSessions | Self::ListModels | Self::ListProjects | Self::Bots
+            Self::ListSessions | Self::ListModels | Self::ListProjects | Self::Bots | Self::Computers
         )
     }
 }
@@ -193,7 +199,7 @@ impl Request {
     fn lifetime(&self) -> Millis {
         match self.tool {
             Tool::ListSessions => 900_000,
-            Tool::StartSession | Tool::ListModels | Tool::ListProjects | Tool::Bots => 120_000,
+            Tool::StartSession | Tool::ListModels | Tool::ListProjects | Tool::Bots | Tool::Computers => 120_000,
             // (Later than that it would change, or set going, a session its lead has moved on from.)
             Tool::SwitchModel | Tool::ResumeSession => DAY,
             _ if self.allows() => DAY,
@@ -817,7 +823,7 @@ impl Calls {
         if call.request.tool != Tool::ListSessions && now.saturating_sub(call.made) > 31 * DAY {
             return Ok(no("It's too old to deliver.", false));
         }
-        if matches!(call.request.tool, Tool::StartSession | Tool::Bots) && now.abs_diff(call.made) > DAY as u64 {
+        if matches!(call.request.tool, Tool::StartSession | Tool::Bots | Tool::Computers) && now.abs_diff(call.made) > DAY as u64 {
             return Ok(no("It's too old to start now.", false));
         }
         if matches!(
@@ -836,7 +842,7 @@ impl Calls {
         }
         // Completed calls above can always be acknowledged. A new session
         // must cross the same standby fence as one started over HTTP.
-        let _permit = if matches!(call.request.tool, Tool::StartSession | Tool::Bots) {
+        let _permit = if matches!(call.request.tool, Tool::StartSession | Tool::Bots | Tool::Computers) {
             match kuvo_os::rental::try_start() {
                 Ok(permit) => permit,
                 Err(_) => return Ok(no("The rented computer cannot take work right now.", true)),

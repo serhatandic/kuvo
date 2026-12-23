@@ -17,18 +17,17 @@ const FAMILY: &str = "Managed accounts";
 pub enum AgentKind {
     Claude,
     Codex,
+    /// Grok Build (Cursor until Nov 30, 2026): every saved record knows it as `cursor`.
     Cursor,
-    Grok,
     Antigravity,
     OpenCode,
 }
 
 impl AgentKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Claude,
         Self::Codex,
         Self::Cursor,
-        Self::Grok,
         Self::Antigravity,
         Self::OpenCode,
     ];
@@ -38,7 +37,6 @@ impl AgentKind {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Cursor => "cursor",
-            Self::Grok => "grok",
             Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
         }
@@ -49,8 +47,7 @@ impl AgentKind {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
-            Self::Cursor => "Cursor",
-            Self::Grok => "Grok",
+            Self::Cursor => "Grok Build",
             Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
         }
@@ -72,7 +69,6 @@ impl AgentKind {
             Self::Claude => "claude-code",
             Self::Codex => "codex-cli",
             Self::Cursor => "cursor",
-            Self::Grok => "grok-cli",
             Self::Antigravity => "antigravity",
             // Not `opencode`, which is one of OpenCode's own providers (Zen).
             Self::OpenCode => "opencode-agent",
@@ -103,8 +99,8 @@ impl Provider {
     /// The agent a model's provider runs on: a coding agent's own, else OpenCode's (its providers
     /// are OpenCode's own, `opencode-go`, `anthropic`…: it has one account).
     pub fn of_model(provider: &str) -> Option<Self> {
-        // Never interpret a removed automatic selection as an OpenCode provider.
-        if provider == "auto" {
+        // Never interpret a removed automatic selection or agent as an OpenCode provider.
+        if provider == "auto" || Self::retired(provider) {
             return None;
         }
         Self::parse(provider)
@@ -121,20 +117,26 @@ impl Provider {
             })
     }
 
+    /// Whether `provider` is the Grok command line's, an agent Kuvo ran until Grok Build
+    /// (`cursor`) took its place. Conversations, bots and settings from then still name it: they
+    /// stay readable and ask for another model. Never OpenCode's `xai`.
+    pub fn retired(provider: &str) -> bool {
+        matches!(provider.split('@').next(), Some("grok-cli" | "grok"))
+    }
+
     /// The model selection's stored conversation kind.
     pub fn model_kind(provider: &str) -> Option<&'static str> {
         Self::of_model(provider).map(|provider| provider.kind.name())
     }
 
-    /// COMPAT(2027-03-11): Older records' names for the coding agents' providers (before `claude-code`, `codex-cli`
-    /// and `grok-cli`), with their account: never OpenCode's.
+    /// COMPAT(2027-03-11): Older records' names for the coding agents' providers (before `claude-code` and
+    /// `codex-cli`), with their account: never OpenCode's.
     /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
     fn legacy(provider: &str) -> Option<Self> {
         let (base, account) = provider.split_once('@').unwrap_or((provider, "default"));
         let kind = match base {
             "claude" => AgentKind::Claude,
             "codex" => AgentKind::Codex,
-            "grok" => AgentKind::Grok,
             _ => return None,
         };
         valid_id(account).then(|| Self {
@@ -200,7 +202,7 @@ fn shown_login(status: Option<&crate::account_check::AccountStatus>) -> Option<&
         .and_then(|s| s.label.as_deref())
         // Older adapter labels combine a login with its locally cached plan.
         .map(|s| s.split(" · ").next().unwrap_or(s))
-        .filter(|s| !matches!(*s, "Claude plan" | "ChatGPT" | "Claude Code" | "Cursor account" | "Google account" | "grok.com") && !s.starts_with("ChatGPT "))
+        .filter(|s| !matches!(*s, "Claude plan" | "ChatGPT" | "Claude Code" | "Grok Build account" | "Cursor account" | "Google account") && !s.starts_with("ChatGPT "))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -600,7 +602,9 @@ impl Accounts {
         let rows = format::read_additive_list(FAMILY, value)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let mut seen = std::collections::HashSet::new();
-        rows.into_iter().map(|row| {
+        // COMPAT(2027-03-11): Accounts added for the retired Grok agent: no longer listed.
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
+        rows.into_iter().filter(|row| row["kind"] != "grok").map(|row| {
             Account::from_saved(row)
                 .filter(|account| seen.insert(account.provider()))
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "The managed account index contains an unreadable account."))
@@ -669,7 +673,7 @@ mod tests {
     fn older_records_names_for_the_agents_providers_are_theirs_never_opencodes() {
         for (named, kind, account) in [
             ("codex", AgentKind::Codex, "default"),
-            ("grok@work", AgentKind::Grok, "work"),
+            ("codex@work", AgentKind::Codex, "work"),
             ("claude", AgentKind::Claude, "default"),
             ("codex-cli", AgentKind::Codex, "default"),
             ("opencode-go", AgentKind::OpenCode, "default"),

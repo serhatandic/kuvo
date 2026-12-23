@@ -89,6 +89,7 @@ computers.add
 computers.add.credentials
 computers.add.from-any-client
 computers.add.short-code
+computers.by-agents
 computers.facts
 computers.join
 computers.manage
@@ -179,10 +180,11 @@ line.setup-lists
 marketplace
 marketplace.app-snapshot
 marketplace.integrations
+marketplace.look
 marketplace.remote-sign-in
 marketplace.sign-in-all
 marketplace.skills.add-to-kuvo
-marketplace.skills.editor
+marketplace.skills.chat
 marketplace.skills.import
 marketplace.skills.remove
 marketplace.token-copies

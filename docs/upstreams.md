@@ -14,8 +14,7 @@ Most agents are the computer's own programs, which Kuvo installs and updates wit
 | Codex | npm `@openai/codex` | `codex.rs` | No |
 | OpenCode | npm `@opencode/cli` (`opencode-ai` is its earlier name) | `opencode.rs` | Only the oldest version Kuvo accepts: `MINIMUM` in `program_updates/opencode.rs` |
 | Antigravity (`agy`) | Google's installer and feed ([agent accounts](architecture/agent-accounts.md#updates-and-notices)) | `acp/antigravity.rs` | No |
-| Grok | npm `@xai-official/grok` | `acp/grok.rs` | No |
-| Cursor | npm `@cursor/sdk`, run by a Bun of its own | `cursor.rs` | The SDK: `CURSOR_SDK` in `cursor/worker.rs`. Bun: `BUN_VERSION` and each system's SHA-256 in `cursor/bun.rs` |
+| Grok Build (`cursor`) | npm `@cursor/sdk`, run by a Bun of its own | `cursor.rs` | The SDK: `CURSOR_SDK` in `cursor/worker.rs`. Bun: `BUN_VERSION` and each system's SHA-256 in `cursor/bun.rs` |
 
 - **Moving Cursor's SDK:** change `CURSOR_SDK_VERSION` in `protocol/conformance/cursor.mjs` with it, and read the note on `PREVIOUS_CURSOR_SDK` first: conversations still running on the version before need it.
 - **`box/resources/shared/engine-pin.json`** is the OpenCode build that releases name for older boxes. It isn't the OpenCode conversations run on, so a new OpenCode release is no reason to move it ([why](architecture/opencode-agent.md)).

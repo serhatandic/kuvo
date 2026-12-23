@@ -29,9 +29,9 @@ pub(crate) fn listed_at(file: &std::path::Path) -> Option<u64> {
     u64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 
-/// Codex and Grok name their models even when their maker doesn't answer: from what they kept, or
-/// from a list built into them. Only the file they keep the maker's answer in tells the two
-/// apart. They ask again once it's a few minutes old, so one written this lately is an answer.
+/// Codex names its models even when its maker doesn't answer: from what it kept, or from a list
+/// built into it. Only the file it keeps the maker's answer in tells the two apart. It asks again
+/// once that's a few minutes old, so one written this lately is an answer.
 pub(crate) fn maker_answered(cache: &std::path::Path) -> std::io::Result<()> {
     let recent = listed_at(cache)
         .is_some_and(|at| kuvo_store::now_ms_u64().saturating_sub(at) < 10 * 60_000);
@@ -360,7 +360,7 @@ mod tests {
         let mut guess = listed(&[("haiku", "Haiku")]);
         guess.state = Some(ModelsState::Reading);
         cache.compare(&guess);
-        let mut provisional = listed(&[("default", "Grok (its default model)")]);
+        let mut provisional = listed(&[("default", "Codex (its default model)")]);
         provisional.models[0].provisional = true;
         cache.compare(&provisional);
         assert!(new(&cache).is_empty());

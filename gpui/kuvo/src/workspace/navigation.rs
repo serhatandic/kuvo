@@ -414,9 +414,9 @@ impl Workspace {
         &self.marketplace
     }
 
-    /// The Marketplace, at one of its areas (New Bot's "ready-made agents").
-    pub fn show_marketplace(&mut self, section: crate::marketplace::Section, window: &mut Window, cx: &mut Context<Self>) {
-        self.marketplace.update(cx, |view, cx| view.show_section(section, cx));
+    /// The Marketplace, at one of its halves.
+    pub fn show_marketplace(&mut self, half: crate::marketplace::Half, window: &mut Window, cx: &mut Context<Self>) {
+        self.marketplace.update(cx, |view, cx| view.show_half(half, cx));
         self.show_area(Area::Marketplace, window, cx);
     }
 
@@ -430,6 +430,29 @@ impl Workspace {
     pub fn insights_sample(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.insights.update(cx, |view, cx| view.sample(slug, cx));
         self.show_area(Area::Insights, window, cx);
+    }
+
+    /// The Marketplace opened one of its pages, or left it: a step to go back through, or back to
+    /// the one before.
+    pub(super) fn market_moved(&mut self, place: Option<String>, cx: &mut Context<Self>) {
+        let nav = Nav::Area(Area::Marketplace, place);
+        let here = self.history.get(self.at).map(|step| &step.nav);
+        if self.area != Area::Marketplace || here == Some(&nav) || !matches!(here, Some(Nav::Area(Area::Marketplace, _))) {
+            return;
+        }
+        if self.at > 0 && self.history[self.at - 1].nav == nav {
+            self.at -= 1;
+        } else {
+            self.record(nav, cx);
+        }
+    }
+
+    /// The rail's button: the Marketplace as it was left, or its home from one of its pages.
+    pub(super) fn press_marketplace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.area == Area::Marketplace {
+            self.marketplace.update(cx, |view, cx| view.go_to(None, window, cx));
+        }
+        self.show_area(Area::Marketplace, window, cx);
     }
 
     /// A page hidden by navigation won't see the keyboard leave its editor.
@@ -447,8 +470,11 @@ impl Workspace {
         if area == Area::Queue { self.queue_opened(cx); }
         self.switch_area(area, cx);
         self.sidebar_for_area(window);
-        if area == Area::Insights || area == Area::Library || area == Area::Marketplace {
+        if area == Area::Insights || area == Area::Library {
             self.record(Nav::Area(area, None), cx);
+        }
+        if area == Area::Marketplace {
+            self.record(Nav::Area(area, self.marketplace.read(cx).place()), cx);
         }
         // The Library's sidebar lists every bot, as the Bots list has them: read it, if it isn't yet.
         if area == Area::Library
@@ -554,7 +580,7 @@ impl Workspace {
     }
 
     /// A press on an area's rail button: the area open folds its sidebar away (or brings it back);
-    /// another opens.
+    /// another opens. (Marketplace has no sidebar: it goes back to its first page.)
     pub fn rail_pressed(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         if self.area == Area::Insights && area == Area::Insights { return; }
         if area == Area::Settings && self.area != Area::Settings {
@@ -573,6 +599,9 @@ impl Workspace {
             }
             self.show_area(area, window, cx);
             return;
+        }
+        if area == Area::Marketplace {
+            return self.press_marketplace(window, cx);
         }
         if area == Area::Queue { self.queue_opened(cx); }
         self.toggle_sidebar(window, cx);
@@ -1127,6 +1156,9 @@ impl Workspace {
             Nav::Area(area, picked) => {
                 if *area == Area::Bots {
                     self.in_bot_chat = false;
+                }
+                if *area == Area::Marketplace {
+                    self.marketplace.update(cx, |view, cx| view.go_to(picked.as_deref(), window, cx));
                 }
                 if let Some(view) = self.area_view(*area).cloned() {
                     view.update(cx, |view, cx| view.select(picked.clone(), cx));

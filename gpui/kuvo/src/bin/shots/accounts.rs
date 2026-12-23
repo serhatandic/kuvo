@@ -27,7 +27,7 @@ const ADD: (f32, f32) = (1093., 92.);
 const SIGN_IN: (f32, f32) = (1100., 222.);
 /// What's in the first's menu.
 const CODEX_ITEM: (f32, f32) = (911., 160.);
-const GROK_ITEM: (f32, f32) = (906., 317.);
+const GROK_BUILD_ITEM: (f32, f32) = (923., 287.);
 /// In "menu" the second account's "…", and what's in its menu.
 const MENU: (f32, f32) = (1126., 258.);
 const SIGN_IN_ON_DEVBOX: (f32, f32) = (933., 322.);
@@ -64,7 +64,7 @@ const SHOTS: &[Shot] = &[
     Shot { presses: &[MENU, RENAME], ..shot("menu-rename") },
     Shot { presses: &[MENU, SIGN_OUT], ..shot("menu-sign-out") },
     Shot { presses: &[ADD, CODEX_ITEM], ..shot("add-where") },
-    Shot { presses: &[ADD, GROK_ITEM], ..shot("add-installs") },
+    Shot { presses: &[ADD, GROK_BUILD_ITEM], ..shot("add-installs") },
     shot("installing"),
 ];
 
@@ -207,7 +207,7 @@ pub fn take(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path,
                 cx.run_until_parked();
             }
             if slug.ends_with("accounts-installing") {
-                with(cx, &mut |workspace, window, cx| super::settings(workspace, place, window, cx).update(cx, |settings, cx| settings.draw_busy("add-account", "Installing Grok…", cx)))?;
+                with(cx, &mut |workspace, window, cx| super::settings(workspace, place, window, cx).update(cx, |settings, cx| settings.draw_busy("add-account", "Installing Grok Build…", cx)))?;
             }
             for _ in 0..2 {
                 cx.advance_clock(Duration::from_secs(1));

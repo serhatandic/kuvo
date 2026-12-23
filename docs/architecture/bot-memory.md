@@ -11,11 +11,14 @@ bots/<id>/
                    box started or it left for another computer; 2: at its first turn after, or made
                    since)
   memory-sort      there while the bot is still to be asked, once, to sort what was brought
+  memory-tidied    how much its memory held after the bot was last asked to tidy it, or less since
+  memory-copies/   its memory as it was each time before that, by when
   workspace/       where it works (or its project's folder)
 ```
 
-What belongs in it: what the user told the bot about how to work and why, how things are set up,
-where ongoing work stands. What doesn't: its job (`job.json`) and passwords or keys (the Vault).
+What belongs in it: what the bot would get wrong without it (lessons, know-how that's hard to find
+again, how things are set up, what the user prefers and why). What doesn't: its job (`job.json`),
+passwords or keys (the Vault), and what's in the Work Queue, the code or the conversation already.
 The words a bot is told about it are `instructions` and `memoryWords` in
 `box/resources/shared/bot-words.json`.
 
@@ -24,7 +27,7 @@ The words a bot is told about it are `instructions` and `memoryWords` in
 A conversation is a bot's when its header says `kuvo.bot` and that bot's folder names it
 (`bots/<id>/session`). As each of its turns starts, the box puts `MEMORY.md` at the end of Kuvo
 Code's instructions for it, up to `LIMIT` (8 KB), cut at a line's end; a longer one is cut and the
-bot is told to move details into `memory/`. Nothing is deleted.
+bot is told so. Nothing is deleted.
 
 What the conversation was given is kept with it (`kuvoMemory` in its `agent.json`): its
 instructions stay the same while it goes on, so it's given `MEMORY.md` once, not with every
@@ -36,9 +39,10 @@ message, and its prompt stays cached. It's given again, as the file is then:
 - with another agent (Claude Code, Codex…; another account of the same agent isn't another).
 
 Each agent takes a change of its instructions its own way: Claude Code starts again with the new
-system prompt (the whole prompt is cached again once), Codex and OpenCode are told what changed
-ahead of the next message, Cursor and the ACP agents (Grok, Antigravity) get their instructions
-again with it. These moments cost that once; a summary or a new agent rebuilds the cache anyway.
+system prompt (the whole prompt is cached again once), Codex is told what changed ahead of the next
+message, OpenCode's entry is replaced (it says the new one supersedes the old), Grok Build and
+Antigravity get their instructions again with it. What's dropped is named by how it
+starts, not said again (`told.rs`). These moments cost that once; a summary or a new agent rebuilds the cache anyway.
 
 The bot's own edits are in its conversation already: at the end of each turn the box notes the
 file as it is, so they aren't said back. An edit made outside it (the user by hand, a restore in
@@ -56,7 +60,7 @@ agents report tells those apart.
 The agents' own memories are off for bots' runs, never in the person's settings, and on for every
 other conversation: Claude Code's auto memory (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for the run),
 Codex's memories (`features.memories`, `memories.use_memories` and `memories.generate_memories`
-false in the thread's config), Grok's (`--no-memory` for the bot's own process). Cursor has no
+false in the thread's config). Grok Build has no
 switch, Antigravity no documented one (below), and OpenCode keeps no memory of its own.
 
 ### Antigravity's own memory
@@ -70,6 +74,25 @@ that memory runs for a given account under `agy acp` isn't known.
 It's apart from the bot's memory: a bot on Antigravity gets and writes its `MEMORY.md` as with any
 agent. Anything `agy` keeps itself is in its profile, which every conversation on that account
 shares, so it could carry between bots and ordinary sessions.
+
+## Tidied once it has grown (`box/crates/kuvo_agents/src/bot_memory/tidy.rs`)
+
+Once `MEMORY.md` is over `LIMIT`, or the files in `memory/` hold over 100 KB together, the bot is
+asked to tidy its memory: merge, replace, and drop what's out of date. 100 KB is about what a bot can
+still read through in one turn (some 25,000 tokens); what was brought over from Claude Code isn't
+counted, as it stays. It's asked ahead of a message it got anyway, never in a turn of its own, and
+not in the turn that sorts what was brought over.
+
+First the memory is copied whole to `memory-copies/<ms>/`, written beside it and there under its
+name only once it reads back the same, every byte its own (`verified_copy`). Where that can't be done
+(a disk error, a link in it, over 16 MB), the bot isn't asked, and nothing else tells it to shorten its
+memory. It's told where the copy is, so it can bring something back. The copies go wherever the bot
+goes and are in the backups, every file of them. Together they hold up to 64 MB: past that the oldest
+go, never the newest.
+
+As that turn ends, what the memory holds is kept in `memory-tidied`, and lowered when it shrinks
+later. The bot is asked again only when it's over the limit and half as big again as that. A turn
+that failed or that the user stopped asks again with the next message; the copy from before it stays.
 
 ## Read and changed on the bot's page (`box/crates/kuvo_work/src/bots/memory.rs`)
 

@@ -390,7 +390,7 @@ async fn checked(
             let had = if id == "command" { command(before) } else { str_of(&before[id]).to_owned() };
             if (refers(&values[id]) && str_of(&values[id]) != had) || (refers(&entry[id]) && entry[id] != before[id]) {
                 ready = false;
-                fields.push(json!({"id":id,"words":"{env:…} and {file:…} fill in a variable or a file of this computer, which can be a key. Only the person adds those, in the app: Marketplace › MCP Servers. Leave them out.","tone":"warning"}));
+                fields.push(json!({"id":id,"words":"{env:…} and {file:…} fill in a variable or a file of this computer, which can be a key. Only the person adds those, in the app: Marketplace › Yours. Leave them out.","tone":"warning"}));
             }
         }
     }
@@ -399,7 +399,7 @@ async fn checked(
     if ctx.for_agent && ready && keeps_hidden(before) && destination(&entry) != destination(before) {
         ready = false;
         fields.push(json!({"id":if remote {"url"} else {"command"},"words":format!(
-            "{} has something that can be a key: in its command or address, its headers, its environment variables or a sign-in of its own. It would go along to the new place, so only the person changes where it runs, and enters them again there: Marketplace › MCP Servers.",
+            "{} has something that can be a key: in its command or address, its headers, its environment variables or a sign-in of its own. It would go along to the new place, so only the person changes where it runs, and enters them again there: Marketplace › Yours.",
             name.unwrap_or("It")),"tone":"warning"}));
     }
     let mut answer = json!({"ready":ready,"fields":fields});
@@ -575,7 +575,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     Err(no_action())
 }
 
-const SIGNS_IN: &str = "Only the person signs in to a server: Marketplace › MCP Servers.";
+const SIGNS_IN: &str = "Only the person signs in to a server: Marketplace › Yours.";
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
 pub(super) const MARKS: &[Marked] = &[

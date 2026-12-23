@@ -1,4 +1,4 @@
-// Search real resident routes over coding agents' conversations (the scripted Grok's, `acp.mjs`),
+// Search real resident routes over coding agents' conversations (the scripted Antigravity's, `acp.mjs`),
 // with parent and subagent transcripts.
 import assert from "node:assert/strict";
 import fs from "node:fs";

@@ -243,6 +243,8 @@ struct State {
     no_stars: bool,
     /// Codex is signed in: its models, with their speeds, are offered too.
     codex: bool,
+    /// Grok Build is signed in: its models are offered too.
+    grok_build: bool,
     /// Antigravity's models are offered, each named with its agent.
     antigravity: bool,
     /// A model with a long name is offered too (a tight composer's chip).
@@ -755,11 +757,11 @@ impl StandIn {
                 Scenario::Crowded => {}
                 Scenario::Running => state.settings.all_well(),
                 Scenario::Mixed => state.settings.agents_stand(&["claude-code", "codex-cli"], &["cursor"]),
-                Scenario::AllReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent"], &[]),
+                Scenario::AllReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "opencode-agent"], &[]),
                 Scenario::FourReady => state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor"], &[]),
                 Scenario::EightReady => {
                     state.settings.more_coding_agents(&[("qwen-code", "Qwen Code"), ("amp-cli", "Amp")]);
-                    state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent", "qwen-code", "amp-cli"], &[]);
+                    state.settings.agents_stand(&["claude-code", "codex-cli", "antigravity", "cursor", "opencode-agent", "qwen-code", "amp-cli"], &[]);
                 }
             }
         }
@@ -1568,6 +1570,16 @@ impl StandIn {
         self.state().catalog_unavailable = !readable;
     }
 
+    /// A computer from before one field took any text: no `look`, no `page`.
+    pub fn marketplace_older(&self, older: bool) {
+        self.state().marketplace.older = older;
+    }
+
+    /// Adding this skill fails, as one GitHub doesn't answer for does (none: every one is added).
+    pub fn marketplace_look_fails_on(&self, skill: Option<&str>) {
+        self.state().marketplace.look_fails_on = skill.map(str::to_owned);
+    }
+
     /// Import skills: its scan of this computer's agents fails, or finds no skills.
     pub fn marketplace_import_fails(&self, fails: bool) {
         self.state().marketplace.import_fails = fails;
@@ -1584,11 +1596,6 @@ impl StandIn {
 
     pub fn catalog_bots(&self, bots: Vec<Value>) {
         self.state().marketplace.catalog["agents"] = Value::Array(bots);
-    }
-
-    /// How far the box's check of the catalog is, until someone has it checked again.
-    pub fn catalog_check(&self, check: marketplace::CatalogCheck) {
-        self.state().marketplace.catalog_check = check;
     }
 
     /// The Marketplace as a box that keeps each computer's sign-in (#5457) answers it, over these
@@ -1686,16 +1693,6 @@ impl StandIn {
     /// Add Integration saves the integration and its key, but fails to turn it on here.
     pub fn marketplace_enable_fails(&self, fails: bool) {
         self.state().marketplace.enable_fails = fails;
-    }
-
-    /// Holds a new skill's draft in its editor as `held` says (written, drafting, drafted...).
-    pub fn marketplace_skill_draft(&self, held: marketplace::SkillDraft) {
-        self.state().marketplace.hold_skill_draft(held);
-    }
-
-    /// The agent drafting a new skill writes its next step (`true`: it wrote one).
-    pub fn marketplace_skill_draft_step(&self) -> bool {
-        self.state().marketplace.skill_draft_step()
     }
 
     /// From now on, Insights answers with `sample` (a month of work, a first week, nothing, or a failure).
@@ -3033,6 +3030,11 @@ impl StandIn {
     /// it has it.
     pub fn offers_codex(&self) {
         self.state().codex = true;
+    }
+
+    /// Grok Build's models are offered from now on (`cursor`, its id since it was called Cursor).
+    pub fn offers_grok_build(&self) {
+        self.state().grok_build = true;
     }
 
     /// Antigravity's models are offered from now on (`antigravity`), each named with its agent, as
@@ -4570,6 +4572,12 @@ fn codex_models() -> Vec<(Value, Vec<&'static str>)> {
         .collect()
 }
 
+/// Grok Build's models, as its SDK lists them (made up).
+fn grok_build_models() -> Vec<(Value, Vec<&'static str>)> {
+    let names = [("composer-2.5", "Composer 2.5"), ("grok-5", "Grok 5"), ("grok-5-fast", "Grok 5 Fast")];
+    names.iter().map(|(id, name)| (json!({ "providerID": "cursor", "id": id, "name": name }), vec!["low", "medium", "high"])).collect()
+}
+
 /// The coding agents' models, as their bridge lists them.
 fn agents_models() -> Vec<(Value, Vec<&'static str>)> {
     vec![(json!({ "providerID": "claude-code", "id": "opus", "name": "Claude Code · Opus", "aliases": ["default"] }), vec!["low", "medium", "high"])]
@@ -4876,7 +4884,7 @@ impl StandIn {
         if state.catalog_unavailable && matches!(route, "kuvo/marketplace" | "kuvo/bots/templates") {
             return answer(503, json!({ "message": "The catalog couldn’t be read." }));
         }
-        if route.starts_with("kuvo/marketplace") {
+        if route.starts_with("kuvo/marketplace") && route != "kuvo/marketplace/skill-chat" {
             let asked = |name: &str| query(path, name).map(decoded);
             let body = request.body.clone().unwrap_or(Value::Null);
             let name = state.name();
@@ -5202,9 +5210,10 @@ impl StandIn {
                     "queue", "asks", "groups", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", "projects.remove", kuvo_box::session_actions::REMOVE_REMOTE, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::NEW_FOLDER, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
-                    kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR, kuvo_box::marketplace::SKILL_IMPORT,
+                    kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_CHAT, kuvo_box::marketplace::SKILL_IMPORT,
                     "agents.send-result",
                 ]);
+                if state.marketplace.looks_advertised() { features.push(kuvo_box::marketplace::look::LOOK); }
                 if !state.before_room { features.extend(["settings.room", "settings.away"]); }
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);
@@ -5534,6 +5543,9 @@ impl StandIn {
                 if state.codex && !state.agents_unknown {
                     listed.extend(codex_models().into_iter().map(|model| with("agents", model)));
                 }
+                if state.grok_build && !state.agents_unknown {
+                    listed.extend(grok_build_models().into_iter().map(|model| with("agents", model)));
+                }
                 if state.antigravity && !state.agents_unknown {
                     listed.extend([("gemini-3-pro", "Gemini 3 Pro"), ("gemini-3-flash", "Gemini 3 Flash"), ("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5")]
                         .map(|(id, name)| with("agents", (json!({ "providerID": "antigravity", "id": id, "name": format!("{name} (Antigravity)") }), vec!["low", "high"]))));
@@ -5569,6 +5581,9 @@ impl StandIn {
                             codex["speed"] = speed.clone();
                         }
                         providers.push(codex);
+                    }
+                    if state.grok_build {
+                        providers.push(json!({ "id": "cursor", "name": "Grok Build" }));
                     }
                     if state.antigravity {
                         providers.push(json!({ "id": "antigravity", "name": "Antigravity" }));
@@ -5661,6 +5676,11 @@ impl StandIn {
                 state.messages.insert(id.clone(), Vec::new());
                 state.list_changed();
                 answer(200, json!({ "session": id, "title": null, "folder": folder, "project": project }))
+            }
+            ("POST", ["kuvo", "marketplace", "skill-chat"]) => {
+                let body = request.body.clone().unwrap_or(Value::Null);
+                let (status, begun) = state.skill_chat(body["skill"].as_str());
+                answer(status, begun)
             }
             ("POST", ["kuvo", "sessions", session, "stop"]) => {
                 let session = (*session).to_owned();

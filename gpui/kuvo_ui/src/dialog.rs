@@ -84,7 +84,6 @@ pub struct Modal {
     bars: bool,
     close: Option<(SharedString, OnClick)>,
     close_off: bool,
-    close_beside: bool,
     header_end: Vec<AnyElement>,
     under_title: Vec<AnyElement>,
     footer_top: Vec<AnyElement>,
@@ -126,7 +125,6 @@ impl Modal {
             bars: false,
             close: None,
             close_off: false,
-            close_beside: false,
             header_end: Vec::new(),
             under_title: Vec::new(),
             footer_top: Vec::new(),
@@ -151,13 +149,6 @@ impl Modal {
     pub fn close(mut self, id: impl Into<SharedString>, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         let close: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = Rc::new(close);
         self.close = Some((id.into(), close));
-        self
-    }
-
-    /// Keeps its × beside its buttons. Only for Marketplace's sheets, until its pages take their
-    /// place: some of them have no other way out (`dialog_titles` lists who may).
-    pub fn close_beside_buttons(mut self) -> Self {
-        self.close_beside = true;
         self
     }
 
@@ -301,7 +292,7 @@ impl RenderOnce for Modal {
         let has_footer = !self.footer.is_empty() || self.footer_start.is_some();
         let close_off = self.close_off;
         // (One way to close it: its buttons', where it has any.)
-        let close = self.close.filter(|_| self.footer.is_empty() || self.close_beside).map(|(id, close)| {
+        let close = self.close.filter(|_| self.footer.is_empty()).map(|(id, close)| {
             Button::icon_only(ElementId::Name(id), IconName::Close, "Close").ghost().size(ButtonSize::Small).disabled(close_off).on_click(move |event, window, cx| close(event, window, cx))
         });
         // (A head's title a step over a plain one's, as a sidebar's heading is over its rows.)

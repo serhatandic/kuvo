@@ -134,7 +134,7 @@ fn welcome_lists_each_plan_once_and_keeps_keys_apart(cx: &mut TestAppContext) {
     assert!(shown(cx, "first-run-continue") && shown(cx, "first-run-next"));
     assert!(!shown(cx, "first-run-account-poe"));
     click(cx, "first-run-more");
-    for key in ["account-gitlab", "account-poe", "agent-grok-cli", "agent-antigravity"] {
+    for key in ["account-gitlab", "account-poe", "agent-antigravity"] {
         assert!(shown(cx, &format!("first-run-{key}-act")), "{key}");
     }
     for key in ["agent-claude-code@w0rk1a2b", "account-openai", "agent-opencode-agent", "account-anthropic", "account-deepseek"] {

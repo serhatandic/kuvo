@@ -40,7 +40,7 @@ test("a restart settles a managed skill swap and a previously published archive 
   assert.equal(removed.status, 200, removed.text);
   assert.deepEqual(removed.json.problems, []);
   const listed = await ask("GET", "kuvo/marketplace");
-  const entry = listed.json.areas[2].here.deleted.items.find(item => item.title === name);
+  const entry = listed.json.areas[2].here.deleted.items.find(item => item.id.startsWith(`${name}-`));
   assert.ok(entry);
   const trash = path.join(here.home, "trash", "skills");
   const away = path.join(trash, entry.id);
@@ -71,7 +71,7 @@ test("a restart settles a managed skill swap and a previously published archive 
   assert.equal(fs.existsSync(journal), false, "The incomplete archive move was not settled.");
   assert.equal(fs.readFileSync(path.join(away, "support.txt"), "utf8"), "Keep this too");
   const after = await ask("GET", "kuvo/marketplace");
-  assert.equal(after.json.areas[2].here.deleted.items.filter(item => item.title === name).length, 1);
+  assert.equal(after.json.areas[2].here.deleted.items.filter(item => item.id.startsWith(`${name}-`)).length, 1);
   const restored = await ask("POST", "kuvo/marketplace/skills/restore", {id: entry.id});
   assert.equal(restored.status, 200, restored.text);
   assert.deepEqual(restored.json.problems, []);

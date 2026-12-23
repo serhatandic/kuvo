@@ -559,7 +559,11 @@ impl Home {
                     let computer = (!open.computer.is_empty() && self.boxes.nearest_key().as_deref() != Some(open.computer.as_str())).then(|| open.computer.clone());
                     workspace.import_bots(computer, None, cx);
                 }
-                Some(Destination::MarketplaceSkills) => workspace.show_marketplace(crate::marketplace::Section::Skills, window, cx),
+                Some(Destination::MarketplaceSkills) => workspace.show_marketplace(crate::marketplace::Half::Yours, window, cx),
+                Some(Destination::Look(text)) => {
+                    workspace.show_marketplace(crate::marketplace::Half::Yours, window, cx);
+                    workspace.marketplace().clone().update(cx, |view, cx| view.look_at(text.to_owned(), window, cx));
+                }
                 None => {}
             });
         }

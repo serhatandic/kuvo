@@ -1,6 +1,6 @@
 // An agent proposes a skill in a chat and the person's answer on its card is what saves it
 // (PROTOCOL.md, "A conversation's asks": proposals).
-// Real: the box and its tool program. Stand-ins: the agent (a scripted Grok, on full access) and the relay.
+// Real: the box and its tool program. Stand-ins: the agent (a scripted Antigravity, on full access) and the relay.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -168,7 +168,7 @@ test("a change shows only what differs, says what changed since, and turned down
   card = await d.card();
 
   // Changed by hand meanwhile: the card says so, and what was seen before isn't saved over it.
-  const editor = await d.call("GET", "kuvo/marketplace/skill-editor?skill=release", undefined, app);
+  const editor = await d.call("GET", "kuvo/marketplace/skills/release", undefined, app);
   const byHand = await d.call("PATCH", "kuvo/marketplace/skills/release", { was: editor.json.revision, description: "Release notes", instructions: "# Release\n\nWrite short notes.\n\nSay what you checked." }, app);
   assert.equal(byHand.status, 200, byHand.text);
   const late = await d.answer(card, { answer: "once", version: card.proposal.version });

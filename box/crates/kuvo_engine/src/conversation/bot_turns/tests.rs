@@ -155,6 +155,7 @@ async fn a_note_that_holds_more_is_a_message() {
         ("a card", vec![wake(), wrote(&[tool("mcp__kuvo__browser_ask_code", json!({}))]), note(), ended("succeeded")]),
         ("a question card", vec![wake(), wrote(&[tool("question", json!({}))]), note(), ended("succeeded")]),
         ("a card for a setting", vec![wake(), wrote(&[told("settings_change", "It's for the user to decide: asked them, on a card in this conversation.")]), note(), ended("succeeded")]),
+        ("a card for a move", vec![wake(), wrote(&[told("move_session", "Moving it is for the user to decide: asked them, on a card in this conversation.")]), note(), ended("succeeded")]),
         ("a card for a limit", vec![wake(), wrote(&[tool("use_limit_reset", json!({ "account": "a" }))]), note(), ended("succeeded")]),
         ("a question answered since", vec![wake(), json!({ "type": "assistant", "content": [text("[note] Done.")], "metadata": { "kuvo": { "asked": [{ "answer": "m", "line": "Asked you" }] } } }), ended("succeeded")]),
         ("a picture it made", vec![wake(), wrote(&[tool("generate_image", json!({}))]), note(), ended("succeeded")]),

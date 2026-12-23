@@ -1,7 +1,7 @@
 //! Skills agents propose, new or changed, for the person to add or save on a card in the chat
-//! (`crate::proposals`). A yes saves through the skill editor's own path, so names, sharing and
-//! older skills go as they do there. Someone else's skill, changed, becomes the person's own copy.
-use super::skill_editor::{Content, file_text, package, split_document};
+//! (`crate::proposals`). A yes saves it in the shared library (`own_skills`), its name
+//! checked on every computer. Someone else's skill, changed, becomes the person's own copy.
+use super::own_skills::{Content, file_text, package, split_document};
 use super::*;
 use crate::proposals::{Answer, changed, Change, Done, Draft, Later, ProposalKind, Style, View, refused_text};
 use crate::skills::{names::skill_name, store::pack_file};
@@ -81,7 +81,7 @@ impl MarketplaceService {
                 };
                 (skill.files.clone(), skill_revision(skill), theirs)
             }
-            // (An older one, in this computer's own folder: saving shares it first, as the editor does.)
+            // (An older one, in this computer's own folder: saving shares it first.)
             None => match self.skills.legacy_package(name) {
                 Ok(Some(old)) if old.source.is_none() => {
                     let skill = InstalledSkill { name: name.into(), files: old.files, origin: "created".into(), source: None, version: None };
@@ -216,13 +216,30 @@ impl MarketplaceService {
         })
     }
 
-    /// The person's own skill as a card they can fix by hand, with nothing proposed.
-    pub fn skill_as_it_is(&self, skill: &str) -> Result<Draft, String> {
+    /// Whether `skill` can be changed on a card: it's here, and its text is text.
+    pub(super) fn can_change(&self, skill: &str) -> bool {
+        matches!(self.skill_now(skill), Ok(Some(_)))
+    }
+
+    /// A skill as a card the person can fix by hand, with nothing proposed; or with what they had
+    /// `begun` to change and never saved.
+    pub(super) fn skill_as_it_is(&self, skill: &str, begun: Option<&Content>) -> Result<Draft, String> {
         let current = self.skill_now(skill).map_err(message)?.ok_or("This skill isn't here any more.")?;
+        let mut payload = Payload { skill: Some(skill.into()), base: Some(current.revision.clone()), ..Payload::default() };
+        if let Some(begun) = begun.filter(|begun| !same(begun, &current.content)) {
+            let was = &current.content;
+            payload.name = Some(begun.name.clone()).filter(|name| *name != was.name);
+            payload.description = Some(begun.description.trim().to_owned()).filter(|used| *used != was.description.trim());
+            payload.instructions = Some(begun.instructions.clone()).filter(|text| text.trim_end() != was.instructions.trim_end());
+            let had = |path: &str| was.files.iter().find(|file| file.path == path).map(|file| &file.data);
+            payload.files = begun.files.iter().filter(|file| had(&file.path) != Some(&file.data))
+                .filter_map(|file| Some((file.path.clone(), Some(file_text(file)?))))
+                .chain(was.files.iter().filter(|file| !begun.files.iter().any(|kept| kept.path == file.path)).map(|file| (file.path.clone(), None)))
+                .collect();
+        }
         Ok(Draft {
-            kind: KIND, key: format!("skill:{skill}"), title: plain(skill), quiet: true, reason: None,
-            declined: format!("The skill {skill} wasn't changed."), declined_words: "Not saved".into(),
-            payload: json!(Payload { skill: Some(skill.into()), base: Some(current.revision), ..Payload::default() }),
+            kind: KIND, key: format!("skill:{skill}"), title: plain(skill), quiet: payload.gives_nothing(), reason: None,
+            declined: format!("The skill {skill} wasn't changed."), declined_words: "Not saved".into(), payload: json!(payload),
         })
     }
 }
@@ -321,7 +338,11 @@ impl ProposalKind for SkillProposals {
             let since = !by_hand && payload.base.as_deref() != Some(current.revision.as_str());
             let done = !by_hand && same(&content, &current.content);
             Ok(View {
-                line: Some(if by_hand { "Your skill" } else { "What changes" }.into()),
+                line: Some(match &current.theirs {
+                    _ if !by_hand => "What changes".into(),
+                    Some(by) => format!("Skill by {by}"),
+                    None => "Your skill".into(),
+                }),
                 notice: Some(format!("Change the skill {}?", plain(skill))),
                 verb: (!done).then(|| "Save".to_owned()),
                 by_hand,
@@ -346,7 +367,7 @@ impl ProposalKind for SkillProposals {
             let service = &self.0;
             let current = match &payload.skill {
                 Some(skill) => {
-                    // (An older one is shared first, as opening it in the editor does.)
+                    // (An older one is shared first, as opening its page does.)
                     if service.files_on_this_box(skill) { service.adopt_legacy_skill(skill).await.map_err(refusal)?; }
                     Some(service.skill_now(skill).map_err(refusal)?.ok_or_else(|| Refusal::new(http::StatusCode::CONFLICT, "This skill has been removed since."))?)
                 }
@@ -392,6 +413,7 @@ impl ProposalKind for SkillProposals {
                 brief: None,
                 rows: Vec::new(),
                 told: format!("{did} the skill {name}. Every agent on the user's computers can use it from its next message.{fixed}"),
+                ..Done::default()
             })
         })
     }

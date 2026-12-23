@@ -170,8 +170,8 @@ test("the beta.1 Mac alone replaces its peer list, even before its address is kn
     const directory = path.join(root, "project");
     mkdirSync(directory);
     write(path.join(home, "box/projects.json"), JSON.stringify({ version: 1, projects: [{ directory, name: "machine" }] }));
-    seedAcpSession(home, "ses_machineWork", providers.grok, { title: "API work", directory });
-    seedAcpSession(home, "ses_machineNew", providers.grok, { title: "", directory, updated: 2 });
+    seedAcpSession(home, "ses_machineWork", providers.agy, { title: "API work", directory });
+    seedAcpSession(home, "ses_machineNew", providers.agy, { title: "", directory, updated: 2 });
     const releasedRead = await releasedReader(root);
     const file = path.join(home, "run/link.json");
     const before = readJSON(file), { setup, mail, roster } = readJSON(path.join(seed, "vectors.json"));
@@ -463,6 +463,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     }]));
     // Valid computer IDs are kept as they are, and a check made just now isn't due again today.
     write(path.join(home, "run/analytics/identity.json"), JSON.stringify({ install: "0".repeat(31) + "1", setup: "0".repeat(31) + "2" }));
+    write(path.join(home, "run/marketplace-waits.json"), JSON.stringify({ v: 1, waits: [{ text: "https://github.com/fixture/skills", title: "skills", until: 4102444800000, since: Date.now() }] }));
     write(path.join(home, "run/skill-updates.json"), JSON.stringify({ checked: Math.floor(Date.now() / 1000), told: { sample: "1.0.0" } }));
     const families = currentChecks(root);
     const durable = [

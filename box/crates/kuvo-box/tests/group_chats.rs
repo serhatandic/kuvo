@@ -71,6 +71,8 @@ impl Side {
             dispatch: Mutex::default(),
             prompts: tx,
             busy: watch::channel(false).0,
+            waiting: watch::channel(0).0,
+            limit: watch::channel(None).0,
         });
         let group_chats = GroupChats::open(
             resident.reader(),
@@ -233,6 +235,9 @@ async fn pair(enabled: bool) -> (Side, Side, tokio::task::JoinHandle<()>) {
 
 struct Script {
     busy: watch::Sender<bool>,
+    /// Prompts it still waits to see in a conversation.
+    waiting: watch::Sender<usize>,
+    limit: watch::Sender<Option<Limit>>,
     saved: Mutex<Option<watch::Sender<Arc<GroupChat>>>>,
     store: Arc<Store>,
     dispatch: Mutex<Option<Arc<dyn Dispatch>>>,
@@ -267,6 +272,14 @@ impl Voice for Script {
     }
     fn prompt(&self, g: Grant, p: ReadPage) -> Pending<'_, ()> {
         Box::pin(async move {
+            struct Waits<'a>(&'a watch::Sender<usize>);
+            impl Drop for Waits<'_> {
+                fn drop(&mut self) {
+                    self.0.send_modify(|n| *n -= 1);
+                }
+            }
+            self.waiting.send_modify(|n| *n += 1);
+            let _waits = Waits(&self.waiting);
             let mut busy = self.busy.subscribe();
             self.prompts.send((g, p)).unwrap();
             let _ready = busy.wait_for(|held| !held).await.unwrap();
@@ -275,6 +288,9 @@ impl Voice for Script {
     }
     fn follow(&self, _: GrantKey) -> Pending<'_, Settlement> {
         Box::pin(std::future::pending())
+    }
+    fn limited(&self, _: GrantKey, was: Option<Limit>) -> Pending<'_, Option<Limit>> {
+        Box::pin(async move { Ok(self.limit.subscribe().wait_for(|now| *now != was).await.unwrap().clone()) })
     }
     fn cancel(&self, _: GrantKey) -> Pending<'_, ()> {
         Box::pin(async { Ok(()) })
@@ -1166,6 +1182,92 @@ async fn an_answer_kept_while_its_host_was_away_arrives_before_the_end_of_its_tu
     .unwrap();
 }
 
+#[tokio::test]
+async fn a_turn_taken_back_before_it_began_leaves_nothing_watching_its_conversation() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, mut b, relay) = pair(true).await;
+        b.script.busy.send_replace(true);
+        let grant = a.asks(MemberId::Session("ses_neon".into()), b.group_chats.here()).await;
+        let chat = Arc::new(a.script.store.load(&grant.key.group_chat.id).unwrap());
+        let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
+        let delivery = |id: &str, effect| Delivery { id: id.into(), effect, status: DeliveryStatus::Pending, reason: None };
+        dispatch.deliver(chat.clone(), delivery("turn", Effect::Prompt(grant.clone()))).await.unwrap();
+        assert_eq!(b.prompts.recv().await.unwrap().0, grant);
+        assert_eq!(*b.script.waiting.borrow(), 1);
+        let _ = tokio::time::timeout(Duration::from_secs(2), dispatch.deliver(chat, delivery("cancel_turn", Effect::Cancel(grant.key.clone())))).await;
+        let mut waiting = b.script.waiting.subscribe();
+        let gone = tokio::time::timeout(Duration::from_secs(5), waiting.wait_for(|n| *n == 0)).await;
+        assert!(gone.is_ok(), "it still waits for a prompt that was withdrawn");
+        b.script.limit.send_replace(Some(Limit { until: None }));
+        drop(b.group_chats.detail(grant.key.group_chat.clone(), 0).await.unwrap());
+        let said = b.script.store.journals().unwrap().into_iter().any(|j| matches!(j.mail.body, MailKind::Limited { .. }));
+        assert!(!said, "a stopped chat was told of a limit");
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
+// The member moved to Studio before Atlas heard of the turn it was given.
+#[tokio::test]
+async fn a_turn_its_computer_never_got_ends_when_its_member_moves() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, b, relay) = pair(true).await;
+        let (studio, atlas) = (a.group_chats.here(), b.group_chats.here());
+        let grant = a.asks(MemberId::Session("ses_neon".into()), atlas.clone()).await;
+        let page = ReadPage {
+            name: None, group_chat: grant.key.group_chat.clone(), revision: grant.key.revision, state: GroupChatState::Discussing,
+            purpose: None, members: vec![], points: vec![], question: None, eligible: vec![], requests: vec![],
+            messages: vec![], through: 1, more: false, result: None,
+        };
+        a.script.store.save_journal(&PeerJournal {
+            kuvo: 2, peer: atlas, direction: Direction::Outgoing, digest: "turn".into(), acknowledged: false,
+            mail: GroupChatMail { kuvo: 1, delivery: "q_turn".into(), body: MailKind::Grant { grant: grant.clone(), page } },
+        }).unwrap();
+        a.holds(RecordScope::Session, "ses_neon").await;
+        b.holds(RecordScope::Bot, "bot_gone").await;
+        let mut reader = a.resident.reader();
+        while !reader.view().owner_of(RecordScope::Session, "ses_neon", reader.now()).is_some_and(|owner| owner.local) {
+            reader.changed().await.unwrap();
+        }
+        assert_eq!(a.group_chats.here(), studio);
+        let a = a.reopen().await;
+        let mut chat = a.script.watch(&grant.key.group_chat).unwrap();
+        chat.wait_for(|chat| chat.grant.is_none()).await.unwrap();
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
+// Atlas had taken the turn in, then it was removed from the setup.
+#[tokio::test]
+async fn a_turn_ends_when_the_computer_that_has_it_leaves() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, mut b, relay) = pair(true).await;
+        b.script.busy.send_replace(true);
+        let grant = a.asks(MemberId::Session("ses_neon".into()), b.group_chats.here()).await;
+        let chat = Arc::new(a.script.store.load(&grant.key.group_chat.id).unwrap());
+        let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
+        let turn = Delivery { id: "turn".into(), effect: Effect::Prompt(grant.clone()), status: DeliveryStatus::Pending, reason: None };
+        dispatch.deliver(chat, turn).await.unwrap();
+        b.prompts.recv().await.unwrap();
+        let sent = || a.script.store.journals().unwrap().into_iter().any(|j| matches!(j.mail.body, MailKind::Grant { .. }) && j.acknowledged);
+        while !sent() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut watched = a.script.watch(&grant.key.group_chat).unwrap();
+        assert!(watched.borrow().grant.is_some());
+        let alone = Roster { members: vec![], ..(*a.resident.reader().view().roster).clone() };
+        let rosters = tokio::sync::watch::channel(Some(Arc::new(alone))).0;
+        a.resident.follow_setup_roster(rosters.subscribe()).await;
+        watched.wait_for(|chat| chat.grant.is_none()).await.unwrap();
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
 // The version before kept no start and no last message with a turn it had yet to send.
 #[tokio::test]
 async fn a_turn_still_on_its_way_at_the_update_is_sent_all_the_same() {
@@ -1225,7 +1327,8 @@ async fn reopening_both_stores_recovers_the_question_and_the_original_send_recei
                     && matches!(
                         &j.mail.body,
                         MailKind::Client {
-                            command: ClientCommand::Send(_)
+                            command: ClientCommand::Send(_),
+                            ..
                         }
                     )
             })
@@ -1243,14 +1346,25 @@ async fn reopening_both_stores_recovers_the_question_and_the_original_send_recei
     .unwrap();
 }
 
-fn forward(mut one: TestRelay, mut two: TestRelay) -> tokio::task::JoinHandle<()> {
+fn forward(one: TestRelay, two: TestRelay) -> tokio::task::JoinHandle<()> {
+    forward_while(one, two, watch::channel(true).1)
+}
+
+/// What's sent while `connected` is false is lost.
+fn forward_while(mut one: TestRelay, mut two: TestRelay, connected: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
     let task = tokio::spawn(async move {
         loop {
-            let (frame, from, to) = tokio::select! {
-                frame=one.binary()=>(frame,STUDIO,&mut two),
-                frame=two.binary()=>(frame,ATLAS,&mut one),
+            let (frame, from) = tokio::select! {
+                frame=one.binary()=>(frame,STUDIO),
+                frame=two.binary()=>(frame,ATLAS),
             };
-            if frame.first() == Some(&2) {
+            let (back, to) = if from == STUDIO { (&mut one, &mut two) } else { (&mut two, &mut one) };
+            // A computer that doesn't hear itself through its relay for long gives that connection up.
+            if frame.get(1..17) == Some(&address_of(&from)[..]) {
+                back.send(frame).await;
+                continue;
+            }
+            if frame.first() == Some(&2) && *connected.borrow() {
                 to.send(frames::relay_send(&address_of(&from), &frame[17..]))
                     .await;
             }

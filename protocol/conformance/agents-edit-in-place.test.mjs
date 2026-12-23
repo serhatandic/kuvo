@@ -59,7 +59,7 @@ async function editsInPlace(fixture, { heard, end }) {
 const acpWords = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
 for (const [name, provider] of Object.entries(providers)) {
   test(`${name}: a queued message edited in its place goes once, as edited`, { timeout: 90000 }, async t => {
-    const acp = await scriptedAcp({ names: [name], grok: name === "grok", agy: name === "agy" });
+    const acp = await scriptedAcp({ names: [name] });
     t.after(() => acp.close());
     seed(acp, (id, options) => acp.seed(id, provider, options));
     await acp.start();

@@ -130,7 +130,7 @@ fn path(call: &Call) -> Option<Value> {
     .cloned()
 }
 
-/// What `title` names in backticks, as Grok names a command it runs.
+/// What `title` names in backticks, as an agent can name a command it runs.
 fn backticked(title: &str) -> Option<&str> {
     let start = title.find('`')? + 1;
     let length = title[start..].find('`')?;
@@ -175,13 +175,6 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
     }
     let raw = &arguments(call);
     let described = Some(Value::from(title)).filter(|_| call.contains_key("title"));
-    // Grok looking through the tools it has (its SearchTool): the app's tool search.
-    if raw["variant"] == "SearchTool" {
-        return (
-            "tool_search".into(),
-            with(&Value::Null, [("query", Some(raw["query"].clone()))]),
-        );
-    }
     if calls_mcp_tool(call)
         && let Some(called) = called_mcp_tool(raw)
     {
@@ -273,7 +266,7 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
         return (name.to_owned(), own_words());
     }
     // One of Kuvo Code's, named with its server, or with server and tool in its input; its own
-    // arguments where the agent wraps them in its call (Grok's `UseTool`).
+    // arguments where the agent wraps them in its call.
     let server = first(&[&raw["server"], &raw["server_name"], &raw["serverName"]]);
     let tool = first(&[&raw["tool"], &raw["tool_name"], &raw["toolName"]]).and_then(Value::as_str);
     let wrapped = first(&[
@@ -703,12 +696,6 @@ mod tests {
         assert_eq!(
             kuvo_tool(&fetch, &none),
             ("websearch".into(), json!({"query":"cats"}))
-        );
-        let search =
-            call(json!({"kind":"other","rawInput":{"variant":"SearchTool","query":"widgets"}}));
-        assert_eq!(
-            kuvo_tool(&search, &none),
-            ("tool_search".into(), json!({"query":"widgets"}))
         );
         let question = call(json!({"toolCallId":"interaction_1","title":"Which?"}));
         assert_eq!(kuvo_tool(&question, &none).0, "question");

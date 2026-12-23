@@ -46,6 +46,8 @@ pub(crate) use session_files::owner_attachment_files;
 
 const JOURNAL: ObjectFormat = ObjectFormat::additive("Move journal");
 const DEPARTURE: ObjectFormat = ObjectFormat::additive("Moved conversation");
+/// What a place says of the conversation while a turn runs in it.
+pub const TURN_RUNS: &str = " A turn is running. The move waits up to a minute for it to finish.";
 pub(crate) const ROUTING_FOR: Millis = 2 * 24 * 3_600_000;
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]

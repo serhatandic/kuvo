@@ -742,7 +742,7 @@ impl Work {
     }
 
     /// The conversation a card is in, as its calls to another computer are made for it.
-    async fn asking(&self, session: &str) -> Option<Caller> {
+    pub(super) async fn asking(&self, session: &str) -> Option<Caller> {
         let finder = self.list.engine().work_engine();
         self.root_of(&finder, Some(session)).await.map(|(session, data, agents)| self.caller_of(session, data, agents))
     }
@@ -1160,6 +1160,7 @@ impl Work {
             brief: None,
             rows: Vec::new(),
             told: format!("The user undid your change to the bot {name}: it's as it was. Don't change it again unless they ask."),
+            ..Done::default()
         })
     }
 }

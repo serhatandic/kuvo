@@ -204,7 +204,7 @@ mod tests {
             { "id": "context", "values": [{ "value": "256k" }] },
             { "id": "fast", "values": [{ "value": "true" }, { "value": "false" }] },
         ] }));
-        assert_eq!(model.default_effort(), None, "Cursor didn't say which it uses");
+        assert_eq!(model.default_effort(), None, "Grok Build didn't say which it uses");
         assert_eq!(model.selection("m", None)["params"], params(&[("context", "256k"), ("fast", "false")]));
         assert_eq!(
             model.selection("m", Some("low"))["params"],

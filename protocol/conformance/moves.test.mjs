@@ -331,8 +331,8 @@ test("a moving or moved conversation fences session actions and live ask replies
   const chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
   const moving = "ses_movingAction", gone = "ses_movedGone", stale = "ses_movedStale";
-  here.agents.seed(moving, { title: "Moving chat", directory: chats });
-  here.agents.seed(stale, { title: "Stale copy", directory: chats, permissions: askFirst });
+  here.agents.seed(moving, { title: "Moving chat", directory: chats, window: 1000000 });
+  here.agents.seed(stale, { title: "Stale copy", directory: chats, window: 1000000, permissions: askFirst });
   here.agents.script("Ask to edit", [
     { update: { sessionUpdate: "tool_call", toolCallId: "t_edit", kind: "edit",
       title: "Edit note.txt", status: "pending", rawInput: { path: path.join(chats, "note.txt") } } },
@@ -431,7 +431,7 @@ function receiptPeer(t, relay, observer, seed, { sealOneWay, openOneWay, readFra
 test("a signed replacement without a removal record leaves the setup available", {timeout: 30000}, async t => {
   const { computer, relay } = await bench(t);
   const box = await computer("replacement-without-removal", undefined, folder => ({
-    CODEX_HOME: path.join(folder, "codex"), GROK_HOME: path.join(folder, "grok"),
+    CODEX_HOME: path.join(folder, "codex"),
     CLAUDE_CONFIG_DIR: path.join(folder, "claude"), KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off",
   }));
   const retired = Buffer.alloc(32, 44).toString("base64url");
@@ -878,7 +878,7 @@ test("an agent without portable native files starts from the carried transcript 
   }, "The source did not hear from the destination", 15000);
   await readyToMove(src, id, member);
   const places = await request(src, "GET", "kuvo/moves/places?kind=chat&id=" + id);
-  assert.equal(places.json.stays?.startsOver, "Grok", places.text);
+  assert.equal(places.json.stays?.startsOver, "Antigravity", places.text);
   const begun = await request(src, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
   assert.equal(begun.status, 202, begun.text);
   const movement = begun.json.move.id;
@@ -1874,7 +1874,7 @@ test("a second computer cannot take over a held incoming move", {
   assert.equal(agentSessionIds(here).length, 0);
 
   const local = "ses_alreadyHere", overwrite = "mov_localOverwrite";
-  here.agents.seed(local, { title: "Local original", directory: path.join(here.home, "chats") });
+  here.agents.seed(local, { title: "Local original", directory: path.join(here.home, "chats"), window: 1000000 });
   const kept = readJSON(path.join(agentFolder(here), local, "session.json"));
   const refused = await other({ ...offer, from: spare.key, id: overwrite, thing: local });
   assert.equal(refused.op, "refused");
@@ -1927,7 +1927,7 @@ test("incoming bundles keep independent conversations and import a repeated part
   const { main, member } = seedPeerSetup(here.home, relay.url);
   const ask = await moveMail(t, relay, main);
   const local = "ses_importIndependent", directory = path.join(here.home, "chats");
-  here.agents.seed(local, { title: "Original chat", directory });
+  here.agents.seed(local, { title: "Original chat", directory, window: 1000000 });
   const original = fs.readFileSync(path.join(agentFolder(here), local, "session.json"));
   const resident = await here.start().ready();
   await until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + local)).status === 200,
@@ -3070,9 +3070,9 @@ test("move destinations show the other computer and wait for a running turn", { 
     return reply.json.places[0]?.ok && reply.json;
   }, "The destination did not become available", 15000);
   const intro = "Its conversation and wake-ups move with it.";
-  const end = `New messages and wake-ups wait during the move. Grok starts a new conversation there with what was said so far. Vault items, integrations and browser sign-ins stay on ${main.name}. The original goes to Kuvo Code’s trash folder on ${main.name}.`;
+  const end = `New messages and wake-ups wait during the move. Antigravity starts a new conversation there with what was said so far. Vault items, integrations and browser sign-ins stay on ${main.name}. The original goes to Kuvo Code’s trash folder on ${main.name}.`;
   const destination = message => ({ places: [{ key: member.key, name: member.name, kind: "machine", ok: true,
-    confirm: { title: `Move “Trip plans” to ${member.name}?`, label: "Move", message } }], stays: { startsOver: "Grok" } });
+    confirm: { title: `Move “Trip plans” to ${member.name}?`, label: "Move", message } }], stays: { startsOver: "Antigravity" } });
   assert.deepEqual(ready, destination(intro + " " + end));
   await here.agents.holdTurn(id);
   const busy = await places(id);
@@ -3090,7 +3090,7 @@ test("move destinations show the other computer and wait for a running turn", { 
   const away = await places(id);
   assert.equal(away.status, 200, away.text);
   assert.deepEqual(away.json, { places: [{ key: member.key, name: member.name, kind: "machine", ok: false,
-    why: `${member.name} isn’t connected. Connect to it, then try again.`, note: "Can’t be reached" }], stays: { startsOver: "Grok" } });
+    why: `${member.name} isn’t connected. Connect to it, then try again.`, note: "Can’t be reached" }], stays: { startsOver: "Antigravity" } });
 });
 
 test("a computer that predates moves is listed as needing an update and refuses admission", { timeout: 35000 }, async t => {
@@ -3221,7 +3221,7 @@ test("move choices say which delegated work and unanswered questions stay home",
   }, () => "The source did not publish its delegated sessions and one unanswered question\n" + observed?.text);
   const message = choices.json.places.find(place => place.key === member.key).confirm.message;
   assert.ok(message.includes(`Sessions it started stay on ${main.name}. It can still reach them from ${member.name}. Its unanswered questions stay on ${main.name}.`));
-  assert.deepEqual((await request(source, "GET", pathFor(unrelated))).json.stays, { startsOver: "Grok" });
+  assert.deepEqual((await request(source, "GET", pathFor(unrelated))).json.stays, { startsOver: "Antigravity" });
 });
 
 test("a waiting move reports an unanswered destination as unavailable", {
@@ -3318,11 +3318,9 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   const id = "ses_accountMove", chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
   here.agents.seed(id, { title: "Account chat", directory: chats });
-  const executable = path.join(there.env.PATH.split(path.delimiter)[0], process.platform === "win32" ? "grok.cmd" : "grok");
+  const executable = path.join(there.env.PATH.split(path.delimiter)[0], process.platform === "win32" ? "agy.cmd" : "agy");
   fs.renameSync(executable, executable + ".off");
-  const auth = path.join(there.env.GROK_HOME, "auth.json");
-  const credentials = fs.readFileSync(auth);
-  fs.unlinkSync(auth);
+  there.agents.signOut();
   const targetProcess = there.start();
   const [source] = await Promise.all([here.start().ready(), targetProcess.ready()]);
   await until(() => {
@@ -3363,7 +3361,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   await refuses();
   await signedOut.stop();
   await until(() => !relay.has(Buffer.from(member.address,"base64url")), "The signed-out destination did not disconnect");
-  write(auth, credentials);
+  there.agents.signIn();
   const signedInAt = Date.now();
   await there.start().ready();
   await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-in destination did not reconnect");
@@ -4985,8 +4983,8 @@ test("the move question names each coding agent's native conversation as retaine
   const directory=path.join(source.home,"chats");fs.mkdirSync(directory,{recursive:true});
   const models=[
     ["claude-code","opus",{agent:true}],["codex-cli","gpt-test",{agent:true}],
-    ["grok-cli","acp-test",{startsOver:"Grok"}],["antigravity","gemini-flash",{startsOver:"Antigravity"}],
-    ["cursor","composer-2",{startsOver:"Cursor"}],
+    ["antigravity","gemini-flash",{startsOver:"Antigravity"}],
+    ["cursor","composer-2",{startsOver:"Grok Build"}],
   ];
   // OpenCode's old engine conversation place is gone on Rust; its portable transcript remains,
   // but the native maker starts a new conversation here, like the other non-carried makers.

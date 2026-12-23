@@ -90,7 +90,7 @@ type Panel = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 /// from before and one away, and where Cloudflare and the others stand in each step.
 fn market_fleet(stand_in: &StandIn, step: &str) {
     use kuvo::stand_in::marketplace::Layout;
-    stand_in.marketplace_fleet(if step == "9-one" { Layout::One } else { Layout::Five });
+    stand_in.marketplace_fleet(if matches!(step, "9-one" | "10-token") { Layout::One } else { Layout::Five });
     if step != "1-add" {
         stand_in.marketplace_cloudflare();
     }
@@ -127,7 +127,7 @@ fn market_5571(stand_in: &StandIn, step: &str) {
         _ => Layout::Four,
     };
     stand_in.marketplace_fleet(layout);
-    stand_in.marketplace_many_integrations(matches!(step, "many" | "filter" | "token" | "token-away" | "token-checking" | "token-refused" | "token-saving" | "token-done" | "alone" | "eight"));
+    stand_in.marketplace_many_integrations(matches!(step, "many" | "token" | "token-away" | "token-checking" | "token-refused" | "token-saving" | "token-done" | "alone" | "eight"));
     let done = |app: &str, on: &[&str]| on.iter().for_each(|computer| stand_in.marketplace_sign_in_done(app, computer));
     match step {
         "sheet" | "token-away" => stand_in.marketplace_computer_away("hetzner-key", true),
@@ -547,6 +547,12 @@ fn model_picker_search_all(workspace: &mut Workspace, window: &mut Window, cx: &
         picker.update(cx, |picker, cx| picker.type_search("gpt 6", cx));
     }
 }
+/// Grok Build found by the name it had before.
+fn model_picker_grok_build(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(picker) = picker_on(workspace, window, cx, "") {
+        picker.update(cx, |picker, cx| picker.type_search("cursor", cx));
+    }
+}
 fn model_picker_row_hover(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(picker) = picker_on(workspace, window, cx, "") {
         picker.update(cx, |picker, cx| picker.highlight(2, cx));
@@ -719,8 +725,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "model-picker-favourites", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_favourites) },
     Screen { slug: "model-picker-search-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search_all) },
     Screen { slug: "model-picker-row-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_row_hover) },
+    Screen { slug: "model-picker-grok-build", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_grok_build) },
     Screen { slug: "model-picker-permissions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_permissions) },
-    Screen { slug: "market-add-agent-picker", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings-a-models-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(models) },
     Screen { slug: "model-picker-provider", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_provider) },
     Screen { slug: "composer-edited-attachments", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_edited) },
@@ -978,6 +984,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "proposal-left-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting-delete", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-move", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-move-away", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Where what you answered lands.
     Screen { slug: "landed-answer", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-answer-narrow", width: 760., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1646,6 +1654,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "chip5533-unavailable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "chip5533-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
     Screen { slug: "picker5579-signed-out", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
+    // A conversation from the Grok agent Kuvo no longer runs: it reads, and asks for another model.
+    Screen { slug: "grok-old-conversation", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     // #993: a conversation on a coding agent removed from its computer, offering Add Back.
     Screen { slug: "remove993-composer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "remove993-composer-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
@@ -1909,6 +1919,87 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "library-deleted", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-deleted-list", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-deleted-menu", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // The Marketplace's page: its halves, and each of its own states.
+    Screen { slug: "market-yours", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-browse", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-late", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-search-hits", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-search-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-older", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-yours-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-browse-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // What the field's text led to, under it.
+    Screen { slug: "market-look-skill", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-have", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-clash", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-list", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-chosen", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-read", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-site", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-npx", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-zip", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-folder", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-service", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-known", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-command", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-nothing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-looking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-wait", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-wait-row", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-wait-row-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-collections", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-collections-narrow", width: 820., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-offer", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-checking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-checked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-update", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-update", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-deleted", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-removed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-restored", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-offer", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-public", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-waiting", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-connected", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-needs", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-command", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-on", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-chosen", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-partly", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-service-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-command-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-new-skill", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-change", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-change-theirs", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-change-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-update-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-key-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-waiting-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-chosen-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-deleted-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-skill-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-look-list-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // #5737: Integrations as its list stands with the main computer: confirmed, being checked, the
     // main not answering; and an integration's sheet while it's checked.
     Screen { slug: "market-5737-confirmed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1927,7 +2018,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-fleet-10-token", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-5571-one", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-5571-many", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-5571-filter", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-5571-sheet", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-5571-walk", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-5571-finished", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1943,32 +2033,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-5571-eight", width: 1280., height: 1300., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-5571-older", width: 1280., height: 1300., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-fleet-11-rename", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-apps", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-category", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-connect", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-connect-oauth", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-agents", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-agents-fixture", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-add-agent", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skills", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-yours", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-skill-only-here", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-skill-own-version", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-preview", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-new-skill", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-written", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-preview", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-file", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-drafting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-drafted", width: 1280., height: 1240., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-stopped", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-taken", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-edit", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Integrations (#5311): only those added, a link and a command being added; and as an older box draws it.
-    Screen { slug: "market-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-add-link", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-add-command", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // #5375: a command whose suggested name is taken on this computer: where it runs, and why not, quietly.
@@ -2167,6 +2236,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "calm-bots", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "calm-bots-compact", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "calm-reply", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // The + beside Bots, pressed.
+    Screen { slug: "bots-add-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bots-sidebar-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     // Bots whose sessions work while they rest, and one whose session needs you: wide, and folded to faces.
     Screen { slug: "bots-resting-sessions-work", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
@@ -2418,6 +2489,14 @@ fn sidebar_search_empty(workspace: &mut Workspace, window: &mut Window, cx: &mut
 }
 
 /// Bots' page view.
+/// What a screen has pressed on it before it's taken, by the names `shot_points` keeps.
+fn presses(slug: &str) -> &'static [&'static str] {
+    match slug {
+        "bots-add-menu" => &["new-bot-menu"],
+        _ => &[],
+    }
+}
+
 fn bots_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<BotsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()).expect("Bots")
 }
@@ -4065,14 +4144,14 @@ fn bell5344_update_named(w: &mut Workspace, _window: &mut Window, cx: &mut Conte
 /// the rows lined up under the heading, and Clear All.
 fn bell5382_kept(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     let (devbox, studio, here) = (("key_devbox", "devbox"), ("key_studio", "studio"), ("here", "This Mac"));
-    let (claude, codex, grok) = (("claude", "claude-code"), ("codex", "codex-cli"), ("grok", "grok-cli"));
+    let (claude, codex, antigravity) = (("claude", "claude-code"), ("codex", "codex-cli"), ("antigravity", "antigravity"));
     bell_listing(w, cx, vec![
         bell_update("ntc_6", "Claude Code 2.1.333 is available", claude, here, "available"),
         bell_update("ntc_5", "Codex 0.172.0 is available", codex, here, "available"),
         bell_update("ntc_4", "Claude Code 2.1.333 is available", claude, studio, "available"),
         bell_update("ntc_3", "Claude Code 2.1.333 is available", claude, devbox, "available"),
         bell_update("ntc_2", "Codex 0.172.0 is available", codex, devbox, "available"),
-        bell_update("ntc_1", "Grok 1.0.97 is available", grok, studio, "available"),
+        bell_update("ntc_1", "Antigravity 1.0.97 is available", antigravity, studio, "available"),
     ]);
     w.toggle_notifications(cx);
 }
@@ -4168,7 +4247,7 @@ fn bell_worded(w: &mut Workspace, cx: &mut Context<Workspace>, cleared: bool) {
         row("ntc_up1", "key_mini", Some("mini-local"), ("OpenCode 2.5.0 is available", "mini-local", "13m ago"), Some(("opencode", "opencode-agent")), ("action", update.clone()), false),
         row("ntc_up2", "key_lokum", Some("lokum"), ("Codex 0.175.0 is available", "lokum", "1h ago"), Some(("codex", "codex-cli")), ("action", update.clone()), true),
         row("ntc_up3", "here", Some("This Mac"), ("Claude Code 2.1.340 is available", "This Mac", "3h ago"), Some(("claude", "claude-code")), ("action", update), true),
-        row("ntc_done", "key_mbp", Some("Serhat MacBook Pro"), ("Grok updated to 1.0.106", "Serhat MacBook Pro", "16h ago"), Some(("grok", "grok-cli")), ("progress", serde_json::json!({ "state": "updated", "title": "Updated" })), true),
+        row("ntc_done", "key_mbp", Some("Serhat MacBook Pro"), ("Antigravity updated to 1.0.106", "Serhat MacBook Pro", "16h ago"), Some(("antigravity", "antigravity")), ("progress", serde_json::json!({ "state": "updated", "title": "Updated" })), true),
         row("ntc_usage", "here", None, ("Claude Code is at 90% of its weekly limit", "It resets Monday at 09:00.", "2d ago"), Some(("claude", "claude-code")), open, true),
     ] };
     let mut told = serde_json::json!({
@@ -6628,7 +6707,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1320);
+    assert_eq!(screens(&[]).count(), 1377);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -6735,6 +6814,7 @@ fn main() -> anyhow::Result<()> {
             },
             _ if screen.slug.starts_with("suggest-") => next_prompt_said(&stand_in, screen.slug),
             "thinking-replies" => thinking_replies(&stand_in),
+            "bots-add-menu" => stand_in.bot_import(),
             _ if screen.slug.starts_with("chief-") => chief_setup(&stand_in, screen.slug),
             _ if screen.slug.starts_with("bot-on-devbox-") => bot_on_devbox_setup(&stand_in, on_devbox(screen.slug).1),
             _ if screen.slug.starts_with("bot-job") => bot_job_setup(&stand_in, job_state(screen.slug)),
@@ -6980,6 +7060,12 @@ fn main() -> anyhow::Result<()> {
                     "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "Claude Code was removed from this computer: add it back to use opus, or choose another model.",
                     "action": { "do": "add", "label": "Add Back", "help": "Add Claude Code back" } }));
             },
+            "grok-old-conversation" => {
+                stand_in.set_model_state("ses_mira", serde_json::json!({
+                    "model": { "providerID": "grok-cli", "id": "grok-5" }, "runs": false, "missing": "gone", "choose": true,
+                    "refusal": "grok-5 is no longer available: choose another model.",
+                    "action": { "do": "choose", "label": "Choose a Model", "help": "Choose another model" } }));
+            },
             _ if screen.slug.starts_with("chip5533") || screen.slug == "picker5579-signed-out" => {
                 stand_in.set_model_state("ses_mira", serde_json::json!({
                     "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "signIn",
@@ -7044,7 +7130,19 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             _ if screen.slug.starts_with("market-") => {
-                stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
+                use kuvo::stand_in::marketplace::Sample;
+                stand_in.marketplace_sample(if screen.slug == "market-empty" { Sample::Fresh } else { Sample::InUse });
+                stand_in.marketplace_older(screen.slug == "market-older" || screen.slug.starts_with("market-add-"));
+                if screen.slug == "market-late" {
+                    stand_in.marketplace_list_state(Some("unanswered"));
+                }
+                match screen.slug.trim_start_matches("market-page-").trim_end_matches("-narrow") {
+                    "skill-update" | "update" => stand_in.marketplace_skill_update("pr-checklist"),
+                    "import-partly" => stand_in.marketplace_import_fail_on(Some("release")),
+                    "import-none" => stand_in.marketplace_import_empty(true),
+                    "import-failed" => stand_in.marketplace_import_fails(true),
+                    _ => {}
+                }
                 if let Some(step) = screen.slug.strip_prefix("market-fleet-") {
                     market_fleet(&stand_in, step);
                 }
@@ -7057,20 +7155,6 @@ fn main() -> anyhow::Result<()> {
                         "unanswered" => "unanswered",
                         _ => "checking",
                     }));
-                }
-                {
-                    use kuvo::stand_in::marketplace::SkillDraft;
-                    let held = match screen.slug {
-                        "market-skill-editor-written" | "market-skill-editor-preview" | "market-skill-editor-file" => Some(SkillDraft::Written),
-                        "market-skill-editor-drafting" => Some(SkillDraft::Drafting),
-                        "market-skill-editor-drafted" => Some(SkillDraft::Drafted),
-                        "market-skill-editor-stopped" => Some(SkillDraft::Stopped),
-                        "market-skill-editor-taken" => Some(SkillDraft::Taken),
-                        _ => None,
-                    };
-                    if let Some(held) = held {
-                        stand_in.marketplace_skill_draft(held);
-                    }
                 }
             },
             _ => match screen.slug {
@@ -7097,8 +7181,11 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_starred(vec![("openai", "gpt-6"), ("codex-cli", "gpt-6-luna"), ("anthropic", "claude-opus-5-5")]);
                 stand_in.more_models(24);
                 stand_in.offers_codex();
+                if screen.slug == "model-picker-grok-build" {
+                    stand_in.offers_grok_build();
+                }
             },
-            "model-chip" | "market-add-agent-picker" | "settings-a-models-picker" => {
+            "model-chip" | "settings-a-models-picker" => {
                 stand_in.set_starred(vec![("openai", "gpt-6"), ("anthropic", "claude-opus-5-5")]);
                 stand_in.offers_codex();
             },
@@ -7124,7 +7211,7 @@ fn main() -> anyhow::Result<()> {
                     _ => Some(serde_json::json!({ "to": "chief", "words": "Describe it to Chief. You see the bot before it’s made.", "button": "Ask Chief", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" })),
                 });
             },
-            "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker" => stand_in.catalog_bots(vec![StandIn::catalog_bot()]),
+            "bot-new-suggestion" | "bot-new-narrow" => stand_in.catalog_bots(vec![StandIn::catalog_bot()]),
             _ if screen.slug.starts_with("settings-agents") => stand_in.show_agents(),
             _ if screen.slug.starts_with("settings-vault-topic-") => {
                 let state=screen.slug.trim_start_matches("settings-vault-topic-");
@@ -7331,6 +7418,8 @@ fn main() -> anyhow::Result<()> {
                     "theirs" => Proposal::Theirs,
                     "by-hand" | "by-hand-changed" => Proposal::ByHand,
                     "setting" => Proposal::Setting,
+                    "move" => Proposal::Move,
+                    "move-away" => Proposal::MoveAway,
                     "setting-delete" => Proposal::SettingDelete,
                     "setting-gone" => Proposal::SettingGone,
                     _ => Proposal::New,
@@ -8498,7 +8587,7 @@ fn main() -> anyhow::Result<()> {
                         workspace.library_sample(screen.slug, window, cx);
                     }
                     if screen.slug.starts_with("market-") {
-                        workspace.marketplace_sample(screen.slug.trim_end_matches("-picker"), window, cx);
+                        workspace.marketplace_sample(screen.slug, window, cx);
                     }
                     if let Some(panel) = screen.panel {
                         panel(workspace, window, cx);
@@ -8786,10 +8875,10 @@ fn main() -> anyhow::Result<()> {
                 shell.pty_exit("pty_1", 0);
                 cx.run_until_parked();
             }
-            if screen.slug == "market-new-skill" {
+            if ["market-look-", "market-page-", "market-add-"].iter().any(|states| screen.slug.starts_with(states)) {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
-                    workspace.read(cx).marketplace().clone().update(cx, |view, cx| view.open_sample_form(screen.slug, window, cx));
+                    workspace.read(cx).marketplace().clone().update(cx, |view, cx| view.sample_next(screen.slug, window, cx));
                 })?;
                 cx.run_until_parked();
             }
@@ -9051,6 +9140,21 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
                 cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
             }
+            // Pressed one after another, each once the one before it is drawn.
+            for pressed in presses(screen.slug) {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(*pressed).copied()).unwrap_or_else(|| panic!("{pressed} is drawn")).center();
+                cx.update_window(any, |_, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
+            }
             // A right-click on the chat "Recipe ideas" (its row under Chats), then Move to Project….
             if screen.slug == "chat-move-to-project" {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
@@ -9137,18 +9241,6 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
             }
             // Read up a little: the way back to the end shows over the composer.
-            // Add Agent's model, picked in the one picker (#975), once its options are read.
-            if screen.slug == "market-add-agent-picker" {
-                cx.update_window(any, |root, window, cx| {
-                    let workspace = root.downcast::<Workspace>().expect("the workspace");
-                    let market = workspace.read(cx).marketplace().clone();
-                    market.update(cx, |market, cx| market.open_agent_model_picker(window, cx));
-                    window.refresh();
-                })?;
-                cx.run_until_parked();
-                cx.update_window(any, |_, window, _| window.refresh())?;
-                cx.run_until_parked();
-            }
             if screen.slug == "floating-composer-group-scrolled" {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
@@ -9309,6 +9401,10 @@ fn main() -> anyhow::Result<()> {
                     cx.update_window(any, |_, window, _| window.refresh())?;
                     cx.run_until_parked();
                 }
+            }
+            // (The rows' shapes come only once a read is slow.)
+            if screen.slug == "market-loading" || screen.slug.starts_with("market-page-") && screen.slug.ends_with("-loading") {
+                cx.advance_clock(std::time::Duration::from_millis(250));
             }
             if screen.slug=="settings-vault-topic-unanswered" {
                 cx.advance_clock(kuvo::settings::UNANSWERED);

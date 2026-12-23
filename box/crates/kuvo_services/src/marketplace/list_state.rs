@@ -67,6 +67,16 @@ impl ListState {
         }
     }
 
+    /// The page's one line on it, under its title.
+    pub(in crate::marketplace) fn late(&self) -> Option<String> {
+        match self {
+            ListState::Confirmed => None,
+            ListState::WaitingForSkills => Some("Getting the latest skills from your other computer…".into()),
+            ListState::Checking(main) => Some(format!("Checking with {main}…")),
+            ListState::Unanswered(main) => Some(format!("{main} isn’t answering. Something added elsewhere may be missing here.")),
+        }
+    }
+
     /// An item not in this computer's list, on its own sheet: what's known of it.
     pub(in crate::marketplace) fn not_known(&self) -> Option<Value> {
         let words = match self {

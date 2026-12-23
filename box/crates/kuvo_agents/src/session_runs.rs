@@ -39,6 +39,10 @@ mod update;
 
 pub use update::{HandedRetry, HandedTurn, Handover, NoticeRequests, Update};
 
+/// What a message to a conversation still on the retired Grok agent is told.
+const RETIRED: &str =
+    "Kuvo Code no longer runs Grok’s command line. Choose another model to go on with this conversation.";
+
 /// The owner supplies the same name directory as a normal send. Keep the
 /// derived data outside the edit receipt, which records the caller's input.
 pub type EditNameLookup = Arc<dyn Fn(&str, &[(Value, String)]) -> (Vec<Value>, String) + Send + Sync>;
@@ -2869,7 +2873,8 @@ impl Service {
             result,
             Err(_) | Ok(Some(Outcome::Failed(_) | Outcome::AgentExited(_)))
         );
-        if let Err(error) = self.store.memory_at_end(session, &self.settings.home, failed).await {
+        let done = matches!(result, Ok(Some(Outcome::Succeeded)));
+        if let Err(error) = self.store.memory_at_end(session, &self.settings.home, failed, done).await {
             eprintln!("Kuvo could not note the bot's memory in {session}: {error}");
         }
         let conversation = state.conversation(session);
@@ -3098,8 +3103,10 @@ impl Service {
         provider: &str,
         request: Option<(&str, &str)>,
     ) -> io::Result<Arc<dyn Thread>> {
-        let parsed = Provider::of_model(provider)
-            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "Choose a coding-agent model."))?;
+        let parsed = Provider::of_model(provider).ok_or_else(|| {
+            let why = if Provider::retired(provider) { RETIRED } else { "Choose a coding-agent model." };
+            io::Error::new(ErrorKind::InvalidInput, why)
+        })?;
         let roster = self.agents.roster();
         let entry = roster.find(&parsed).ok_or_else(|| {
             io::Error::new(ErrorKind::NotFound, "That coding-agent account isn't here.")
@@ -3315,6 +3322,14 @@ impl Service {
                     "This session's folder {} no longer exists. Put the folder back, or start a new session in another folder.",
                     directory.display()
                 ),
+            ))
+        } else if Provider::retired(&input.model.provider) {
+            // (Its composer says the same and offers the picker: this is for what a bot, a wake-up
+            // or an older app sends it.)
+            Some((
+                "agent",
+                ErrorKind::PermissionDenied,
+                RETIRED.to_owned(),
             ))
         } else if let Some(kind) = Provider::of_model(&input.model.provider).map(|provider| provider.kind).filter(|kind| self.agents.removed().has(*kind)) {
             // Its agent removed from this computer: added back from Accounts first (#993).

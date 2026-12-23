@@ -218,7 +218,7 @@ const MARKS: &[(&str, &str, &[u8])] = &[
     ("claude", "marks/claude.svg", include_bytes!("../../assets/marks/claude.svg")),
     ("codex", "marks/codex.svg", include_bytes!("../../assets/marks/codex.svg")),
     ("copilot", "marks/copilot.svg", include_bytes!("../../assets/marks/copilot.svg")),
-    ("cursor", "marks/cursor.svg", include_bytes!("../../assets/marks/cursor.svg")),
+    ("cursor", "marks/grok.svg", include_bytes!("../../assets/marks/grok.svg")),
     ("grok", "marks/grok.svg", include_bytes!("../../assets/marks/grok.svg")),
     ("ollama", "marks/ollama.svg", include_bytes!("../../assets/marks/ollama.svg")),
     ("opencode", "marks/opencode.svg", include_bytes!("../../assets/marks/opencode.svg")),
@@ -279,6 +279,7 @@ const PROVIDER_ALIASES: &[(&str, &str)] = &[
 const AGENT_MARKS: &[(&str, &str)] = &[
     ("claude-code", "claude"),
     ("codex-cli", "codex"),
+    // (Retired: its old conversations and past usage still show whose they were.)
     ("grok-cli", "grok"),
     ("cursor", "cursor"),
     ("antigravity", "antigravity"),
@@ -639,6 +640,7 @@ mod tests {
             ("google", "google"),
             ("grok-cli", "grok"),
             ("grok", "grok"),
+            ("cursor", "cursor"),
             ("anthropic", "anthropic"),
             ("openai", "openai"),
         ] {
@@ -647,6 +649,7 @@ mod tests {
             let bytes = Assets.load(path).unwrap().unwrap();
             assert!(std::str::from_utf8(&bytes).unwrap().starts_with("<svg"), "invalid svg for {input}");
         }
+        assert_eq!(provider_mark("cursor").unwrap().1, "marks/grok.svg", "Grok Build is drawn with Grok's mark");
         assert!(provider_mark_color("claude-code").is_some());
         assert!(provider_mark_color("claude-code@w0rk1a2b").is_some());
         assert!(provider_mark_color("claude").is_some());

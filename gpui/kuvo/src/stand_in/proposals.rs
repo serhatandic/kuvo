@@ -25,6 +25,10 @@ pub enum Proposal {
     SettingDelete,
     /// One that can't be done any more.
     SettingGone,
+    /// A conversation to move to another computer.
+    Move,
+    /// The same, while that computer can't be reached.
+    MoveAway,
     /// A new bot.
     Bot,
     /// The same one proposed again, after the person asked for something else.
@@ -43,6 +47,9 @@ pub enum Proposal {
 
 pub const DIGEST: &str = "Read what was merged in storefront, api and mobile-app since the last summary, and sum it up in ten lines or fewer. What changed for customers comes first.\nThen fixes, then everything else in one line.\nName who to ask about each change.\nSay so in one line when nothing changed.\nNever comment on or change anything in the repositories.";
 const DIGEST_WAKE: &str = "Sum up what was merged in the three repositories since the last summary, as your job says. Post it here.";
+
+/// What the box says of a move (`kuvo/moves/places`).
+const MOVES: &str = "Its conversation and wake-ups move with it. New messages and wake-ups wait during the move. A copy of the coding agent’s conversation stays on MacBook until a week after it first runs on studio-mini. Sessions it started stay on MacBook. It can still reach them from studio-mini. Vault items, integrations and browser sign-ins stay on MacBook. The original goes to the Trash on MacBook.";
 
 fn fact(key: &str, about: &str, now: &str) -> Value {
     json!({ "key": key, "title": "", "style": "line", "now": now, "fact": about, "editable": false })
@@ -164,10 +171,7 @@ pub fn ask(which: Proposal, session: &str) -> Value {
             card
         }
         Proposal::ByHand => {
-            let mut card = base("Release checklist", "Your skill", "Save", texts());
-            card["proposal"]["byHand"] = json!("Changed by you");
-            card["proposal"].as_object_mut().expect("a proposal").remove("reject");
-            card
+            by_hand(session, "Release checklist", None, texts())
         }
         Proposal::Setting => {
             let mut card = base("Permissions", "Setting on Studio", "Change", vec![
@@ -175,6 +179,19 @@ pub fn ask(which: Proposal, session: &str) -> Value {
             ]);
             card["proposal"]["kind"] = json!("setting");
             card["proposal"]["reason"] = json!("You asked to stop being asked about every edit.");
+            card
+        }
+        Proposal::Move | Proposal::MoveAway => {
+            let mut card = base("Move “Checkout tests” to studio-mini", "From MacBook to studio-mini", "Move", vec![]);
+            card["proposal"]["kind"] = json!("move");
+            card["proposal"]["reason"] = json!("The full test run takes about an hour, and studio-mini stays on.");
+            if which == Proposal::MoveAway {
+                card["proposal"].as_object_mut().expect("a proposal").remove("accept");
+                card["proposal"]["note"] = json!("studio-mini isn’t connected. Connect to it, then try again.");
+            } else {
+                card["proposal"]["changes"] = json!([{ "key": "goes", "title": "What moves and what stays", "style": "text", "now": MOVES, "editable": false }]);
+                card["shown"] = json!({ "title": "Move “Checkout tests” to studio-mini?", "line": "From MacBook" });
+            }
             card
         }
         Proposal::BotDelete => {
@@ -245,7 +262,38 @@ pub fn record(ask: &Value, added: bool, edited: &Value, picked: &Value) -> Value
     kept
 }
 
+/// A skill of the person's to fix by hand: what `texts` say, as it is now.
+fn by_hand(session: &str, title: &str, from: Option<&str>, texts: Vec<Value>) -> Value {
+    let line = from.map_or_else(|| "Your skill".to_owned(), |from| format!("Skill by {from}"));
+    let mut card = json!({
+        "id": "prp_release", "session": session, "kind": "other", "posted": true, "dismiss": true, "title": title,
+        "message": format!("{line}\n\nTo answer this, open the conversation in an up-to-date Kuvo."),
+        "proposal": { "kind": "skill", "version": "1.a", "line": line, "accept": "Save", "destructive": false, "changes": texts, "byHand": "Changed by you" }
+    });
+    if let Some(from) = from {
+        card["proposal"]["warning"] = json!(format!("Saves as your own copy. Updates by {from} stop."));
+    }
+    card
+}
+
 impl State {
+    /// New Skill's chat, or `skill`'s to change: `{draft, session?}`, its card waiting there.
+    pub(super) fn skill_chat(&mut self, skill: Option<&str>) -> (u16, Value) {
+        let Some(skill) = skill else { return (200, json!({ "draft": "Write a skill for " })) };
+        let Some((title, used, instructions, from)) = self.marketplace.skill_written(skill) else {
+            return (409, json!({ "message": format!("There’s no skill {skill} here any more.") }));
+        };
+        let session = self.id("ses_new");
+        let now = super::now_ms();
+        self.sessions.insert(session.clone(), json!({ "kind": "chat", "title": format!("Change {title}"), "directory": format!("{}/.kuvo-code/chats", super::HOME), "created": now, "updated": now }));
+        self.models.insert(session.clone(), json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
+        self.messages.insert(session.clone(), Vec::new());
+        let card = by_hand(&session, &title, from.as_deref(), vec![field("name", "Name", "title", &title), field("description", "Used when", "text", &used), field("instructions", "Instructions", "markdown", &instructions)]);
+        self.asks.insert(session.clone(), vec![super::shown::complete(&session, 0, card)]);
+        self.list_changed();
+        (200, json!({ "draft": format!("Change the skill {skill} so that "), "session": session, "title": title }))
+    }
+
     /// The answer to a proposal's card, as its box takes it; none: `ask` isn't one.
     pub(super) fn proposal_answered(&mut self, session: &str, ask: &str, body: &Value) -> Option<(u16, Value)> {
         let open = self.asks.get(session).and_then(|asks| asks.iter().position(|each| each["id"] == ask && each["proposal"].is_object()));
@@ -410,6 +458,7 @@ impl StandIn {
             Proposal::BotChanged => ("Make it Fridays at 16:00, and shorter", "Fridays at 16:00, five lines at most."),
             Proposal::BotTeam | Proposal::BotTeamPart => ("Make me a team that looks after our repositories", "Three would cover it: one for what changed, one for reviews and one for packages."),
             Proposal::BotDelete => ("Delete Scout", "You can also pause it, and it stays."),
+            Proposal::Move | Proposal::MoveAway => ("Move the checkout tests session to the studio-mini, I'm closing this laptop.", "It can go now. Nothing runs in it."),
             Proposal::SettingDelete | Proposal::SettingGone => ("The disk is almost full. What can go?", "Your archived sessions take 4.2 GB."),
         };
         let mut state = self.state();

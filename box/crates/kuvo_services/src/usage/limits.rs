@@ -120,7 +120,7 @@ impl Provider {
             Self::Codex if agent => "Codex",
             Self::Codex => "ChatGPT",
             Self::Antigravity => "Antigravity",
-            Self::Cursor => "Cursor",
+            Self::Cursor => "Grok Build",
             Self::Grok if agent => "Grok",
             Self::Grok => "SuperGrok",
             Self::Copilot => "Copilot",

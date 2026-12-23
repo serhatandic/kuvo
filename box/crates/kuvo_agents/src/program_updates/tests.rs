@@ -752,7 +752,7 @@ fn a_windows_program_is_staged_with_the_helpers_named_after_it() {
     assert_eq!(staged_files(&dir), ["codex-windows-sandbox-setup.exe", "codex.exe"]);
 }
 
-/// Claude Code's, Grok's and Antigravity's own installers put each version in one file, beside
+/// Claude Code's and Antigravity's own installers put each version in one file, beside
 /// older ones: only the one it runs is staged.
 #[cfg(unix)]
 #[test]
@@ -762,11 +762,6 @@ fn a_program_in_one_file_is_staged_alone_without_the_versions_beside_it() {
             "claude",
             "you/.local/share/claude/versions/2.1.332",
             "you/.local/share/claude/versions/2.1.330",
-        ),
-        (
-            "grok",
-            "you/.grok/downloads/grok-1.0.92-macos-aarch64",
-            "you/.grok/downloads/grok-1.0.89-macos-aarch64",
         ),
         (
             "antigravity",

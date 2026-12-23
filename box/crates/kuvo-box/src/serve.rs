@@ -899,6 +899,7 @@ pub async fn run(
     kuvo_keeper::note_startup(home, generation, "Restoring Marketplace integrations and skills");
     let skill_notices = kuvo_work::notices::Notices::new(home);
     let skill_notices_told = skill_notices.clone();
+    let looked_told = skill_notices.clone();
     let resident_marketplace = kuvo_services::marketplace::ResidentMarketplace::start(
         &mut routes,
         home,
@@ -926,6 +927,17 @@ pub async fn run(
                 ..Default::default()
             })
         }),
+        Arc::new(move |notice: kuvo_services::marketplace::LookedNotice| {
+            let mut data = serde_json::Map::new();
+            data.insert("open".into(), serde_json::json!(notice.open));
+            looked_told.tell(kuvo_work::notices::Notice {
+                title: notice.title,
+                body: Some(notice.body),
+                category: "skill-found".into(),
+                data,
+                ..Default::default()
+            });
+        }),
     )
     .await;
     stamp("marketplace started");
@@ -934,11 +946,6 @@ pub async fn run(
     resident_marketplace.service.give_proposals(&proposals);
     if let Some(native) = browser_tools.as_ref() {
         native.set_marketplace(&resident_marketplace.service);
-        if let Some(agents) = engine.agent_source() {
-            let editor = resident_marketplace.service.editor.clone();
-            editor.set_agents(agents);
-            native.set_skill_editor(editor);
-        }
     }
     proposals.attach_engine(engine.clone());
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
@@ -1031,6 +1038,7 @@ pub async fn run(
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
     work.propose_bots();
+    work.propose_moves();
     let agent_settings = archives.for_agents();
     agent_settings.register(&proposals);
     work.attach_agent_settings(agent_settings.clone());
@@ -1534,10 +1542,11 @@ pub async fn run(
         )?;
     }
     agent_settings.attach(&dispatcher);
+    work.attach_routes(&dispatcher);
     if let Some(browser_tools) = browser_tools {
         browser_tools.attach(&dispatcher);
     }
-    // Its routes, bots, Marketplace and skill editor are known: Kuvo's own tools answer from now on.
+    // Its routes, bots and Marketplace are known: Kuvo's own tools answer from now on.
     tools.started();
     stamp("Connecting the routes to the peers");
     kuvo_keeper::note_startup(home, generation, "Connecting the routes to the peers");
@@ -1754,7 +1763,6 @@ pub async fn run(
     browser_downloads.abort();
     let _ = browser_downloads.await;
     browser_install.stop().await;
-    resident_marketplace.service.editor.stop_all();
     if let Some(agents) = agent_shutdown {
         match tokio::time::timeout(
             std::time::Duration::from_secs(2),

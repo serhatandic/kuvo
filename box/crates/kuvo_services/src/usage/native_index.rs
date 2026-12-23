@@ -1,7 +1,7 @@
 //! Per-file native log checkpoints and compact observations; the data belongs
 //! to the same SQLite index, not a second process or a JSON cache for each log.
 use super::native_logs::{self, Cursor, Kind, Observation};
-use kuvo_agents::accounts::{Accounts, AgentKind};
+use kuvo_agents::accounts::{Accounts, AgentKind, Provider};
 use kuvo_os::{
     platform::{Account, Environment, Platform, env_value},
     watch::{Notice, Options, WatchHub},
@@ -184,12 +184,6 @@ pub async fn roots(home: &Path) -> std::io::Result<Vec<Root>> {
                 }
                 paths
             }
-            AgentKind::Grok => vec![(
-                Kind::Grok,
-                super::grok_native::folder(managed, &env, &personal).join("sessions"),
-                None,
-                false,
-            )],
             AgentKind::Antigravity => vec![(
                 Kind::Antigravity,
                 managed
@@ -232,7 +226,7 @@ pub async fn roots(home: &Path) -> std::io::Result<Vec<Root>> {
         }
     }
     for root in &roots {
-        if matches!(root.kind, Kind::Codex | Kind::Grok) {
+        if root.kind == Kind::Codex {
             owners
                 .entry((root.kind, real(root)))
                 .or_insert_with(|| root.provider.clone());
@@ -544,7 +538,7 @@ pub(super) fn fold_file(
             relative.to_string_lossy()
         )
     } else {
-        // Claude and Grok traverse the combined roots in absolute file order.
+        // Claude traverses the combined roots in absolute file order.
         path.to_string_lossy().into_owned()
     };
     let mut reordered = BTreeSet::new();
@@ -579,9 +573,6 @@ pub(super) fn fold_file(
     let settled = if managed { settled(db)? } else { None };
     let since = (now - horizon(managed)).max(settled.unwrap_or(i64::MIN));
     if maker_age(path, root.kind).is_some_and(|at| at < since) {
-        return Ok(BTreeSet::new());
-    }
-    if root.kind == Kind::Grok && path.file_name().is_none_or(|name| name != "updates.jsonl") {
         return Ok(BTreeSet::new());
     }
     // File notifications may refer to an ancestor symlink. A reader never leaves its root.
@@ -632,14 +623,7 @@ pub(super) fn fold_file(
     let mut last_position = None;
     let events = events
         .into_iter()
-        .map(|(position, mut event)| {
-            if root.kind == Kind::Grok && event.session.is_none() {
-                event.session = path
-                    .parent()
-                    .and_then(Path::file_name)
-                    .and_then(OsStr::to_str)
-                    .map(str::to_owned);
-            }
+        .map(|(position, event)| {
             if last_position != Some(position) {
                 ordinal = 0;
                 last_position = Some(position);
@@ -838,11 +822,12 @@ pub fn threads(
 ) -> Result<BTreeMap<String, String>> {
     let mut threads = BTreeMap::new();
     let find = |provider: &str, state: &serde_json::Value| -> Option<String> {
-        let p = kuvo_agents::accounts::Provider::parse(provider)?;
-        let field = match p.kind {
-            AgentKind::Claude => "claudeSession",
-            AgentKind::Codex => "codexThread",
-            AgentKind::Grok | AgentKind::Antigravity => "acpSession",
+        let field = match Provider::parse(provider).map(|provider| provider.kind) {
+            Some(AgentKind::Claude) => "claudeSession",
+            Some(AgentKind::Codex) => "codexThread",
+            Some(AgentKind::Antigravity) => "acpSession",
+            // (Its past turns keep the calls they were counted from.)
+            None if Provider::retired(provider) => "acpSession",
             _ => return None,
         };
         state[field]
@@ -1225,6 +1210,13 @@ pub fn reconcile_roots(
     let tx = db.transaction()?;
     let mut sessions = BTreeSet::new();
     for (root, provider) in stale.into_iter().filter(|key| !wanted.contains_key(key)) {
+        // What a retired agent used stays counted: its logs are read no more, and its calls age
+        // out as any other's do.
+        if Provider::retired(&provider)
+            && tx.query_row("SELECT EXISTS(SELECT 1 FROM native_call WHERE provider=?)", [&provider], |r| r.get(0))?
+        {
+            continue;
+        }
         let sources = {
             let mut query =
                 tx.prepare_cached("SELECT source FROM native_file WHERE root=? AND provider=?")?;
@@ -1266,8 +1258,42 @@ pub fn place_of(computer: &str, folder: &Path, part: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod place_tests {
-    use super::place_of;
+mod root_tests {
+    use super::{place_of, reconcile_roots, schema};
+    use rusqlite::{Connection, params};
+
+    #[test]
+    fn past_usage_of_the_retired_grok_stays_and_an_unused_one_goes() {
+        let mut db = Connection::open_in_memory().unwrap();
+        schema(&db).unwrap();
+        crate::usage::history::schema(&db).unwrap();
+        for (source, provider, used) in [
+            ("a", "grok-cli", true),
+            ("b", "grok-cli@work", false),
+            ("c", "codex-cli@gone", true),
+        ] {
+            db.execute("INSERT INTO native_root VALUES(?1,?2,'grok',NULL,1,'place')", params![source, provider]).unwrap();
+            db.execute("INSERT INTO native_file VALUES(?1,?1,?2,'grok',0,NULL,'{}',1,'')", params![source, provider]).unwrap();
+            if used {
+                db.execute("INSERT INTO native_call VALUES(?1,0,0,?2,'grok',0,?1,NULL,0,1,0,'thread',1,'{}',1)", params![source, provider]).unwrap();
+            }
+        }
+        // As the updated box starts: it has no root for any of them.
+        reconcile_roots(&mut db, &[], "computer", 2).unwrap();
+        for table in ["native_root", "native_file"] {
+            let kept: Vec<String> = db
+                .prepare(&format!("SELECT provider FROM {table}"))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(kept, ["grok-cli"], "{table}");
+        }
+        let calls: Vec<String> = db.prepare("SELECT provider FROM native_call").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(calls, ["grok-cli"]);
+    }
+
     #[test]
     fn the_same_folder_on_two_computers_has_distinct_usage_places() {
         let folder = tempfile::tempdir().unwrap();

@@ -89,6 +89,7 @@ impl RemoteWork for Elsewhere {
                     | Tool::StartSession
                     | Tool::StopWork
                     | Tool::Bots
+                    | Tool::Computers
             ) {
                 return Ok(Admission::Reject(
                     "That isn't something another computer can do here.".into(),
@@ -98,7 +99,7 @@ impl RemoteWork for Elsewhere {
             let approvals = crate::approval::Approvals::new(&work.home, work.settings.is_mac());
             let open = matches!(
                 tool,
-                Tool::StartSession | Tool::ListModels | Tool::ListProjects | Tool::Bots
+                Tool::StartSession | Tool::ListModels | Tool::ListProjects | Tool::Bots | Tool::Computers
             );
             if open && !approvals.other_computers_allowed() {
                 let here = work.own_name();
@@ -177,6 +178,11 @@ impl RemoteWork for Elsewhere {
                     Ok(done) => super::agent_tools::said(done.to_string()),
                     Err((_, why)) => super::agent_tools::refused(why),
                 },
+                // (The person said yes to a move on its own computer's card, or is about to be asked.)
+                Tool::Computers => match work.move_from_here(args, None).await {
+                    Ok(done) => super::agent_tools::said(done.to_string()),
+                    Err(refusal) => super::agent_tools::refused(super::agent_tools::words_of(refusal).await),
+                },
                 Tool::ListProjects => work.list_projects_tool(&work.own_name()).await,
                 Tool::ListModels => work.list_models_tool(&work.own_name()).await,
                 Tool::StopWork => {
@@ -238,7 +244,7 @@ impl RemoteWork for Elsewhere {
 impl Work {
     /// `text` for the conversation `session` here, as the box's own word from your other
     /// computers: the answer to a call of its that came after its tool stopped waiting.
-    async fn tell_lead(&self, session: &str, text: &str) -> io::Result<()> {
+    pub(super) async fn tell_lead(&self, session: &str, text: &str) -> io::Result<()> {
         let engine = self
             .list
             .engine()

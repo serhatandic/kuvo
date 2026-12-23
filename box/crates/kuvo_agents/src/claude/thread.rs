@@ -4118,6 +4118,11 @@ fn turn_note(note: Option<&TurnNote>) -> io::Result<Metadata> {
     )]))
 }
 
+/// Claude Code's own tools a bot isn't shown, as every tool's definition is sent with each step:
+/// Kuvo has its own for the first two (`schedule_wake_up`, `list_agents`), and the others are for
+/// a person at work in a session (`/code-review`, scripted runs of many agents).
+const NOT_FOR_BOTS: &str = "ScheduleWakeup,ListAgents,Workflow,ReportFindings";
+
 /// A test standing in for a Claude Code an earlier Kuvo started, whose asks went by Claude Code's
 /// own IDs.
 fn older_ask_names() -> bool {
@@ -4183,6 +4188,9 @@ fn turn_launch(
     // built-in ones, ~/.claude/skills): its files stay where they are.
     if let Some(settings) = hidden_skills(&skills.hidden) {
         command.extend(["--settings".into(), settings.to_string().into()]);
+    }
+    if bot {
+        command.push(format!("--disallowedTools={NOT_FOR_BOTS}").into());
     }
     // Claude Agent SDK's resume_session_at / fork_session options use these CLI flags.
     // Fork, so repeating an interrupted startup never mutates the original history.

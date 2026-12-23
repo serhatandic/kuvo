@@ -17,9 +17,9 @@ impl Readers {
                 .header("Connect-Protocol-Version", "1")
                 .json(&json!({})),
             if method == "GetCurrentPeriodUsage" {
-                "Cursor's usage reader"
+                "Grok Build's usage reader"
             } else {
-                "Cursor's plan details"
+                "Grok Build's plan details"
             },
             at,
         )
@@ -32,7 +32,7 @@ impl Readers {
         Problem {
             kind: ProblemKind::RateLimited,
             reason: None,
-            message: "Cursor is turning reads away for now.".into(),
+            message: "Grok Build is turning reads away for now.".into(),
             until: retry.map(|_| state.held),
             unknown: false,
         }
@@ -47,7 +47,7 @@ impl Readers {
         if state.refused {
             return Err(problem(
                 ProblemKind::Expired,
-                "Cursor turned its sign-in away: sign in to Cursor again in Settings › Accounts.",
+                "Grok Build turned its sign-in away: sign in to Grok Build again in Settings › Accounts.",
             ));
         }
         if state.held > at {
@@ -68,7 +68,7 @@ impl Readers {
                     ))
                     .bearer_auth(key)
                     .json(&json!({})),
-                "Cursor's sign-in exchange",
+                "Grok Build's sign-in exchange",
                 at,
             )
             .await?;
@@ -76,17 +76,17 @@ impl Readers {
             state.refused = true;
             return Err(problem(
                 ProblemKind::Expired,
-                "Cursor turned its sign-in away: sign in to Cursor again in Settings › Accounts.",
+                "Grok Build turned its sign-in away: sign in to Grok Build again in Settings › Accounts.",
             ));
         }
         if status == 429 {
             return Err(Self::cursor_hold(state, retry, at));
         }
         if !(200..300).contains(&status) {
-            return Err(Problem::refused("Cursor's sign-in exchange", status));
+            return Err(Problem::refused("Grok Build's sign-in exchange", status));
         }
         let access = str_at(&body["accessToken"])
-            .ok_or_else(|| Problem::changed("Cursor's sign-in exchange"))?
+            .ok_or_else(|| Problem::changed("Grok Build's sign-in exchange"))?
             .to_owned();
         state.until = claims(Some(&access))
             .and_then(|v| number(&v["exp"]))
@@ -139,7 +139,7 @@ impl Readers {
         if state.held > at {
             return None;
         }
-        match self.send(request, "Cursor's web usage reader", at).await {
+        match self.send(request, "Grok Build's web usage reader", at).await {
             Ok((429, _, retry)) => {
                 Self::cursor_hold(state, retry, at);
                 None
@@ -160,7 +160,7 @@ impl Readers {
         let _reading = gate.lock().await;
         let mut state = sign.lock().await;
         if state.mark != account.sign_in {
-            return Err(Problem::changed("Cursor's sign-in"));
+            return Err(Problem::changed("Grok Build's sign-in"));
         }
         let mut access = self.cursor_access(&mut state, key, at, false).await?;
         let (mut status, mut usage, mut retry) = self
@@ -174,7 +174,7 @@ impl Readers {
             if matches!(status, 401 | 403) {
                 return Err(problem(
                     ProblemKind::Expired,
-                    "Cursor turned its sign-in away: sign in to Cursor again in Settings › Accounts.",
+                    "Grok Build turned its sign-in away: sign in to Grok Build again in Settings › Accounts.",
                 ));
             }
         }
@@ -182,14 +182,14 @@ impl Readers {
             return Err(Self::cursor_hold(&mut state, retry, at));
         }
         if !(200..300).contains(&status) {
-            return Err(Problem::refused("Cursor's usage reader", status));
+            return Err(Problem::refused("Grok Build's usage reader", status));
         }
         if !usage.is_object()
             || (!usage.as_object().is_some_and(|obj| obj.is_empty())
                 && !usage["enabled"].is_boolean()
                 && !usage["planUsage"].is_object())
         {
-            return Err(Problem::changed("Cursor's usage reader"));
+            return Err(Problem::changed("Grok Build's usage reader"));
         }
         let user = jwt_subject(&access).map(|s| s.split('|').nth(1).unwrap_or(&s).to_owned());
         let who = user.as_deref().map(|s| identity("cursor", s));
@@ -229,7 +229,7 @@ impl Readers {
                     plan: facts.plan,
                     problem: Some(problem(
                         ProblemKind::Ended,
-                        "Its Cursor plan isn't active now.",
+                        "Its Grok Build plan isn't active now.",
                     )),
                     ..Default::default()
                 },
@@ -335,7 +335,7 @@ impl Readers {
                 if !explicit {
                     facts.partial = true;
                     if windows.is_empty() {
-                        return Err(Problem::changed("Cursor's usage reader"));
+                        return Err(Problem::changed("Grok Build's usage reader"));
                     }
                     return Ok((windows, facts, who));
                 }
@@ -459,7 +459,7 @@ impl Readers {
             if !explicit {
                 facts.partial = true;
                 if windows.is_empty() && facts.extras.is_empty() {
-                    return Err(Problem::changed("Cursor's usage reader"));
+                    return Err(Problem::changed("Grok Build's usage reader"));
                 }
                 return Ok((windows, facts, who));
             }
@@ -523,12 +523,12 @@ impl Readers {
                 who,
             ));
         }
-        // This is Cursor's own dashboard pool, not the Grok CLI's billing
-        // reading. The latter belongs to the separate Grok account.
+        // This is Cursor's own dashboard pool, not a SuperGrok
+        // plan's reading, which is xAI's own.
         if !explicit {
             facts.partial = true;
             if windows.is_empty() && facts.extras.is_empty() {
-                return Err(Problem::changed("Cursor's usage reader"));
+                return Err(Problem::changed("Grok Build's usage reader"));
             }
             return Ok((windows, facts, who));
         }
@@ -563,7 +563,7 @@ impl Readers {
                     Self::cursor_hold(&mut state, Some(until), at)
                 });
             }
-            return Err(Problem::changed("Cursor's usage reader"));
+            return Err(Problem::changed("Grok Build's usage reader"));
         }
         facts.partial = unread || info_unread && (auto.is_some() || api.is_some());
         if state.held > at {
@@ -578,7 +578,7 @@ pub(super) fn cursor_request_words(name: Option<&str>, missing: bool) -> &'stati
     match name.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("enterprise") if missing => "Enterprise usage data unavailable. Try again later.",
         Some("team") if missing => "Team request-based usage data unavailable. Try again later.",
-        _ => "Cursor request-based usage data unavailable. Try again later.",
+        _ => "Grok Build request-based usage data unavailable. Try again later.",
     }
 }
 pub(super) fn cursor_plan_label(info: Option<&str>, membership: Option<&str>) -> Option<String> {
@@ -681,7 +681,7 @@ fn cursor_model_pools(
     at: u64,
 ) {
     for (key, id, name) in [
-        ("autoPercentUsed", "auto", "Cursor Models"),
+        ("autoPercentUsed", "auto", "Grok Build Models"),
         ("apiPercentUsed", "api", "Other Models"),
     ] {
         if let Some(n) = number(&p[key]) {

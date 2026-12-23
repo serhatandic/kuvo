@@ -7,8 +7,9 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { boxBinary, readJSON, relayAddress, until, withoutPersonLine, write } from "./adapter.mjs";
+import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
-import { askFirst } from "./claude.mjs";
+import { askFirst, claudeEnvironment, result, seedSession } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
 const leadFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
@@ -138,7 +139,7 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   await begin(lab, labCall, "ses_docs", "Push it", [
     { update: { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", title: "Run `git push`", status: "pending", rawInput: { command: "git push" } } },
     { ask: ["session/request_permission", { toolCall: { toolCallId: "t1" }, options }] },
-    { ask: ["_x.ai/ask_user_question", { toolCallId: "q1", questions: [{ id: "color", question: "Which color?", options: [{ label: "Red" }, { label: "Blue" }] }] }] },
+    asksWhich("q1", "Which color?", ["Red", "Blue"]),
   ]);
   const push = await until(async () => (await asks("ses_docs")).find(ask => ask.kind === "permission"), "Docs never asked to push.", 20000);
   assert.deepEqual(await tool("answer_ask", { session: "ses_docs", ask: push.id, decision: "deny", reason: "Not now." }),
@@ -310,7 +311,7 @@ test("a lead on another computer starts a session here as if it lived here, then
   // Its models, read from here.
   const models = await tool("list_models", { computer: "Lab" });
   assert.equal(models.isError, false, models.text);
-  assert.match(models.text, /grok-cli\/acp-test \((?:acp-test|ACP Test)\)/);
+  assert.match(models.text, /antigravity\/acp-test \(ACP Test \(Antigravity\)\)/);
   // From here, the lead stops it as one of its own.
   assert.deepEqual(await until(async () => {
     const stopped = await tool("stop_session", { session: made.id });
@@ -325,12 +326,12 @@ test("a lead on another computer starts a session here as if it lived here, then
   assert.match(refused.text, /There's no account for nowhere on this machine\. Use list_models to see the models you can use\./);
   assert.equal(storedSessions(lab).length, before);
   // One it names that runs there, with the effort it asks.
-  const named = await tool("start_session", { computer: "Lab", project: "api", title: "Named", task: "Go.", model: "grok-cli/acp-test" });
+  const named = await tool("start_session", { computer: "Lab", project: "api", title: "Named", task: "Go.", model: "antigravity/acp-test" });
   assert.equal(named.isError, false, named.text);
-  assert.match(named.text, /Started "Named" in api \(address ses_\w+\): (?:acp-test|ACP Test)\./);
+  assert.match(named.text, /Started "Named" in api \(address ses_\w+\): ACP Test \(Antigravity\)\./);
   const working = storedSessions(lab).find(each => each.title === "Named");
   assert.ok(working, "made on Lab");
-  assert.deepEqual(working.model, { providerID: "grok-cli", id: "acp-test" });
+  assert.deepEqual(working.model, { providerID: "antigravity", id: "acp-test" });
 
   // The lead is a bot's conversation: its Stop All on Studio reaches Lab, where what's under it
   // that's at work stops.
@@ -349,7 +350,9 @@ test("a lead on another computer starts a session here as if it lived here, then
 test("a lead on another computer hears each report of its session here: with its build running, and once more as it ends", { timeout: 180000, skip }, async t => {
   const work = { startedBy: "ses_lead", line: ["ses_lead"], wake: ["asks", "finished"], depth: 1 };
   const { studio, lab, tool } = await joined(t, ({ lab, studioKey }) => {
-    lab.agents.seed("ses_build", { title: "Build", directory: path.join(lab.home, "..", "app"), metadata: { kuvo: work } });
+    // (Claude Code there: an agent whose turn ends while its command goes on.)
+    lab.env.PATH = claudeEnvironment(boxBinary(), lab.home, lab.env, { turns: true }).PATH;
+    seedSession(lab.home, "ses_build", { directory: path.join(lab.home, "..", "app"), metadata: { kuvo: work } });
     write(path.join(lab.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key: studioKey, at: Date.now() } }));
   });
   let last;
@@ -358,20 +361,27 @@ test("a lead on another computer hears each report of its session here: with its
     return /On Lab/.test(last.text);
   }, () => `The lead never listed its sessions on Lab: ${JSON.stringify(last)}`, 60000, 500);
   // (Its agent goes on by itself as its build ends.)
-  const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
-  const tasks = (...tasks) => ({ ext: ["_x.ai/session/update", { update: { sessionUpdate: "background_tasks", tasks } }] });
-  lab.agents.script("Build it on Lab", [
-    tasks({ task_id: "bg1", status: "running", command: "cargo build", started_at: new Date().toISOString() }), words("Building on Lab."),
-    { own: { until: "lab-built", steps: [tasks(), words("Built on Lab."), { ext: ["_x.ai/session/prompt_complete", { promptId: "task-completed-1", stopReason: "end_turn" }] }] } },
-  ]);
+  const say = text => ({ type: "assistant", parent_tool_use_id: null, session_id: "$SESSION", message: { id: "say_" + text.length, role: "assistant", model: "opus", content: [{ type: "text", text }] } });
+  const system = (subtype, more) => ({ type: "system", subtype, session_id: "$SESSION", ...more });
+  const live = (...tasks) => system("background_tasks_changed", { tasks: tasks.map(task_id => ({ task_id, task_type: "local_bash", description: "In the background" })) });
+  write(path.join(lab.env.HOME, "claude-script.json"), JSON.stringify({
+    "Build it on Lab": [
+      { type: "assistant", parent_tool_use_id: null, session_id: "$SESSION", message: { id: "m_build", role: "assistant", model: "opus",
+        content: [{ type: "tool_use", id: "tool_build", name: "Bash", input: { command: "cargo build", run_in_background: true } }] } },
+      system("task_started", { task_id: "bg1", task_type: "local_bash", description: "In the background", tool_use_id: "tool_build", is_backgrounded: true }), live("bg1"),
+      say("Building on Lab."), result(["$UUID"]),
+      { background: [system("task_notification", { task_id: "bg1", status: "completed", tool_use_id: "tool_build", summary: "exit code 0" }), live()], afterFile: "lab-built" },
+    ],
+    "Claude Code reported these background task notifications:": [say("Built on Lab."), result(["$UUID"])],
+  }));
   const sent = await tool("send_message", { to: "ses_build", text: "Build it on Lab" });
   assert.equal(sent.isError, false, sent.text);
   const news = () => studio.agents.prompts().flatMap(text => text.split(/\n\n(?=\[Session )/))
     .filter(text => text.includes("[Session finished]") && text.includes("(address ses_build)"));
   const why = () => `Studio's lead heard: ${JSON.stringify(studio.agents.prompts()).slice(-1500)}\nLab:\n${runFiles(lab.home)}`;
   const first = await until(() => news()[0], why, 60000, 250);
-  assert.match(first, /:\nBuilding on Lab\.\n\(Still running: 1 background task\./);
-  lab.agents.go("lab-built");
+  assert.match(first, /:\nBuilding on Lab\.\n\(Still running: `cargo build`/);
+  write(path.join(lab.env.HOME, "lab-built"), "");
   const final = await until(() => news()[1], why, 60000, 250);
   assert.match(withoutPersonLine(final), /:\nBuilt on Lab\.$/);
   await new Promise(resolve => setTimeout(resolve, 8000));
@@ -440,19 +450,16 @@ test("a letter from another computer honors now and explicitly queued delivery",
     lab.agents.seed("ses_docs", { title: "Docs", directory: path.join(lab.home, "..", "app") });
     lab.agents.script("Check now.", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Heard now." } } }]);
   });
-  await begin(lab, labCall, "ses_docs", "Being busy", [{ until: "busy-done" }, { until: "letter-done" }]);
+  await begin(lab, labCall, "ses_docs", "Being busy", lab.agents.waitsOnHelper("letter-done"));
+  lab.agents.takesSteers("Being busy");
   await until(async () => (await tool("list_agents")).text.includes("address: ses_docs"), "Lab did not announce Docs", 60000, 250);
   const sent = await tool("send_message", { to: "ses_docs", text: "Check now." });
   assert.equal(sent.isError, false, sent.text);
-  // The running agent takes a "now" letter at its next step, without a new prompt.
-  await until(() => lab.agents.sent("_x.ai/interject").some(message => message.params.text.includes("Check now.")),
+  // The running agent takes a "now" letter while it waits on a subagent, without being stopped.
+  await until(() => lab.agents.prompts().some(text => withoutPersonLine(text).endsWith("Check now.")),
     () => "The now letter never reached the running turn: " + JSON.stringify(lab.agents.heard().slice(-8)), 60000, 250);
-  assert.equal(lab.agents.sent("session/cancel").length, 0);
-  assert.equal(lab.agents.prompts().some(text => withoutPersonLine(text).endsWith("Check now.")), false);
-  lab.agents.go("busy-done");
-  await until(() => lab.agents.heard().some(line => line.steeredInto?.text.includes("Check now.")),
-    () => "The now letter was never taken at its next step: " + JSON.stringify(lab.agents.heard().slice(-8)), 60000, 250);
-  assert.equal(lab.agents.prompts().some(text => withoutPersonLine(text).endsWith("Check now.")), false);
+  await until(async () => (await lab.agents.rows(readJSON(path.join(lab.home, "run", "serve.json")), "ses_docs")).some(row => row.content?.some(part => part.text?.includes("Heard now."))),
+    "The now letter was never answered in the running turn.", 20000, 250);
   assert.equal(lab.agents.sent("session/cancel").length, 0);
   const queued = await tool("send_message", { to: "ses_docs", text: "After this turn.", delivery: "queue" });
   assert.equal(queued.isError, false, queued.text);

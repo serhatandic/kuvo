@@ -26,7 +26,7 @@ pub struct SessionContext {
     pub completion_inbox: Option<crate::session_store::SessionStore>,
 }
 
-/// A turn an agent began on its own (Grok after a task of its own ended), offered to the
+/// A turn an agent began on its own (after work it left running ended), offered to the
 /// resident: `taken` says whether a turn there takes it (`TurnKind::AgentStarted`). Its reply
 /// shows as any other does, with nothing said before it.
 pub struct OwnTurn {

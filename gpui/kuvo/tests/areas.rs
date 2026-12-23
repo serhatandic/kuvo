@@ -498,14 +498,14 @@ fn an_account_has_the_two_rings_the_box_says_or_the_one(cx: &mut TestAppContext)
     assert!(bounds(cx, "ring-copilot-arc-0").is_some() && bounds(cx, "ring-copilot-arc-1").is_none(), "one window, one ring");
 }
 
-/// A plan that ended (the box's `ended`: Cursor said there's no active subscription) has no ring:
+/// A plan that ended (the box's `ended`: Grok Build said there's no active subscription) has no ring:
 /// the next account takes its place.
 #[gpui::test]
 fn a_plan_that_ended_has_no_ring(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     let second = bounds(cx, "ring-1").expect("a second ring");
     let personal = bounds(cx, "ring-claude-Personal-arc-0").expect("Claude · Personal's ring, next after Claude · Work");
-    assert!(second.contains(&personal.center()), "Cursor's ended plan isn't drawn in its place");
+    assert!(second.contains(&personal.center()), "Grok Build's ended plan isn't drawn in its place");
 }
 
 /// The rail's rings are this computer's: an account signed in only on another computer (its row's
@@ -853,7 +853,7 @@ fn title_bar_button_and_command_b_toggle_the_same_sidebar_as_the_rail(cx: &mut T
     assert!(bounds(cx, "area-sidebar").is_some());
 }
 
-/// The title bar's sidebar button is only on a page with a sidebar (Insights has none), and
+/// The title bar's sidebar button is only on a page with a sidebar (Insights and the Marketplace have none), and
 /// there it hides and shows that sidebar.
 #[gpui::test]
 fn the_sidebar_button_is_only_where_there_is_a_sidebar_and_toggles_it(cx: &mut TestAppContext) {
@@ -862,9 +862,9 @@ fn the_sidebar_button_is_only_where_there_is_a_sidebar_and_toggles_it(cx: &mut T
         workspace.update_in(cx, |workspace, window, cx| workspace.show_area(shown, window, cx));
         cx.run_until_parked();
         let at = area(&workspace, cx);
-        if at == Area::Insights {
-            assert!(bounds(cx, "area-sidebar").is_none(), "Insights has no sidebar");
-            assert!(bounds(cx, "toggle-sidebar").is_none(), "no sidebar button on Insights");
+        if matches!(at, Area::Insights | Area::Marketplace) {
+            assert!(bounds(cx, "area-sidebar").is_none(), "{at:?} has no sidebar");
+            assert!(bounds(cx, "toggle-sidebar").is_none(), "no sidebar button on {at:?}");
             continue;
         }
         assert!(bounds(cx, "area-sidebar").is_some(), "{at:?} has a sidebar");
