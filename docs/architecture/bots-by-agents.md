@@ -62,7 +62,8 @@ something new. That's kept with the setup's display settings (`botSuggestions`,
 `kuvo_setup::bot_suggestions`), so all their computers count together, and with the main computer away
 nothing is shown.
 
-**Changes happen at once, with Undo.** What it was is kept in `run/proposals/und_*.json`, and the
+**Changes happen at once, with Undo.** A bot keeping or clearing its own job with `set_job`
+uses the same change and Undo as `bot_change`. What it was is kept in `run/proposals/und_*.json`, and the
 agent's step offers Undo, a line and an Undo for each field, so one goes back without the others. A line
 says itself when something changed that field since (`ProposalKind::past`). What it was, the change, and what it is now are read and written in the bot's
 one turn (`one_at_a_time`), and only the fields the agent named are kept, so nobody else's edit is

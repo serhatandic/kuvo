@@ -304,7 +304,11 @@ impl Bots {
         if let Some(name) = text(args, "name") {
             patch.insert("name".into(), json!(name));
         }
-        if let Some(job) = text(args, "job") {
+        if let Some(job) = args.get("job").filter(|job| job.is_object()) {
+            // set_job supplies both fields, including the explicit empty pair for clearing.
+            // change_locked checks them with the same rules as Edit Bot.
+            patch.insert("job".into(), job.clone());
+        } else if let Some(job) = text(args, "job") {
             let job = job_from(job)?;
             patch.insert("job".into(), json!({ "line": job.line, "details": job.details }));
         }

@@ -289,7 +289,7 @@ impl Work {
                         ));
                     }
                     let active = match (name, session) {
-                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "bot_change" | "bot_propose", Some(session)) => work.list.engine()
+                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "bot_change" | "bot_propose" | "set_job", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };

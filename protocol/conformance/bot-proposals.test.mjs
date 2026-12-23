@@ -551,6 +551,27 @@ test("a suggested bot is one line, once a week at most, and never again once the
   assert.equal(d.bots().length, 1);
 });
 
+test("a bot keeping or clearing its own job offers Undo in its conversation", { timeout: 200000 }, async t => {
+  const d = await desk(t);
+  await d.agent(propose());
+  assert.equal((await d.yes(await d.card())).status, 200);
+  const [id] = d.bots();
+  const bot = await d.bot(id);
+  await d.begun(bot);
+  await until(async () => (await d.rows(bot.session)).at(-1)?.type === "idle", "First job did not end.", 30000);
+  const asks = 'kuvo/sessions/' + bot.session + '/asks';
+  for (const args of [{ summary: "Read", details: "Only read the board." }, { clear: true }]) {
+    const [changed] = await d.agentIn(bot.session, ["set_job", args]);
+    assert.equal(changed.isError, false, changed.text);
+    assert.equal((await d.bot(id)).jobDetails ?? "", args.details ?? "");
+    const steps = (await d.rows(bot.session)).flatMap(row => row.content ?? []).flatMap(step => step.changed ?? []);
+    const line = steps.at(-1);
+    assert.equal(line?.undo, "Undo");
+    assert.equal((await d.call("POST", asks + '/' + line.id, { answer: "undo" }, app, 30000)).status, 200);
+    assert.equal((await d.bot(id)).jobDetails, JOB);
+  }
+});
+
 test("a bot is changed and paused at once, and the person can undo it until something else changes it", { timeout: 240000 }, async t => {
   const d = await desk(t);
   await d.agent(propose({ wakes: [{ when: "+1d", every: "1d", note: "Look" }] }));
