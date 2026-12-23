@@ -43,7 +43,7 @@ How to read the "Rule" column:
 | Bot text and ownership markers | `bots/<id>/{MEMORY.md,memory/,memory-brought,memory-sort,notes.md,session,directory,via}`, workspace, skills | Folder. User Markdown and workspace files are external: the user and their tools own those bytes. |
 | Wake-ups and watches | `wakes/`, bot schedules, `wakes.json` | Folder. The box and the shell keeper both read them. |
 | Group chats and bridge delivery | `groups/<id>/{group,messages}.json`, `pending-memory.json`, `agents/{peer-memory,peer-turns,peer-outbox,peer-work}.json` | `group.json` and group settings carry `kuvo:1`; the reader skips newer records. Transcripts and peer spools are unmarked. Group turn prompts may carry `metadata.kuvo.groupPass`, `groupHandout` and `groupHandoutMembers`. A pending hand-out in `group.json` keeps its stable task IDs until published; `handoutTurn` on the group message makes publication replayable. Turn records optionally identify the round’s user message. Peer results add optional `passed` and `handout`. These are additive fields; older readers ignore them. |
-| Group chats | `group_chats/group_chat_*/group_chat.json`, `group_chats/peer/*.json` | Independent `kuvo:1` records. The original host owns its group chat and each computer owns its journals. Both are backed up and held for review on restore. See [Group chats](#group-chats). |
+| Group chats | `group_chats/group_chat_*/group_chat-v2.json`, `group_chats/peer-v2/*.json` | Independent `kuvo:2` records. The `kuvo:1` ones before them (`group_chat.json`, `peer/*.json`) are read and never written. The original host owns its group chat and each computer owns its journals. Both are backed up and held for review on restore. See [Group chats](#group-chats). |
 | Projects and worktrees | `box/{projects,worktrees,found-folders,folders,placements,bring-backs}.json`, `box/put-away/<id>/kept.json`, Git worktrees | v1. A worktree that's put away is a `restorable` record; its optional `id`, `at`, `bytes` and `aloneSince` (since when no session goes on in it: kept a week from then) are ignored by older readers, and `put-away/<id>/` holds what Git doesn't. A worktree's optional `mark` is also in the file `kuvo-worktree` of its own Git folder: only where both agree is it Kuvo's to put away. Its optional `takenOver` says that it got its mark later, so it's never surely Kuvo's. Its optional `named` is a digest of the worktree (or the id of what was kept) that the person agreed goes with its last session: only exactly that goes without being kept. `returned` keeps the records of what was kept of worktrees that are back, for a week. Rows and fields that can't be read are written back as they are. `kept.json` carries `formatVersion:1`; with an unknown version the worktree stays put away and says so. The project list checks its `version:1`; worktree records and first-seen paths write v1; the rehome folder list has a v1 header entry older readers skip. A project's optional `copyEnv` and `placedFrom` are ignored by older readers. `placements.json` (projects put here from another computer) carries `formatVersion:1`; a newer or damaged one is left untouched and nothing is placed until it's readable. The optional `placed.envFiles` holds local digests of shared configuration separately from working files. The optional `placed.keptEnv` names the files kept locally on the last refresh. Older readers skip both fields. Without a digest, differing local files stay untouched. A placement's optional `sessions`, `pulling`, `bringing`, `brought` and `bringBack` are skipped by older readers. `bring-backs.json` (changes brought back to this computer onto a branch, the last per computer and folder) carries `formatVersion:1`; a newer or unreadable history is left untouched. `box/packs/` (packs made for another computer, gone after a day) and `.kuvo-placing-<id>/` beside a reserved project folder (a first clone or copy being prepared and gathered on the same volume, with its moved marker) and `box/bring-backs/<id>/` (what's being pulled) are working folders, never read across versions. Git owns the worktree layout. |
 | Git preferences and backups | `box/git.json`, per-repository backup objects and refs | v1 migration record. Git objects and refs are external. Settings embedded in engine configuration follow its schema. |
 | Artifacts | artifact index and content-addressed copies; the Library index and thumbnails | v1 on the append-only index, its compacted lines, the storage budget and the Library log. The loader refuses unsupported lines before compaction or cleanup. Thumbnails are rebuilt from the files; content keeps its own format. |
@@ -98,7 +98,7 @@ The route schema in `box/crates/kuvo_protocol` is the route index; `box/test/fix
 | Signed document payloads | Peers, phones, personalities: signed v1 plus revision `n`. Unknown schemas are rejected and signed bytes are forwarded unchanged. |
 | Document exchange | digest/give/ask/part and phone resync inherit peer mail v1. Readers compare digests, verify parts and authenticate the finished document. With `line.activity-revisions`, `docs.same` on activity carries base64url SHA-256 of the compact JSON `docs.have` array in order. An exact match repeats the comparison against current local documents. The receiver keeps inventories in memory and requests `docs.ask: true` for a fresh `have` on a mismatch or after restart. A reconnecting main asks members for their inventories. With `line.copy-deltas`, `docs.replicaDelta` can carry a copy delta over the original signed setup JSON and the new signature `s`. The receiver verifies the reconstructed document as usual and reports its current inventory if it cannot reconstruct it. Earlier peers still exchange full inventories and signed documents. |
 | Work Queue peer exchange | Summaries, asks, claims, forwarding, handoff records and receipts inherit peer mail v1. Unknown subkinds do nothing. With `line.activity-revisions`, after the initial position exchange the main can include `copyAt` with `check: true` on activity. A member behind asks for changes and one ahead reports `copyHas`. Earlier peers keep the periodic `copyAt` and `copyState` exchange. During takeover, an optional `digest: true` on `copyState` requests a `copyHas.digest` (base64url SHA-256 of the complete rows ordered by ID with sorted object keys). Only a verified copy at the same position can replace a transfer. A missing digest keeps the whole-copy exchange. |
-| Group chats peer mail | Both computers must advertise `group_chats.v1`. Authenticated peer mail v1 carries `{kuvo:1,delivery,body}`. The sender keeps one delivery ID through retry and the destination binds it to that sender and payload. Directory, read/detail, client command, invitation/start, grant, action, receipt, delivery, cancel, settlement and result use separate kinds. Reject unknown versions and kinds before any effect. A group chat never uses a group seat. |
+| Group chats peer mail | Both computers must advertise `group_chats.v2`. An older one is said to need its update, and its mail is never translated. Authenticated peer mail v1 carries `{kuvo:1,delivery,body}`. The sender keeps one delivery ID through retry and the destination binds it to that sender and payload. Directory, read/detail, client command, invitation/start, grant, action, receipt, delivery, cancel, settlement and result use separate kinds. Reject unknown versions and kinds before any effect. A group chat never uses a group seat. |
 | Agent seat mail | turn/state/result/steer/stop/drop/work/held/report/memory via `seat` inherit peer mail v1. Receivers dispatch by seat kind. |
 | Usage and Insights peer mail | Limits, plan reset, usage history and settings, Insights pull/page inherit peer mail v1. The optional usage heartbeat field `check` requests the other digest and Insights cursor. The optional `fallbackRevision` covers fallback price flags omitted from the legacy digest. A peer advertising `line.usage-fallback-revision` checks both values on startup and uses the existing `ask` for a missing or changed copy. Older peers ignore these fields and receive the complete history on first contact. Insights resume at the receiver’s saved cursor after a reconnect, with one outstanding page per peer. |
 | Fleet release mail | want/metadata/none/part inherit peer mail v1. The embedded release manifest is verified (`box/1` or `box/2`, and signature) before any part is taken. |
@@ -137,40 +137,54 @@ The first effectful reader of a socket, command, signed envelope or archive chec
 ## Group chats
 
 The [group chat types](../../box/crates/kuvo_work/src/group_chats/types.rs) define the sealed
-`group_chats/<id>/group_chat.json` document. It has its own `kuvo:1` marker. The host alone
+`group_chats/<id>/group_chat-v2.json` document. It has its own `kuvo:2` marker. The host alone
 replaces the entire document atomically before dispatch. A group chat ID starts with
 `group_chat_` and stays paired with the creating computer’s key even when the leader
-moves. Previous builds ignore this directory. No group file or layout step changes.
+moves. No group file or layout step changes.
+
+A chat saved as `kuvo:1` stays in `group_chat.json`. It is
+[read into today’s record](../../box/crates/kuvo_work/src/group_chats/earlier.rs), and its first change
+is written beside it as `group_chat-v2.json`, which then wins. The old file is never
+changed, so a build from before finds its chats as it left them, without what came later.
+Reading one starts nothing: a closed chat rests until someone writes in it.
 
 - The host supplies `groupChat:{host,id}`, `creator`, leader bot ID, `name`, optional
   `item:{id,number}`, optional `purpose`, `createdAt`, `updatedAt`, `revision` and
   `state`. Times are Unix milliseconds. The first accepted user message and
   purpose commit together. A bot opening supplies both name and purpose.
 - Ordered `members` keep requested specs, attribution, admission receipts,
-  availability, answer deadlines and per-member read cursors. The host reserves
+  availability, when a pending invitation was sent (`invitedAt`) and per-member read cursors. The host reserves
   session IDs before provisioning. The destination confirms each admission.
 - The actor saves `agenda` with each point’s stage, stable needs, bindings,
-  settlements, findings, objections and decision. Resolution freezes objections.
-  Each can receive one answer and one rebuttal by its original author.
+  settlements, findings, objections, decision and the result that `recorded` it. `missed` keeps
+  who was asked and didn’t answer, which leaves the question open for someone else.
+  Resolution freezes objections. Each can receive one answer and one rebuttal by its original author.
+- A chat has no end. `state` is `resting` when nothing is due, and `rest` says why. `leaderDue`,
+  `asked` (the person’s messages, with who is still to answer), `reserved` (questions given to
+  someone, who may still be joining) and `scopes` (messages that allow a new plan) are what a
+  next turn can come from. With none of them no turn is given, also after a restart.
 - `messages` holds public rows in host sequence order, with references for
-  attachments. `viewedThrough` tracks the user. `mentions` preserves picker order.
+  attachments. `viewedThrough` tracks the user.
   `grant` fences one live prompt by group chat, revision, grant ID, member, computer,
-  conversation, prompt and deadline. `requests` tracks hands raised. `checks`
+  conversation and prompt. It says `since` when and up to which message (`through`), and has no
+  deadline: a turn ends when it answers, when that exact turn ends, or when the person says so. `requests` tracks hands raised. `checks`
   keeps pending and settled evidence bindings with their deadlines.
-- The host commits closure, the single immutable `result`, its message,
-  `tasks` with stable IDs, `outbox` and `receipts` in one replacement.
+- The host commits a result, its message, its `tasks` with stable IDs, `outbox` and `receipts`
+  in one replacement. `results` keeps every one in order, each immutable, with the time and the
+  leader that wrote it. A task, a card and a Work Queue note name their own result.
   Each operation receipt binds origin, ID, request digest and response.
   A changed request under the same key conflicts. Delivery progress and task
-  reports may change after closure.
+  reports may change later.
 
-Each computer keeps sealed `group_chats/peer/` journals with a separate `kuvo:1`,
+Each computer keeps sealed `group_chats/peer-v2/` journals with a separate `kuvo:2`,
 peer key, direction, mail, digest and acknowledgement. Readers and writers
 refuse unknown versions of either file without rewriting the bytes. Restored
 group chats and journals stay under `backup/recovered/<point>/home/group_chats/` for review,
-including closed group chats whose deliveries may still be pending. They cannot
+including resting group chats whose deliveries may still be pending. They cannot
 dispatch work from there. The ordinary home wipe covers the entire directory.
 The peer journal filename is the lowercase hex SHA-256 digest of the compact
 JSON array `[peer,direction,delivery]`. Retries may only advance the acknowledgement.
+A `kuvo:1` journal in `group_chats/peer/` has the same name and still counts, so no delivery is taken twice.
 
 A `q_` delivery ID opts a grant, task check, start or report into two receipts.
 The destination seals the incoming request before sending an ephemeral

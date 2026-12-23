@@ -22,7 +22,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "discussing",
         "waitingForEvidence",
         "recording",
-        "closed",
+        "resting",
     ]);
     let stage = choices(&["gather", "propose", "resolve", "record"]);
     let end = choices(&["decided", "open", "stopped", "incomplete"]);
@@ -44,14 +44,15 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         }}}
     }});
     // Host actor supplies identity, title, leader bot ID, revision, lifecycle,
-    // end, activity, unread and attention. Host location stays fixed on moves.
+    // end (of the latest result), activity, unread and attention. `resting` is not an end:
+    // nothing is due, and a message takes it up again. `status` says what goes on, empty at rest. Host location stays fixed on moves.
     // `activity` is the last message in one plain line after who said it ("Mira: It passed."),
     // or the chat's status before there is one.
     let summary = json!({"object":{
         "groupChat":group_chat,"hostName":"string","leader":"string","name":"string",
         "otherMembers?":{"list":member},"sessionProviders?":{"map":"string"},
         "revision":"number","state":state,"end?":end,"activityAt":"number",
-        "activity":"string","timeWords":"string","unread":"bool","attention?":"string",
+        "activity":"string","timeWords":"string","unread":"bool","attention?":"string","status":"string",
         "freshness":freshness,"notice?":"string"
     }});
     let list = json!({"object":{
@@ -69,14 +70,16 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     }});
     let page = json!({"object":{"after":"number","through":"number","more":"bool","messages":{"list":message}}});
 
-    // Host result writer freezes the leader's validated findings (or the
-    // host's fallback). Task dispatcher and queue outbox supply live statuses.
+    // Host result writer freezes the leader's validated findings. Every result
+    // stays, oldest first; `newer` is the one after it. `fallback` marks what
+    // older versions wrote by themselves. Task dispatcher and queue outbox
+    // supply live statuses.
     let citations = json!({"object":{"messages":{"list":"number"},"evidence":{"list":"string"}}});
     let decision = json!({"object":{
         "point":"string","text":"string","why":"string","recommendation":"bool","cites":citations
     }});
     let open = json!({"object":{
-        "point":"string","question":"string","missing?":"string","positions":{"list":"string"},"cites":citations
+        "id":"string","point":"string","question":"string","missing?":"string","positions":{"list":"string"},"cites":citations
     }});
     let task = json!({"object":{
         "id":"string","member":member,"task":"string","dependsOn":{"list":"string"},
@@ -84,7 +87,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "words":"string"
     }});
     let result = json!({"object":{
-        "id":"string","end":end,"fallback":"bool","summary":"string",
+        "id":"string","at":"number","leader":"string","newer?":"string",
+        "end":end,"fallback":"bool","summary":"string",
         "decided":{"list":decision},"open":{"list":open},"tasks":{"list":task},
         "answerConversation?":"string","note?":{"object":{
             "item":"string","number":"number","status":choices(&["pending","saved","failed"]),"words":"string"
@@ -109,7 +113,11 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         }}},
         "speaker?":member,"speakerPrompt?":"string","stage?":stage,"stageWords?":"string","status":"string","line?":"any",
         "wait?":{"object":{"reason":"string","neededBy":"number","computer":computer}},
-        "page?":page,"result?":result,"deliveries":{"list":receipt},
+        "rest?":{"object":{
+            "reason":choices(&["result","answered","stopped","noAnswer","failed","unavailable","earlier"]),
+            "at":"number","member?":member,"words?":"string"
+        }},
+        "page?":page,"result?":result,"results":{"list":result},"deliveries":{"list":receipt},
         "actions":{"object":{"send":"bool","stop":"bool","viewed":"bool","startWork":"bool"}}
     }});
     for (path, response) in [

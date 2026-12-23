@@ -1,4 +1,4 @@
-//! Authenticated peer mail. Both ends must advertise group_chats.v1. The receiver
+//! Authenticated peer mail. Both ends must advertise group_chats.v2. The receiver
 //! derives the sender from transport and rechecks ownership and membership.
 //! Never put private turns, logs, transcripts or session starter tasks here.
 use super::*;
@@ -39,22 +39,20 @@ pub struct Invitation {
     pub leader: String,
     pub member: MemberId,
     pub computer: String,
-    pub answer_by: u64,
     pub work_source: Option<WorkSource>,
 }
 
-/// Produced by the voice follower or the host deadline check. Public words
-/// travel only via GroupChatSay. Completion alone never publishes an answer.
+/// Produced by the voice follower when that exact turn ended, or by the host
+/// where the person went on without it. Never from the time that passed.
+/// Public words travel only via GroupChatSay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Settlement {
-    Finished,
     NoReply,
     Failed,
-    Stalled,
     Cancelled,
     Unavailable,
-    Expired,
+    Skipped,
 }
 
 fn version<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<u32, D::Error> {

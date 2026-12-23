@@ -25,6 +25,8 @@ pub(super) struct Row {
     drawn: Option<Drawn>,
     /// The result's parts after its summary: each one's title, and which of its words are its.
     facts: Vec<(&'static str, Range<usize>)>,
+    /// The result this row shows.
+    result: Option<String>,
 }
 impl Row {
     fn units(&self) -> Vec<Unit> {
@@ -54,6 +56,11 @@ fn said(key: &str, created: f64, words: Vec<String>) -> Drawn {
         error: None,
         metadata: None,
     })
+}
+
+fn result_of<'a>(d: &'a GroupChatDetail, m: &Message) -> Option<&'a GroupChatResult> {
+    let id = m.result_id.as_ref()?;
+    d.results.iter().find(|r| &r.id == id)
 }
 
 /// The result's words, its summary first, and the parts they make. Each thing written is words of
@@ -90,8 +97,13 @@ impl Chat {
         let mut rows: Vec<_> = data
             .messages
             .iter()
-            .filter(|m| m.kind != MessageKind::Result || d.result.is_none())
             .map(|m| {
+                if let Some(result) = result_of(d, m) {
+                    let key = format!("group-chat-result-{}", result.id);
+                    let (words, facts) = result_words(d, result);
+                    let drawn = Some(said(&key, m.at.as_f64().unwrap_or_default(), words));
+                    return Row { key, message: Some(m.clone()), drawn, facts, result: Some(result.id.clone()) };
+                }
                 let key = format!("group-chat-message-{}", m.sequence);
                 let created = m.at.as_f64().unwrap_or_default();
                 let drawn = match m.kind {
@@ -113,25 +125,21 @@ impl Chat {
                     message: Some(m.clone()),
                     drawn,
                     facts: vec![],
+                    result: None,
                 }
             })
             .collect();
-        if let Some(result) = &d.result {
-            let key = format!("group-chat-result-{}", result.id);
-            let (words, facts) = result_words(d, result);
-            let drawn = Some(said(&key, d.summary.activity_at.as_f64().unwrap_or_default(), words));
-            rows.push(Row { key, message: None, drawn, facts });
-        }
         self.selection.set_rows(rows.iter().map(|r| r.key.as_str()));
         // Keep one stable final row outside the selectable message history.
-        if d.result.is_none() {
-            rows.push(Row { key: STATUS.into(), message: None, drawn: None, facts: vec![] });
+        let ended = d.summary.state == GroupChatState::Resting && rows.last().is_some_and(|r| r.result.is_some());
+        if !ended {
+            rows.push(Row { key: STATUS.into(), message: None, drawn: None, facts: vec![], result: None });
         }
         self.list.sync_rows(
             &self.rows,
             &rows,
             |r| r.key.as_str(),
-            |a, b| self.rows[a] != rows[b] || rows[b].message.is_none(),
+            |a, b| self.rows[a] != rows[b] || rows[b].message.is_none() || rows[b].result.is_some(),
         );
         self.rows = rows;
     }
@@ -141,7 +149,7 @@ impl Chat {
         let Some(d) = &data.detail else { return div().into_any_element() };
         let body = if row.key == STATUS {
             data.status(d, cx)
-        } else if let Some(m) = &row.message {
+        } else if let Some(m) = row.message.as_ref().filter(|_| row.result.is_none()) {
             let author = m.author.as_ref().and_then(|id| person(d, id));
             let drawn = row
                 .drawn
@@ -180,7 +188,11 @@ impl Chat {
                     .child(note(m.time_words.clone(), cx))
                     .into_any_element()
             }
-        } else if let (Some(result), Some(Drawn::Assistant(step))) = (&d.result, &row.drawn) {
+        } else if let (Some(m), Some(Drawn::Assistant(step))) = (&row.message, &row.drawn)
+            && let Some(result) = result_of(d, m)
+        {
+            let latest = d.result.as_ref().is_some_and(|r| r.id == result.id);
+            let ended = latest && d.summary.state == GroupChatState::Resting;
             let words = |n| entries::step_words(&row.key, step, n, &self.selection, &Looks::none());
             let head = line()
                 .flex_wrap()
@@ -188,8 +200,8 @@ impl Chat {
                     r.child(face(p, S6, cx)).child(label(p.name.clone()))
                 })
                 .child(note("Group chat result", cx))
-                .child(note(d.status.clone(), cx))
-                .child(note(d.summary.time_words.clone(), cx));
+                .when(ended, |r| r.child(note(d.status.clone(), cx)))
+                .child(note(m.time_words.clone(), cx));
             let details = col().gap(S3).children(row.facts.iter().map(|(title, part)| {
                 let label = label(*title).text_color(cx.theme().colors.text_muted);
                 let body = col().gap(S1).children(part.clone().filter_map(&words));
@@ -214,7 +226,7 @@ impl Chat {
                 );
             }
             footer = footer.child(div().flex_1());
-            if data.fresh() && d.actions.start_work {
+            if latest && data.fresh() && d.actions.start_work {
                 let chat = view.clone();
                 footer = footer.child(
                     div().debug_selector(|| "group-chat-hand-out".into()).child(
@@ -240,7 +252,7 @@ impl Chat {
                 .child(head)
                 .child(div().min_w_0().pl(S8).children(words(0)))
                 .child(Card::new().selector("group-chat-result").child(details).child(footer))
-                .when(!data.fresh(), |v| v.child(data.status(d, cx)))
+                .when(ended && !data.fresh(), |v| v.child(data.status(d, cx)))
                 .into_any_element()
         } else {
             return div().into_any_element();
@@ -269,9 +281,9 @@ impl Chat {
     fn clipboard_text(&self) -> String {
         self.selection.clipboard_text(&self.rows, |r| &r.key, Row::units)
     }
-    /// Whether there's a composer to answer a quote in.
+    /// Whether it's read yet, so there's a composer to answer a quote in.
     fn quotes(&self, cx: &App) -> bool {
-        self.data.read(cx).detail.as_ref().is_some_and(|d| d.summary.state != GroupChatState::Closed)
+        self.data.read(cx).detail.is_some()
     }
     pub(super) fn quote_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.selected_text();

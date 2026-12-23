@@ -58,17 +58,7 @@ pub(super) struct Chat {
 impl EventEmitter<Event> for Chat {}
 impl Focusable for Chat {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self
-            .data
-            .read(cx)
-            .detail
-            .as_ref()
-            .is_some_and(|d| d.summary.state == GroupChatState::Closed)
-        {
-            self.transcript.clone()
-        } else {
-            self.composer.focus_handle(cx)
-        }
+        self.composer.focus_handle(cx)
     }
 }
 
@@ -149,17 +139,14 @@ impl Chat {
         } else {
             format!("Message {name} or @mention a member…")
         };
-        let closed = d.summary.state == GroupChatState::Closed;
         let mut viewed = None;
         if self.shown && self.live {
             let status = data.status_words(d);
             if data.fresh()
-                && let Some(result) = &d.result
+                && let Some(result) = d.result.as_ref().filter(|r| self.last_result.as_ref() != Some(&r.id))
             {
-                if self.last_result.as_ref() != Some(&result.id) {
-                    announce(&format!("{}. {}", status, kuvo_ui::markdown::plain_text(&result.summary)));
-                    self.last_result = Some(result.id.clone());
-                }
+                announce(&format!("{}. {}", status, kuvo_ui::markdown::plain_text(&result.summary)));
+                self.last_result = Some(result.id.clone());
             } else if self.last_status.as_ref() != Some(&status) {
                 announce(&status);
             }
@@ -181,12 +168,11 @@ impl Chat {
         }
         let deliveries = d.deliveries.clone();
         let members = d.members.iter().filter(|m| m.admission == Admission::Joined).map(mention).collect();
-        let running = !closed && d.summary.state != GroupChatState::AwaitingPurpose;
+        let running = !matches!(d.summary.state, GroupChatState::Resting | GroupChatState::AwaitingPurpose);
         self.composer.update(cx, |c, cx| {
             c.set_placeholder(placeholder.into(), cx);
             c.set_group_chat_members(members, cx);
             c.set_running(running, cx);
-            c.field().update(cx, |f, cx| f.set_read_only(closed, cx));
         });
         for receipt in deliveries {
             if receipt.status != DeliveryStatus::Pending {
@@ -565,7 +551,6 @@ impl Render for Chat {
             };
         };
         let compact = window.viewport_size().width < kuvo_ui::theme::scaled(px(1080.)) || kuvo_ui::theme::TextSize::of(cx).scale() > 1.;
-        let closed = d.summary.state == GroupChatState::Closed;
         let main = col().size_full().debug_selector(|| "group-chat-page".into());
         let waiting = d.summary.state == GroupChatState::AwaitingPurpose && self.data.read(cx).messages.is_empty();
         let body = if waiting {
@@ -591,27 +576,9 @@ impl Render for Chat {
             self.transcript(compact, cx)
         };
         let over = self.notices(&d, cx);
-        let dock = if closed && over.is_empty() && self.message(cx).is_empty() {
-            div().absolute().h_0().into_any_element()
-        } else {
-            let footer = if closed {
-                col()
-                    .when(!self.message(cx).is_empty(), |v| {
-                        v.child(
-                            Card::new()
-                                .selector("group-chat-unsent")
-                                .dense()
-                                .child(label("Unsent draft"))
-                                .child(self.composer.read(cx).field().clone()),
-                        )
-                    })
-                    .into_any_element()
-            } else {
-                let row = self.composer.update(cx, |c, cx| c.row(Vec::new(), window, cx));
-                dock::with_row(self.composer.clone(), row)
-            };
-            dock::dock("group-chat-dock", &self.list, over, footer, cx)
-        };
+        let row = self.composer.update(cx, |c, cx| c.row(Vec::new(), window, cx));
+        let footer = dock::with_row(self.composer.clone(), row);
+        let dock = dock::dock("group-chat-dock", &self.list, over, footer, cx);
         main.child(div().relative().flex_1().min_h_0().child(self.list.docked(body, dock)))
             .children(self.selection_card(cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))

@@ -1069,15 +1069,15 @@ impl StartLink {
     /// Use only the stable item resolved at open and the immutable result.
     /// A restart rejoins an existing offline write. A replay after the main
     /// committed the note finds the same tool receipt under the writer lock.
-    pub async fn group_chat_note(&self, group_chat: &crate::group_chats::GroupChat) -> crate::group_chats::Reply<()> {
+    pub async fn group_chat_note(&self, group_chat: &crate::group_chats::GroupChat, id: &str) -> crate::group_chats::Reply<()> {
         use crate::group_chats::{GroupChatError, result};
         // The resident mounts group chat routes before the cold queue read finishes.
         self.0.store.wait_ready().await.map_err(|_| GroupChatError::Unavailable("The Work Queue isn’t ready yet.".into()))?;
         let link = group_chat.item.as_ref().ok_or(GroupChatError::Missing)?;
-        let result = group_chat.result.as_ref().ok_or(GroupChatError::Missing)?;
-        let leader = group_chat.member(&group_chat.leader_id()).ok_or(GroupChatError::Missing)?;
+        let recorded = group_chat.recorded(id).ok_or(GroupChatError::Missing)?;
+        let leader = group_chat.member(&crate::group_chats::MemberId::Bot(recorded.leader.clone())).ok_or(GroupChatError::Missing)?;
         let session = leader.admission.conversation.clone().ok_or(GroupChatError::Missing)?;
-        let operation = format!("group_chat-note-{}", key(json!([group_chat.group_chat, result.id])));
+        let operation = format!("group_chat-note-{}", key(json!([group_chat.group_chat, recorded.result.id])));
         let writer = &self.0;
         let _flight = writer.tool_operations.enter(&operation)
             .map_err(|_| GroupChatError::Unavailable("The result is already being saved.".into()))?;
@@ -1085,7 +1085,7 @@ impl StartLink {
             call: None, root: session.clone(), session, name: Some(leader.name.clone()),
             group: None, seat: false, directory: None,
         };
-        let args = json!({"item":link.id, "note":result::note(group_chat)?});
+        let args = json!({"item":link.id, "note":result::note(group_chat, id)?});
         let (store, op) = (writer.store.clone(), operation.clone());
         let queued = blocking(move || Ok(waiting::entries(&store)?.into_iter()
             .find(|e| e.act["operation"] == op).map(|e| e.id))).await;
@@ -1157,23 +1157,25 @@ mod group_chat_tests {
             None, &writer.engine, false).await.unwrap_or_else(|e| panic!("{}", e.status()));
         let before = writer.store.items().unwrap()[0].clone();
         let group_chat: crate::group_chats::GroupChat = serde_json::from_value(json!({
-            "kuvo":1,"groupChat":{"host":"A","id":"group_chat_review"},"creator":{"bot":"bot_lead"},
+            "kuvo":2,"groupChat":{"host":"A","id":"group_chat_review"},"creator":{"bot":"bot_lead"},
             "leader":"bot_lead","name":"Review","item":{"id":before.id,"number":418},"purpose":"Ready?",
-            "createdAt":1,"updatedAt":2,"revision":2,"state":"closed",
+            "createdAt":1,"updatedAt":2,"revision":2,"state":"resting",
             "members":[{"spec":{"bot":"bot_lead"},"name":"Lead","readThrough":0,
                 "admission":{"operation":"op","member":{"bot":"bot_lead"},"computer":"A",
                     "conversation":"ses_lead","status":"joined"}}],
-            "agenda":[],"messages":[],"viewedThrough":0,"mentions":[],"requests":[],"checks":[],
-            "result":{"id":"result_review","end":"decided","fallback":false,"summary":"Hold.",
-                      "decided":[],"open":[],"assignments":[]},"tasks":[],"outbox":[],"receipts":[]
+            "agenda":[],"messages":[],"viewedThrough":0,"asked":[],"scopes":[],"reserved":[],
+            "leaderDue":false,"requests":[],"checks":[],
+            "results":[{"at":2,"leader":"bot_lead","tasks":[],
+                "result":{"id":"result_review","end":"decided","fallback":false,"summary":"Hold.",
+                    "decided":[],"open":[],"assignments":[]}}],"outbox":[],"receipts":[]
         })).unwrap();
-        link.group_chat_note(&group_chat).await.unwrap();
-        queue.start_link().group_chat_note(&group_chat).await.unwrap();
+        link.group_chat_note(&group_chat, "result_review").await.unwrap();
+        queue.start_link().group_chat_note(&group_chat, "result_review").await.unwrap();
         let rows = writer.store.items().unwrap();
         assert_eq!(rows.len(), 1);
         let after = &rows[0];
         assert_eq!(after.notes.len(), 1);
-        assert_eq!(after.notes[0]["text"], crate::group_chats::result::note(&group_chat).unwrap());
+        assert_eq!(after.notes[0]["text"], crate::group_chats::result::note(&group_chat, "result_review").unwrap());
         assert_eq!(after.notes[0]["by"]["session"], "ses_lead");
         assert_eq!(after.owner, before.owner);
         assert_eq!(after.number, before.number);

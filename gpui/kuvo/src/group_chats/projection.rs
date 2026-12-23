@@ -186,7 +186,7 @@ impl Projection {
     pub fn status(&self, d: &GroupChatDetail, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         let stale = !self.fresh();
-        let closed = d.summary.state == GroupChatState::Closed;
+        let resting = d.summary.state == GroupChatState::Resting;
         let idle = d.summary.state == GroupChatState::AwaitingPurpose;
         let attention = d.summary.attention.is_some();
         let text = self.status_words(d);
@@ -196,7 +196,7 @@ impl Projection {
             .when(!stale && d.wait.is_some(), |row| row.debug_selector(|| "group-chat-wait".into()))
             .role(gpui::Role::Status)
             .aria_label(text.clone());
-        if !stale && !idle && !closed && !attention {
+        if !stale && !idle && !resting && !attention {
             // (Whose turn it is, by its own face; between turns, a plain one.)
             let speaker = d.speaker.as_ref().and_then(|speaker| person(d, speaker));
             let said = speaker.zip(self.said(d)).map(|(speaker, (words, look, nods))| {

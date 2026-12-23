@@ -2155,6 +2155,8 @@ impl StandIn {
     pub fn live_group_chat(&self) {
         let mut detail: Value = serde_json::from_str(include_str!("../../../box/crates/kuvo_protocol/tests/group_chats/detail.json")).unwrap();
         detail.as_object_mut().unwrap().remove("result");
+        detail.as_object_mut().unwrap().remove("rest");
+        detail["results"] = json!([]);
         detail["deliveries"] = json!([]);
         let summary = &mut detail["summary"];
         summary.as_object_mut().unwrap().remove("end");

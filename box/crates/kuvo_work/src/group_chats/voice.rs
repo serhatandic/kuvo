@@ -53,17 +53,15 @@ impl GroupChatVoice {
         self.check(key).await?;
         if page.group_chat != key.group_chat
             || page.revision < key.revision
-            || page.result.is_some()
-            || grant.answer_by <= kuvo_store::now_ms_u64()
         {
             return Err(GroupChatError::Conflict);
         }
         let choice = match grant.kind {
             GrantKind::Plan => {
-                "As leader, frame the points and sources with group_chat_plan or write the result with group_chat_finish."
+                "As leader, set what is discussed and who is needed with group_chat_plan (for a new message, give its sequence as scopeMessage), answer with group_chat_say, or write the result with group_chat_finish."
             }
             GrantKind::Choose => {
-                "As leader, advance an eligible need with group_chat_floor or group_chat_add, wait for a running check with group_chat_wait, or close with group_chat_finish."
+                "As leader, advance an eligible need with group_chat_floor or group_chat_add, wait for a running check with group_chat_wait, or write the result with group_chat_finish. You can say something first with group_chat_say."
             }
             GrantKind::Record => {
                 "As leader, write the result now with group_chat_finish. Include open questions and proposals."
@@ -99,25 +97,14 @@ impl GroupChatVoice {
                 .await
                 .map_err(unavailable)?;
         }
-        // Queue acceptance alone does not advance the host's read cursor.
-        let remaining = grant.answer_by.saturating_sub(kuvo_store::now_ms_u64());
-        let delivered = async {
-            loop {
-                changes.borrow_and_update();
-                if source.has_message(&key.conversation, &key.prompt).await? {
-                    return Ok(());
-                }
-                changes.changed().await.map_err(unavailable)?;
+        // Queue acceptance alone does not advance the host's read cursor. A busy
+        // conversation gets to it after its own work, however long that takes.
+        loop {
+            changes.borrow_and_update();
+            if source.has_message(&key.conversation, &key.prompt).await? {
+                return Ok(());
             }
-        };
-        match tokio::time::timeout(std::time::Duration::from_millis(remaining), delivered).await {
-            Ok(result) => result,
-            Err(_) => {
-                self.cancel(key.clone()).await?;
-                Err(GroupChatError::Unavailable(
-                    "The group chat prompt expired before delivery.".into(),
-                ))
-            }
+            changes.changed().await.map_err(unavailable)?;
         }
     }
 
@@ -612,7 +599,6 @@ mod tests {
             leader: "bot_lead".into(),
             member: MemberId::Session("ses_fresh".into()),
             operation: "op_1".into(),
-            answer_by: kuvo_store::now_ms_u64() + 600000,
             computer: computer.clone(),
             work_source: None,
         };
@@ -657,7 +643,8 @@ mod tests {
             kind: GrantKind::Speak,
             question: "Ready?".into(),
             needs: vec![],
-            answer_by: invite.answer_by,
+            since: 1,
+            through: 0,
         };
         let page = ReadPage {
             group_chat: group_chat.clone(),
@@ -1131,7 +1118,6 @@ mod tests {
             leader: "bot_lead".into(),
             member: MemberId::Session("ses_remote".into()),
             computer: recipient.group_chat_computer().unwrap(),
-            answer_by: kuvo_store::now_ms_u64() + 60000,
             work_source: None,
         };
         host.reserve_remote_group_chat_start(&invitation).await.unwrap();
@@ -1147,7 +1133,7 @@ mod tests {
             },
         };
         let wire = serde_json::to_vec(&start).unwrap();
-        let voice = recipient.group_chat_voice(store.clone());
+        let voice = recipient.group_chat_voice();
         for _ in 0..2 {
             let mail: GroupChatMail = serde_json::from_slice(&wire).unwrap();
             let MailKind::Start { invitation, fresh } = mail.body else {

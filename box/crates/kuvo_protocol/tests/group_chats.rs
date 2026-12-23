@@ -43,7 +43,7 @@ fn a_saved_result_and_its_pending_note_survive_detail_and_event_decoding() {
         kuvo_protocol::check_answer("GET", path, 200, "application/json", bytes).unwrap();
     }
     let detail: GroupChatDetail = serde_json::from_slice(bytes).unwrap();
-    assert_eq!(detail.summary.state, GroupChatState::Closed);
+    assert_eq!(detail.summary.state, GroupChatState::Resting);
     let page = detail.page.unwrap();
     let result = detail.result.unwrap();
     assert_eq!(page.messages[0].result_id.as_ref(), Some(&result.id));
@@ -51,7 +51,7 @@ fn a_saved_result_and_its_pending_note_survive_detail_and_event_decoding() {
         serde_json::to_value(result.note.unwrap().status).unwrap(),
         "pending"
     );
-    assert!(detail.actions.start_work);
+    assert!(detail.actions.start_work && detail.actions.send);
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn a_chat_in_a_list_is_marked_from_what_its_computer_last_said() {
         assert_eq!(mark(state, true, "fresh"), Some(MarkKind::AtWork), "{state}");
         assert_eq!(mark(state, true, "stale"), Some(MarkKind::Offline), "{state}: its computer is away");
     }
-    assert_eq!(mark("closed", true, "fresh"), Some(MarkKind::Unread));
-    assert_eq!(mark("closed", true, "stale"), Some(MarkKind::Unread));
-    assert_eq!(mark("closed", false, "fresh"), None);
+    assert_eq!(mark("resting", true, "fresh"), Some(MarkKind::Unread));
+    assert_eq!(mark("resting", true, "stale"), Some(MarkKind::Unread));
+    assert_eq!(mark("resting", false, "fresh"), None);
 }

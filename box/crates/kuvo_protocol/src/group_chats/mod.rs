@@ -1,4 +1,4 @@
-//! Group chats v1. All times are Unix milliseconds. Sequences start at one and
+//! Group chats v2. All times are Unix milliseconds. Sequences start at one and
 //! after=0 reads from the beginning. Names are display data, never authority.
 //! The client routes are generated from group_chats.rs. Reuse the same enums in
 //! agent calls, peer mail and the durable host record.
@@ -33,7 +33,7 @@ impl GroupChatSummary {
         let asking = self.state == GroupChatState::AwaitingPurpose;
         crate::bot_words::Chat {
             asking,
-            working: !asking && self.state != GroupChatState::Closed,
+            working: !asking && self.state != GroupChatState::Resting,
             unread: self.unread,
             away: self.freshness != Freshness::Fresh,
         }
@@ -42,7 +42,8 @@ impl GroupChatSummary {
 }
 
 pub const FEATURE: &str = "group_chats";
-pub const PEER_FEATURE: &str = "group_chats.v1";
+/// Shapes are read strictly, so computers take part together only on the same version.
+pub const PEER_FEATURE: &str = "group_chats.v2";
 
 /// Host-generated opaque component. Never accept paths or the peer spool.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -117,6 +118,18 @@ pub struct Message {
     pub mentions: Vec<MemberId>,
     pub attachments: Vec<String>,
     pub result_id: Option<String>,
+    /// The turn that wrote it. The host stamps it from the authenticated call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
+}
+
+/// One exact turn in a member's own conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    pub computer: String,
+    pub conversation: String,
+    pub prompt: String,
 }
 
 /// Host binds the decision revision and selected voice. Destination owner
@@ -134,8 +147,10 @@ pub struct GrantKey {
     pub prompt: String,
 }
 
-/// The actor chooses purpose, need, question and deadline. Only public
-/// context is forwarded, with eligible choices computed by the host.
+/// The actor chooses purpose, need and question. Only public context is
+/// forwarded, with eligible choices computed by the host. `since` is when the
+/// turn was given and never moves. No amount of time ends a turn by itself.
+/// `through` is the last message there was then.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
@@ -143,7 +158,10 @@ pub struct Grant {
     pub kind: GrantKind,
     pub question: String,
     pub needs: Vec<Need>,
-    pub answer_by: u64,
+    #[serde(default)]
+    pub since: u64,
+    #[serde(default)]
+    pub through: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,9 +187,10 @@ pub struct Need {
     pub rebuttal: bool,
 }
 
-/// The leader supplies findings. The actor validates and freezes them,
-/// stamps the ID and outcome and fills in any partial record on stop/loss.
-/// Task IDs and delivery progress live separately from the immutable result.
+/// The leader supplies findings. The actor validates and freezes them and
+/// stamps the ID and outcome. A chat can have several, each saying what
+/// changed. Task IDs and delivery progress live beside the immutable result.
+/// `fallback` marks records an older version wrote by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupChatResult {

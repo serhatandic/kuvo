@@ -1,6 +1,5 @@
 //! Host transitions. No network or model work runs while changing a group chat.
 use super::{rules::require, runner::Host, *};
-use crate::work::stalls::SILENT_TURN;
 use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsCandidatesStatus200CandidatesItemPersonMember as Pick,
     GetKuvoGroupChatsStatus200GroupChatsItemGroupChat as Address,
@@ -32,6 +31,7 @@ impl GroupChat {
             attachments: vec![],
             reply_to: None,
             result_id: None,
+            turn: None,
         });
         self.messages.last_mut().expect("posted")
     }
@@ -47,26 +47,21 @@ impl GroupChat {
         }
     }
 
-    fn deadline(&self) -> u64 {
-        self.updated_at
-            .saturating_add(SILENT_TURN.as_millis() as u64)
+    /// Only a check the leader waits for has a time of its own.
+    pub(super) fn due(&self) -> Option<u64> {
+        self.checks
+            .iter()
+            .filter(|c| c.outcome.is_none())
+            .map(|c| c.wait.needed_by)
+            .min()
     }
 
-    pub(super) fn due(&self) -> Option<u64> {
-        if self.state == GroupChatState::Closed {
-            return None;
-        }
-        self.grant
-            .iter()
-            .map(|g| g.answer_by)
-            .chain(self.members.iter().filter_map(|m| m.answer_by))
-            .chain(
-                self.checks
-                    .iter()
-                    .filter(|c| c.outcome.is_none())
-                    .map(|c| c.wait.needed_by),
-            )
-            .min()
+    fn last(&self) -> u64 {
+        self.messages.last().map_or(0, |m| m.sequence)
+    }
+
+    fn name_of(&self, id: &MemberId) -> &str {
+        self.member(id).map_or("The member", |m| &m.name)
     }
 
     fn invite(
@@ -85,7 +80,7 @@ impl GroupChat {
         m.spec = spec;
         m.admission.operation = operation.clone();
         m.read_through = 0;
-        m.answer_by = None;
+        m.invited_at = None;
         if let Some(id) = &m.admission.member
             && let Some(old) = self.member(id)
         {
@@ -94,7 +89,7 @@ impl GroupChat {
         if matches!(m.admission.status, Admission::Starting | Admission::Pending)
             && self.state != GroupChatState::AwaitingPurpose
         {
-            m.answer_by = Some(self.deadline());
+            m.invited_at = Some(self.updated_at);
             self.enqueue(
                 operation.clone(),
                 Effect::Admit(Invitation {
@@ -103,7 +98,6 @@ impl GroupChat {
                     leader: self.leader.clone(),
                     member: m.admission.member.clone().ok_or(GroupChatError::Missing)?,
                     computer: m.admission.computer.clone().ok_or(GroupChatError::Missing)?,
-                    answer_by: self.deadline(),
                     work_source: source,
                 }),
             );
@@ -126,7 +120,7 @@ impl GroupChat {
             .iter_mut()
             .find(|m| m.admission.operation == receipt.operation)
             .ok_or(GroupChatError::Conflict)?;
-        if m.answer_by.is_none() {
+        if m.invited_at.is_none() {
             return Ok(());
         }
         require(
@@ -137,7 +131,7 @@ impl GroupChat {
                     || receipt.conversation.as_ref().is_some_and(|s| !s.is_empty())),
             "The invitation no longer matches this member.",
         )?;
-        m.answer_by = None;
+        m.invited_at = None;
         m.unavailable = if receipt.status == Admission::Joined {
             None
         } else {
@@ -168,46 +162,91 @@ impl GroupChat {
             } else {
                 MessageKind::Notice
             },
-            receipt.member,
+            receipt.member.clone(),
             text,
         );
+        if let (false, Some(member)) = (joined, receipt.member) {
+            self.release(&member, Settlement::Unavailable);
+        }
         Ok(())
     }
 
-    fn revoke_grant(&mut self) {
-        if let Some(g) = self.grant.take() {
-            self.enqueue(format!("cancel_{}", g.key.grant), Effect::Cancel(g.key));
+    /// Questions kept for someone who won't join go back to the leader.
+    pub(super) fn release(&mut self, member: &MemberId, how: Settlement) {
+        let (gone, kept): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.reserved).into_iter().partition(|r| r.member == *member);
+        self.reserved = kept;
+        for r in &gone {
+            rules::miss(self, &r.needs, member, how);
+            self.leader_due = true;
+        }
+    }
+
+    fn cancel_grant(&mut self) -> Option<Grant> {
+        let g = self.grant.take()?;
+        self.enqueue(format!("cancel_{}", g.key.grant), Effect::Cancel(g.key.clone()));
+        Some(g)
+    }
+
+    fn stop(&mut self) {
+        if self.state == GroupChatState::Resting {
+            return;
+        }
+        let waited = self.grant.as_ref().map(|g| g.key.member.clone())
+            .or_else(|| self.reserved.first().map(|r| r.member.clone()));
+        self.cancel_grant();
+        for r in std::mem::take(&mut self.reserved) {
+            for need in &r.needs {
+                if let Ok(o) = self.obligation_mut(need) {
+                    o.grant = None
+                }
+            }
         }
         for o in self.agenda.iter_mut().flat_map(|p| &mut p.needs) {
             if o.settled.is_none() {
                 o.grant = None
             }
         }
-        for d in &mut self.outbox {
-            if matches!(d.effect, Effect::Prompt(_)) && d.status == DeliveryStatus::Pending {
-                d.status = DeliveryStatus::Failed;
-                d.reason = Some("You interrupted the discussion.".into());
-            }
-        }
-        self.mentions.clear();
-    }
-
-    fn stop_checks(&mut self) {
+        self.asked.clear();
+        self.requests.clear();
+        self.leader_due = false;
         for c in &mut self.checks {
             if c.outcome.is_none() {
                 c.outcome = Some(CheckOutcome::Cancelled)
             }
         }
-        // Closing the group chat retires the Observe deliveries with the other effects.
+        for m in &mut self.members {
+            if m.invited_at.take().is_some() {
+                m.admission.status = Admission::Failed;
+                m.admission.reason = Some("You stopped the chat before this member joined.".into());
+            }
+        }
+        for d in &mut self.outbox {
+            if matches!(d.effect, Effect::Admit(_) | Effect::Prompt(_) | Effect::Observe(_))
+                && d.status == DeliveryStatus::Pending
+            {
+                d.status = DeliveryStatus::Failed;
+                d.reason = Some("You stopped the chat.".into());
+            }
+        }
+        if self.purpose.is_some() {
+            let text = match &waited {
+                Some(id) => format!("You stopped the chat before {} answered.", self.name_of(id)),
+                None => "You stopped the chat.".into(),
+            };
+            self.post(MessageKind::Notice, None, text);
+        }
+        self.settle_down(RestReason::Stopped, None);
+    }
+
+    pub(super) fn settle_down(&mut self, reason: RestReason, member: Option<MemberId>) {
+        self.state = GroupChatState::Resting;
+        self.rest = Some(Rest { reason, at: self.updated_at, member });
     }
 
     fn send(&mut self, host: &dyn Host, text: String, mentions: Vec<MemberId>) -> Reply<u64> {
-        require(
-            self.state != GroupChatState::Closed && !text.trim().is_empty(),
-            "Send a message to an open group chat.",
-        )?;
+        require(!text.trim().is_empty(), "Write a message first.")?;
         let first = self.purpose.is_none();
-        self.revoke_grant();
         let mut targets = vec![];
         for id in mentions {
             if !targets.contains(&id) {
@@ -219,6 +258,7 @@ impl GroupChat {
         let seq = msg.sequence;
         if first {
             self.purpose = Some(text);
+            self.leader_due = true;
             self.state = GroupChatState::Planning;
             // No deferred admissions run in an empty draft.
             let deferred = std::mem::take(&mut self.members);
@@ -230,12 +270,9 @@ impl GroupChat {
                 }
             }
         } else {
-            self.mentions = targets;
-            self.state = if self.agenda.is_empty() {
-                GroupChatState::Planning
-            } else {
-                GroupChatState::Discussing
-            };
+            // Whoever has a turn keeps it. This is next, before the leader's own plans.
+            self.asked.push(Asked { message: seq, to: targets });
+            self.scopes.push(seq);
         }
         Ok(seq)
     }
@@ -269,14 +306,14 @@ impl GroupChat {
             return false;
         };
         if owner.admission.member.as_ref() != Some(&id)
-            || owner.admission.status != Admission::Joined
-            || owner.unavailable.is_some()
+            || (owner.admission.status != Admission::Joined && owner.unavailable.is_none())
         {
             return false;
         }
-        let (Some(computer), Some(conversation)) =
-            (owner.admission.computer, owner.admission.conversation)
-        else {
+        // Its computer can be away. The question then waits for it there.
+        let computer = owner.admission.computer.or_else(|| m.admission.computer.clone());
+        let conversation = owner.admission.conversation.or_else(|| m.admission.conversation.clone());
+        let (Some(computer), Some(conversation)) = (computer, conversation) else {
             return false;
         };
         let m = self
@@ -309,121 +346,96 @@ impl GroupChat {
             kind,
             question,
             needs,
-            answer_by: self.deadline(),
+            since: self.updated_at,
+            through: self.last(),
         };
         self.grant = Some(g.clone());
+        self.rest = None;
+        self.state = match kind {
+            GrantKind::Plan => GroupChatState::Planning,
+            GrantKind::Record => GroupChatState::Recording,
+            _ => GroupChatState::Discussing,
+        };
         self.enqueue(grant, Effect::Prompt(g));
         true
     }
 
+    fn text_of(&self, sequence: u64) -> String {
+        self.messages
+            .iter()
+            .find(|m| m.sequence == sequence)
+            .map(|m| m.text.clone())
+            .unwrap_or_default()
+    }
+
+    /// Gives the next turn, or none. The person's messages come first, then
+    /// questions the leader already gave, then the leader if something is new.
+    /// With nothing due nobody is asked, so a receipt or a restart starts nothing.
     fn drive(&mut self, host: &dyn Host) {
-        if self.grant.is_some()
-            || matches!(
-                self.state,
-                GroupChatState::Closed | GroupChatState::AwaitingPurpose | GroupChatState::WaitingForEvidence
-            )
-            || self.members.iter().any(|m| m.answer_by.is_some())
-        {
+        if self.grant.is_some() || self.state == GroupChatState::AwaitingPurpose {
             return;
         }
-        // A combined add and floor reserves the need before admission.
-        let reserved = self
-            .agenda
-            .iter()
-            .flat_map(|p| &p.needs)
-            .filter(|o| o.settled.is_none() && o.grant.is_some())
-            .cloned()
-            .collect::<Vec<_>>();
-        if let Some(first) = reserved.first() {
-            let question = self
-                .messages
-                .iter()
-                .rev()
-                .find(|m| m.kind == MessageKind::Question)
-                .map(|m| m.text.clone())
-                .unwrap_or_default();
-            let needs = reserved.iter().map(|o| o.need.clone()).collect();
-            if let (Some(member), Some(id)) = (&first.member, &first.grant)
-                && self.grant(
-                    host,
-                    member.clone(),
-                    GrantKind::Speak,
-                    question,
-                    needs,
-                    id.clone(),
-                )
-            {
+        while let Some(i) = self.asked.iter().position(|a| !a.to.is_empty()) {
+            let (id, message) = (self.asked[i].to.remove(0), self.asked[i].message);
+            if self.asked[i].to.is_empty() {
+                self.asked.remove(i);
+                self.leader_due = true;
+            }
+            let question = self.text_of(message);
+            if self.grant(host, id.clone(), GrantKind::Mention, question, vec![], self.grant_id()) {
                 return;
             }
-            for o in reserved {
-                if let Ok(saved) = self.obligation_mut(&o.need) {
-                    saved.settled = Some(Disposition::Unavailable(Settlement::Unavailable));
+            let text = format!("{} is unavailable.", self.name_of(&id));
+            self.post(MessageKind::Notice, None, text);
+        }
+        while let Some(i) = self.reserved.iter().position(|r| {
+            self.member(&r.member).is_none_or(|m| m.admission.status == Admission::Joined)
+        }) {
+            let r = self.reserved.remove(i);
+            if self.grant(host, r.member.clone(), GrantKind::Speak, r.question, r.needs.clone(), r.id) {
+                return;
+            }
+            let text = format!("{} is unavailable.", self.name_of(&r.member));
+            self.post(MessageKind::Notice, Some(r.member.clone()), text);
+            rules::miss(self, &r.needs, &r.member, Settlement::Unavailable);
+            self.leader_due = true;
+        }
+        if self.leader_due || !self.asked.is_empty() {
+            let choices = rules::eligible(self);
+            let settled = self.agenda.iter().all(|p| p.recorded.is_some());
+            let kind = if self.agenda.is_empty() || settled {
+                GrantKind::Plan
+            } else if !choices.is_empty() || !self.reserved.is_empty() || !self.asked.is_empty() {
+                GrantKind::Choose
+            } else {
+                GrantKind::Record
+            };
+            let mut question = self.purpose.clone().unwrap_or_default();
+            for a in &self.asked {
+                question.push_str(&format!("\n{} (message {})", self.text_of(a.message), a.message));
+            }
+            for p in self.agenda.iter().filter(|p| p.recorded.is_none()) {
+                for b in &p.objections {
+                    question.push_str(&format!("\n{} — {} (message {})", b.id, b.text, b.message));
                 }
             }
-            self.post(
-                MessageKind::Notice,
-                None,
-                "The requested member is unavailable.".into(),
-            );
-        }
-        while !self.mentions.is_empty() {
-            let id = self.mentions.remove(0);
-            let question = self
-                .messages
-                .iter()
-                .rev()
-                .find(|m| m.kind == MessageKind::User)
-                .map(|m| m.text.clone())
-                .unwrap_or_default();
-            if self.grant(
-                host,
-                id.clone(),
-                GrantKind::Mention,
-                question,
-                vec![],
-                self.grant_id(),
-            ) {
+            let leader = self.leader_id();
+            self.leader_due = false;
+            if self.grant(host, leader.clone(), kind, question, choices, self.grant_id()) {
                 return;
             }
-            let name = self
-                .member(&id)
-                .map_or("The person you mentioned", |m| m.name.as_str());
-            self.post(MessageKind::Notice, None, format!("{name} is unavailable."));
+            self.asked.clear();
+            self.settle_down(RestReason::Unavailable, Some(leader));
         }
-        let choices = rules::eligible(self);
-        let kind = match self.state {
-            GroupChatState::Planning => GrantKind::Plan,
-            GroupChatState::Discussing if !choices.is_empty() => GrantKind::Choose,
-            _ => {
-                self.state = GroupChatState::Recording;
-                GrantKind::Record
-            }
-        };
-        let mut question = self.purpose.clone().unwrap_or_default();
-        if let Some(user) = self
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.kind == MessageKind::User)
-            && user.text != question
-        {
-            question.push('\n');
-            question.push_str(&user.text);
-        }
-        for p in &self.agenda {
-            for b in &p.objections {
-                question.push_str(&format!("\n{} — {} (message {})", b.id, b.text, b.message));
-            }
-        }
-        if !self.grant(
-            host,
-            self.leader_id(),
-            kind,
-            question,
-            choices,
-            self.grant_id(),
-        ) {
-            result::partial(self, false, "The leader is unavailable.");
+        if self.checks.iter().any(|c| c.outcome.is_none()) {
+            self.rest = None;
+            self.state = GroupChatState::WaitingForEvidence;
+        } else if !self.reserved.is_empty() {
+            self.rest = None;
+            self.state = GroupChatState::Discussing;
+        } else if self.state != GroupChatState::Resting {
+            let leader = self.leader_id();
+            self.settle_down(RestReason::NoAnswer, Some(leader));
         }
     }
 
@@ -435,12 +447,11 @@ impl GroupChat {
         Ok(g)
     }
 
-    fn record(&mut self, kind: GrantKind, reason: &str) {
-        if kind == GrantKind::Record {
-            result::partial(self, false, reason)
-        } else {
-            self.state = GroupChatState::Recording
-        }
+    /// What the leader had in front of it is dealt with, whatever it made of it.
+    /// Anything newer gets a turn of its own.
+    fn dealt_with(&mut self, g: &Grant) {
+        let read = self.member(&g.key.member).map_or(0, |m| m.read_through).max(g.through);
+        self.asked.retain(|a| !a.to.is_empty() || a.message > read);
     }
 
     fn settle(&mut self, key: &GrantKey, outcome: Settlement) -> Reply<()> {
@@ -448,52 +459,39 @@ impl GroupChat {
             return Ok(());
         }
         let g = self.take_grant()?;
-        if outcome != Settlement::Finished && outcome != Settlement::NoReply {
+        if outcome != Settlement::NoReply {
             self.enqueue(format!("cancel_{}", key.grant), Effect::Cancel(key.clone()));
         }
-        let name = self
-            .member(&key.member)
-            .map_or("The speaker", |m| m.name.as_str());
-        let reason = match outcome {
-            Settlement::Finished | Settlement::NoReply => {
-                format!("{name} didn’t leave a public reply.")
-            }
-            Settlement::Expired | Settlement::Stalled => format!("{name} missed the check-in."),
-            Settlement::Cancelled => format!("{name} stopped."),
-            Settlement::Unavailable | Settlement::Failed => format!("{name} couldn’t reply."),
-        };
-        if matches!(
-            outcome,
-            Settlement::Unavailable
-                | Settlement::Failed
-                | Settlement::Expired
-                | Settlement::Stalled
-        ) && let Some(m) = self
-            .members
-            .iter_mut()
-            .find(|m| m.admission.member.as_ref() == Some(&key.member))
-        {
-            m.unavailable = Some(reason.clone());
-        }
-        self.post(
-            MessageKind::Notice,
-            Some(key.member.clone()),
-            reason.clone(),
-        );
         if matches!(g.kind, GrantKind::Speak | GrantKind::Mention) {
-            rules::settle(self, &g, Disposition::Unavailable(outcome), vec![])?;
-        } else if matches!(outcome, Settlement::Finished | Settlement::NoReply) {
-            self.record(g.kind, &reason);
-        } else {
-            result::partial(self, false, &reason)
+            let name = self.name_of(&key.member);
+            let text = match outcome {
+                Settlement::NoReply => format!("{name} didn’t leave a public reply."),
+                Settlement::Cancelled => format!("{name} stopped."),
+                Settlement::Skipped => format!("You went on without {name}."),
+                Settlement::Unavailable | Settlement::Failed => format!("{name} couldn’t reply."),
+            };
+            rules::miss(self, &g.needs, &key.member, outcome);
+            self.post(MessageKind::Notice, Some(key.member.clone()), text);
+            self.leader_due = true;
+            return Ok(());
         }
+        // The plan and its questions stay. Nobody asks the leader again by itself.
+        self.dealt_with(&g);
+        let spoke = self.messages.iter().any(|m| {
+            m.kind == MessageKind::Speech && m.turn.as_ref().is_some_and(|t| t.prompt == key.prompt)
+        });
+        let reason = match outcome {
+            _ if spoke => RestReason::Answered,
+            Settlement::NoReply | Settlement::Skipped => RestReason::NoAnswer,
+            Settlement::Cancelled => RestReason::Stopped,
+            Settlement::Failed => RestReason::Failed,
+            Settlement::Unavailable => RestReason::Unavailable,
+        };
+        self.settle_down(reason, Some(key.member.clone()));
         Ok(())
     }
 
     fn evidence(&mut self, op: &Evidence, outcome: CheckOutcome) {
-        if self.state == GroupChatState::Closed {
-            return;
-        }
         let Some(c) = self
             .checks
             .iter_mut()
@@ -515,30 +513,17 @@ impl GroupChat {
             }
         }
         self.post(MessageKind::Notice, None, text);
-        self.state = GroupChatState::Discussing;
+        self.leader_due = true;
     }
 
     pub(super) fn expire(&mut self, host: &dyn Host) -> Reply<()> {
         let now = self.updated_at;
-        for i in 0..self.members.len() {
-            if self.members[i].answer_by.is_some_and(|by| now >= by) {
-                let mut receipt = self.members[i].admission.clone();
-                receipt.status = Admission::Failed;
-                receipt.reason = Some("The invitation expired.".into());
-                self.admitted(receipt)?;
-            }
-        }
         while let Some(c) = self
             .checks
             .iter()
             .find(|c| c.outcome.is_none() && c.wait.needed_by <= now)
         {
             self.evidence(&c.wait.operation.clone(), CheckOutcome::Overdue);
-        }
-        if let Some(g) = &self.grant
-            && g.answer_by <= now
-        {
-            self.settle(&g.key.clone(), Settlement::Expired)?
         }
         self.drive(host);
         Ok(())
@@ -578,14 +563,18 @@ impl GroupChat {
                 "A decision ends the point.",
             )?;
         }
-        let p = self.point_mut(&f.point)?;
+        let stage = self.point_mut(&f.point)?.stage;
         let to = if f.decision.is_some() {
             Stage::Record
         } else {
             f.stage
                 .or_else(|| f.needs.first().map(|n| n.stage))
-                .unwrap_or(p.stage)
+                .unwrap_or(stage)
         };
+        if to != stage {
+            rules::settled(self, &f.point, &f.needs)?;
+        }
+        let p = self.point_mut(&f.point)?;
         let advanced = p.advance(to)?;
         if let Some(finding) = f.finding.as_ref().filter(|s| !s.trim().is_empty()) {
             p.findings.push(finding.clone());
@@ -598,15 +587,17 @@ impl GroupChat {
         }
         if let Some(member) = &f.member {
             require(
-                self.member(member).is_some() && !f.needs.is_empty(),
-                "Choose a member and an outstanding question.",
+                self.member(member).is_some_and(|m| m.admission.status != Admission::Failed)
+                    && !f.needs.is_empty(),
+                "Choose a member who can answer and an outstanding question.",
             )?;
             let question = f
                 .question
                 .as_ref()
                 .filter(|q| !q.trim().is_empty())
                 .ok_or_else(|| GroupChatError::Refused("Give the speaker a question.".into()))?;
-            rules::reserve(self, &f, member, &self.grant_id())?;
+            let id = format!("{}_ask_{}", self.group_chat.id, self.revision);
+            rules::reserve(self, &f, member, &id)?;
             let mut text = question.clone();
             for need in &f.needs {
                 if let Some(id) = &need.objection
@@ -625,8 +616,18 @@ impl GroupChat {
                     }
                 }
             }
-            self.post(MessageKind::Question, Some(self.leader_id()), text);
+            self.post(MessageKind::Question, Some(self.leader_id()), text.clone());
+            self.reserved.push(Reserved {
+                id,
+                member: member.clone(),
+                question: text,
+                needs: f.needs.clone(),
+            });
+            // Someone still joining holds up only their own question.
+            let joining = self.member(member).is_some_and(|m| m.invited_at.is_some());
+            self.leader_due |= joining && !rules::eligible(self).is_empty();
         } else {
+            self.leader_due = true;
             require(
                 advanced && f.needs.is_empty(),
                 "Choose an outstanding question, advance the point or record the result.",
@@ -659,8 +660,11 @@ impl GroupChat {
                     .iter()
                     .any(|c| c.wait.operation.event == w.operation.event)
                 && host.running(self, &w),
-            "This check isn’t running or has already been used.",
+            "This check isn’t running or has already been used. Name one that runs, ask someone, or write the result.",
         )?;
+        if w.need.stage != self.point_mut(&w.need.point)?.stage {
+            rules::settled(self, &w.need.point, std::slice::from_ref(&w.need))?;
+        }
         self.point_mut(&w.need.point)?.advance(w.need.stage)?;
         self.obligation_mut(&w.need)?.settled =
             Some(Disposition::Evidence(w.operation.event.clone()));
@@ -669,7 +673,6 @@ impl GroupChat {
             outcome: None,
         });
         self.requests.retain(|r| r.need != w.need);
-        self.state = GroupChatState::WaitingForEvidence;
         self.enqueue(
             format!("{}_check_{}", self.group_chat.id, self.revision),
             Effect::Observe(w.clone()),
@@ -679,10 +682,7 @@ impl GroupChat {
 
     fn act(&mut self, host: &dyn Host, call: ToolCall, g: &Grant) -> Reply<ToolOutcome> {
         let speaking = matches!(g.kind, GrantKind::Speak | GrantKind::Mention);
-        if !speaking && call.member != self.leader_id() {
-            return Err(GroupChatError::Conflict);
-        }
-        match call.tool {
+        let outcome = match call.tool {
             GroupChatTool::GroupChatSay(s) => {
                 require(
                     !s.text.trim().is_empty()
@@ -692,46 +692,99 @@ impl GroupChat {
                 )?;
                 let msg = self.post(MessageKind::Speech, Some(call.member), s.text);
                 msg.reply_to = s.reply_to;
+                msg.turn = Some(Turn {
+                    computer: call.computer,
+                    conversation: call.conversation,
+                    prompt: call.prompt,
+                });
                 let sequence = msg.sequence;
+                // The leader can say something and still choose what's next.
                 if speaking {
-                    rules::settle(self, g, Disposition::Said(sequence), s.objections)?
-                } else {
-                    self.record(g.kind, "The leader didn’t write a result.")
+                    self.take_grant()?;
+                    rules::settle(self, g, Disposition::Said(sequence), s.objections)?;
+                    self.leader_due = true;
                 }
-                Ok(ToolOutcome::Said { sequence })
+                return Ok(ToolOutcome::Said { sequence });
             }
             GroupChatTool::GroupChatPass {} => {
-                self.post(MessageKind::Pass, Some(call.member), String::new());
+                self.take_grant()?;
+                self.post(MessageKind::Pass, Some(call.member.clone()), String::new());
                 if speaking {
-                    rules::settle(self, g, Disposition::Passed, vec![])?
+                    rules::settle(self, g, Disposition::Passed, vec![])?;
+                    self.leader_due = true;
                 } else {
-                    self.record(g.kind, "The leader passed.")
+                    self.dealt_with(g);
+                    self.settle_down(RestReason::Answered, Some(call.member));
                 }
-                Ok(ToolOutcome::Passed)
+                return Ok(ToolOutcome::Passed);
             }
-            _ if speaking => Err(GroupChatError::Conflict),
-            GroupChatTool::GroupChatFinish(f) => Ok(ToolOutcome::Finished {
-                result: result::finish(self, f, host)?,
-            }),
-            GroupChatTool::GroupChatPlan(plan)
-                if g.kind == GrantKind::Plan
-                    || (!self.agenda.is_empty() && plan.scope_message.is_some()) =>
-            {
-                Ok(ToolOutcome::Planned {
-                    points: rules::plan(self, plan)?,
-                })
+            _ if speaking => {
+                return Err(GroupChatError::Refused(
+                    "Answer with group_chat_say or pass with group_chat_pass. Only the leader chooses what’s next.".into(),
+                ));
             }
-            _ if g.kind == GrantKind::Record => Err(GroupChatError::Refused(
-                "Only the result is left to write.".into(),
-            )),
-            GroupChatTool::GroupChatFloor(f) => self.floor(host, f, call.work_source, false),
+            GroupChatTool::GroupChatFinish(f) => {
+                self.heard_everyone(g)?;
+                let result = result::finish(self, f, host)?;
+                self.take_grant()?;
+                self.dealt_with(g);
+                return Ok(ToolOutcome::Finished { result });
+            }
+            GroupChatTool::GroupChatPlan(plan) => {
+                let points = rules::plan(self, plan, false)?;
+                self.leader_due = true;
+                ToolOutcome::Planned { points }
+            }
+            GroupChatTool::GroupChatFloor(f) => self.floor(host, f, call.work_source, false)?,
             GroupChatTool::GroupChatAdd(mut a) => {
                 a.floor.add.extend(a.additions);
-                self.floor(host, a.floor, call.work_source, true)
+                self.floor(host, a.floor, call.work_source, true)?
             }
-            GroupChatTool::GroupChatWait(w) => self.wait(host, w),
-            _ => Err(GroupChatError::Conflict),
+            GroupChatTool::GroupChatWait(w) => self.wait(host, w)?,
+            _ => return Err(GroupChatError::Conflict),
+        };
+        self.take_grant()?;
+        self.dealt_with(g);
+        Ok(outcome)
+    }
+
+    /// A result waits for whatever the person wrote meanwhile.
+    fn heard_everyone(&self, g: &Grant) -> Reply<()> {
+        let read = self.member(&g.key.member).map_or(0, |m| m.read_through).max(g.through);
+        if let Some(a) = self.asked.iter().find(|a| !a.to.is_empty()) {
+            let names = a.to.iter().map(|id| self.name_of(id)).collect::<Vec<_>>().join(", ");
+            return Err(GroupChatError::Refused(format!(
+                "Not yet. The person asked {names} in message {}. End your turn; you get the next one after the answer.", a.message
+            )));
         }
+        if self.asked.iter().any(|a| a.message > read) {
+            return Err(GroupChatError::Refused(format!(
+                "Not yet. The person wrote something new. Read it with group_chat_read ({}, after {read}), then go on.", self.reference()
+            )));
+        }
+        Ok(())
+    }
+
+    fn reference(&self) -> String {
+        serde_json::json!({"groupChat": self.group_chat}).to_string()
+    }
+
+    /// Why a call from an older or missing turn does nothing, and what does.
+    fn out_of_turn(&self, member: &MemberId) -> GroupChatError {
+        let read = format!("Read it with group_chat_read {}.", self.reference());
+        GroupChatError::Refused(match &self.grant {
+            Some(g) if g.key.member == *member => format!(
+                "This turn is over. Your turn now is the newest message from the group chat: “{}” {read} Don’t repeat this call.", g.question
+            ),
+            Some(g) => format!(
+                "It’s {}’s turn: “{}” End your turn, you’re told when it’s yours. {read}",
+                self.name_of(&g.key.member), g.question
+            ),
+            None if self.state == GroupChatState::Resting => {
+                format!("The group chat is at rest, and this turn is over. {read}")
+            }
+            None => format!("This turn is over. {read}"),
+        })
     }
 
     fn tool(&mut self, host: &dyn Host, call: ToolCall) -> Reply<ToolOutcome> {
@@ -742,33 +795,33 @@ impl GroupChat {
                 && m.admission.conversation.as_ref() == Some(&call.conversation),
             "This conversation isn’t a member of the group chat.",
         )?;
+        let live = self.grant.as_ref().is_some_and(|g| {
+            g.key.member == call.member && g.key.prompt == call.prompt
+        });
         match &call.tool {
             GroupChatTool::GroupChatRead(read) if read.group_chat == self.group_chat => {
-                return Ok(ToolOutcome::Read {
-                    page: page(self, &call.member, read.after),
-                });
+                let page = page(self, &call.member, read.after);
+                if live && read.after <= self.member(&call.member).map_or(0, |m| m.read_through) {
+                    self.read_to(&call.member, page.through);
+                }
+                return Ok(ToolOutcome::Read { page });
             }
             GroupChatTool::GroupChatRequestFloor(r) if r.group_chat == self.group_chat => {
                 require(
                     r.point == r.need.point
                         && !r.reason.trim().is_empty()
-                        && rules::eligible(self).contains(&r.need)
                         && rules::available(self, &r.need)?.is_none_or(|id| id == call.member),
                     "Ask about an outstanding question for this member.",
                 )?;
-                if !self
-                    .requests
-                    .iter()
-                    .any(|old| old.point == r.point && old.reason == r.reason && old.need == r.need)
-                    && !self.messages.iter().any(|m| {
-                        m.kind == MessageKind::Request
-                            && m.author.as_ref() == Some(&call.member)
-                            && self
-                                .requests
-                                .iter()
-                                .any(|q| q.point == r.point && q.reason == m.text)
-                    })
-                {
+                let known = self.requests.iter().any(|q| {
+                    q.need == r.need
+                        && self.messages.iter().any(|m| {
+                            m.kind == MessageKind::Request
+                                && m.author.as_ref() == Some(&call.member)
+                                && m.text == q.reason
+                        })
+                });
+                if !known {
                     self.post(MessageKind::Request, Some(call.member), r.reason.clone());
                     self.requests.push(r.clone());
                 }
@@ -778,52 +831,30 @@ impl GroupChat {
             }
             _ => {}
         }
-        let key = call.grant.as_ref().ok_or(GroupChatError::Conflict)?;
-        if self.grant.as_ref().map(|g| &g.key) != Some(key)
-            || key.member != call.member
-            || key.prompt != call.prompt
-            || key.computer != call.computer
-            || key.conversation != call.conversation
-        {
-            return Err(GroupChatError::Conflict);
-        }
-        let g = self.take_grant()?;
-        // Reject an invalid choice atomically. A bad scheduling decision
-        // spends the leader's prompt and leaves only recording.
-        let mut candidate = self.clone();
-        let wait = if let GroupChatTool::GroupChatWait(w) = &call.tool {
-            Some(w.clone())
-        } else {
-            None
-        };
-        match candidate.act(host, call, &g) {
-            Ok(outcome) => {
-                *self = candidate;
-                Ok(outcome)
-            }
-            Err(e)
-                if !matches!(g.kind, GrantKind::Speak | GrantKind::Mention)
-                    && matches!(
-                        e,
-                        GroupChatError::Refused(_) | GroupChatError::Conflict | GroupChatError::Missing
-                    ) =>
+        let g = match (&self.grant, &call.grant) {
+            (Some(g), Some(key))
+                if g.key == *key
+                    && key.member == call.member
+                    && key.prompt == call.prompt
+                    && key.computer == call.computer
+                    && key.conversation == call.conversation =>
             {
-                if let Some(w) = wait {
-                    let text = format!("Couldn’t wait for {}. {e}", w.operation.event);
-                    if rules::available(self, &w.need).is_ok() {
-                        self.obligation_mut(&w.need)?.settled =
-                            Some(Disposition::Unavailable(Settlement::Unavailable));
-                        self.point_mut(&w.need.point)?.findings.push(text.clone());
-                    }
-                    self.post(MessageKind::Notice, None, text);
-                }
-                self.record(g.kind, "The leader couldn’t record a valid result.");
-                Ok(ToolOutcome::Refused {
-                    reason: e.to_string(),
-                    end: self.result.as_ref().map(|r| r.end),
-                })
+                g.clone()
             }
-            Err(e) => Err(e),
+            _ => return Err(self.out_of_turn(&call.member)),
+        };
+        // A choice that isn't valid changes nothing: the runner drops this copy,
+        // the turn and its questions stay, and the same turn can choose again.
+        self.act(host, call, &g)
+    }
+
+    fn read_to(&mut self, member: &MemberId, through: u64) {
+        if let Some(m) = self
+            .members
+            .iter_mut()
+            .find(|m| m.admission.member.as_ref() == Some(member))
+        {
+            m.read_through = m.read_through.max(through);
         }
     }
 
@@ -858,11 +889,7 @@ impl GroupChat {
                 .into(),
             ),
             ClientCommand::Stop(c) if c.group_chat == group_chat => {
-                if self.state != GroupChatState::Closed {
-                    self.revoke_grant();
-                    self.stop_checks();
-                    result::partial(self, true, "The discussion stopped.");
-                }
+                self.stop();
                 None
             }
             ClientCommand::Viewed(c) if c.group_chat == group_chat => {
@@ -877,9 +904,9 @@ impl GroupChat {
             ClientCommand::StartWork(c)
                 if c.group_chat == group_chat
                     && c.revision.as_u64() == Some(self.revision - 1)
-                    && self.result.as_ref().is_some_and(|r| r.id == c.result_id) =>
+                    && self.recorded(&c.result_id).is_some() =>
             {
-                work::start(self, host, work::Start::User)?;
+                work::start(self, host, &c.result_id, work::Start::User)?;
                 None
             }
             _ => return Err(GroupChatError::Conflict),
@@ -919,6 +946,7 @@ impl GroupChat {
         for spec in open.members {
             self.invite(host, spec, call.work_source.clone())?;
         }
+        self.leader_due = true;
         Ok(ToolOutcome::Opened {
             link: format!("kuvo://group_chats/{}", self.group_chat.id),
             admissions: self.members.iter().map(|m| m.admission.clone()).collect(),
@@ -933,13 +961,7 @@ impl GroupChat {
             through <= self.messages.last().map_or(0, |m| m.sequence),
             "This message hasn’t been published.",
         )?;
-        if let Some(m) = self
-            .members
-            .iter_mut()
-            .find(|m| m.admission.member.as_ref() == Some(&key.member))
-        {
-            m.read_through = m.read_through.max(through);
-        }
+        self.read_to(&key.member, through);
         if let Some(d) = self.outbox.iter_mut().find(|d| d.id == key.grant) {
             d.status = DeliveryStatus::Accepted
         }
@@ -971,12 +993,7 @@ impl GroupChat {
                 Effect::Prompt(g) => self.settle(&g.key, Settlement::Failed)?,
                 Effect::Observe(w) => self.evidence(&w.operation, CheckOutcome::Lost),
                 Effect::Task(id) => {
-                    let mut task = self
-                        .tasks
-                        .iter()
-                        .find(|t| t.id == id)
-                        .ok_or(GroupChatError::Conflict)?
-                        .clone();
+                    let mut task = self.task(&id).ok_or(GroupChatError::Conflict)?.1.clone();
                     task.status = TaskStatus::Refused;
                     task.report = d.reason;
                     work::report(self, task)?;
@@ -1055,7 +1072,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         _ => return Err(GroupChatError::Missing),
     };
     Ok(GroupChat {
-        kuvo: 1,
+        kuvo: 2,
         group_chat,
         creator,
         leader,
@@ -1066,16 +1083,19 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         updated_at: now,
         revision: 0,
         state,
+        rest: None,
         members: vec![],
         agenda: vec![],
         messages: vec![],
         viewed_through: 0,
-        mentions: vec![],
+        asked: vec![],
+        scopes: vec![],
+        reserved: vec![],
+        leader_due: false,
         grant: None,
         requests: vec![],
         checks: vec![],
-        result: None,
-        tasks: vec![],
+        results: vec![],
         outbox: vec![],
         receipts: vec![],
     })
@@ -1112,10 +1132,10 @@ pub fn page(group_chat: &GroupChat, reader: &MemberId, after: u64) -> ReadPage {
             .cloned()
             .collect(),
         eligible,
-        messages,
+        messages: messages.into_iter().map(|m| Message { turn: None, ..m }).collect(),
         through,
         more: rows.next().is_some(),
-        result: group_chat.result.clone(),
+        result: group_chat.result().cloned(),
     }
 }
 

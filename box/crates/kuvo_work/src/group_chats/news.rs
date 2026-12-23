@@ -134,7 +134,7 @@ impl GroupChats {
         }
         group_chats.sort_by_key(|r| {
             (
-                r.state == GroupChatState::Closed && !r.unread,
+                r.state == GroupChatState::Resting && !r.unread,
                 std::cmp::Reverse(r.activity_at.as_u64()),
                 r.group_chat.id.clone(),
             )
@@ -152,14 +152,14 @@ impl GroupChats {
             let index = list
                 .group_chats
                 .iter()
-                .position(|r| r.group_chat.id == id.as_str() && r.state == GroupChatState::Closed)
+                .position(|r| r.group_chat.id == id.as_str() && r.state == GroupChatState::Resting)
                 .ok_or(GroupChatError::Missing)?;
             list.group_chats.drain(..=index);
-            list.group_chats.retain(|r| r.state == GroupChatState::Closed);
+            list.group_chats.retain(|r| r.state == GroupChatState::Resting);
         }
         let mut closed = 0;
         list.group_chats.retain(|r| {
-            if r.state != GroupChatState::Closed {
+            if r.state != GroupChatState::Resting {
                 return true;
             }
             closed += 1;
@@ -824,37 +824,44 @@ pub(super) fn committed(before: Option<&GroupChat>, group_chat: &GroupChat) {
             kind: Some(GroupChatWaitKind::Work),
         });
     }
-    if group_chat.state == GroupChatState::Closed && before.is_none_or(|old| old.state != group_chat.state) {
-        record(GroupChatClosed {
-            end: Some(match group_chat.result.as_ref().map(|r| r.end) {
-                Some(EndKind::Decided) => GroupChatEnd::Decided,
-                Some(EndKind::Open) => GroupChatEnd::Open,
-                Some(EndKind::Incomplete) => GroupChatEnd::Incomplete,
-                _ => GroupChatEnd::Stopped,
+    if let Some(rest) = &group_chat.rest
+        && before.and_then(|old| old.rest.as_ref()) != Some(rest)
+    {
+        let end = match rest.reason {
+            RestReason::Result => group_chat.result().map(|r| match r.end {
+                EndKind::Decided => GroupChatEnd::Decided,
+                _ => GroupChatEnd::Open,
             }),
-        });
+            RestReason::Stopped => Some(GroupChatEnd::Stopped),
+            RestReason::NoAnswer | RestReason::Failed | RestReason::Unavailable => {
+                Some(GroupChatEnd::Incomplete)
+            }
+            RestReason::Answered | RestReason::Earlier => None,
+        };
+        if end.is_some() {
+            record(GroupChatClosed { end });
+        }
     }
-    let note = |group_chat: &GroupChat| {
+    let notes = |group_chat: &GroupChat| {
         group_chat.outbox
             .iter()
-            .find(|d| matches!(d.effect, Effect::Note(_)))
-            .map(|d| d.status)
+            .filter(|d| matches!(d.effect, Effect::Note { .. }))
+            .map(|d| (d.id.clone(), d.status))
+            .collect::<Vec<_>>()
     };
-    if let Some(status) = note(group_chat)
-        && Some(status) != before.and_then(note)
-    {
+    let known = before.map(notes).unwrap_or_default();
+    for note in notes(group_chat).into_iter().filter(|note| !known.contains(note)) {
         record(GroupChatResultNote {
-            status: Some(match status {
+            status: Some(match note.1 {
                 DeliveryStatus::Pending => GroupChatNoteStatus::Pending,
                 DeliveryStatus::Accepted => GroupChatNoteStatus::Saved,
                 DeliveryStatus::Failed => GroupChatNoteStatus::Failed,
             }),
         });
     }
-    for t in &group_chat.tasks {
+    for t in group_chat.tasks() {
         if before.is_some_and(|r| {
-            r.tasks
-                .iter()
+            r.tasks()
                 .any(|old| old.id == t.id && old.status == t.status)
         }) {
             continue;

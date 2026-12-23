@@ -28,7 +28,7 @@ impl Dispatch for Effects {
         Box::pin(async move {
             let group_chats = GroupChats(self.0.upgrade().ok_or(GroupChatError::Unsupported)?);
             match delivery.effect {
-                Effect::Note(_) | Effect::Observe(_) | Effect::Task(_) => {
+                Effect::Note { .. } | Effect::Observe(_) | Effect::Task(_) => {
                     if let Some(other) = &self.1 {
                         other.deliver(group_chat, delivery).await
                     } else {
@@ -55,6 +55,9 @@ pub(super) fn target(command: &ClientCommand) -> Reply<(&str, &str, Option<Group
     };
     Ok((&link.host, operation, Some(view::reference(link)?)))
 }
+
+/// How long a fresh session may take to show up in the directory.
+const LISTED: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 fn operation(id: &str) -> Reply<()> {
     if id.trim().is_empty() || id.len() > 256 {
@@ -247,8 +250,8 @@ impl GroupChats {
     }
 
     // A resident can restart before the engine or the other computers
-    // have republished ownership. The actor already owns the deadline and
-    // aborts this future on stop, expiry or supersession.
+    // have republished ownership. The actor aborts this future on stop or
+    // when that turn is no longer the one it waits for.
     async fn destination(&self, id: &MemberId) -> Reply<String> {
         let mut reader = self.0.reader.clone();
         loop {
@@ -263,7 +266,7 @@ impl GroupChats {
     }
 
     // Starting a session can finish before its owner publishes the new
-    // directory row. Wait on directory changes, bounded by the admission.
+    // directory row. Wait on directory changes, but never lose the admission.
     pub(super) async fn admitted(
         &self,
         invitation: &Invitation,
@@ -291,9 +294,7 @@ impl GroupChats {
                     }
                 }
             };
-            let remaining = invitation.answer_by.saturating_sub(self.now());
-            let _ =
-                tokio::time::timeout(std::time::Duration::from_millis(remaining), available).await;
+            let _ = tokio::time::timeout(LISTED, available).await;
         }
         self.submit(invitation.group_chat.clone(), Command::Admitted(receipt))
             .await?;
@@ -340,7 +341,7 @@ impl GroupChats {
                     return Err(GroupChatError::Conflict);
                 }
                 let snapshot = self.0.actor.watch(&group_chat.group_chat)?.borrow().clone();
-                if snapshot.grant.as_ref() != Some(&grant) || grant.answer_by <= self.now() {
+                if snapshot.grant.as_ref() != Some(&grant) {
                     return Err(GroupChatError::Conflict);
                 }
                 let page = prompt_page(&snapshot, &grant);
@@ -377,17 +378,18 @@ impl GroupChats {
                 }
                 (key.computer.clone(), MailKind::Cancel { key })
             }
-            Effect::Card(member) => {
+            Effect::Card { member, result } => {
+                let result = group_chat.recorded(&result).map(|r| r.result.clone());
                 let peer = self.destination(&member).await?;
                 if peer == self.here() {
                     self.0
                         .voice
-                        .inform(group_chat.group_chat.clone(), member, group_chat.result.clone())
+                        .inform(group_chat.group_chat.clone(), member, result)
                         .await?;
                     return self.confirm(&group_chat.group_chat, delivery).await;
                 }
                 // A remote admission places the initial, silent group chat reference.
-                let Some(result) = group_chat.result.clone() else {
+                let Some(result) = result else {
                     return self.confirm(&group_chat.group_chat, delivery).await;
                 };
                 (
@@ -411,7 +413,7 @@ impl GroupChats {
         if !self.queued(&peer, &id) {
             self.enqueue(peer.clone(), id.clone(), body.1)?;
         }
-        if matches!(delivery.effect, Effect::Cancel(_) | Effect::Card(_)) {
+        if matches!(delivery.effect, Effect::Cancel(_) | Effect::Card { .. }) {
             let response = self
                 .response(&peer, &id, std::time::Duration::from_secs(24 * 60 * 60))
                 .await?;
@@ -469,10 +471,10 @@ fn prompt_page(group_chat: &GroupChat, grant: &Grant) -> ReadPage {
         } else {
             vec![]
         },
-        messages: rows.to_vec(),
+        messages: rows.iter().map(|m| Message { turn: None, ..m.clone() }).collect(),
         through: rows.last().map_or(after, |m| m.sequence),
         more,
-        result: group_chat.result.clone(),
+        result: group_chat.result().cloned(),
     }
 }
 
@@ -595,7 +597,7 @@ pub fn member(
                 if saved.group_chat == *group_chat
                     && saved.members.iter().any(|m| {
                         m.admission.operation == operation
-                            && (m.admission.status == Admission::Joined || m.answer_by.is_some())
+                            && (m.admission.status == Admission::Joined || m.invited_at.is_some())
                             && m.admission.member == member.admission.member
                     }) =>
             {

@@ -307,8 +307,8 @@ impl GroupChatActor for Script {
                     ..
                 } => {
                     let group_chat: GroupChat = serde_json::from_value(json!({
-                        "kuvo":1,"groupChat":r,"creator":"user","leader":body.leader,"name":"New Group Chat","createdAt":NOW,"updatedAt":NOW,"revision":1,
-                        "state":"awaitingPurpose","members":[],"agenda":[],"messages":[],"viewedThrough":0,"mentions":[],"requests":[],"checks":[],"tasks":[],"outbox":[],"receipts":[]
+                        "kuvo":2,"groupChat":r,"creator":"user","leader":body.leader,"name":"New Group Chat","createdAt":NOW,"updatedAt":NOW,"revision":1,
+                        "state":"awaitingPurpose","members":[],"agenda":[],"messages":[],"viewedThrough":0,"asked":[],"scopes":[],"reserved":[],"leaderDue":false,"requests":[],"checks":[],"results":[],"outbox":[],"receipts":[]
                     }))?;
                     self.commit(&group_chat)?;
                     client(body.operation)
@@ -339,7 +339,7 @@ impl GroupChatActor for Script {
                     ..
                 } => {
                     let mut group_chat = self.store.load(&r.id)?;
-                    group_chat.state = GroupChatState::Closed;
+                    group_chat.state = GroupChatState::Resting;
                     group_chat.revision += 1;
                     self.commit(&group_chat)?;
                     client(body.operation)
@@ -389,6 +389,7 @@ fn post(group_chat: &mut GroupChat, author: Option<MemberId>, text: String) {
         mentions: vec![],
         attachments: vec![],
         result_id: None,
+        turn: None,
     });
 }
 
@@ -457,7 +458,8 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_group_chat_wit
             kind: GrantKind::Speak,
             question: "Which index?".into(),
             needs: vec![],
-            answer_by: NOW as u64 + 60_000,
+            since: NOW as u64,
+            through: 0,
         };
         group_chat.members.push(Member {
             spec: MemberSpec::Session("ses_neon".into()),
@@ -472,7 +474,7 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_group_chat_wit
                 conversation: Some(key.conversation.clone()),
                 reason: None,
             },
-            answer_by: None,
+            invited_at: None,
             unavailable: None,
             read_through: 0,
         });
@@ -562,13 +564,13 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_group_chat_wit
             )
             .await;
         assert_eq!(stopped["status"], "accepted");
-        let closed = detail
-            .wait_for(|d| d.summary.state == GroupChatState::Closed)
+        let rested = detail
+            .wait_for(|d| d.summary.state == GroupChatState::Resting)
             .await
             .unwrap()
             .clone();
-        assert!(!closed.actions.send && !closed.actions.stop && !closed.actions.start_work);
-        assert_eq!(closed.page.as_ref().unwrap().messages.len(), 2);
+        assert!(rested.actions.send && !rested.actions.stop && !rested.actions.start_work);
+        assert_eq!(rested.page.as_ref().unwrap().messages.len(), 2);
         let refused = b
             .route(
                 &format!("{path}/start-work"),
@@ -643,7 +645,8 @@ async fn a_busy_remote_member_receives_one_prompt_until_it_reaches_the_conversat
             kind: GrantKind::Speak,
             question: "Ready?".into(),
             needs: vec![],
-            answer_by: NOW as u64 + 600_000,
+            since: NOW as u64,
+            through: 0,
         };
         group_chat.grant = Some(grant.clone());
         a.script.commit(&group_chat).unwrap();
@@ -835,7 +838,7 @@ async fn the_remote_directory_batches_visible_changes_and_skips_internal_saves()
 }
 
 #[tokio::test]
-async fn the_remote_directory_limits_closed_group_chats_and_serves_the_rest_on_request() {
+async fn the_remote_directory_limits_resting_group_chats_and_serves_the_rest_on_request() {
     tokio::time::timeout(Duration::from_secs(15), async {
         let (a, b, relay) = pair(true).await;
         let host = a.group_chats.here();
@@ -847,11 +850,11 @@ async fn the_remote_directory_limits_closed_group_chats_and_serves_the_rest_on_r
             )
             .await;
         let r: GroupChatRef = serde_json::from_value(receipt["groupChat"].clone()).unwrap();
-        let mut closed = a.script.store.load(&r.id).unwrap();
-        closed.state = GroupChatState::Closed;
+        let mut resting = a.script.store.load(&r.id).unwrap();
+        resting.state = GroupChatState::Resting;
         for i in 0..35 {
-            closed.group_chat.id = format!("group_chat_saved_{i:02}").parse().unwrap();
-            a.script.store.save(&closed, None).unwrap();
+            resting.group_chat.id = format!("group_chat_saved_{i:02}").parse().unwrap();
+            a.script.store.save(&resting, None).unwrap();
         }
         let _a = a.reopen().await;
         let mut list = b.group_chats.list().await.unwrap();
@@ -938,7 +941,8 @@ async fn a_cancel_arriving_before_the_grant_still_fences_it_after_reopening_the_
             kind: GrantKind::Speak,
             question: "Which index?".into(),
             needs: vec![],
-            answer_by: NOW as u64 + 60_000,
+            since: NOW as u64,
+            through: 0,
         };
         let mail = GroupChatMail {
             kuvo: 1,
@@ -994,7 +998,7 @@ async fn the_next_grant_follows_a_moved_leader_but_the_group_chat_stays_on_studi
         let spec=MemberSpec::Bot("bot_ivy".into());
         group_chat.members.push(Member{spec:spec.clone(),name:"Ivy".into(),computer_name:Some("Studio".into()),model:None,
             admission:AdmissionReceipt{operation:"admit".into(),member:Some(leader.clone()),status:Admission::Joined,computer:Some(host.clone()),conversation:Some("ses_ivy".into()),reason:None},
-            answer_by:None,unavailable:None,read_through:0});
+            invited_at:None,unavailable:None,read_through:0});
         group_chat.state=GroupChatState::Planning;
         group_chat.revision+=1;
         a.script.commit(&group_chat).unwrap();
@@ -1017,7 +1021,7 @@ async fn the_next_grant_follows_a_moved_leader_but_the_group_chat_stays_on_studi
         };
         assert_eq!(member.admission.status,Admission::Joined);
         let key=GrantKey{group_chat:r.clone(),revision:group_chat.revision+1,grant:"lead_next".into(),member:leader,computer:remote,conversation:member.admission.conversation.unwrap(),prompt:"prompt_next".into()};
-        let grant=Grant{key,kind:GrantKind::Choose,question:"What did you decide?".into(),needs:vec![],answer_by:NOW as u64+60_000};
+        let grant=Grant{key,kind:GrantKind::Choose,question:"What did you decide?".into(),needs:vec![],since:NOW as u64,through:0};
         group_chat.revision+=1;
         group_chat.grant=Some(grant.clone());
         a.script.commit(&group_chat).unwrap();

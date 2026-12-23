@@ -54,9 +54,10 @@ impl Host {
         detail["status"] = waiting["activity"].clone();
         detail["actions"] = json!({"send":true,"stop":true,"viewed":false,"startWork":false});
         detail["members"].as_array_mut().unwrap().truncate(1);
-        for field in ["result", "purpose", "page"] {
+        for field in ["result", "rest", "purpose", "page"] {
             detail.as_object_mut().unwrap().remove(field);
         }
+        detail["results"] = json!([]);
         let state = State {
             directory,
             detail,
@@ -123,15 +124,14 @@ impl Transport for Host {
                         {"sequence":2,"at":124,"timeWords":"Now","kind":"added","text":"Mira added Neon, a session on Atlas."}
                     ]});
                 } else if path.ends_with("/stop") {
-                    let saved = fixture();
-                    for k in ["result", "actions", "page", "status", "summary"] {
-                        d[k] = saved[k].clone();
-                    }
-                    d["summary"]["leader"] = "bot_mira".into();
+                    d["summary"]["state"] = "resting".into();
+                    d["summary"]["revision"] = 3.into();
                     d["status"] = "Stopped by you".into();
-                    d["summary"]["end"] = "stopped".into();
-                    d["result"]["end"] = "stopped".into();
-                    d["actions"]["startWork"] = false.into();
+                    d["rest"] = json!({"reason":"stopped","at":125});
+                    d["actions"]["stop"] = false.into();
+                    d["page"] = json!({"after":2,"through":3,"more":false,"messages":[
+                        {"sequence":3,"at":125,"timeWords":"Now","kind":"notice","text":"You stopped the chat before Neon answered."}
+                    ]});
                     d.as_object_mut().unwrap().remove("speaker");
                 }
                 json!({"operation":request["operation"],"groupChat":d["summary"]["groupChat"],"status":"accepted","sequence":1})
@@ -228,10 +228,12 @@ fn leader_alone_first_message_member_picker_and_result(cx: &mut TestAppContext) 
     assert_eq!(sent[1]["text"], "@Neon Check titles");
     click(cx, "composer-stop");
     assert_eq!(host.writes("kuvo/group_chats/group_chat_search/stop").len(), 1);
-    assert!(cx.debug_bounds("group-chat-result").is_some());
-    assert!(cx.debug_bounds("composer-card").is_none());
-    assert!(cx.debug_bounds("composer-floor").is_none(), "an empty dock covers the result");
-    assert!(cx.debug_bounds("group-chat-status").is_none());
+    // It's at rest, and the next message takes it up again.
+    assert!(cx.debug_bounds("group-chat-message-3").is_some());
+    assert!(cx.debug_bounds("group-chat-result").is_none());
+    assert!(cx.debug_bounds("composer-card").is_some());
+    assert!(cx.debug_bounds("composer-stop").is_none());
+    assert!(cx.debug_bounds("working-row").is_none());
     assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).0.unwrap().to_string()), "Offline search");
     assert!(cx.debug_bounds("group-chat-hand-out").is_none());
 }
@@ -386,7 +388,7 @@ fn stale_snapshot_keeps_the_last_messages_and_draft_without_claiming_a_live_floo
     click(cx, "group-group_chat_search");
     assert!(cx.debug_bounds("group-chat-result").is_some());
     assert!(cx.debug_bounds("group-chat-hand-out").is_none());
-    assert!(cx.debug_bounds("group-chat-unsent").is_some());
+    assert!(cx.debug_bounds("composer-card").is_some());
     assert_eq!(workspace.read_with(cx, |w, cx| w.title(cx).0.unwrap().to_string()), "Offline search");
 }
 
@@ -523,8 +525,46 @@ fn stopping_from_the_composer_keeps_a_draft(cx: &mut TestAppContext) {
     click(cx, "composer-stop");
     assert_eq!(host.writes("kuvo/group_chats/group_chat_search/stop").len(), 1);
     assert_eq!(host.writes("kuvo/group_chats/group_chat_search/send").len(), 1);
-    assert!(cx.debug_bounds("group-chat-unsent").is_some());
-    assert!(cx.debug_bounds("group-chat-result").is_some());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(host.writes("kuvo/group_chats/group_chat_search/send")[1]["text"], "Keep this for later");
+}
+
+#[gpui::test]
+fn a_chat_that_goes_on_keeps_each_result_where_it_was_written(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let mut state = host.state.lock().unwrap();
+        let mut d = fixture();
+        d["summary"]["leader"] = "bot_mira".into();
+        d["members"][0]["person"] = state.detail["members"][0]["person"].clone();
+        let mut newer = d["result"].clone();
+        newer["id"] = "result_search_2".into();
+        newer.as_object_mut().unwrap().remove("note");
+        d["results"][0]["newer"] = "result_search_2".into();
+        d["results"].as_array_mut().unwrap().push(newer.clone());
+        d["result"] = newer;
+        let row = |n: u64, kind: &str, id: Option<&str>| {
+            let mut row = json!({"sequence":n,"at":n,"timeWords":"Now","kind":kind,"text":"Tags too?"});
+            if let Some(id) = id {
+                row["resultId"] = id.into();
+            }
+            row
+        };
+        d["page"] = json!({"after":0,"through":4,"more":false,"messages":[
+            row(1, "result", Some("result_search")), row(2, "user", None), row(3, "result", Some("result_search_2")), row(4, "user", None)
+        ]});
+        d["summary"]["state"] = "planning".into();
+        d["status"] = "Mira is planning…".into();
+        state.detail = d;
+    }
+    let (_, cx) = open(cx, host, Appearance::Light);
+    cx.simulate_resize(size(px(1280.), px(1800.)));
+    click(cx, "group-group_chat_search");
+    let rows = ["group-chat-result-result_search", "group-chat-message-2", "group-chat-result-result_search_2", "group-chat-message-4", "working-row"]
+        .map(|id| cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}")).top());
+    assert!(rows.is_sorted(), "{rows:?}");
+    assert!(cx.debug_bounds("composer-card").is_some());
 }
 
 #[gpui::test]
@@ -685,6 +725,7 @@ fn the_results_parts_are_formatted_and_copied_apart(cx: &mut TestAppContext) {
         result["decided"][0]["text"] = "Index `titles`.\n\n```sh\nleft open".into();
         result["decided"][0]["why"] = "- Both are **offline**.".into();
         result["tasks"][0]["task"] = "Build *search*.".into();
+        d["results"][0] = d["result"].clone();
         d["page"]["after"] = 0.into();
         d["page"]["messages"] = json!([{"sequence":1,"at":1,"timeWords":"Now","kind":"pass","text":"Mira passed."},{"sequence":2,"at":2,"timeWords":"Now","kind":"pass","text":"Neon passed."},d["page"]["messages"][0]]);
         state.detail = d;
@@ -700,7 +741,7 @@ fn the_results_parts_are_formatted_and_copied_apart(cx: &mut TestAppContext) {
     let card = cx.debug_bounds("group-chat-result").unwrap();
     let hand_out = cx.debug_bounds("group-chat-hand-out").unwrap();
     assert!(card.contains(&hand_out.center()));
-    assert!(card.bottom() <= cx.debug_bounds("group-chat-page").unwrap().bottom(), "the card's foot shows, with no composer under it");
+    assert!(card.bottom() <= cx.debug_bounds("group-chat-page").unwrap().bottom(), "the card's foot shows above the composer");
     select_everything(&chat, cx);
     let text = copied(cx);
     let result = "Start with **titles**:\n\n```\nindex\n```\n\nIndex `titles`.\n\n```sh\nleft open\n```\n\n- Both are **offline**.\n\nNeon *2 · Build *search*.\n\nProposed";
@@ -717,6 +758,7 @@ fn a_result_without_work_has_no_who_does_what(cx: &mut TestAppContext) {
         d["summary"]["leader"] = "bot_mira".into();
         d["members"][0]["person"] = state.detail["members"][0]["person"].clone();
         d["result"]["tasks"] = json!([]);
+        d["results"][0] = d["result"].clone();
         d["page"]["after"] = 0.into();
         d["page"]["messages"].as_array_mut().unwrap().splice(0..0, [
             json!({"sequence":1,"at":1,"timeWords":"Now","kind":"pass","text":"Mira passed."}),

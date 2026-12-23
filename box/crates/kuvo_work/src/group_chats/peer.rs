@@ -73,7 +73,7 @@ fn journal(
     acknowledged: bool,
 ) -> Reply<PeerJournal> {
     Ok(PeerJournal {
-        kuvo: 1,
+        kuvo: 2,
         peer: peer.to_owned(),
         direction,
         digest: digest(&mail)?,
@@ -227,7 +227,6 @@ impl GroupChats {
                 .values()
                 .filter_map(|j| {
                     if let MailKind::Grant { grant, .. } = &j.mail.body
-                        && grant.answer_by > self.now()
                         && b.sent
                             .get(&(j.peer.clone(), format!("reply_{}", j.mail.delivery)))
                             .is_some_and(|answer| {
@@ -381,20 +380,18 @@ impl GroupChats {
                 if connected && !blocked && next.is_none() {
                     if let MailKind::Invite { invitation } | MailKind::Start { invitation, .. } =
                         &mail.body
-                        && (invitation.answer_by <= group_chats.now()
-                            || group_chats.0.actor.watch(&invitation.group_chat).is_ok_and(|rx| {
-                                !rx.borrow().members.iter().any(|m| {
-                                    m.admission.operation == invitation.operation
-                                        && m.answer_by.is_some()
-                                })
-                            }))
+                        && group_chats.0.actor.watch(&invitation.group_chat).is_ok_and(|rx| {
+                            !rx.borrow().members.iter().any(|m| {
+                                m.admission.operation == invitation.operation
+                                    && m.invited_at.is_some()
+                            })
+                        })
                     {
                         let _ = group_chats.mark_sent(&key);
                         break;
                     }
                     if let MailKind::Grant { grant, .. } = &mail.body
-                        && (grant.answer_by <= group_chats.now()
-                            || view::owner(&reader, &grant.key.member)
+                        && (view::owner(&reader, &grant.key.member)
                                 .is_ok_and(|owner| owner != peer)
                             || group_chats
                                 .0
@@ -869,8 +866,7 @@ impl GroupChats {
             }),
             Invite { invitation } | Start { invitation, .. }
                 if invitation.group_chat.host == sender
-                    && invitation.computer == self.here()
-                    && invitation.answer_by > self.now() =>
+                    && invitation.computer == self.here() =>
             {
                 let fresh = if let Start { fresh, .. } = &mail.body {
                     Some(fresh.clone())
@@ -893,8 +889,7 @@ impl GroupChats {
             Grant { grant, page }
                 if grant.key.group_chat.host == sender
                     && grant.key.computer == self.here()
-                    && grant.key.group_chat == page.group_chat
-                    && grant.answer_by > self.now() =>
+                    && grant.key.group_chat == page.group_chat =>
             {
                 let key = &grant.key;
                 self.require_owner(&key.member, &self.here())?;

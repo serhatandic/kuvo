@@ -523,7 +523,7 @@ impl Machine {
         self.agent.start(session);
         row
     }
-    async fn call(&self, session: &str, name: &str, args: Value) -> ToolReceipt {
+    async fn answer(&self, session: &str, name: &str, args: Value) -> kuvo_work::work::watch::tools::Said {
         let n = self.agent.tick();
         let step = json!({"id":format!("msg_step{n}"),"type":"assistant","time":{"created":n},
           "content":[{"type":"tool","name":kuvo_store::own_tools::named(name),"id":format!("call_{n}"),"state":{"status":"running","input":args}}]});
@@ -532,8 +532,7 @@ impl Machine {
             .write_messages(session, vec![step])
             .await
             .unwrap();
-        let answer = self
-            .work
+        self.work
             .agent_tool(
                 name,
                 args.as_object().unwrap(),
@@ -543,7 +542,10 @@ impl Machine {
                 &Default::default(),
             )
             .await
-            .unwrap();
+            .unwrap()
+    }
+    async fn call(&self, session: &str, name: &str, args: Value) -> ToolReceipt {
+        let answer = self.answer(session, name, args).await;
         assert!(
             !answer.refused,
             "{name}: {} {:?}",
@@ -551,6 +553,12 @@ impl Machine {
             self.agent.recent(session, 4).await.unwrap()
         );
         serde_json::from_str(&answer.text).unwrap()
+    }
+    /// The call changes nothing, and the turn stays.
+    async fn refused(&self, session: &str, name: &str, args: Value) -> String {
+        let answer = self.answer(session, name, args).await;
+        assert!(answer.refused, "{name}: {}", answer.text);
+        answer.text
     }
     async fn open(&self, purpose: &str, members: Value) -> GroupChatRef {
         self.agent.end(LEAD);
@@ -598,14 +606,14 @@ impl Machine {
             panic!("{receipt:?}")
         };
         let saved = self.saved(&receipt.group_chat);
-        assert_eq!(saved.result.as_ref(), Some(&result));
+        assert_eq!(saved.result(), Some(&result));
         assert_eq!(
             saved
                 .messages
                 .iter()
                 .filter(|m| m.kind == MessageKind::Result)
                 .count(),
-            1
+            saved.results.len()
         );
         assert!(saved.grant.is_none());
         result
@@ -681,10 +689,8 @@ async fn slow_local_and_remote_speakers_report_their_actual_turn_outcome() {
                 .iter()
                 .find(|o| o.need.source == source && o.need.stage == Stage::Gather)
                 .unwrap();
-            assert_eq!(
-                question.settled,
-                Some(Disposition::Unavailable(Settlement::Failed))
-            );
+            assert_eq!(question.settled, None);
+            assert_eq!(question.missed[0].how, Settlement::Failed);
         }
         relay.abort();
     })
@@ -710,7 +716,7 @@ async fn brainstorm_across_models_updates_one_silent_leader_card() {
         assert_eq!(last["id"],first["id"]);
         assert!(last["text"].as_str().unwrap().contains(&result.summary));
         assert!(a.agent.recent(UNUSED,10).await.unwrap().iter().all(|m|m["type"]!="user"));
-        assert_eq!(b.group_chats.detail(r,0).await.unwrap().borrow().summary.state,GroupChatState::Closed);
+        assert_eq!(b.group_chats.detail(r,0).await.unwrap().borrow().summary.state,GroupChatState::Resting);
         relay.abort()
     }).await.unwrap()
 }
@@ -738,7 +744,7 @@ async fn app_and_service_save_the_same_field_and_fallback() {
             .await;
         let result = a.finish("Use displayName with title as fallback.").await;
         let saved = a.saved(&r);
-        assert_eq!(saved.result, Some(result));
+        assert_eq!(saved.result(), Some(&result));
         assert_eq!(
             saved
                 .messages
@@ -775,7 +781,7 @@ async fn builder_answers_review_directly_and_the_recommendation_cannot_merge() {
         let result=a.finish_now(json!({"summary":"Recommend merging","decided":[{"point":"p","text":"Merge","why":"Recovery passed","recommendation":true,"cites":{}}],"open":[],"go":true,"assignments":[{"member":{"session":BUILD},"task":"Merge now"}]})).await;
         assert!(result.decided[0].recommendation);
         let saved=a.saved(&r);
-        assert_eq!(saved.tasks[0].status,TaskStatus::Proposed);
+        assert_eq!(saved.results[0].tasks[0].status,TaskStatus::Proposed);
         assert_eq!(saved.messages.iter().filter(|m|m.text.starts_with("Fixed the replay")).count(),1);
         assert!(a.messages.try_recv().is_err());
         relay.abort();
@@ -868,18 +874,18 @@ async fn vps_manager_on_mini_can_advise_but_cannot_receive_a_deploy() {
         let result=a.finish_now(json!({"summary":"Investigate before deploying","decided":[],"open":[],"assignments":[{"member":{"session":BUILD},"task":"Check the screenshot"},{"member":{"bot":"bot_manager"},"task":"Deploy"}],"go":true})).await;
         b.card(MANAGER,&r,true).await;
         let group_chat=a.saved(&r);
-        assert!(group_chat.tasks.iter().all(|t|t.status==TaskStatus::Proposed));
+        assert!(group_chat.tasks().all(|t|t.status==TaskStatus::Proposed));
         let start=json!({"operation":"start","groupChat":r,"revision":group_chat.revision,"resultId":result.id});
         let err=request(a.group_chats.clone(),a.here(),&format!("kuvo/group_chats/{}/start-work",r.id),Some(start),400).await;
         assert!(err.to_string().contains("doesn’t take work"),"{err}");
-        assert!(a.saved(&r).tasks.iter().all(|t|t.status==TaskStatus::Proposed));
+        assert!(a.saved(&r).tasks().all(|t|t.status==TaskStatus::Proposed));
         assert!(b.messages.try_recv().is_err() && a.messages.try_recv().is_err());
         relay.abort()
     }).await.unwrap()
 }
 
 #[tokio::test]
-async fn a_silent_remote_witness_releases_the_floor_without_a_vote() {
+async fn a_remote_witness_that_goes_offline_is_waited_for_until_you_stop() {
     timeout(LIMIT, async {
         let (mut a, mut b, relay) = machines().await;
         let r = a
@@ -889,22 +895,25 @@ async fn a_silent_remote_witness_releases_the_floor_without_a_vote() {
             .await;
         a.ask(json!({"session":NEON}), need("a")).await;
         b.take(NEON).await;
-        let group_chat = a.saved(&r);
-        let deadline = group_chat.grant.unwrap().answer_by;
+        let asked = a.saved(&r).grant;
         relay.abort();
-        a.clock.store(deadline + 1, Ordering::SeqCst);
-        // A read receipt after the deadline must first expire the live grant.
-        request(
-            a.group_chats.clone(),
-            a.here(),
-            &format!("kuvo/group_chats/{}/viewed", r.id),
-            Some(json!({"operation":"read","groupChat":r,"through":1})),
-            200,
-        )
-        .await;
-        let result = a.finish("The witness was unavailable.").await;
-        assert_eq!(result.end, EndKind::Open);
-        assert_eq!(result.open[0].missing.as_deref(), Some("Remote witness"));
+        a.clock.fetch_add(3 * 24 * 3_600_000, Ordering::SeqCst);
+        let path = format!("kuvo/group_chats/{}", r.id);
+        let post = async |what: &str, body: Value| {
+            request(a.group_chats.clone(), a.here(), &format!("{path}/{what}"), Some(body), 200).await
+        };
+        post("viewed", json!({"operation":"read","groupChat":r,"through":1})).await;
+        assert_eq!(a.saved(&r).grant, asked);
+        assert!(a.saved(&r).results.is_empty());
+        post("stop", json!({"operation":"stop","groupChat":r})).await;
+        let stopped = a.saved(&r);
+        assert_eq!(stopped.state, GroupChatState::Resting);
+        assert_eq!(stopped.messages.last().unwrap().text, "You stopped the chat before Neon answered.");
+        // It can still go on, with the same question open.
+        a.send(&r, "Write down what we know.", json!([])).await;
+        a.take(LEAD).await;
+        let refused = a.refused(LEAD, "group_chat_finish", json!({"summary":"The witness was unavailable.","decided":[],"open":[]})).await;
+        assert!(refused.contains("Remote witness hasn’t been asked"), "{refused}");
     })
     .await
     .unwrap()
@@ -920,7 +929,7 @@ fn run_cold<T>(f: impl std::future::Future<Output = T>) -> T {
         .block_on(async { timeout(LIMIT, f).await.unwrap() })
 }
 #[test]
-fn design_critique_recovers_draft_and_prompt_then_a_mention_supersedes_the_proposal() {
+fn design_critique_recovers_draft_and_prompt_then_a_mention_follows_the_leaders_turn() {
     let (home, r) = run_cold(async {
         let mut a = Machine::single().await;
         let r = a.create().await;
@@ -965,6 +974,10 @@ fn design_critique_recovers_draft_and_prompt_then_a_mention_supersedes_the_propo
         let proposal = a.take(LEAD).await;
         a.send(&r, "What about dark mode?", json!([{"session":BUILD}]))
             .await;
+        // The leader keeps its turn, and can't settle it over your message.
+        let refused = a.refused(LEAD, "group_chat_finish", json!({"summary":"Larger labels.","decided":[],"open":[]})).await;
+        assert!(refused.contains("End your turn"), "{refused}");
+        a.complete(LEAD).await;
         let reply = a.say(BUILD, "Use a brighter label.").await;
         assert!(reply["text"].as_str().unwrap().contains("dark mode"));
         let fresh = a.take(LEAD).await;
@@ -1014,7 +1027,7 @@ async fn release_waits_for_the_durable_feed_event_and_does_not_publish() {
         let result=a.finish_now(json!({"summary":"Feed passed","decided":[{"point":"p","text":"Proceed","why":"Feed passed","recommendation":true,"cites":{"evidence":[event]}}],"open":[]})).await;
         assert_eq!(result.end,EndKind::Decided);
         let group_chat=a.saved(&r);
-        assert!(group_chat.tasks.is_empty());
+        assert!(group_chat.tasks().next().is_none());
         assert_eq!(group_chat.messages.iter().filter(|m|m.text.contains(&event)).count(),1);
         assert!(matches!(group_chat.checks[0].outcome,Some(CheckOutcome::Completed(_))));
     }).await.unwrap()
@@ -1055,13 +1068,13 @@ async fn independent_job_rechecks_and_starts_the_authorized_task_once() {
         let task = a.take(BUILD).await;
         assert_eq!(
             task["metadata"]["kuvo"]["groupChatTask"],
-            a.saved(&r).tasks[0].id
+            a.saved(&r).results[0].tasks[0].id
         );
         a.complete(BUILD).await;
         let group_chat = a
-            .wait_saved(&r, |r| r.tasks[0].status == TaskStatus::Completed)
+            .wait_saved(&r, |r| r.results[0].tasks[0].status == TaskStatus::Completed)
             .await;
-        assert_eq!(group_chat.state, GroupChatState::Closed);
+        assert_eq!(group_chat.state, GroupChatState::Resting);
         assert!(a.messages.try_recv().is_err());
     })
     .await
@@ -1077,7 +1090,7 @@ async fn user_starts_the_saved_remote_split_once_in_dependency_order() {
         let result=a.finish_now(json!({"summary":"Build then review","decided":[],"open":[],"go":true,
             "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":NEON},"task":"Review","dependsOn":[{"session":BUILD}]}]})).await;
         let group_chat=a.wait_saved(&r,|r|r.outbox.iter().all(|d|d.status!=DeliveryStatus::Pending)).await;
-        assert!(group_chat.tasks.iter().all(|t|t.status==TaskStatus::Proposed));
+        assert!(group_chat.tasks().all(|t|t.status==TaskStatus::Proposed));
         let first=json!({"groupChat":r,"revision":group_chat.revision,"resultId":result.id,"operation":"start"});
         let path=format!("kuvo/group_chats/{}/start-work",r.id);
         let receipt=request(a.group_chats.clone(),a.here(),&path,Some(first.clone()),200).await;
@@ -1087,7 +1100,7 @@ async fn user_starts_the_saved_remote_split_once_in_dependency_order() {
         a.complete(BUILD).await;
         b.take(NEON).await;
         b.complete(NEON).await;
-        a.wait_saved(&r,|r|r.tasks.iter().all(|t|t.status==TaskStatus::Completed)).await;
+        a.wait_saved(&r,|r|r.tasks().all(|t|t.status==TaskStatus::Completed)).await;
         assert!(a.messages.try_recv().is_err()&&b.messages.try_recv().is_err());
         relay.abort()
     }).await.unwrap()
@@ -1136,7 +1149,7 @@ async fn leader_moves_during_a_builder_turn_and_finishes_on_the_original_host() 
         assert_eq!(key.group_chat,r);
         let finish=b.call(LEAD,"group_chat_finish",json!({"summary":"Ready","decided":[{"point":"p","text":"Ready","why":"Checks passed","cites":{}}],"open":[]})).await;
         assert!(matches!(finish.outcome,ToolOutcome::Finished{..}));
-        assert_eq!(a.saved(&r).state,GroupChatState::Closed);
+        assert_eq!(a.saved(&r).state,GroupChatState::Resting);
         assert!(Store::new(b.home.path()).list().unwrap().is_empty());
         assert!(a.messages.try_recv().is_err());
         relay.abort()
@@ -1195,7 +1208,7 @@ async fn a_remote_directory_delay_does_not_lose_the_task_report() {
         )
         .await;
         b.take(NEON).await;
-        a.wait_saved(&r, |group_chat| group_chat.tasks[0].status == TaskStatus::Started)
+        a.wait_saved(&r, |group_chat| group_chat.results[0].tasks[0].status == TaskStatus::Started)
             .await;
         let original = (*b.peers.reader().view().local).clone();
         let mut away = original.clone();
@@ -1216,9 +1229,9 @@ async fn a_remote_directory_delay_does_not_lose_the_task_report() {
         b.complete(NEON).await;
         let queued = replies.recv().await.unwrap();
         assert_eq!(queued["body"]["kind"], "queued");
-        assert_eq!(a.saved(&r).tasks[0].status, TaskStatus::Started);
+        assert_eq!(a.saved(&r).results[0].tasks[0].status, TaskStatus::Started);
         b.peers.local(original).await;
-        a.wait_saved(&r, |group_chat| group_chat.tasks[0].status == TaskStatus::Completed)
+        a.wait_saved(&r, |group_chat| group_chat.results[0].tasks[0].status == TaskStatus::Completed)
             .await;
         let done = replies.recv().await.unwrap();
         assert_eq!(done["body"]["kind"], "ack");
