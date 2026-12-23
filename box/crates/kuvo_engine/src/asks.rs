@@ -1,6 +1,7 @@
 //! Live questions and permissions from a conversation and its local descendants.
 
 mod elicitation;
+mod shape;
 use elicitation::Elicitation;
 
 use kuvo_os::timer_fires::{self, Timer};
@@ -113,6 +114,8 @@ struct Ask {
     at: u64,
     card: Value,
     answer: Answer,
+    /// The tool call an integration's form came from, where its agent said.
+    call: Option<String>,
     shared_folder: Option<String>,
 }
 
@@ -287,7 +290,8 @@ impl Form {
                 Answer::Dismiss,
             )
         };
-        Ask::new(self.id, session, self.time, card, answer)
+        let call = self.metadata["tool"]["id"].as_str().map(str::to_owned);
+        Ask { call, ..Ask::new(self.id, session, self.time, card, answer) }
     }
 }
 
@@ -301,6 +305,7 @@ impl Ask {
             at: time["created"].as_u64().unwrap_or_default(),
             card,
             answer,
+            call: None,
             shared_folder: None,
         }
     }
@@ -654,17 +659,24 @@ impl Permission {
             subject.push_str(&format!(" and {} more", self.resources.len() - 1));
         }
         let title = match self.action.as_str() {
-            "edit" | "patch" => format!("Allow editing {subject}?"),
-            "write" => format!("Allow writing {subject}?"),
-            "read" => format!("Allow reading {subject}?"),
+            "edit" | "patch" => format!("Edit {subject}?"),
+            "write" => format!("Write {subject}?"),
+            "read" => format!("Read {subject}?"),
             "shell" | "bash" if self.resources.len() > 1 && command.is_none() => {
-                "Allow running these commands?".into()
+                "Run these commands?".into()
             }
-            "shell" | "bash" => "Allow running this command?".into(),
-            "external_directory" => "Allow working outside the project?".into(),
-            "subagent" => format!("Allow starting the {subject} agent?"),
-            "webfetch" => format!("Allow fetching {subject}?"),
+            "shell" | "bash" => "Run this command?".into(),
+            "external_directory" => "Work outside the project?".into(),
+            "subagent" => format!("Start the {subject} agent?"),
+            "webfetch" => format!("Fetch {subject}?"),
             action => format!("Allow {}?", action.replace('_', " ")),
+        };
+        let about = match self.action.as_str() {
+            "edit" | "patch" | "write" => "files",
+            "shell" | "bash" => "command",
+            "external_directory" => "folder",
+            "webfetch" | "websearch" => "page",
+            _ => "other",
         };
         let files = self.metadata["files"].as_array().into_iter().flatten().filter_map(|row| {
             let file = row["file"].as_str()?;
@@ -689,7 +701,7 @@ impl Permission {
             choice("reject", "Don’t Allow", None, None, None, None),
             choice(
                 "instead",
-                "Tell It What to Do Instead…",
+                "Something Else…",
                 None,
                 Some("Tell it what to do instead…"),
                 None,
@@ -701,7 +713,9 @@ impl Permission {
             session,
             self.time,
             json!({"kind":"permission","title":title,"message":self.message,
-            "command":command,"files":files,"resources":resources,"choices":choices}),
+            "command":command,"files":files,"resources":resources,"choices":choices,
+            // (Why, only as the agent said it. `message` can be words its program makes.)
+            "shown":{"title":title,"about":about,"why":self.metadata["why"]}}),
             Answer::Permission,
         )
     }
@@ -728,6 +742,67 @@ impl Permission {
     }
 }
 
+/// How long what a session asks is only its starter's to answer, before it also shows there.
+fn starter_first() -> u64 {
+    cfg!(debug_assertions)
+        .then(|| std::env::var("KUVO_TEST_STARTER_FIRST_MS").ok()?.parse().ok())
+        .flatten()
+        .unwrap_or(60_000)
+}
+
+/// A session this one started, which asks something its starter hasn't answered.
+struct Started {
+    session: String,
+    top: Session,
+    who: shape::Asker,
+}
+
+/// What waits anywhere on this computer but in `session`: where, and since when.
+fn waiting_elsewhere(engine: &Engine, session: &str) -> Vec<(String, u64)> {
+    let mut all = Vec::new();
+    if let Some(asks) = engine.agent_source().and_then(|source| source.waiting()) {
+        all.extend(asks.borrow().iter().map(|ask| (ask.session.clone(), ask.at)));
+    }
+    if let Some(asks) = engine.external_asks.as_ref().map(|source| source.waiting()) {
+        all.extend(asks.borrow().iter().filter(|ask| !ask.posted || ask.kind == ExternalAskKind::Vault).map(|ask| (ask.session.clone(), ask.at)));
+    }
+    all.retain(|(asker, _)| asker != session);
+    all
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+/// The sessions `session` started that wait on someone, once it had its time to answer them.
+async fn started(engine: &Engine, agents: &dyn crate::AgentSessionSource, session: &str) -> Vec<Started> {
+    let now = now();
+    let asking: std::collections::BTreeSet<String> = waiting_elsewhere(engine, session).into_iter()
+        .filter(|(_, at)| at + starter_first() <= now)
+        .map(|(asker, _)| asker)
+        .collect();
+    let mut started = Vec::new();
+    for asker in asking {
+        let Ok(Some(header)) = agents.session(&asker).await else { continue };
+        let starter = header.get("metadata").and_then(|metadata| metadata.pointer("/kuvo/startedBy")?.as_str());
+        if starter != Some(session) { continue; }
+        let title = header.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()).unwrap_or("a session it started").to_owned();
+        let who = shape::Asker::of(engine, &header).await.asking_in(&asker, &title);
+        let Ok(top) = serde_json::from_value(Value::Object(header)) else { continue };
+        started.push(Started { session: asker, top, who });
+    }
+    started
+}
+
+/// How long until an ask elsewhere has waited its starter's time, if one still has to.
+fn next_shows(engine: &Engine, session: &str) -> Option<Duration> {
+    let now = now();
+    waiting_elsewhere(engine, session).into_iter()
+        .filter_map(|(_, at)| (at + starter_first()).checked_sub(now).filter(|left| *left > 0))
+        .min()
+        .map(Duration::from_millis)
+}
+
 async fn found_on(
     engine: &Engine,
     target: &Target<'_>,
@@ -739,9 +814,11 @@ async fn found_on(
     let agents = engine.agent_sessions.get().ok_or_else(unavailable)?;
     let header = agents.session(session).await.map_err(|_| unavailable())?
         .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here."))?;
+    let who = shape::Asker::of(engine, &header).await;
     let top: Session = serde_json::from_value(Value::Object(header)).map_err(|_| unavailable())?;
     // (A coding agent's subagents aren't conversations of their own here.)
-    let askers = vec![session.to_owned()];
+    let started = started(engine, agents.as_ref(), session).await;
+    let askers: Vec<String> = std::iter::once(session.to_owned()).chain(started.iter().map(|each| each.session.clone())).collect();
 
     let home = engine.account_home.to_string_lossy();
     let mut found = Vec::new();
@@ -761,7 +838,8 @@ async fn found_on(
         for permission in permissions {
             let command = permission.command(engine, target, &at).await;
             // (A coding agent's conversation: its Always lasts for it, not the project.)
-            found.push(permission.card(asker, top.directory(), &home, command, true));
+            let directory = started.iter().find(|each| each.session == *asker).map_or(top.directory(), |each| each.top.directory());
+            found.push(permission.card(asker, directory, &home, command, true));
         }
         found.extend(forms.into_iter().map(|form| form.card(asker)));
     }
@@ -776,6 +854,7 @@ async fn found_on(
                 ExternalCard::Reset(_) => ExternalAskKind::Reset,
                 ExternalCard::Project(_) => ExternalAskKind::Project,
                 ExternalCard::Browser(_) | ExternalCard::SignIn(_) => ExternalAskKind::Browser,
+                ExternalCard::Proposal(_) => ExternalAskKind::Proposal,
             };
             found.push(Ask {
                 id: ask.card.id().to_owned(),
@@ -783,17 +862,22 @@ async fn found_on(
                 at: ask.at,
                 card: ask.card.encode(),
                 answer: Answer::External(kind),
+                call: None,
                 shared_folder: None,
             });
         }
     }
+    // (What nobody waits for stays with the session it's about. Work does depend on a question and
+    // on the Vault, though their agent goes on meanwhile.)
+    found.retain(|ask| ask.session == session || !started.iter().any(|each| each.session == ask.session)
+        || ask.card["posted"] != true || matches!(ask.answer, Answer::Questions(..) | Answer::External(ExternalAskKind::Vault)));
     // (Asked in a turn a group chat began: that group's, shown and answered there too.)
     // Group identity is part of a question's draft key. Never publish it as an
     // ungrouped replacement when its turn couldn't be read.
     let questions = found.iter().any(|ask| matches!(ask.answer, Answer::Questions(..)));
     for ask in &mut found {
         // (These keep which turn asked.)
-        if matches!(ask.answer, Answer::External(_)) { continue; }
+        if matches!(ask.answer, Answer::External(_)) || started.iter().any(|each| each.session == ask.session) { continue; }
         // (By when it asked: a question stays up after its turn, and other turns can follow.)
         match crate::group_turn::asked_in(agents.as_ref(), session, ask.at).await {
             Ok(Some(group)) => ask.card["group"] = json!(group.id),
@@ -802,11 +886,20 @@ async fn found_on(
             Err(_) => {}
         }
     }
+    for ask in &mut found {
+        let who = started.iter().find(|each| each.session == ask.session).map_or(&who, |each| &each.who);
+        // (An agent that went on has other work until its turn ends: then what's left waits.)
+        let waits = ask.card["posted"] != true
+            || !matches!(ask.answer, Answer::External(ExternalAskKind::Proposal)) && !engine.session_running(&ask.session);
+        shape::complete(&mut ask.card, ask.at, who, waits);
+    }
+    // (What can be answered, then what something stands still for, each oldest first.)
     found.sort_by_key(|ask| {
         (
             matches!(ask.answer, Answer::Dismiss)
                 || matches!(ask.answer, Answer::External(ExternalAskKind::Vault))
                     && ask.card["choices"].as_array().is_some_and(Vec::is_empty),
+            ask.card["shown"]["waits"] != true,
             ask.at,
         )
     });
@@ -949,6 +1042,10 @@ async fn reading(
     {
         read["unreadable"] = json!(why);
     }
+    if let Some(source) = &engine.external_asks {
+        let undos = source.takes_back(session);
+        if !undos.is_empty() { read["undos"] = json!(undos); }
+    }
     Ok(read)
 }
 
@@ -993,6 +1090,39 @@ fn marked(asks: &mut [Value]) {
     }
 }
 
+/// The step that waits for what Kuvo asks itself, while it's the only one of its tool running: the
+/// tool, its row and its call.
+async fn running_step(engine: &Engine, kind: ExternalAskKind, session: &str) -> Option<(&'static str, String, String)> {
+    let tools: &[&str] = match kind {
+        ExternalAskKind::Browser => &["browser_ask_code", "browser_ask_user", "browser_sign_in"],
+        ExternalAskKind::Vault => &["vault_run", "browser_sign_in"],
+        // (These don't hold their step: what came of them is a line of its own.)
+        ExternalAskKind::Reset | ExternalAskKind::Project | ExternalAskKind::Proposal => &[],
+    };
+    for &tool in tools {
+        if let Some((row, call)) = engine.active_tool_named(session, tool).await.and_then(|tool| tool.call) {
+            return Some((tool, row, call));
+        }
+    }
+    None
+}
+
+/// The row of a conversation that has the tool call `call`, among its latest.
+async fn row_of(engine: &Engine, session: &str, call: &str) -> Option<String> {
+    let rows = engine.agent_source()?.recent(session, 64).await.ok()?;
+    rows.iter()
+        .find(|row| row["content"].as_array().into_iter().flatten().any(|part| part["type"] == "tool" && part["id"] == call))
+        .and_then(|row| row["id"].as_str().map(str::to_owned))
+}
+
+/// Has a step say what the person answered for it (`tool_words::you_answered` has the words).
+async fn say_on_step(engine: &Engine, session: &str, row: &str, call: &str, said: &str) {
+    let Some(source) = engine.agent_source() else { return };
+    if let Err(error) = source.mark_row(session, row, "answeredAsks", json!({ call: said })).await {
+        eprintln!("Kuvo could not mark an answered step: {error}");
+    }
+}
+
 pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Registry) {
     let here = engine.clone();
     routes.register::<read::Spec, _, _>(Access::Any, move |call| {
@@ -1020,7 +1150,10 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     let answer: events::Status200 = serde_json::from_value(current.clone()).map_err(io::Error::other)?;
                     yield JsonLine::new(answer)?;
                     loop {
+                        let due = next_shows(&here, &session);
                         tokio::select! {
+                            // (What a session it started asks shows here a while after.)
+                            () = timer_fires::sleep(Timer::EngineAsksFollow, due.unwrap_or_default()), if due.is_some() => {},
                             // Listen to the same live asks as the session list. A busy
                             // inventory can go many turns without publishing a snapshot.
                             changed = async {
@@ -1069,6 +1202,40 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let given = serde_json::from_slice::<Value>(&call.request.body).unwrap_or_default();
             let dispatcher = call.dispatcher();
             let target = Target(&dispatcher, &call.request);
+            // (A proposal turned down is no longer among the asks: its record offers this.)
+            if given["answer"] == "again" {
+                crate::consent::live(&here, &call.request.caller, &call.cancel, [&session, &session])?;
+                here.external_asks.as_ref().ok_or_else(gone)?.reopen(&session, &ask)?;
+                return Ok(RouteReply::json::<200>(reply::Status200 {}));
+            }
+            // (Something an agent did at once, or offered: its step has these.)
+            let press = match given["answer"].as_str() {
+                Some("undo") => Some(crate::ProposalPress::Undo),
+                Some("restore") => Some(crate::ProposalPress::Restore),
+                Some("show") => Some(crate::ProposalPress::Show),
+                _ => None,
+            };
+            if let Some(action) = press {
+                crate::consent::live(&here, &call.request.caller, &call.cancel, [&session, &session])?;
+                let asks = here.external_asks.as_ref().ok_or_else(gone)?;
+                asks.press(&session, &ask, action).await?;
+                return Ok(RouteReply::json::<200>(reply::Status200 {}));
+            }
+            // (An answer in the chat, by its message: the person changes it.)
+            if ask.starts_with("msg_ask_") {
+                let answers = given["answers"].as_object().ok_or_else(|| invalid("Send the answers, by each question's key."))?;
+                crate::consent::live(&here, &call.request.caller, &call.cancel, [&session, &session])?;
+                let path = format!("api/session/{}/form/{}/reply", api::segment(&session), api::segment(&ask));
+                target.raw(&here, Method::POST, &path, Some(&json!({"answer": answers})), Default::default(), Duration::from_secs(15))
+                    .await
+                    .map_err(|error| match error {
+                        api::Error::Status(StatusCode::NOT_FOUND, _) => Refusal::new(StatusCode::NOT_FOUND, "That answer can’t be changed any more."),
+                        api::Error::Status(status, message) if status.is_client_error() => Refusal::new(status, message),
+                        api::Error::Status(_, message) => Refusal::new(StatusCode::BAD_GATEWAY, message),
+                        _ => unavailable(),
+                    })?;
+                return Ok(RouteReply::json::<200>(reply::Status200 {}));
+            }
             let found = found_on(&here, &target, &session, true)
                 .await?
                 .into_iter()
@@ -1088,6 +1255,13 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 });
                 let private = kind == ExternalAskKind::Browser && found.card["kind"] == "browser";
                 let decision = match (offered, answer) {
+                    // (An older app only dismisses it, without having shown what it's about.)
+                    _ if kind == ExternalAskKind::Proposal => match answer {
+                        Some("once") if given["dismiss"] != true => ExternalDecision::Once,
+                        Some("reject") => ExternalDecision::Reject,
+                        None if given["dismiss"] == true => ExternalDecision::Reject,
+                        _ => return Err(invalid("Answer once or reject.")),
+                    },
                     _ if private && given["dismiss"] == true => ExternalDecision::Reject,
                     _ if private && given["answers"].is_object() => ExternalDecision::Once,
                     (true, Some("once")) => ExternalDecision::Once,
@@ -1111,7 +1285,10 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                         return Err(invalid(message));
                     }
                 };
-                source.reply(ExternalReply { kind, session: &found.session, id: &ask, decision, item, folder: given.get("folder"),
+                // (Its step runs only until it's answered. One its agent went on from has none: what
+                // runs now is something else.)
+                let step = if found.card["posted"] == true { None } else { running_step(&here, kind, &found.session).await };
+                source.reply(ExternalReply { kind, session: &found.session, id: &ask, decision, item, folder: given.get("folder"), given: &given,
                     sign_in: private.then_some(&given["answers"]),
                     request: &call.request, cancel: &call.cancel }).await?;
                 let named = choices.iter().find(|choice| choice["answer"].as_str() == answer && choice["item"].as_str() == item)
@@ -1122,6 +1299,19 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     (_, Some(item)) if found.card["need"] == "item" => crate::group_turn::Answered::Given { item, always },
                     _ => crate::group_turn::Answered::Allowed { always },
                 };
+                if let Some((tool, row, call)) = step {
+                    let said = match (tool, decision) {
+                        ("browser_ask_code", ExternalDecision::Reject) | ("browser_ask_user", ExternalDecision::Reject) => "cannot",
+                        ("browser_ask_code", _) => "code",
+                        ("browser_ask_user", _) => "page",
+                        (_, ExternalDecision::Reject) => "reject",
+                        _ if private => "typed",
+                        _ if found.card["need"] == "item" => "item",
+                        (_, ExternalDecision::Always) => "always",
+                        _ => "once",
+                    };
+                    say_on_step(&here, &found.session, &row, &call, said).await;
+                }
                 here.group_answered(&found.card, &session, answered);
                 return Ok(RouteReply::json::<200>(reply::Status200 {}));
             }
@@ -1132,6 +1322,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 .as_deref()
                 .map(api::folder_header)
                 .unwrap_or_default();
+            let mut step = None;
             // (A coding agent keeps what Always allows itself.)
             if matches!(found.answer, Answer::Permission)
                 && let Some(decision) = body.as_ref().and_then(|body| body["decision"].as_str())
@@ -1140,6 +1331,10 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 let pending = target.call::<Vec<Value>>(&here, &route).await.map_err(|_| {
                     Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "This computer couldn’t verify the live permission.")
                 })?;
+                step = pending.iter().find(|each| each["id"] == ask[..]).and_then(|each| {
+                    let source = &each["source"];
+                    Some((source["messageID"].as_str()?.to_owned(), source["id"].as_str()?.to_owned()))
+                });
                 crate::consent::allowed(&here, &pending, &ask, decision).await?;
                 crate::consent::live(&here, &call.request.caller, &call.cancel, [&session, &found.session])?;
             }
@@ -1155,6 +1350,20 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 api::Error::Status(_, message) => Refusal::new(StatusCode::BAD_GATEWAY, message),
                 _ => unavailable(),
             })?;
+            // The step says what the person answered. (One allowed by a rule was never asked.)
+            if let (Some((row, call)), Some(answer)) = (step, given["answer"].as_str()) {
+                say_on_step(&here, &found.session, &row, &call, answer).await;
+            }
+            if let (Answer::Elicitation(_), Some(call)) = (&found.answer, found.call.as_deref())
+                && let Some(row) = row_of(&here, &found.session, call).await
+            {
+                let said = match given["answer"].as_str() {
+                    Some("accept") if found.card["mode"] == "url" => "link",
+                    Some("accept") => "form",
+                    _ => "declined",
+                };
+                say_on_step(&here, &found.session, &row, call, said).await;
+            }
             // (What was chosen, never what was typed: a question's answer stays in its conversation.)
             let answered = match (&found.answer, given["answer"].as_str()) {
                 (Answer::Questions(..), _) | (Answer::Elicitation(_), Some("accept")) => crate::group_turn::Answered::Answered,
@@ -1175,6 +1384,9 @@ pub(crate) struct Pending {
     pub session: String,
     pub at: u64,
     pub posted: bool,
+    /// An offer: no work depends on it, so it never counts as needing the person.
+    #[serde(default)]
+    pub offer: bool,
     pub asks: Words,
 }
 
@@ -1202,6 +1414,7 @@ pub(crate) fn include_agents(book: &mut Book, asks: &[crate::AgentWaiting]) {
                 session: ask.session.clone(),
                 at: ask.at,
                 posted: matches!(ask.ask, crate::AgentAsk::PostedQuestion),
+                offer: false,
                 asks: Words {
                     kind: kind.into(),
                     summary,
@@ -1218,6 +1431,7 @@ pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting])
             ExternalAskKind::Reset => ("permission", "asks to use a plan reset"),
             ExternalAskKind::Project => ("permission", "asks to make a project"),
             ExternalAskKind::Browser => ("permission", "asks for help signing in"),
+            ExternalAskKind::Proposal => ("permission", "has a change for you to approve"),
         };
         book.insert(
             format!("{kind}:{}", ask.id),
@@ -1225,6 +1439,7 @@ pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting])
                 session: ask.session.clone(),
                 at: ask.at,
                 posted: ask.posted,
+                offer: ask.kind == ExternalAskKind::Proposal,
                 asks: Words {
                     kind: kind.into(),
                     summary: summary.into(),

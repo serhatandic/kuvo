@@ -21,12 +21,6 @@
    "name": "list_sessions lists the sessions a conversation started, a subagent's call as its conversation's",
    "steps": [
     {
-     "send": "GET kuvo/work/settings",
-     "expect": {
-      "status": 200
-     }
-    },
-    {
      "given": {
       "session": {
        "id": "ses_lead",
@@ -65,6 +59,12 @@
        "title": "Other",
        "directory": "/tmp/api"
       }
+     }
+    },
+    {
+     "send": "GET kuvo/work/settings",
+     "expect": {
+      "status": 200
      }
     },
     {
@@ -1367,8 +1367,42 @@
      "expect": {
       "status": 200,
       "json": {
+       "isError": true,
+       "text": {
+        "<contains>": "Only the user can change your job"
+       }
+      }
+     }
+    },
+    {
+     "given": {
+      "userTurn": "ses_scout"
+     }
+    },
+    {
+     "send": "POST kuvo/agent-tools",
+     "body": {
+      "name": "set_job",
+      "arguments": {
+       "summary": "Keeps CI green.",
+       "details": "Watch main."
+      },
+      "session": "ses_scout"
+     },
+     "expect": {
+      "status": 200,
+      "json": {
        "isError": false,
        "text": "Kept. Kuvo Code shows \"Keeps CI green\" under your name."
+      }
+     }
+    },
+    {
+     "send": "GET kuvo/bots",
+     "expect": {
+      "status": 200,
+      "json": {
+       "bots": [{ "id": "bot_scout1", "job": "Keeps CI green", "jobDetails": "Watch main." }]
       }
      }
     },
@@ -1390,6 +1424,15 @@
      }
     },
     {
+     "given": {
+      "session": {
+       "id": "ses_job",
+       "title": "Job request",
+       "running": true
+      }
+     }
+    },
+    {
      "send": "POST kuvo/agent-tools",
      "body": {
       "name": "set_job",
@@ -1397,7 +1440,7 @@
        "summary": "Anything",
        "details": ""
       },
-      "session": "ses_work"
+      "session": "ses_job"
      },
      "expect": {
       "status": 200,
@@ -1429,12 +1472,6 @@
   {
    "name": "list_sessions keeps to what matters now, and every older session is a search or a page away",
    "steps": [
-    {
-     "send": "GET kuvo/work/settings",
-     "expect": {
-      "status": 200
-     }
-    },
     {
      "given": {
       "session": {
@@ -1503,6 +1540,12 @@
         }
        }
       }
+     }
+    },
+    {
+     "send": "GET kuvo/work/settings",
+     "expect": {
+      "status": 200
      }
     },
     {
@@ -1675,12 +1718,6 @@
    "name": "list_sessions pages a large set of recent sessions",
    "steps": [
     {
-     "send": "GET kuvo/work/settings",
-     "expect": {
-      "status": 200
-     }
-    },
-    {
      "given": {
       "session": {
        "id": "ses_lead",
@@ -1702,6 +1739,12 @@
         }
        }
       }
+     }
+    },
+    {
+     "send": "GET kuvo/work/settings",
+     "expect": {
+      "status": 200
      }
     },
     {
@@ -1746,12 +1789,6 @@
   {
    "name": "list_agents lists bots and what's active, and an older session is still found by name and written to",
    "steps": [
-    {
-     "send": "GET kuvo/work/settings",
-     "expect": {
-      "status": 200
-     }
-    },
     {
      "given": {
       "session": {
@@ -1800,6 +1837,12 @@
        "directory": "/tmp/api",
        "minutesAgo": 30
       }
+     }
+    },
+    {
+     "send": "GET kuvo/work/settings",
+     "expect": {
+      "status": 200
      }
     },
     {

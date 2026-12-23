@@ -74,7 +74,7 @@ test("a followed solo Library notices an outside file disappear", { timeout: 400
   await waitFor(false);
 });
 
-test("artifacts routes: scopes, versions, bytes, prose/code diffs, pin, restore, storage and budget", async t => {
+test("artifacts routes: scopes, versions, bytes, prose/code diffs, pin, restore and storage", async t => {
   const { computer } = await bench(t);
   const box = await computer("Artifacts");
   const project = path.join(realpathSync(box.home), "project");
@@ -183,7 +183,7 @@ test("artifacts routes: scopes, versions, bytes, prose/code diffs, pin, restore,
     assert.deepEqual(pair.json, { style: "pair", from: null, to: 1 });
   });
 
-  await t.test("timeline, pin, restore, storage and budget confirmation", async () => {
+  await t.test("timeline, pin, restore and storage", async () => {
     const tl = await ask("GET", "kuvo/artifacts/timeline?session=ses_code");
     assert.equal(tl.status, 200);
     assert.deepEqual(tl.json.entries.map(e => [e.artifact.name, e.version.n]), [
@@ -206,11 +206,6 @@ test("artifacts routes: scopes, versions, bytes, prose/code diffs, pin, restore,
     const storage = await ask("GET", "kuvo/artifacts/storage");
     assert.equal(storage.status, 200);
     assert.ok(storage.json.older > 0);
-
-    // Lowering budget below older without confirmed returns 400
-    assert.equal((await ask("POST", "kuvo/artifacts/storage", { budget: 0 })).status, 400);
-    // Stale was returns 409
-    assert.equal((await ask("POST", "kuvo/artifacts/storage", { budget: 0, was: 999999, confirmed: true })).status, 409);
 
     const cleared = await ask("POST", "kuvo/artifacts/storage/clear", {});
     assert.equal(cleared.status, 200);

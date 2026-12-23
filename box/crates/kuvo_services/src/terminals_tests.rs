@@ -77,7 +77,7 @@ async fn a_paired_client_types_into_a_terminal_over_its_link() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("workspace")).unwrap();
     let mut routes = Registry::new();
-    register(&mut routes, home.path());
+    register(&mut routes, home.path(), kuvo_store::folders::Folders::default());
     let dispatcher = routes.build(LineTiming::default());
     let request = |method: Method, path: &str, body: &str| DispatchRequest {
         method,

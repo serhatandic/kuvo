@@ -2,6 +2,7 @@
 //! delivered to just the waiting tool, not to its model or the other tools.
 use kuvo_engine::{ExternalAsk, ExternalAskKind, ExternalCard, ExternalDecision, ExternalWaiting};
 use kuvo_protocol::browser::passkey_card;
+use kuvo_protocol::routes::types::GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermission as PermissionCard;
 use kuvo_store::files;
 use serde_json::{Value, json};
 use std::{
@@ -35,26 +36,61 @@ struct State {
     waiting: HashMap<String, Pending>,
     sites: HashMap<String, Instant>,
 }
-fn card(params: &Value) -> Option<ExternalCard> {
+/// How long a page's code is waited for: it's tied to a live challenge.
+const CODE_WAITS: Duration = Duration::from_secs(900);
+const NOT_NOW: &str = "I Can’t Now";
+
+fn card(at: u64, params: &Value) -> Option<ExternalCard> {
     // A recent passkey challenge for this site can outlive the page
-    // that asked. A sign-in with live fields still needs those fields.
-    if params["kind"] != "signIn" || (params["username"] != true && params["password"] != true) {
-        return passkey_card(params).map(ExternalCard::Browser);
+    // that asked. Live fields (a sign-in's, a code's) are still what it needs.
+    let fields: &[_] = match params["kind"].as_str()? {
+        "signIn" => &[("username", "Email or username"), ("password", "Password")],
+        "code" => &[("code", "Code")],
+        _ => &[],
+    };
+    let code = params["kind"] == "code";
+    let questions: Vec<_> = fields.iter().filter(|(key, _)| code || params[key] == true).map(|(key, label)| {
+        json!({"key":key,"question":label,"masked":*key == "password","custom":true,"multiple":false,"required":true})
+    }).collect();
+    if questions.is_empty() {
+        return step(params).map(ExternalCard::Browser);
     }
     let host = params["host"].as_str()?;
-    let mut questions = Vec::new();
-    for (key, label) in [("username", "Email or username"), ("password", "Password")] {
-        if params[key] == true {
-            questions.push(json!({"key":key,"question":label,"masked":key == "password",
-                "custom":true,"multiple":false,"required":true}));
-        }
-    }
+    let said = |field: &str| params[field].as_str().filter(|words| !words.trim().is_empty());
+    let title = if code { format!("Enter the code {host} sent you") } else { format!("Sign in to {host}") };
     let mut shown = json!({"kind":"browser","id":params["id"],"session":params["session"],
-        "title":format!("Sign in to {host}"),"questions":questions});
+        "title":title,"questions":questions,
+        "shown":{"title":title,"about":"page","waits":true,"no":NOT_NOW,"yes":if code { "Enter Code" } else { "Sign In" },
+            "note":if code { "The code goes into the page, not the chat." } else { "This goes into the page, not the chat." }}});
+    if let Some(why) = said("prompt") {
+        shown["shown"]["why"] = json!(why);
+    }
+    if code {
+        shown["shown"]["until"] = json!(at + CODE_WAITS.as_millis() as u64);
+    }
     if params["group"].is_string() {
         shown["group"] = params["group"].clone();
     }
     serde_json::from_value(shown).ok().map(ExternalCard::SignIn)
+}
+
+/// A step on a page only the person can do, or a sign-in this browser can't: nothing to type here.
+fn step(params: &Value) -> Option<PermissionCard> {
+    if params["passkey"] == true {
+        return passkey_card(params);
+    }
+    let said = |field: &str| params[field].as_str().filter(|words| !words.trim().is_empty());
+    let (host, instruction) = (said("host")?, said("instruction").filter(|_| params["kind"] == "action")?);
+    let title = format!("Do one step on {host}");
+    let choice = |answer, title| json!({"answer":answer,"title":title,"named":null,"placeholder":null,"help":null,"spoken":null});
+    let mut card = json!({"kind":"permission","id":params["id"],"session":params["session"],
+        "title":title,"message":instruction,"command":null,"files":[],"resources":[],
+        "choices":[choice("once", "Done"), choice("reject", NOT_NOW)],
+        "shown":{"title":title,"about":"page","waits":true,"why":instruction}});
+    if params["group"].is_string() {
+        card["group"] = params["group"].clone();
+    }
+    serde_json::from_value(card).ok()
 }
 
 impl BrowserAsks {
@@ -77,7 +113,7 @@ impl BrowserAsks {
                 if sessions.is_some_and(|ids| !ids.iter().any(|id| id == session)) {
                     return None;
                 }
-                Some(ExternalAsk { at: pending.at, card: card(&pending.params)? })
+                Some(ExternalAsk { at: pending.at, card: card(pending.at, &pending.params)? })
             })
             .collect()
     }
@@ -104,7 +140,7 @@ impl BrowserAsks {
         if claim.params["session"] != session {
             return false;
         }
-        let Some(shown) = card(&claim.params) else { return false };
+        let Some(shown) = card(0, &claim.params) else { return false };
         let answer = match (decision, shown) {
             (ExternalDecision::Reject, _) => json!({"type":"declined"}),
             (ExternalDecision::Once, ExternalCard::Browser(_)) if claim.params["kind"] == "action" => json!({"type":"done"}),
@@ -113,7 +149,7 @@ impl BrowserAsks {
                 if values.len() != card.questions.len() {
                     return false;
                 }
-                let mut answer = json!({"type":"signIn"});
+                let mut answer = json!({"type":claim.params["kind"]});
                 for field in card.questions {
                     let Some(value) = values.get(&field.key).and_then(Value::as_str).filter(|v| !v.is_empty()) else {
                         return false;
@@ -256,7 +292,7 @@ impl BrowserAsks {
             ()=cancel.cancelled()=>json!({"type":"cancelled"}),
             // A code is tied to a live challenge; sign-in and manual approval
             // remain available for the lifetime of their originating page.
-            ()=tokio::time::sleep(Duration::from_secs(900)), if params["kind"] == "code" =>json!({"type":"timedOut"}),
+            ()=tokio::time::sleep(CODE_WAITS), if params["kind"] == "code" =>json!({"type":"timedOut"}),
         }
     }
 }
@@ -368,9 +404,12 @@ mod tests {
         };
         let action = start("action");
         changes.changed().await.unwrap();
-        assert!(asks.session_cards(&sessions).is_empty());
+        let title = |asks: &BrowserAsks| {
+            let ExternalCard::Browser(card) = &asks.session_cards(&sessions)[0].card else { panic!() };
+            card.title.clone()
+        };
         asks.mark_passkey("other.test");
-        assert!(asks.session_cards(&sessions).is_empty());
+        assert_eq!(title(&asks), "Do one step on fixture.test");
         asks.mark_passkey("fixture.test");
         assert!(asks.session_cards(&["ses_elsewhere".into()]).is_empty());
         let id = asks.pending()[0]["id"].as_str().unwrap().to_string();
@@ -394,20 +433,58 @@ mod tests {
         assert!(asks.session_cards(&sessions).is_empty());
         assert!(!asks.answer_card("ses_fixture", &id, ExternalDecision::Once, None));
 
-        for kind in ["code", "signIn"] {
+        changes.borrow_and_update();
+        let pending = start("signIn");
+        changes.changed().await.unwrap();
+        let cards = asks.session_cards(&sessions);
+        let ExternalCard::Browser(card) = &cards[0].card else {
+            panic!()
+        };
+        assert_eq!(card.choices.len(), 1);
+        assert_eq!(json!(card)["choices"][0]["title"], "Decline");
+        assert!(!asks.answer_card("ses_fixture", &card.id, ExternalDecision::Once, None));
+        assert!(asks.answer_card("ses_fixture", &card.id, ExternalDecision::Reject, None));
+        assert_eq!(pending.await.unwrap()["type"], "declined");
+    }
+
+    /// A code or a step an agent needs shows in its conversation, with or without a passkey asked
+    /// for there before: nobody else could give it, and the agent stood still until it ran out.
+    #[tokio::test]
+    async fn a_code_and_a_step_show_in_the_asking_conversation() {
+        let home = tempfile::tempdir().unwrap();
+        let asks = BrowserAsks::for_home(home.path());
+        let mut changes = asks.changes();
+        let sessions = ["ses_fixture".to_string()];
+        for passkey in [false, true] {
+            if passkey { asks.mark_passkey("shop.example"); }
             changes.borrow_and_update();
-            let pending = start(kind);
+            let pending = tokio::spawn({
+                let asks = asks.clone();
+                async move { asks.ask(json!({"kind":"code","session":"ses_fixture","host":"shop.example","prompt":"The SMS to 42"}), &CancellationToken::new()).await }
+            });
             changes.changed().await.unwrap();
             let cards = asks.session_cards(&sessions);
-            let ExternalCard::Browser(card) = &cards[0].card else {
-                panic!()
-            };
-            assert_eq!(card.choices.len(), 1);
-            assert_eq!(json!(card)["choices"][0]["title"], "Decline");
-            assert!(!asks.answer_card("ses_fixture", &card.id, ExternalDecision::Once, None));
-            assert!(asks.answer_card("ses_fixture", &card.id, ExternalDecision::Reject, None));
-            assert_eq!(pending.await.unwrap()["type"], "declined");
+            let ExternalCard::SignIn(card) = &cards[0].card else { panic!("no field for the code") };
+            let shown = json!(card)["shown"].clone();
+            assert_eq!(shown["title"], "Enter the code shop.example sent you");
+            assert_eq!((&shown["why"], &shown["yes"], &shown["no"]), (&json!("The SMS to 42"), &json!("Enter Code"), &json!("I Can’t Now")));
+            assert_eq!(shown["until"].as_u64(), Some(cards[0].at + 900_000));
+            assert_eq!(asks.card_waiting().len(), 1);
+            assert!(!asks.answer_card("ses_fixture", &card.id, ExternalDecision::Once, Some(&json!({"code":""}))));
+            assert!(asks.answer_card("ses_fixture", &card.id, ExternalDecision::Once, Some(&json!({"code":"123456"}))));
+            assert_eq!(pending.await.unwrap(), json!({"type":"code","code":"123456"}));
         }
+        changes.borrow_and_update();
+        let pending = tokio::spawn({
+            let asks = asks.clone();
+            async move { asks.ask(json!({"kind":"action","session":"ses_fixture","host":"bank.example","instruction":"Approve it on your phone"}), &CancellationToken::new()).await }
+        });
+        changes.changed().await.unwrap();
+        let cards = asks.session_cards(&sessions);
+        let ExternalCard::Browser(card) = &cards[0].card else { panic!() };
+        assert_eq!(json!(card)["shown"]["why"], "Approve it on your phone");
+        assert!(asks.answer_card("ses_fixture", &card.id, ExternalDecision::Once, None));
+        assert_eq!(pending.await.unwrap()["type"], "done");
     }
 
     #[tokio::test(start_paused = true)]

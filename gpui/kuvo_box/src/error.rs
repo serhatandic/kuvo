@@ -31,6 +31,8 @@ pub struct Refusal {
     pub title: Option<String>,
     /// Why, as a word a client maps (`{"reason"}`).
     pub reason: Option<String>,
+    /// Which of the texts sent it's about (`{"field"}`), where it's about one.
+    pub field: Option<String>,
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
     /// The box hasn't the route at all (`404` with nothing said): perhaps one from before it, but
     /// never said to be (it may be on the same version, its way there refusing): a client may fall
@@ -79,6 +81,7 @@ impl Refusal {
         let message = object.and_then(|o| o.get("message")).and_then(|m| m.as_str()).filter(|words| meaningful(status, words)).map(str::to_owned);
         let title = object.and_then(|o| o.get("title")).and_then(|t| t.as_str()).map(str::to_owned);
         let reason = object.and_then(|o| o.get("reason")).and_then(|r| r.as_str()).map(str::to_owned);
+        let field = object.and_then(|o| o.get("field")).and_then(|f| f.as_str()).map(str::to_owned);
         let action = object.and_then(|o| o.get("action")).and_then(|a| serde_json::from_value::<Offered>(a.clone()).ok()).filter(|a| !a.label.is_empty() && !a.route.is_empty());
         let until = object.and_then(|o| o.get("until")).and_then(serde_json::Value::as_i64).filter(|until| *until > 0);
         let older_box = status == 404 && message.is_none();
@@ -94,7 +97,7 @@ impl Refusal {
         let message = message
             .or(plain)
             .unwrap_or_else(|| UNSAID.to_owned());
-        Refusal { status, message, title, reason, older_box, action, until }
+        Refusal { status, message, title, reason, field, older_box, action, until }
     }
 
     /// The action is carried as a route identifier. Only the app runs the existing Pair Again flow.

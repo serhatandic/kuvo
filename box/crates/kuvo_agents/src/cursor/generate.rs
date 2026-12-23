@@ -1,6 +1,6 @@
 //! A tool-free one-off answer from Cursor's SDK in a disposable sidecar call.
 
-use super::{Shared, worker};
+use super::{Shared, projection, worker};
 use crate::session::ModelRef;
 use serde_json::json;
 use std::{
@@ -16,7 +16,7 @@ pub(super) async fn answer(
     prompt: &str,
     model: Option<&ModelRef>,
 ) -> io::Result<String> {
-    let Some((api_key, _)) = shared.api_key() else {
+    let Some((api_key, credential)) = shared.api_key() else {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Sign in to Cursor in Settings › Accounts.",
@@ -28,6 +28,10 @@ pub(super) async fn answer(
             "Cursor needs a model for a one-off answer.",
         ));
     };
+    let selection = {
+        let cat = shared.current_catalog(&api_key, &credential, false).await?;
+        shared.validated_selection(&cat, model)?
+    };
     let (bun, runtime_dir) = shared.ensure_runtime().await?;
     let scratch = shared.home.run().join("agents/tmp");
     kuvo_store::files::private_folder(&scratch)?;
@@ -36,7 +40,7 @@ pub(super) async fn answer(
     std::fs::create_dir_all(&store)?;
     let params = json!({
         "apiKey": api_key,
-        "model": {"id": model.id},
+        "model": selection,
         "cwd": folder.path().to_string_lossy(),
         "store": store.to_string_lossy(),
         "prompt": prompt,
@@ -50,7 +54,10 @@ pub(super) async fn answer(
         ANSWER,
     )
     .await?
-    .map_err(|error| io::Error::other(error.message))?;
+    .map_err(|error| {
+        let details = error.details();
+        io::Error::other(projection::classify_error(error.message, &details, &model.id, kuvo_store::now_ms_u64()).message)
+    })?;
     let text = result["text"].as_str().unwrap_or_default();
     if text.trim().is_empty() {
         Err(io::Error::other("Cursor didn't answer."))

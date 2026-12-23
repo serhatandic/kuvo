@@ -22,7 +22,7 @@ use kuvo_protocol::{
         get_kuvo_artifacts, get_kuvo_artifacts_id, get_kuvo_artifacts_id_versions_n,
         get_kuvo_artifacts_id_versions_n_changes, get_kuvo_artifacts_storage,
         get_kuvo_artifacts_timeline, get_kuvo_setup_outputs, get_kuvo_setup_outputs_events,
-        post_kuvo_artifacts_id_pin, post_kuvo_artifacts_id_restore, post_kuvo_artifacts_storage,
+        post_kuvo_artifacts_id_pin, post_kuvo_artifacts_id_restore,
         post_kuvo_artifacts_storage_clear,
     },
     shape::{Primitive, Shape},
@@ -393,31 +393,6 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
             let store = h.store()?;
             store.settled().await;
             Ok(RouteReply::json_as_kept::<200>(json!(store.storage().map_err(open_refusal)?)))
-        }
-    });
-
-    let h = handle.clone();
-    registry.register::<post_kuvo_artifacts_storage::Spec, _, _>(Access::Any, move |call| {
-        let (h, raw) = (h.clone(), call.request.body.clone());
-        async move {
-            let store = h.store()?;
-            store.settled().await;
-            let given = parse_json_body(&raw);
-            let budget = given.get("budget").and_then(Value::as_f64).filter(|b| b.is_finite() && *b >= 0.0)
-                .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Say the budget for older versions, in bytes (budget)."))?;
-            let current = store.storage().map_err(open_refusal)?;
-            if given.get("was").is_some_and(|w| w.as_f64() != Some(current.budget as f64))
-                || given.get("wasOlder").is_some_and(|w| w.as_f64() != Some(current.older as f64))
-            {
-                return Err(Refusal::new(StatusCode::CONFLICT, "It changed since you read it."));
-            }
-            let confirmed = given.get("confirmed").and_then(Value::as_bool) == Some(true);
-            match store.set_budget(budget.floor() as u64, confirmed) {
-                Ok(Some(msg)) => Err(Refusal::new(StatusCode::BAD_REQUEST, msg)),
-                Ok(None) => Ok(RouteReply::json_as_kept::<200>(json!(store.storage().map_err(open_refusal)?))),
-                Err(StoreError::UnsupportedFormat(msg)) => Err(unsupported_refusal(msg)),
-                Err(err) => Err(Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())),
-            }
         }
     });
 

@@ -58,6 +58,8 @@ mod fleet_tests;
 
 #[path = "skill_editor.rs"]
 pub mod skill_editor;
+#[path = "skill_proposals.rs"]
+pub mod skill_proposals;
 #[path = "skill_import.rs"]
 mod skill_import;
 #[path = "list_state.rs"]
@@ -155,6 +157,8 @@ pub struct MarketplaceService {
     fleet_flows: fleet::FleetFlows,
     /// This computer's bots, for Add Agent: given once its box has them.
     agent_bots: std::sync::OnceLock<Arc<dyn AgentBots>>,
+    /// The open proposals, read again as the skills they're about change.
+    pub(super) proposals: std::sync::OnceLock<crate::proposals::Proposals>,
     pub(super) tool_relay: std::sync::OnceLock<kuvo_agents::tool_relay::ToolRelay>,
     /// Whether this computer's copy of the list is known to be the main computer's.
     pub(super) list: list_state::ListCheck,
@@ -174,7 +178,7 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), proposals: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
             list: Default::default(),
         }
     }
@@ -187,6 +191,12 @@ impl MarketplaceService {
     /// Native coding agents' command processes, in addition to the OpenCode server statuses.
     pub fn give_tool_relay(&self, relay: kuvo_agents::tool_relay::ToolRelay) {
         let _ = self.tool_relay.set(relay);
+    }
+
+    /// Skills are proposed through `proposals` from here on.
+    pub fn give_proposals(self: &Arc<Self>, proposals: &crate::proposals::Proposals) {
+        proposals.register(skill_proposals::KIND, Arc::new(skill_proposals::SkillProposals(self.clone())));
+        let _ = self.proposals.set(proposals.clone());
     }
 
     /// This computer's bots, for Add Agent.

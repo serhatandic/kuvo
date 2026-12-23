@@ -54,6 +54,12 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
+/// The moment after an answer in which the next card takes no press (`ask_card::SETTLES`), over.
+fn settled(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(kuvo::ask_card::SETTLES);
+    cx.run_until_parked();
+}
+
 /// Opens `session` and hands it what its follow would.
 fn open_session(workspace: &Entity<Workspace>, session: &str, cx: &mut VisualTestContext) -> Entity<Composer> {
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(session, window, cx));
@@ -623,8 +629,21 @@ fn open_asking(workspace: &Entity<Workspace>, session: &str, cx: &mut VisualTest
 
 /// Whether the keyboard is on the card (or its line).
 fn card_has_keys(card: &Entity<kuvo::ask_card::AskCard>, cx: &mut VisualTestContext) -> bool {
-    let focus = card.read_with(cx, |card, cx| card.focus_handle_any(cx));
+    let focus = card.read_with(cx, |card, cx| gpui::Focusable::focus_handle(card, cx));
     cx.update(|window, cx| focus.contains_focused(window, cx))
+}
+
+/// Whether the keyboard is in the message box.
+fn box_has_keys(view: &Entity<kuvo::conversation::ConversationView>, cx: &mut VisualTestContext) -> bool {
+    let field = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
+    cx.update(|window, cx| field.focus_handle(cx).is_focused(window))
+}
+
+/// From the message box to the card, and the moment it waits before its keys answer.
+fn to_card(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    quiet(cx);
 }
 
 /// The moment a card waits, still, before its keys answer.
@@ -683,7 +702,7 @@ fn integration_form_sends_typed_answers_and_returns_the_keyboard(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn integration_links_can_open_decline_or_cancel_and_other_requests_only_dismiss(cx: &mut TestAppContext) {
+fn integration_links_can_open_or_decline_and_other_requests_only_dismiss(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let link = |id| json!({"session":"ses_limits","kind":"elicitation","mode":"url","id":id,
         "server":"tickets","message":"login","title":"tickets","url":"https://tickets.example/login","dismiss":true});
@@ -696,10 +715,13 @@ fn integration_links_can_open_decline_or_cancel_and_other_requests_only_dismiss(
     click(cx, "integration-open");
     assert_eq!(cx.opened_url().as_deref(), Some("https://tickets.example/login"));
     assert_eq!(reply("a"), Some(json!({"answer":"accept"})));
+    settled(cx);
     click(cx, "integration-decline");
     assert_eq!(reply("b"), Some(json!({"answer":"decline"})));
-    click(cx, "ask-dismiss");
-    assert_eq!(reply("c"), Some(json!({"dismiss":true})));
+    settled(cx);
+    click(cx, "integration-decline");
+    assert_eq!(reply("c"), Some(json!({"answer":"decline"})));
+    settled(cx);
     for id in ["integration-url","integration-open","integration-decline","integration-send"] {
         assert!(bounds(cx, id).is_none());
     }
@@ -708,59 +730,136 @@ fn integration_links_can_open_decline_or_cancel_and_other_requests_only_dismiss(
 }
 
 #[gpui::test]
-fn a_permission_shows_in_the_composers_place_and_is_answered_through_the_box(cx: &mut TestAppContext) {
+fn a_permission_shows_over_the_message_box_and_is_answered_through_the_box(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission()]);
     let (workspace, cx) = open(cx, stand_in.clone());
-    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    let (view, card) = open_asking(&workspace, "ses_limits", cx);
+    let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis");
 
-    // The card, as the box words it, in the composer's place; the keyboard's on it.
-    assert!(bounds(cx, "ask-card").is_some());
-    assert!(bounds(cx, "composer-card").is_none());
-    assert!(bounds(cx, "ask-choice-always").is_some());
+    // The card is over the message box, which keeps its place and the keyboard.
+    let (at, composer) = (bounds(cx, "ask-card").expect("the card"), bounds(cx, "composer-card").expect("the message box"));
+    assert!(at.bottom() <= composer.top(), "{at:?} {composer:?}");
+    assert!(bounds(cx, "ask-waits").is_some(), "something stands still for it");
+    assert!(box_has_keys(&view, cx));
+
+    // Shift+Tab goes to it, Escape folds it to its line and answers nothing, and the keyboard is
+    // the message box's again.
+    to_card(cx);
     assert!(card_has_keys(&card, cx));
-
-    // Escape opens the line for your words; what's written goes as Don't Allow, with them.
-    quiet(cx);
     cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(bounds(cx, "ask-card").is_none() && bounds(cx, "ask-stack").is_some());
+    assert!(box_has_keys(&view, cx));
+    assert!(answers().is_empty());
+
+    // From the line and back into the card, to its line for your words.
+    to_card(cx);
+    click(cx, "ask-choice-instead");
     assert!(bounds(cx, "ask-instead").is_some());
     // A number typed there is words, never an answer (pressed as keys, as the keyboard sends them).
     cx.simulate_keystrokes("1 2 space");
     cx.run_until_parked();
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis").is_empty(), "nothing was answered");
+    assert!(answers().is_empty(), "nothing was answered");
     cx.simulate_input("Use the redis package we already have");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis");
-    assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "instead", "message": "12 Use the redis package we already have" })));
+    assert_eq!(answers().last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "instead", "message": "12 Use the redis package we already have" })));
 
-    // Answered: the composer is back, with the keyboard.
+    // Answered: the keyboard is back in the message box.
     assert!(bounds(cx, "ask-card").is_none());
-    assert!(bounds(cx, "composer-card").is_some());
-    let field = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().read(cx).field().clone());
-    assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)));
+    assert!(box_has_keys(&view, cx));
 }
 
-/// Return and Escape give the answers the box marks them with, and the card says where it is in
+/// What's written in the message box is a message: a card that comes meanwhile is one line, and
+/// writing folds one that's open.
+#[gpui::test]
+fn an_ask_never_takes_the_keyboard_and_folds_while_you_write(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_asking(&workspace, "ses_limits", cx);
+    let ask = |id: &str| {
+        let mut ask = kuvo::stand_in::redis_permission();
+        ask["id"] = json!(id);
+        ask
+    };
+    let take = |asks: Vec<serde_json::Value>, cx: &mut VisualTestContext| {
+        let asks: kuvo_box::asks::Asks = serde_json::from_value(json!({ "asks": asks })).unwrap();
+        view.update(cx, |view, cx| view.take_asks(asks, cx));
+        cx.run_until_parked();
+    };
+    assert!(box_has_keys(&view, cx));
+    cx.simulate_input("And write a test");
+    cx.run_until_parked();
+    take(vec![ask("one")], cx);
+    assert!(bounds(cx, "ask-card").is_none() && bounds(cx, "ask-stack").is_some(), "it comes as its line");
+    assert!(box_has_keys(&view, cx));
+    cx.simulate_keystrokes("1 enter");
+    cx.run_until_parked();
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/one").is_empty());
+
+    // Nothing being written, one more opens the card, and the first letter folds it.
+    take(vec![ask("one"), ask("two")], cx);
+    assert!(bounds(cx, "ask-card").is_some());
+    assert!(box_has_keys(&view, cx));
+    cx.simulate_input("y");
+    cx.run_until_parked();
+    assert!(bounds(cx, "ask-card").is_none() && bounds(cx, "ask-stack").is_some());
+
+    // It opens itself only once: neither the same asks again nor the conversation opened again do.
+    cx.simulate_keystrokes("backspace");
+    take(vec![ask("one"), ask("two")], cx);
+    assert!(bounds(cx, "ask-card").is_none());
+    click(cx, "ask-stack");
+    assert!(bounds(cx, "ask-card").is_some());
+}
+
+/// Every answer is a button Tab comes to.
+#[gpui::test]
+fn a_cards_answers_are_reached_with_tab_and_pressed_with_return(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission()]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis");
+    to_card(cx);
+    let press = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+        cx.run_until_parked();
+    };
+    // The first of its buttons: the fold.
+    cx.simulate_keystrokes("tab");
+    assert!(card_has_keys(&card, cx));
+    press(cx);
+    assert!(answers().is_empty(), "Return is the button's, not the card's");
+    assert!(bounds(cx, "ask-stack").is_some());
+    to_card(cx);
+    // Fold, Instead, Don't Allow.
+    cx.simulate_keystrokes("tab tab tab");
+    press(cx);
+    assert_eq!(answers().last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "reject" })));
+}
+
+/// Return gives the answer the box marks it with, Escape none, and the card says where it is in
 /// the box's words (#5617): the app picks no default of its own.
 #[gpui::test]
 fn a_cards_keys_give_the_answers_its_box_marks(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut marked = kuvo::stand_in::redis_permission();
-    // (Return: Don't Allow, where the app's own would be Allow Once; Escape: nothing.)
-    marked["keys"] = json!({ "return": "reject" });
+    marked["keys"] = json!({ "return": "reject", "escape": "once" });
     marked["of"] = json!("First of two");
     let mut second = kuvo::stand_in::redis_permission();
     second["id"] = json!("per_push");
     stand_in.set_asks("ses_limits", vec![marked, second]);
     let (workspace, cx) = open(cx, stand_in.clone());
-    let (_, card) = open_asking(&workspace, "ses_limits", cx);
-    assert!(card_has_keys(&card, cx));
+    open_asking(&workspace, "ses_limits", cx);
     assert!(bounds(cx, "ask-pager").is_some());
-    quiet(cx);
+    to_card(cx);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(bounds(cx, "ask-instead").is_none(), "Escape gives nothing here");
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis").is_empty(), "Escape only folds");
+    to_card(cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis");
@@ -778,37 +877,37 @@ fn a_cards_keys_wait_until_its_been_still_a_moment_and_a_held_key_answers_nothin
     let (_, card) = open_asking(&workspace, "ses_limits", cx);
     assert_eq!(card.read_with(cx, |card, _| card.place().words()), Some("1 of 2".into()));
 
-    // As it comes, a key (a Return meant for the composer) answers nothing.
+    // As the keyboard comes to it, a key (a Return meant for the message box) answers nothing.
+    cx.simulate_keystrokes("shift-tab enter");
+    cx.run_until_parked();
+    assert!(card_has_keys(&card, cx));
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis").is_empty());
+
+    // Typing keeps it waiting, and a number is no answer to a permission.
+    quiet(cx);
+    cx.simulate_keystrokes("1 s t e p");
+    cx.executor().advance_clock(kuvo::ask_card::QUIET / 2);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis").is_empty());
 
-    // Typing (a "run step 2" meant for elsewhere) keeps it waiting: the 2 after "step" answers
-    // nothing, however long the card has been there.
+    // Still a moment: Return, Allow Once, for the first; the second shows next.
     quiet(cx);
-    cx.simulate_keystrokes("s t e p");
-    cx.executor().advance_clock(kuvo::ask_card::QUIET / 2);
-    cx.simulate_keystrokes("2");
-    cx.run_until_parked();
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis").is_empty());
-
-    // Still a moment: 2, Always Allow, for the first; the second shows next.
-    quiet(cx);
-    cx.simulate_keystrokes("2");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis");
-    assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "always" })));
+    assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "once" })));
     assert_eq!(card.read_with(cx, |card, _| card.place().shown().map(str::to_owned)), Some("per_push".into()));
 
-    // The 2 held down, repeating, doesn't answer the one that took its place: neither at once, nor
+    // Return held down, repeating, doesn't answer the one that took its place: neither at once, nor
     // after a moment.
-    let held = gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("2").unwrap(), is_held: true, prefer_character_input: false };
+    let held = gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("enter").unwrap(), is_held: true, prefer_character_input: false };
     cx.simulate_event(held.clone());
     quiet(cx);
     cx.simulate_event(held);
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_push").is_empty());
-    cx.simulate_keystrokes("1");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_push");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "once" })));
@@ -822,13 +921,22 @@ fn a_key_meant_for_an_ask_answered_elsewhere_doesnt_answer_the_one_that_takes_it
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second.clone()]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let (view, card) = open_asking(&workspace, "ses_limits", cx);
-    quiet(cx);
+    to_card(cx);
 
-    // The first is answered on the phone: the second takes its place, and a Return meant for the
-    // first, pressed as it does, answers nothing.
+    // The first is answered on the phone while the keyboard is in it: it stays where it is, says
+    // so, and a Return meant for it answers nothing.
     stand_in.set_asks("ses_limits", vec![second]);
     let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_limits").unwrap());
     view.update(cx, |view, cx| view.take_asks(asks, cx));
+    cx.run_until_parked();
+    assert_eq!(card.read_with(cx, |card, _| card.place().shown().map(str::to_owned)).as_deref(), Some("per_redis"));
+    assert!(bounds(cx, "ask-said").is_some() && bounds(cx, "ask-choice-once").is_none());
+    quiet(cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis").is_empty());
+    // Closed, the second takes its place, and a Return pressed as it does answers nothing.
+    click(cx, "ask-close");
     assert!(!card.read_with(cx, |card, cx| card.takes_keys(cx)));
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -850,9 +958,9 @@ fn answer_racing_the_boxs_word(before: bool, cx: &mut TestAppContext) {
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second.clone()]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let (view, card) = open_asking(&workspace, "ses_limits", cx);
-    quiet(cx);
+    to_card(cx);
     let gone: kuvo_box::asks::Asks = serde_json::from_value(json!({ "asks": [second] })).unwrap();
-    // Allow Once, picked: its reply is on its way until the window runs on.
+    // Allow Once, pressed: its reply is on its way until the window runs on.
     card.update_in(cx, |card, window, cx| card.choose(0, window, cx));
     if before {
         view.update(cx, |view, cx| view.take_asks(gone.clone(), cx));
@@ -869,7 +977,7 @@ fn answer_racing_the_boxs_word(before: bool, cx: &mut TestAppContext) {
     // swallowed by what became of the one before.
     assert!(!card.read_with(cx, |card, cx| card.takes_keys(cx)));
     quiet(cx);
-    cx.simulate_keystrokes("1");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_push").len(), 1);
 }
@@ -892,20 +1000,112 @@ fn after_an_answer_in_your_own_words_the_next_card_has_the_keyboard(cx: &mut Tes
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let (_, card) = open_asking(&workspace, "ses_limits", cx);
-    quiet(cx);
-    // Tell It What to Do Instead, in your words.
-    cx.simulate_keystrokes("escape");
+    to_card(cx);
+    // Something Else…, in your words.
+    click(cx, "ask-choice-instead");
     cx.simulate_input("Not yet");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(card.read_with(cx, |card, _| card.place().shown().map(str::to_owned)), Some("per_push".into()));
-    // The next card has the keyboard: its 1, once it's been still, answers it.
+    // The next card has the keyboard: its Return, once it's been still, answers it.
     assert!(card_has_keys(&card, cx));
     quiet(cx);
-    cx.simulate_keystrokes("1");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_push");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "once" })));
+}
+
+/// An ask nobody's at just goes as it's answered elsewhere: there's nothing to close.
+#[gpui::test]
+fn an_ask_answered_elsewhere_goes_by_itself_unless_someone_is_at_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission()]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, card) = open_asking(&workspace, "ses_limits", cx);
+    let none = || serde_json::from_value::<kuvo_box::asks::Asks>(json!({ "asks": [] })).unwrap();
+    view.update(cx, |view, cx| view.take_asks(none(), cx));
+    cx.run_until_parked();
+    assert!(!card.read_with(cx, |card, _| card.is_asking()));
+
+    // Under the pointer it stays, and folding it lets it go too.
+    let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_limits").unwrap());
+    view.update(cx, |view, cx| view.take_asks(asks, cx));
+    cx.run_until_parked();
+    let at = bounds(cx, "ask-line").expect("who asks").center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    view.update(cx, |view, cx| view.take_asks(none(), cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "ask-close").is_some());
+    click(cx, "ask-collapse");
+    assert!(!card.read_with(cx, |card, _| card.is_asking()), "folded, it goes");
+}
+
+/// While the computer that asks is away, its card can be read, and nothing on it can be pressed;
+/// back again, it's answered as before.
+#[gpui::test]
+fn a_card_rests_while_its_computer_is_away(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let mut ask = kuvo::stand_in::redis_permission();
+    ask["session"] = json!("ses_releases");
+    devbox.set_asks("ses_releases", vec![ask]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_asking(&workspace, "ses_releases", cx);
+    devbox.set_down(true);
+    stand_in.setup_away("key_devbox", NOW - 5. * 60_000., false);
+    let nearest = workspace.read_with(cx, |workspace, _| workspace.client().clone());
+    view.update(cx, |view, cx| view.read_again_now(&nearest, cx));
+    cx.run_until_parked();
+    let answers = || devbox.seen_at("POST", "kuvo/sessions/ses_releases/asks/per_redis").len() + stand_in.seen_at("POST", "kuvo/sessions/ses_releases/asks/per_redis").len();
+    assert!(bounds(cx, "ask-said").is_some(), "it says why");
+    click(cx, "ask-choice-once");
+    to_card(cx);
+    quiet(cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(answers(), 0);
+
+    devbox.set_down(false);
+    stand_in.set_away("key_devbox", false);
+    let nearest = workspace.read_with(cx, |workspace, _| workspace.client().clone());
+    view.update(cx, |view, cx| view.read_again_now(&nearest, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "ask-said").is_none());
+    click(cx, "ask-choice-once");
+    assert_eq!(answers(), 1);
+}
+
+/// A computer whose Kuvo is from before every ask said the same things is asked and answered as
+/// ever.
+#[gpui::test]
+fn asks_of_a_computer_from_before_the_one_shape_show_and_are_answered(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut code = json!({ "kind": "browser", "id": "browser_x", "title": "Sign in to x.com",
+        "questions": [{ "key": "password", "question": "Password", "masked": true, "multiple": false, "required": true, "custom": true }] });
+    let mut form = json!({ "id": "ticket", "kind": "elicitation", "mode": "form", "server": "tickets", "title": "Tickets", "message": "Which project?", "fields": [], "dismiss": true });
+    code["session"] = json!("ses_limits");
+    form["session"] = json!("ses_limits");
+    let cards = [
+        (kuvo::stand_in::redis_permission(), "per_redis", "ask-choice-once"),
+        (kuvo::stand_in::vault_ask(), "q_redis", "ask-choice-once-itm_redis"),
+        (code, "browser_x", "ask-dismiss"),
+        (form, "ticket", "integration-send"),
+    ];
+    let cards = cards.map(|(mut ask, id, press)| {
+        ask.as_object_mut().unwrap().remove("shown");
+        (ask, id, press)
+    });
+    stand_in.set_asks_before_shown("ses_limits", cards.iter().map(|(ask, ..)| ask.clone()).collect());
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    for (_, id, press) in &cards {
+        assert_eq!(card.read_with(cx, |card, _| card.place().shown().map(str::to_owned)).as_deref(), Some(*id));
+        click(cx, press);
+        assert_eq!(stand_in.seen_at("POST", &format!("kuvo/sessions/ses_limits/asks/{id}")).len(), 1, "{id}");
+        settled(cx);
+    }
 }
 
 fn three_questions() -> StandIn {
@@ -921,6 +1121,24 @@ fn three_questions() -> StandIn {
     }
     stand_in.set_asks("ses_cms", vec![form]);
     stand_in
+}
+
+/// A window tall enough for all of a long card, whose middle scrolls in a lower one.
+fn tall(cx: &mut VisualTestContext) {
+    cx.simulate_resize(size(px(1200.), px(1800.)));
+    cx.run_until_parked();
+}
+
+/// Writes `words` for the question at `at`, in its own line.
+fn own_words(at: usize, words: &str, cx: &mut VisualTestContext) {
+    let name = |part: &str| if at == 0 { format!("ask-{part}") } else { format!("ask-{at}-{part}") };
+    if bounds(cx, &name("other")).is_some() {
+        click(cx, &name("other"));
+    } else {
+        click(cx, &name("words"));
+    }
+    cx.simulate_input(words);
+    cx.run_until_parked();
 }
 
 /// A fresh conversation and draft store on each open. Only the computer's replies are scripted.
@@ -991,13 +1209,11 @@ fn question_drafts_restore_editable_words_but_never_send_or_reuse_an_answer(cx: 
     let stand_in = StandIn::at(Replies::Never, NOW);
     let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
     let (_, first) = open_question(cx, folder.path(), &stand_in, Some("one"));
-    click(first, "ask-words");
-    first.simulate_input("keep");
+    own_words(0, "keep", first);
     close_question(first);
 
     let (_, other) = open_question(cx, folder.path(), &stand_in, Some("two"));
-    click(other, "ask-answer");
-    assert!(answers().is_empty());
+    assert!(bounds(other, "ask-words").is_none(), "another computer's question has no words of this one's");
     close_question(other);
 
     let (_, again) = open_question(cx, folder.path(), &stand_in, Some("one"));
@@ -1012,32 +1228,29 @@ fn question_drafts_restore_editable_words_but_never_send_or_reuse_an_answer(cx: 
 
     stand_in.set_asks("ses_cms", vec![kuvo::stand_in::cms_question()]);
     let (_, fresh) = open_question(cx, folder.path(), &stand_in, Some("one"));
-    click(fresh, "ask-answer");
+    assert!(bounds(fresh, "ask-words").is_none());
     assert_eq!(answers().len(), 1);
 }
 
 #[gpui::test]
-fn question_drafts_skip_only_the_current_page(cx: &mut TestAppContext) {
+fn what_was_written_and_picked_is_there_after_a_restart_and_one_left_open_is_left_out(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let stand_in = three_questions();
     let (_, first) = open_question(cx, folder.path(), &stand_in, None);
-    click(first, "ask-words");
-    first.simulate_input("all");
-    click(first, "ask-question-forward");
-    click(first, "ask-words");
-    first.simulate_input("skip me");
-    click(first, "ask-skip");
-    click(first, "ask-words");
-    first.simulate_input("today");
+    tall(first);
+    own_words(0, "all", first);
+    click(first, "ask-2-option-1");
     close_question(first);
+    let saved = std::fs::read_to_string(folder.path().join("unsent.json")).unwrap();
+    assert!(saved.contains("all") && !saved.contains("keep"), "a pick by its place, not its words: {saved}");
 
     let (_, again) = open_question(cx, folder.path(), &stand_in, None);
-    click(again, "ask-question-forward");
-    click(again, "ask-question-forward");
+    tall(again);
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty(), "nothing is sent by itself");
     click(again, "ask-answer");
     let sent = stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].body, Some(json!({ "answers": { "q0": "all", "q2": "today" } })));
+    assert_eq!(sent[0].body, Some(json!({ "answers": { "q0": "all", "q2": "keep" } })));
 }
 
 #[gpui::test]
@@ -1045,26 +1258,23 @@ fn question_drafts_expire_when_the_question_changes_or_disappears(cx: &mut TestA
     let folder = tempfile::tempdir().unwrap();
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (view, first) = open_question(cx, folder.path(), &stand_in, None);
-    click(first, "ask-words");
-    first.simulate_input("original");
+    own_words(0, "original", first);
     let mut changed = kuvo::stand_in::cms_question();
     changed["questions"][0]["question"] = json!("Where should new posts go?");
     let asks = serde_json::from_value(json!({ "asks": [changed] })).unwrap();
     view.update(first, |view, cx| view.take_asks(asks, cx));
     first.run_until_parked();
-    click(first, "ask-answer");
+    assert!(bounds(first, "ask-words").is_none());
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
     close_question(first);
 
     let (view, again) = open_question(cx, folder.path(), &stand_in, None);
-    click(again, "ask-answer");
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
-    click(again, "ask-words");
-    again.simulate_input("answered elsewhere");
+    assert!(bounds(again, "ask-words").is_none());
+    own_words(0, "answered elsewhere", again);
     view.update(again, |view, cx| view.take_asks(Default::default(), cx));
     close_question(again);
     let (_, fresh) = open_question(cx, folder.path(), &stand_in, None);
-    click(fresh, "ask-answer");
+    assert!(bounds(fresh, "ask-words").is_none());
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
 }
 
@@ -1078,8 +1288,7 @@ fn question_drafts_stay_while_some_asks_couldnt_be_read(cx: &mut TestAppContext)
     let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
     let (view, first) = open_question(cx, folder.path(), &stand_in, None);
     assert!(bounds(first, "asks-failed").is_none());
-    click(first, "ask-words");
-    first.simulate_input("keep both");
+    own_words(0, "keep both", first);
     // Said with the question still there: its card and its words stay as they are.
     let some = serde_json::from_value(json!({ "asks": [kuvo::stand_in::cms_question()], "unreadable": WHY })).unwrap();
     view.update(first, |view, cx| view.take_asks(some, cx));
@@ -1110,8 +1319,7 @@ fn question_drafts_exclude_permission_words_and_vault_cards(cx: &mut TestAppCont
     let (workspace, cx) = open(cx, stand_in);
     cx.update(|_, cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
     let (_, card) = open_asking(&workspace, "ses_limits", cx);
-    quiet(cx);
-    cx.simulate_keystrokes("escape");
+    click(cx, "ask-choice-instead");
     assert!(bounds(cx, "ask-instead").is_some());
     cx.simulate_input("private instructions");
     cx.run_until_parked();
@@ -1123,63 +1331,47 @@ fn question_drafts_exclude_permission_words_and_vault_cards(cx: &mut TestAppCont
     };
     cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
     check();
+    // (Kept in memory while another shows.)
     card.update(cx, |card, cx| card.show(1, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "ask-instead").is_none());
+    card.update(cx, |card, cx| card.show(0, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "ask-instead").is_some());
     close_question(cx);
     check();
 }
 
 #[gpui::test]
-fn paging_to_the_last_question_cannot_bypass_a_required_answer(cx: &mut TestAppContext) {
+fn several_questions_show_together_and_a_required_one_holds_the_answer(cx: &mut TestAppContext) {
     let stand_in = three_questions();
     let (workspace, cx) = open(cx, stand_in.clone());
     open_asking(&workspace, "ses_cms", cx);
+    tall(cx);
     let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
-
-    assert!(bounds(cx, "ask-question-0").is_none());
-    assert!(bounds(cx, "ask-answer").is_none());
-    click(cx, "ask-question-back");
-    click(cx, "ask-question-forward");
-    assert!(bounds(cx, "ask-answer").is_none());
-    click(cx, "ask-question-forward");
-    click(cx, "ask-question-forward"); // The last arrow never submits.
-    click(cx, "ask-option-0");
-    click(cx, "ask-review");
-    assert!(answers().is_empty());
-
-    click(cx, "ask-words");
-    cx.simulate_keystrokes("a l l");
-    click(cx, "ask-question-forward");
-    click(cx, "ask-option-0");
-    click(cx, "ask-question-back");
-    click(cx, "ask-words");
-    cx.simulate_keystrokes("space u r l s");
-    click(cx, "ask-question-forward");
-    click(cx, "ask-skip");
-    assert!(answers().is_empty());
+    click(cx, "ask-2-option-0");
+    click(cx, "ask-answer");
+    assert!(answers().is_empty(), "the first needs an answer");
+    own_words(0, "all", cx);
     click(cx, "ask-answer");
     let sent = answers();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].body, Some(json!({ "answers": { "q0": "all urls", "q2": "redirect" } })));
+    assert_eq!(sent[0].body, Some(json!({ "answers": { "q0": "all", "q2": "redirect" } })));
 }
 
 #[gpui::test]
-fn revisit_questions_edit_the_first_and_send_all_three_once(cx: &mut TestAppContext) {
+fn an_answer_to_one_of_several_questions_can_be_changed_until_all_are_sent_once(cx: &mut TestAppContext) {
     let stand_in = three_questions();
     let (workspace, cx) = open(cx, stand_in.clone());
     open_asking(&workspace, "ses_cms", cx);
+    tall(cx);
     let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
 
     click(cx, "ask-option-0");
+    click(cx, "ask-1-option-1");
+    own_words(1, "more", cx);
+    own_words(2, "may", cx);
     click(cx, "ask-option-1");
-    click(cx, "ask-words");
-    cx.simulate_keystrokes("m o r e");
-    click(cx, "ask-question-forward");
-    click(cx, "ask-words");
-    cx.simulate_keystrokes("m a y");
-    click(cx, "ask-question-back");
-    click(cx, "ask-question-back");
-    click(cx, "ask-option-1");
-    click(cx, "ask-question-forward");
     assert!(answers().is_empty());
     click(cx, "ask-answer");
     let sent = answers();
@@ -1200,9 +1392,9 @@ fn after_a_question_answered_in_your_own_words_the_next_one_takes_its_keys(cx: &
     let (_, card) = open_asking(&workspace, "ses_cms", cx);
     quiet(cx);
     // The first in your words, in its line.
-    let line = bounds(cx, "ask-words").unwrap();
-    cx.simulate_click(line.center(), Modifiers::default());
-    cx.simulate_keystrokes("k e e p enter");
+    own_words(0, "keep", cx);
+    quiet(cx);
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     // The second: the card has the keyboard (not the line), so its 2 is a pick, once it's still.
     assert!(card_has_keys(&card, cx));
@@ -1210,24 +1402,12 @@ fn after_a_question_answered_in_your_own_words_the_next_one_takes_its_keys(cx: &
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty(), "too soon: nothing, and nothing typed in its line");
     quiet(cx);
-    cx.simulate_keystrokes("2");
+    cx.simulate_keystrokes("2 enter");
     cx.run_until_parked();
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answers": { "q0": "keep", "q1": "keep" } })));
 }
 
-#[gpui::test]
-fn an_ask_takes_the_keyboard_from_wherever_it_was_in_the_conversation(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let (view, card) = open_asking(&workspace, "ses_limits", cx);
-    // The keyboard nowhere (a click on the conversation itself), then an ask comes.
-    cx.update(|window, cx| window.blur(cx));
-    let asks: kuvo_box::asks::Asks = serde_json::from_value(json!({ "asks": [kuvo::stand_in::redis_permission()] })).unwrap();
-    view.update(cx, |view, cx| view.take_asks(asks, cx));
-    cx.run_until_parked();
-    assert!(card_has_keys(&card, cx));
-}
 
 #[gpui::test]
 fn the_agents_question_takes_a_choice_or_your_own_words(cx: &mut TestAppContext) {
@@ -1235,37 +1415,29 @@ fn the_agents_question_takes_a_choice_or_your_own_words(cx: &mut TestAppContext)
     let (workspace, cx) = open(cx, stand_in.clone());
     let (_, card) = open_asking(&workspace, "ses_cms", cx);
     assert!(bounds(cx, "ask-option-0").is_some());
-    assert!(bounds(cx, "ask-words").is_some(), "it takes words of your own too");
-    assert!(bounds(cx, "ask-question-back").is_none());
-    assert!(bounds(cx, "ask-question-forward").is_none());
-    assert!(bounds(cx, "ask-answer").is_some());
+    assert!(bounds(cx, "ask-other").is_some(), "it takes words of your own too");
+    assert!(bounds(cx, "ask-answer").is_none(), "a press on one answers it");
     assert!(!card_has_keys(&card, cx));
 
-    // A Return meant for the composer answers nothing.
+    // A Return meant for the message box answers nothing.
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
+    let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
+    assert!(answers().is_empty());
 
-    // In its line: Return with nothing written sends nothing (nor puts it away); typing there makes
-    // Return wait a moment too, then it answers in your words.
-    let line = bounds(cx, "ask-words").unwrap();
-    cx.simulate_click(line.center(), Modifiers::default());
-    quiet(cx);
+    // Its number opens its line, as a press on it does; Return with nothing written sends nothing.
+    to_card(cx);
+    cx.simulate_keystrokes("4");
+    cx.run_until_parked();
+    assert!(bounds(cx, "ask-words").is_some() && bounds(cx, "ask-other").is_none());
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
-    // (It needs an answer: Skip is off.)
-    let skip = bounds(cx, "ask-skip").expect("Skip");
-    cx.simulate_click(skip.center(), Modifiers::default());
+    assert!(answers().is_empty());
+    // Written in its line, Return answers in your words, and a number there is one of them.
+    cx.simulate_input("keep 2");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty(), "Skip is off for one that needs an answer");
-    // Written in its line, Return answers in your words.
-    let words = bounds(cx, "ask-words").unwrap();
-    cx.simulate_click(words.center(), Modifiers::default());
-    cx.simulate_keystrokes("k e e p enter");
-    cx.run_until_parked();
-    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms");
-    assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answers": { "q0": "keep" } })));
+    assert_eq!(answers().last().and_then(|seen| seen.body.clone()), Some(json!({ "answers": { "q0": "keep 2" } })));
     assert!(bounds(cx, "ask-card").is_none());
 }
 
@@ -1346,42 +1518,41 @@ fn a_large_vault_fits_above_the_composer_and_folds_like_a_question(cx: &mut Test
 }
 
 #[gpui::test]
-fn vault_requests_share_the_question_stack_and_only_take_keys_when_opened(cx: &mut TestAppContext) {
+fn vault_requests_share_one_line_and_no_key_answers_them(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut second = kuvo::stand_in::vault_ask();
     second["id"] = json!("q_again");
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask(), second]);
     let (workspace, cx) = open(cx, stand_in.clone());
-    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    let (view, card) = open_asking(&workspace, "ses_limits", cx);
 
-    assert!(bounds(cx, "ask-card").is_none());
+    assert!(bounds(cx, "ask-pager").is_some());
     assert!(bounds(cx, "composer-card").is_some());
     assert!(!card_has_keys(&card, cx));
     cx.simulate_input("continue");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/send").len(), 1);
+    assert!(bounds(cx, "ask-card").is_none(), "writing folded them to one line");
     click(cx, "ask-stack");
     assert!(card_has_keys(&card, cx));
 
-    // Return answers nothing here: only its number, or a click.
+    // Neither Return, a number nor Escape answers for the Vault: only a press on an answer.
     quiet(cx);
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("enter 1 2 3 escape");
     cx.run_until_parked();
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis").is_empty(), "Return answers nothing");
-
-    // Escape says no, and the next takes its place.
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis").is_empty());
+    assert!(bounds(cx, "ask-stack").is_some());
+    click(cx, "ask-stack");
+    click(cx, "ask-choice-reject");
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "reject" })));
     assert_eq!(card.read_with(cx, |card, _| card.place().shown().map(str::to_owned)), Some("q_again".to_owned()));
-    quiet(cx);
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    settled(cx);
+    click(cx, "ask-choice-reject");
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_again");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "reject" })));
-    assert!(bounds(cx, "composer-card").is_some(), "the composer is back once none wait");
+    assert!(box_has_keys(&view, cx), "the message box has the keyboard once none wait");
 }
 
 #[gpui::test]
@@ -1410,16 +1581,13 @@ fn an_item_the_vault_is_asked_for_is_given_by_name_and_always_given_once_its_you
     let sent = |stand_in: &StandIn| stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis").last().and_then(|seen| seen.body.clone());
 
     // Always Give makes sure it's you first: not you, nothing is sent.
-    quiet(cx);
-    cx.simulate_keystrokes("2");
-    cx.run_until_parked();
+    click(cx, "ask-choice-always-itm_redis");
     assert_eq!(asked.lock().unwrap().clone(), vec!["always give Staging Redis".to_owned()]);
     assert_eq!(sent(&stand_in), None);
 
     // It's you: the grant is sent with its item.
     *answer.lock().unwrap() = kuvo::confirm_you::Answer::Yes;
-    cx.simulate_keystrokes("2");
-    cx.run_until_parked();
+    click(cx, "ask-choice-always-itm_redis");
     assert_eq!(sent(&stand_in), Some(json!({ "answer": "always", "item": "itm_redis" })));
 }
 
@@ -1431,8 +1599,8 @@ fn a_project_asked_for_leaves_the_composer_and_sends_the_folder_picked(cx: &mut 
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::project_ask(true)]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let (view, card) = open_asking(&workspace, "ses_limits", cx);
-    assert!(card.read_with(cx, |card, _| card.is_asking() && card.leaves_composer()));
-    assert!(bounds(cx, "composer-in-place").is_none(), "the composer stays");
+    assert!(bounds(cx, "ask-waits").is_none(), "it went on");
+    assert!(bounds(cx, "composer-card").is_some(), "the message box stays");
     let sent = |stand_in: &StandIn| stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/wak_tidepool").last().and_then(|seen| seen.body.clone());
 
     // Digits and Return in the folder's line are its words, never an answer; emptied, nothing goes.
@@ -1458,6 +1626,7 @@ fn a_project_asked_for_leaves_the_composer_and_sends_the_folder_picked(cx: &mut 
     view.update(cx, |view, cx| view.take_asks(asks, cx));
     cx.run_until_parked();
     assert!(bounds(cx, "ask-folder").is_none());
+    settled(cx);
     click(cx, "ask-choice-reject");
     cx.run_until_parked();
     assert_eq!(sent(&stand_in), Some(json!({ "answer": "reject" })));
@@ -1472,9 +1641,7 @@ fn an_item_given_once_is_given_without_making_sure_its_you(cx: &mut TestAppConte
 
     click(cx, "ask-saved");
     click(cx, "ask-item-itm_cloud");
-    quiet(cx);
-    cx.simulate_keystrokes("1");
-    cx.run_until_parked();
+    click(cx, "ask-choice-once-itm_cloud");
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "once", "item": "itm_cloud" })));
 }
@@ -1502,6 +1669,7 @@ fn a_vault_card_for_a_command_shows_the_command_and_unfolds_it(cx: &mut TestAppC
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(true, true)]);
     let (workspace, cx) = open(cx, stand_in);
     let _ = open_asking(&workspace, "ses_limits", cx);
+    tall(cx);
     let folded = bounds(cx, "ask-command-q_run").expect("the command, on the card");
     click(cx, "ask-command-q_run-fold");
     cx.run_until_parked();
@@ -2446,7 +2614,7 @@ fn a_command_taken_back_to_edit_comes_back_as_its_box_says(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn followed_live_an_ask_takes_the_keyboard_as_it_comes_and_the_queue_shows_as_it_changes(cx: &mut TestAppContext) {
+fn followed_live_an_ask_comes_over_the_message_box_and_the_queue_shows_as_it_changes(cx: &mut TestAppContext) {
     // The follows run on threads of their own from the moment the window opens: what they hand on
     // is let in from then, not only from the first wait (#5217: a follow that handed something on
     // before it failed the run as not deterministic, about one run in four).
@@ -2473,25 +2641,25 @@ fn followed_live_an_ask_takes_the_keyboard_as_it_comes_and_the_queue_shows_as_it
     until(cx, &view, |cx| view.read_with(cx, |view, _| !view.entries().is_empty()));
     assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)), "nothing asked: the composer has the keyboard");
 
-    // Asks come while you're in the composer: the card takes its place, and the keyboard.
+    // Asks come while you're in the message box: the keyboard stays there.
     stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
     until(cx, &view, |cx| card.read_with(cx, |card, _| card.is_asking()));
-    assert!(card_has_keys(&card, cx));
+    assert!(box_has_keys(&view, cx));
 
     // Answered: whether the box's word that it's gone comes before the answer's own reply or
     // after it, the next one shows, and takes no key until it's been there a moment.
-    quiet(cx);
-    cx.simulate_keystrokes("1");
+    to_card(cx);
+    cx.simulate_keystrokes("enter");
     until(cx, &view, |cx| card.read_with(cx, |card, _| card.place().shown() == Some("per_push")) && stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_redis").len() == 1);
-    cx.simulate_keystrokes("1");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_push").is_empty());
-    quiet(cx);
-    cx.simulate_keystrokes("3");
+    settled(cx);
+    click(cx, "ask-choice-reject");
     until(cx, &view, |cx| !card.read_with(cx, |card, _| card.is_asking()));
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/per_push");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "reject" })));
-    assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)), "the keyboard is back in the composer");
+    assert!(box_has_keys(&view, cx), "the keyboard is back in the message box");
 
     // The queue, as the box changes it.
     stand_in.set_queue("ses_limits", vec![json!({ "id": "msg_q9", "words": "Then add a test for the header", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false })]);
@@ -2739,6 +2907,10 @@ fn a_passkey_request_uses_the_conversations_card_and_only_its_offered_answers(cx
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/browser_first");
     assert_eq!(answered[0].body, Some(json!({"answer":"once"})));
     assert!(bounds(cx, "ask-choice-once").is_none());
+    // The second press of a double click isn't the next request's; one after it is.
+    click(cx, "ask-choice-reject");
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/browser_second").is_empty());
+    settled(cx);
     click(cx, "ask-choice-reject");
     let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/browser_second");
     assert_eq!(answered[0].body, Some(json!({"answer":"reject"})));
@@ -3014,6 +3186,7 @@ fn integration_open_uses_the_validated_address_even_with_a_link_in_the_label(cx:
     for _ in 0..4 {
         assert!(bounds(cx, "integration-open").is_none());
         click(cx, "ask-dismiss");
+        settled(cx);
     }
     click(cx, "integration-open");
     assert_eq!(cx.opened_url().as_deref(), Some("https://xn--80a.example.test/login"));
@@ -3028,7 +3201,7 @@ fn integration_form_buttons_never_answer_a_replacement_card(cx: &mut TestAppCont
     stand_in.set_asks("ses_limits", forms.clone());
     let (workspace, cx) = open(cx, stand_in.clone());
     let (view, _) = open_asking(&workspace, "ses_limits", cx);
-    for action in ["integration-send", "integration-decline", "ask-dismiss"] {
+    for action in ["integration-send", "integration-decline"] {
         let at = bounds(cx, action).unwrap().center();
         cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
@@ -3039,35 +3212,35 @@ fn integration_form_buttons_never_answer_a_replacement_card(cx: &mut TestAppCont
         cx.run_until_parked();
         cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
+        // (The one under the pointer stayed; the next is behind its Close.)
+        click(cx, "ask-close");
         let id = forms[0]["id"].as_str().unwrap();
         assert!(stand_in.seen_at("POST", &format!("kuvo/sessions/ses_limits/asks/{id}")).is_empty());
     }
 }
 
 #[gpui::test]
-fn a_number_for_a_vault_item_cannot_give_a_replacement_at_the_same_position(cx: &mut TestAppContext) {
+fn a_press_begun_on_one_vault_item_cannot_give_the_one_that_takes_its_place(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut ask = kuvo::stand_in::vault_ask();
     stand_in.set_asks("ses_limits", vec![ask.clone()]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let (view, _) = open_asking(&workspace, "ses_limits", cx);
-    quiet(cx);
-    click(cx, "ask-collapse");
-    click(cx, "ask-stack");
-    quiet(cx);
+    let at = bounds(cx, "ask-choice-once-itm_redis").unwrap().center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
     ask["suggestedItem"] = json!("itm_cloud");
     ask["suggestedTitle"] = json!("Let Scout use Redis Cloud?");
     ask["choices"].as_array_mut().unwrap().drain(..2);
     stand_in.set_asks("ses_limits", vec![ask]);
     let asks = workspace.read_with(cx, |workspace, _| workspace.client().asks("ses_limits").unwrap());
     view.update(cx, |view, cx| view.take_asks(asks, cx));
-    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
     let replies = || stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis");
-    assert!(replies().is_empty(), "a key meant for the previous item gave another one");
-    quiet(cx);
-    cx.simulate_keystrokes("1");
-    cx.run_until_parked();
+    assert!(replies().is_empty(), "a press meant for the previous item gave another one");
+    click(cx, "ask-choice-once-itm_cloud");
     assert_eq!(replies()[0].body, Some(json!({"answer":"once","item":"itm_cloud"})));
 }
 
@@ -3083,7 +3256,7 @@ fn open_questions_leave_the_composer_ready_to_send(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/send").len(), 1);
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_cms/asks/frm_cms").is_empty());
-    assert!(bounds(cx, "ask-answer").is_some());
+    assert!(bounds(cx, "ask-stack").is_some(), "still asked");
 }
 
 #[gpui::test]
@@ -3094,9 +3267,7 @@ fn open_questions_expand_and_page_without_losing_the_composer(cx: &mut TestAppCo
     stand_in.set_asks("ses_cms", vec![kuvo::stand_in::cms_question(), second]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let (_, card) = open_asking(&workspace, "ses_cms", cx);
-    assert!(bounds(cx, "ask-option-0").is_none());
     assert!(bounds(cx, "composer-card").is_some());
-    click(cx, "ask-stack");
     assert!(bounds(cx, "ask-option-0").is_some());
     assert!(bounds(cx, "ask-pager").is_some());
     click(cx, "ask-after");
@@ -3129,19 +3300,35 @@ fn one_question_can_fold_without_answering_and_reopen_for_number_keys(cx: &mut T
 }
 
 #[gpui::test]
-fn three_questions_keep_numbers_and_rows_still_on_pick_and_keep_answers_when_folded(cx: &mut TestAppContext) {
+fn a_long_card_scrolls_to_the_question_its_keys_come_to(cx: &mut TestAppContext) {
+    let stand_in = three_questions();
+    let (workspace, cx) = open(cx, stand_in);
+    open_asking(&workspace, "ses_cms", cx);
+    let shown = |cx: &mut VisualTestContext| {
+        let (body, last) = (bounds(cx, "ask-body").unwrap(), bounds(cx, "ask-2-option-0").unwrap());
+        last.top() >= body.top() && last.bottom() <= body.bottom()
+    };
+    assert!(!shown(cx));
+    to_card(cx);
+    // The first's 2, then the second's 1 and Return: the third.
+    cx.simulate_keystrokes("2 1 enter");
+    cx.run_until_parked();
+    assert!(shown(cx));
+}
+
+#[gpui::test]
+fn rows_stay_still_on_a_pick_and_answers_stay_when_folded(cx: &mut TestAppContext) {
     let stand_in = three_questions();
     let (workspace, cx) = open(cx, stand_in.clone());
     open_asking(&workspace, "ses_cms", cx);
+    tall(cx);
     let positions = |cx: &mut VisualTestContext| {
         ["ask-option-0", "ask-option-0-key", "ask-option-0-text", "ask-option-1", "ask-option-1-key", "ask-option-1-text"]
             .map(|id| bounds(cx, id).unwrap_or_else(|| panic!("Missing {id}")))
     };
-    let _first = positions(cx);
-    click(cx, "ask-option-1");
-    click(cx, "ask-question-forward");
     let before = positions(cx);
-    click(cx, "ask-option-0");
+    click(cx, "ask-option-1");
+    click(cx, "ask-2-option-0");
     assert_eq!(positions(cx), before);
     click(cx, "ask-collapse");
     assert!(bounds(cx, "ask-answer").is_none());
@@ -3189,7 +3376,7 @@ fn a_bots_question_does_not_label_its_running_command_as_waiting(cx: &mut TestAp
         form["questions"].as_array_mut().unwrap().push(next);
     }
     show(cx, form);
-    assert!(bounds(cx, "ask-question-forward").is_some());
+    assert!(bounds(cx, "ask-2-option-0").is_some());
     assert!(bounds(cx, "composer-card").is_some());
     assert!(bounds(cx, "waits-for-you").is_none());
 }

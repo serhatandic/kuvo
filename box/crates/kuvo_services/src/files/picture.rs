@@ -5,7 +5,7 @@
 //! the newest 200 kept. Elsewhere a picture of a common type up to 25 MB is sent as it is, and
 //! others have none.
 
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 use super::FILE_LIMIT;
+use super::opened::Opened;
 use super::preview::Kind;
 use crate::pictures::{
     Flights, Scratch, ThumbnailPlatform, blocking, digest, prune, run_tool, scratch, version_of,
@@ -87,15 +88,17 @@ impl Previews {
         ))
     }
 
-    /// The picture of a file that's there (opened as `handle`), of `width` by `height`; none
+    /// The picture of `file` (opened as `opened`), of `width` by `height`; none
     /// where the box can't make one.
     pub(crate) async fn of(
         &self,
         file: &Path,
-        (handle, metadata): (File, Metadata),
+        opened: Opened,
         kind: Kind,
         (width, height): (u32, u32),
     ) -> Option<Picture> {
+        let Opened { file: handle, metadata, path, copy } = opened;
+        let _copy = copy;
         if !self.can(file, kind, metadata.len()) {
             return None;
         }
@@ -123,7 +126,7 @@ impl Previews {
         let made = self
             .flights
             .get(&key, look, || async {
-                let made = make(&self.folder, file, kind, (width, height)).await;
+                let made = make(&self.folder, &path, kind, (width, height)).await;
                 let (folder, key) = (self.folder.clone(), key.clone());
                 let place = made.as_ref().map(|(_, place, _)| place.clone());
                 blocking(move || keep(&folder, &key, place)).await;

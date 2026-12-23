@@ -8,11 +8,21 @@ A bot is an agent with a name, a look and one job, like keeping a build green or
 
 ## Make a bot
 
-Click **+** beside **Bots** in the sidebar to open **New Bot**. Enter a **Name** and describe the job under **What should it help with?** Include when to work and what to report.
+Click **+** beside **Bots** in the sidebar to open **New Bot**. In the field at the top, say what the bot should do, when to work and what to report, then click **Ask Chief**. Chief puts the bot on a card in its chat: read it, change what you like and click **Create**. It starts on its job right away. When Chief can't, the line under the field says why, and a session does it instead. You can also ask Chief, or any other agent, in a chat.
+
+To fill it in yourself, enter a **Name** and describe the job under **What should it help with?**
 
 For a ready-made bot, pick a suggestion or click **Browse Marketplace** beside **Suggestions** when available.
 
 Choose the model, personality and computer, then click **Create Bot**.
+
+For work that needs several bots, ask for a team. They come on one card: untick the ones you don't want, click one to read or change it, then create the rest together.
+
+When you ask an agent for something a bot could do by itself, a line under its answer may offer one, at most once a week. After **No, Thanks**, it isn't suggested again. To turn this off, open **Settings**, pick a computer, then **Agents › Conversations**, and turn off **Suggest bots**. It counts for all your computers.
+
+## Change or delete a bot
+
+Ask Chief, or any other agent, for another name, job, personality or model, or to pause a bot. It's done at once, and a line in the chat says each change, with its own **Undo**. Deleting a bot always asks you first, on a card. You can do all of it on the bot's page too: click **Bot Settings** in its chat.
 
 ## Memory
 

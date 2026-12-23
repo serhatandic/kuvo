@@ -2745,7 +2745,7 @@ const text = (value, isError = false) => ({ content: [{ type: "text", text: valu
 // The tools answered by this machine's box: agents writing to each other and running their
 // sessions, a conversation's wake-ups, a bot's job, and the checks before showing a file or a widget
 // (which Kuvo Code then shows from the call).
-const MAIL_TOOLS = new Set(["list_agents", "send_message", "read_conversation", "start_session", "list_sessions", "stop_session", "compact_session", "answer_ask", "group_pass", "group_hand_out",
+const MAIL_TOOLS = new Set(["list_agents", "send_message", "read_conversation", "start_session", "list_sessions", "stop_session", "compact_session", "switch_model", "resume_session", "answer_ask", "group_pass", "group_hand_out",
   "group_chat_open", "group_chat_add", "group_chat_plan", "group_chat_floor", "group_chat_wait", "group_chat_finish", "group_chat_say", "group_chat_pass", "group_chat_read", "group_chat_request_floor", "list_models", "make_project", "list_projects", "notify_user", "plan_limits", "use_limit_reset",
   "schedule_wake_up", "watch_for_change", "list_wake_ups", "cancel_wake_up", "set_job", "show_in_panel", "show_file", "mark_final", "show_widget"]);
 // Those that change what's kept, which the call stopping doesn't cut off.

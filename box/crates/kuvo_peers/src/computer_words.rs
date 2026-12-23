@@ -277,11 +277,11 @@ fn older_notice(row: &Row) -> Option<Notice> {
     let older = older(row)?;
     let (name, there) = if row.name.is_empty() { ("This computer", "this computer") } else { (row.name.as_str(), row.name.as_str()) };
     let detail = match older {
-        Older::Behind => "It works here as it is. What’s new in this app shows there once it’s updated.".to_owned(),
+        Older::Behind => "It works as before, and updates when its agents are done.".to_owned(),
         Older::Held if row.here.is_some() => "It can’t be used here until it’s updated.".to_owned(),
         Older::Held => format!("Kuvo on {there} needs an update before it can be used here."),
     };
-    Some(Notice { title: format!("{name}’s Kuvo is older than this app"), detail })
+    Some(Notice { title: format!("{name} has an older Kuvo"), detail })
 }
 
 /// Whether Make Main is offered on it: another settled member of the setup than its main computer,
@@ -429,8 +429,8 @@ mod tests {
             ("plain", "Not up to date", "Connected"),
             ("quiet", "", "Connected"),
         ]);
-        assert_eq!(rows[6]["compatibilityNotice"], json!({ "title": "held’s Kuvo is older than this app", "detail": "Kuvo on held needs an update before it can be used here." }));
-        assert_eq!(rows[7]["compatibilityNotice"]["detail"], "It works here as it is. What’s new in this app shows there once it’s updated.");
+        assert_eq!(rows[6]["compatibilityNotice"], json!({ "title": "held has an older Kuvo", "detail": "Kuvo on held needs an update before it can be used here." }));
+        assert_eq!(rows[7]["compatibilityNotice"]["detail"], "It works as before, and updates when its agents are done.");
         assert!(rows[1].get("compatibilityNotice").is_none());
     }
 

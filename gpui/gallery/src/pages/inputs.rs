@@ -21,6 +21,7 @@ pub struct Fields {
     pub multi: Entity<TextField>,
     pub markdown: Entity<TextField>,
     pub unit: Entity<TextField>,
+    pub grows: Entity<TextField>,
     pub key: Entity<TextField>,
     pub search_empty: Entity<TextField>,
     pub search_typed: Entity<TextField>,
@@ -63,6 +64,11 @@ impl Fields {
                 f
             }),
             unit: field(cx, "", "30", |_, _| {}),
+            grows: cx.new(|cx| {
+                let mut f = TextField::new(cx).in_frame().multi_line(1, 4);
+                f.set_text("Every Monday, tell me what changed in our repositories", cx);
+                f
+            }),
             key: cx.new(|cx| {
                 let mut f = TextField::new(cx).in_frame().mono().masked().without_history().placeholder("Paste the key");
                 f.set_text("sk-live-1234567890", cx);
@@ -138,6 +144,7 @@ fn text_inputs(f: &Fields, cx: &App) -> impl IntoElement {
 fn more_inputs(f: &Fields, cx: &App) -> impl IntoElement {
     row(vec![
         labelled("Many lines", TextInput::new(&f.multi).multi_line(2), cx),
+        labelled("Takes a line more as it’s written", TextInput::new(&f.grows).grows().trailing(Button::new("in-grows-ask", "Ask").pill()), cx),
         labelled(
             "A unit",
             div().flex().child(TextInput::new(&f.unit).width(px(150.)).unit("seconds")),

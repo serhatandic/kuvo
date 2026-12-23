@@ -10,7 +10,7 @@
 use super::{Answers, Child, Compound, Shape, shape};
 use std::error::Error;
 
-fn at<'a>(value: &'a mut Shape, path: &[&str]) -> Option<&'a mut Shape> {
+pub(super) fn at<'a>(value: &'a mut Shape, path: &[&str]) -> Option<&'a mut Shape> {
     let Some((first, rest)) = path.split_first() else {
         return Some(value);
     };
@@ -62,11 +62,39 @@ pub(super) fn add(
 const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","order":"number"}}"#;
 
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
-const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
+pub(super) const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
 
 /// A list that isn't a project's, cut as a project's is: its first sessions in the order they show,
 /// how many it has, when its newest changed, and what "Show more" adds.
 const CUT_LIST: &str = r#"{"object":{"shown":{"list":"string"},"total":"number","updated?":"number","more?":{"object":{"cursor":"string","count":"number"}}}}"#;
+
+/// What a row of a settings page opens to pick several from.
+const PICK: &str = r#"{"object":{"title":"string","line?":"string","action":"string","none":"string","some":"string","button":"string","buttonSome":"string","items":{"list":{"object":{"id":"string","title":"string","line?":"string","can":{"oneOf":[{"literal":true},{"object":{"why":"string"}}]},"state?":{"literal":"going"},"value?":"number","aside?":"string","measuring?":"bool"}}}}}"#;
+
+/// What the rows of a settings page may say besides, its groups at `path`.
+fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>> {
+    let mut within = |more: &[&str], name: &'static str, kind: &str| add(answer, &[path, more].concat(), name, kind);
+    within(&["*"], "apart", r#""bool""#)?;
+    let row = ["*", "rows", "*"];
+    let mut on_row = |more: &[&str], name: &'static str, kind: &str| within(&[&row[..], more].concat(), name, kind);
+    on_row(&["choices", "*"], "mark", r#""string""#)?;
+    on_row(&[], "whole", r#""number""#)?;
+    on_row(&[], "state", r#"{"oneOf":[{"literal":"going"},{"literal":"done"}]}"#)?;
+    on_row(&[], "plainIcon", r#""bool""#)?;
+    // (What else a search finds it by.)
+    on_row(&[], "keywords", r#"{"list":"string"}"#)?;
+    on_row(&[], "measuring", r#""bool""#)?;
+    on_row(&[], "pick", PICK)?;
+    on_row(&["folder"], "button", r#""string""#)?;
+    let form = ["actions", "*", "form"];
+    on_row(&form, "style", r#"{"oneOf":[{"literal":"default"},{"literal":"destructive"}]}"#)?;
+    on_row(&[&form[..], &["fields", "*"]].concat(), "look", r#""string""#)?;
+    let choice = [&form[..], &["fields", "*", "choices", "*"]].concat();
+    for (name, kind) in [("aside", r#""string""#), ("submit", r#""string""#), ("note", r#""string""#), ("can", r#"{"oneOf":[{"literal":true},{"object":{"why":"string"}}]}"#)] {
+        on_row(&choice, name, kind)?;
+    }
+    Ok(())
+}
 
 /// The first run's coding agents (#5629): one row each, ready first, with the folds' words and
 /// the card's title, line and way on.
@@ -108,6 +136,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(refused, &[], "note", r#""string""#)?;
             }
         }
+        if route.route == "POST kuvo/sessions/:id/asks/:ask" {
+            // (Which of a proposal's texts it's about: a name that's taken.)
+            add(route.answers.get_mut(&409).ok_or("The exported answer shape has changed")?, &[], "field", r#""string""#)?;
+        }
         let Some(answer) = route.answers.get_mut(&200) else {
             continue;
         };
@@ -127,37 +159,33 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 | "GET kuvo/peer-session/:computer/:session/asks/events"
         ) {
             ask_marks(answer)?;
+            // What its agents did at once that can be taken back, by the `id` their step carries; and,
+            // where one can't any more, what its line says instead (`past`). One they said no to has both.
+            add(answer, &[], "undos", r#"{"list":{"object":{"id":"string","past?":"string","undo?":"string"}}}"#)?;
         }
         match route.route.as_str() {
             "GET kuvo/groups/:id" | "GET kuvo/groups/:id/events" => {
-                add(answer, &[], "busy", r#""bool""#)?
+                add(answer, &[], "busy", r#""bool""#)?;
+                // (What the chat itself asks: whether to start with the work as it's split.)
+                add(answer, &[], "asks", &format!(r#"{{"list":{{"object":{{"id":"string","kind":{{"literal":"other"}},"session":"string",
+                    "title":"string","message":"string","dismiss":"bool","shown":{SHOWN},"proposal":{PROPOSAL}}}}}}}"#))?
             }
             // (A group waiting on you: the bell has an ask of one of its bots, in its turn.)
             "GET kuvo/groups" | "GET kuvo/groups/events" => {
                 add(answer, &["groups", "*"], "asking", r#""bool""#)?
             }
             "GET kuvo/settings/tabs/:tab" | "GET kuvo/settings/tabs/:tab/events" => {
-                add(answer, &["sections", "*", "groups", "*", "rows", "*", "choices", "*"], "mark", r#""string""#)?;
+                settings_rows(answer, &["sections", "*", "groups"])?;
             }
             "GET kuvo/settings/:section"
             | "GET kuvo/settings/:section/events"
             | "PATCH kuvo/settings/:section"
             | "POST kuvo/settings/:section/:row/:action" => {
-                add(
-                    answer,
-                    &["groups", "*", "rows", "*", "choices", "*"],
-                    "mark",
-                    r#""string""#,
-                )?;
-                if let Some(conflict) = route.answers.get_mut(&409) {
-                    if at(conflict, &["page"]).is_some() {
-                        add(
-                            conflict,
-                            &["page", "groups", "*", "rows", "*", "choices", "*"],
-                            "mark",
-                            r#""string""#,
-                        )?;
-                    }
+                settings_rows(answer, &["groups"])?;
+                if let Some(conflict) = route.answers.get_mut(&409)
+                    && at(conflict, &["page"]).is_some()
+                {
+                    settings_rows(conflict, &["page", "groups"])?;
                 }
             }
             "GET kuvo/setup" | "GET kuvo/setup/events" => {
@@ -226,6 +254,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &[], "turn", r#""string""#)?;
                 // What it's doing, for the line under it.
                 add(answer, &[], "activity", ACTIVITY)?;
+                // Its page's name, and the one it goes on from.
+                add(answer, &[], "page", r#""string""#)?;
+                add(answer, &[], "since", r#""string""#)?;
             }
             "GET kuvo/peer-session/:computer/:session/location" => {
                 add(answer, &[], "turn", r#""string""#)?;
@@ -346,11 +377,18 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
         add(card, &[], "of", r#""string""#)?;
         // (The group chat whose turn asks it, where one does: shown and answered there too.)
         add(card, &[], "group", r#""string""#)?;
+        add(card, &[], "shown", SHOWN)?;
         if named["object"]["kind"]["literal"] == "permission" {
             // (Asked by a tool that went on: the answer comes to it as a message.)
             add(card, &[], "posted", r#""bool""#)?;
             // (A folder to pick with the answer, filled in with the one to offer: sent as `folder`.)
             add(card, &[], "folder", r#"{"object":{"label":"string","path":"string"}}"#)?;
+        }
+        if named["object"]["kind"]["literal"] == "other" {
+            // What an agent proposes (a skill, a setting) for the person to approve. A client that
+            // doesn't know `proposal` shows the title and message, and dismissing it says not now.
+            add(card, &[], "posted", r#""bool""#)?;
+            add(card, &[], "proposal", PROPOSAL)?;
         }
         match named["object"]["kind"]["literal"].as_str() {
             Some("permission" | "vault") => add(card, &[], "keys", r#"{"object":{"return?":"string","escape?":"string"}}"#)?,
@@ -365,6 +403,42 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+/// What every ask says in the same way, so a client draws them all alike: the ask (`title`), the
+/// `line` under it, who asks (`from`: a bot, or the coding agent `provider` is), the agent's own
+/// reason (`why`, which `line` quotes), what it's `about` (for its icon: `command`, `files`,
+/// `folder`, `page`, `question`, `vault`, `integration`, `reset`, `delete`, a proposal's kind or
+/// `other`), whether something stands still for it (`waits`), since when (`at`), a `note` on what
+/// an answer does, when it ends by itself (`until`), and its buttons' words where it has no choices.
+/// `in` is the session that asks, where it shows in the conversation that started that one.
+const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","why?":"string","about":"string","waits":"bool","at?":"number",
+    "from?":{"object":{"name":"string","provider?":"string","bot?":"string"}},"in?":{"object":{"session":"string","title":"string"}},"note?":"string","until?":"number","yes?":"string","no?":"string"}}"#;
+
+/// A proposal's card: what changes, as things are now, and the answers it takes. `accept` is
+/// absent where it can't be carried out now (`note` says why). `look` is a bot's face. `edit` opens the whole text of a
+/// card that shows only what differs. With `byHand` it shows how things are: `accept` is offered,
+/// and these words said, once the person changes a text. `style` is `title` (the card's own, as a
+/// field), `line`, `text`, `markdown` or `diff` (the lines of `patch`); a client shows one it
+/// doesn't know as text. One that's `same` doesn't change: it's shown only with the whole text.
+/// One that's a `bot`'s is drawn with its face, `title` its name, and `small` under its words.
+/// `holds`: why there's no yes just now. A `fact` is one line `now` says whole, with what it's about
+/// for its icon; `more` shows once details are asked for; `changed` differs from what the card said
+/// before; and `first` is how many lines show until the rest is asked for.
+/// Several things proposed together are `rows`, drawn in place of `changes` (which say the same to
+/// read, for a client from before them): `picked` where the person can leave one out, and then the
+/// words of the yes for one of them, for two and so on are `accepts`. A row `made` says where it
+/// `open`s, one that `failed` why; its own `changes` are all it sets.
+const PROPOSAL: &str = r#"{"object":{"kind":"string","version":"string","line?":"string","reason?":"string",
+    "look?":{"object":{"color":"string","shape":"string","face":"string"}},
+    "accept?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string","holds?":"string",
+    "changes":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",
+        "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string",
+        "fact?":"string","more?":"bool","changed?":"bool","first?":"number"}}},
+    "accepts?":{"list":"string"},"rows?":{"list":{"object":{"id":"string","title":"string","words?":"string","small?":"string",
+        "look?":{"object":{"color":"string","shape":"string","face":"string"}},"picked?":"bool","made?":"bool","failed?":"string","open?":"string",
+        "changes?":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",
+            "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string",
+            "fact?":"string","more?":"bool","changed?":"bool","first?":"number"}}}}}}}}"#;
 
 /// A queue's actions (#5616): each waiting message's, where it's drawn, and the queue's own.
 fn queue_actions(answer: &mut Shape) -> Result<(), Box<dyn Error>> {

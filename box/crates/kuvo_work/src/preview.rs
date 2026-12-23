@@ -5,11 +5,20 @@ use crate::work::watch::turns;
 
 /// `text` in one plain line, cut to what a row has room for. None: it says nothing.
 pub(crate) fn line(text: &str) -> Option<String> {
+    cut(text, 96)
+}
+
+/// The start of `text` in plain words, a few lines of it.
+pub(crate) fn start(text: &str) -> Option<String> {
+    cut(text, 280)
+}
+
+fn cut(text: &str, most: usize) -> Option<String> {
     let tree = to_mdast(text, &ParseOptions::gfm()).ok()?;
     let mut line = String::new();
     plain_text(&tree, &mut line);
     let plain = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!plain.is_empty()).then(|| turns::cut(&plain, 96))
+    (!plain.is_empty()).then(|| turns::cut(&plain, most))
 }
 
 /// [`line`] with who said it before it, as a group chat's row has it: "Mira: The build passed."

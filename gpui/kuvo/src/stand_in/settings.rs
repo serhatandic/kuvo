@@ -11,8 +11,10 @@ use std::collections::BTreeMap;
 
 pub mod agents;
 mod pages;
+pub mod storage;
 pub mod tabs;
 pub use pages::DIAGNOSTICS;
+pub use storage::Storage;
 pub mod vault;
 
 use serde_json::{Map, Value, json};
@@ -84,8 +86,6 @@ pub struct Settings {
     pub usage_groups: Vec<Value>,
     /// The activity card's switches chosen (Conversations, "Activity Card"), by section id.
     pub activity_card: BTreeMap<String, bool>,
-    /// It runs on a rented sandbox: Advanced offers Cancel Sandbox, never Remove Kuvo.
-    pub rented: bool,
     /// The anonymous usage switch, for all your computers (`kuvo/analytics`): on unless turned off.
     pub analytics_off: bool,
     pub tray_hidden: bool,
@@ -104,19 +104,22 @@ pub struct Settings {
 /// How the stand-in's computer stands, as its own settings page says it. All made up.
 #[derive(Clone, Debug)]
 pub struct Computer {
-    /// "Let my devices connect".
-    pub devices: bool,
-    /// Keep this Mac awake while agents work, and on battery too.
+    /// How much is free there, and what the worktrees you're done with take (`None`: not known).
+    pub disk: Option<kuvo_protocol::settings_pages::storage::Disk>,
+    pub done_with: Option<u64>,
+    /// It's your only computer.
+    pub alone: bool,
+    /// Why no coding agent can work there.
+    pub idle: Option<kuvo_protocol::settings_pages::computer::NoAgent>,
+    /// Keep this Mac awake while agents work, and on battery too where it has one.
     pub keeps_awake: bool,
+    pub battery: bool,
     pub awake_on_battery: bool,
     /// Whether coding agents update themselves.
     pub agents_update: bool,
     pub version: String,
     pub updating: bool,
-    /// Whether agents are at work.
-    pub working: bool,
-    /// How many times Restart and its update's button were pressed.
-    pub restarted: u32,
+    /// How many times its update's button was pressed.
     pub asked_to_update: u32,
     /// What macOS allows its helper (the stand-in's own, as `kuvo/box/permissions` says it).
     pub permissions: super::permissions::Permissions,
@@ -128,7 +131,7 @@ pub struct Computer {
 
 impl Default for Computer {
     fn default() -> Computer {
-        Computer { devices: true, keeps_awake: true, awake_on_battery: true, agents_update: false, version: "1.0.0".into(), updating: false, working: false, restarted: 0, asked_to_update: 0, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
+        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, keeps_awake: true, battery: false, awake_on_battery: true, agents_update: false, version: "1.0.0".into(), updating: false, asked_to_update: 0, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
     }
 }
 
@@ -137,74 +140,14 @@ fn described(id: &str) -> Value {
     kuvo_protocol::settings_pages::sections::described(id).map(|section| section.listed(section.title)).unwrap_or_default()
 }
 
-/// Git, Worktrees, Storage and Archived Sessions as a Mac's box describes them to the app beside it,
-/// from the definitions it describes them from (`kuvo_protocol::settings_pages`), with made-up
-/// values; Storage as it's first measured where `measuring`.
-pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
-    use kuvo_protocol::settings_pages::{archived, git, storage, worktrees};
+/// Git, New Projects, Storage and Archived Sessions as a Mac's box describes them to the app beside
+/// it, from the definitions it describes them from (`kuvo_protocol::settings_pages`), with made-up
+/// values; Storage as `state` says.
+pub fn described_pages(state: Storage) -> Vec<(Value, Value)> {
+    use kuvo_protocol::settings_pages::{archived, git, worktrees};
     let git = git::page(&json!({ "pull_request_instructions": "Add a Testing section.\nLink the issue when the branch names one." }));
-    const TREES: &str = "/Users/sam/.kuvo-code/data/opencode/worktree";
-    // (The first unused: nothing in it that isn't committed, and its sessions archived.)
-    let tree = |branch: &str, project: &str, sessions: u32, archived: u32| json!({ "branch": branch, "path": format!("{TREES}/{branch}"), "projectName": project, "sessions": sessions, "archived": archived, "uncommitted": false });
-    let listed = json!({ "worktrees": [tree("kuvo/settings-look", "kuvo-ai", 2, 2), tree("kuvo/fix-sync", "api", 1, 0), tree("kuvo/onboarding", "kuvo-web", 1, 0)] });
-    let worktrees = worktrees::page(&worktrees::Read {
-        config: &json!({}),
-        work: &json!({ "projectsFolder": "/Users/sam/Projects" }),
-        places: &json!({ "default": TREES, "projects": [] }),
-        listed: &listed,
-        records: &json!({}),
-        default_shown: "~/.kuvo-code/data/opencode/worktree".into(),
-        expand: &str::to_owned,
-    });
-    let part = |id: &str, title: &str, bytes: u64| storage::Part { id: id.into(), title: title.into(), bytes, folders: Vec::new() };
-    let other = storage::Part {
-        folders: [("The engine", 180_000_000), ("Coding agents", 610_000_000), ("Tools", 240_000_000), ("Deleted, kept a while", 130_000_000), ("Caches", 40_000_000)].map(|(title, bytes)| (title.to_owned(), bytes)).to_vec(),
-        ..part("other", "Other", 1_200_000_000)
-    };
-    let measured = storage::Measured {
-        minutes_ago: None,
-        total: 10_240_000_000,
-        parts: vec![part("sessions", "Sessions", 1_210_000_000), part("worktrees", "Worktrees", 5_630_000_000), part("made", "Outputs", 1_210_000_000), part("browser", "Browser", 300_000_000), part("library", "Library", 640_000_000), part("logs", "Logs", 47_000_000), other],
-    };
-    // Sessions Clean Up deletes, each as read with its own warning; the archived ones' worktrees
-    // were removed with changes kept to restore them, so what's asked first says those go too.
-    let sessions = |name: &str, count: usize, archived: bool, message: &str| storage::Sessions {
-        each: (1..=count).map(|n| json!({ "id": format!("{name}{n}"), "was": { "updated": 1_780_000_000_000_u64, "archived": archived, "running": false, "confirm": { "title": "Delete “Fix settings”?", "message": "This can’t be undone.", "label": "Delete" } } })).collect(),
-        asks: json!({ "title": format!("Delete {count} sessions?"), "message": message, "label": "Delete" }),
-    };
-    let old = sessions("ses_old", 12, false, "Their messages and undo snapshots go too. This can’t be undone.");
-    // Sessions' worktrees: nine safe to remove, five in use or not merged yet; sizes once measured.
-    let trees = (0..14)
-        .map(|n| storage::Tree {
-            removal: json!({ "path": format!("{TREES}/kuvo/tree-{n}"), "was": { "uncommitted": false, "ahead": 0 } }),
-            bytes: (!measuring).then_some(if n < 9 { 3_810_000_000 / 9 } else { 1_820_000_000 / 5 }),
-            safe: Some(n < 9),
-        })
-        .collect();
-    let archived_sessions = sessions("ses_archived", 23, true, "Their messages and undo snapshots go too. The changes kept to restore their worktrees go too. This can’t be undone.");
-    let storage = storage::page(&storage::Read {
-        computer: "This Mac".into(),
-        measured: (!measuring).then_some(measured),
-        measuring,
-        problem: None,
-        unmeasured: false,
-        home: storage::Folder { shown: "~/.kuvo-code".into(), bytes: (!measuring).then_some(10_240_000_000), opens: Some("file:///Users/sam/.kuvo-code".into()) },
-        outside: Vec::new(),
-        made: Ok(storage::Made { copies: 1_210_000_000, budget: 1_000_000_000, older: 805_306_368, low: None }),
-        days: storage::AGE,
-        old: Some(Ok(old)),
-        trees: Some(Ok(storage::Trees { trees, ready: true })),
-        archived: Some(Ok(storage::Archived { sessions: archived_sessions, bytes: (!measuring).then_some(310_000_000) })),
-        logs: 47_000_000,
-        downloads: Some(Ok(storage::Downloads {
-            bytes: 42_000_000,
-            count: 2,
-            revision: "verified".into(),
-            deleted: None,
-            other: Some(12_000_000),
-        })),
-        library_limit: 5 * 1024 * 1024 * 1024,
-    });
+    let worktrees = worktrees::page(&json!({ "projectsFolder": "/Users/sam/Projects" }));
+    let storage = storage::page(state, "This Mac", true);
     let menu = json!({ "actions": [{ "id": "unarchive", "label": "Unarchive" }, { "id": "delete", "label": "Delete", "destructive": true }] });
     let session = archived::Session { id: "ses_settings".into(), title: Some("Fix settings".into()), was: json!({"updated":1_794_665_520_000_u64,"archived":true}), when: "Nov 14, 2026 at 4:12 PM".into(), menu };
     let groups = [archived::Group { kind: "project".into(), directory: "/Users/sam/Projects/kuvo-ai".into(), title: json!("Kuvo Code"), sessions: vec![session] }];
@@ -357,7 +300,6 @@ impl Default for Settings {
             more_sections: Vec::new(),
             usage_groups: Vec::new(),
             activity_card: BTreeMap::new(),
-            rented: false,
             analytics_off: false,
             tray_hidden: false,
             analytics_unnoted: false,
@@ -1060,7 +1002,10 @@ impl Settings {
         }
         if device {
             attempt["userCode"] = json!("WDJB-MJHT");
-            status["userCode"] = json!("WDJB-MJHT");
+            // (OpenCode says a sign-in's page and code only as it starts, so its status has none.)
+            if agents {
+                status["userCode"] = json!("WDJB-MJHT");
+            }
         }
         self.attempts.insert(id, Attempt { agents, account: account.to_owned(), status, asked: 0 });
         attempt

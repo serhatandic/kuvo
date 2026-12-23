@@ -81,11 +81,14 @@ impl RemoteWork for Elsewhere {
                 Tool::ListSessions
                     | Tool::StopSession
                     | Tool::CompactSession
+                    | Tool::SwitchModel
+                    | Tool::ResumeSession
                     | Tool::AnswerAsk
                     | Tool::ListProjects
                     | Tool::ListModels
                     | Tool::StartSession
                     | Tool::StopWork
+                    | Tool::Bots
             ) {
                 return Ok(Admission::Reject(
                     "That isn't something another computer can do here.".into(),
@@ -95,7 +98,7 @@ impl RemoteWork for Elsewhere {
             let approvals = crate::approval::Approvals::new(&work.home, work.settings.is_mac());
             let open = matches!(
                 tool,
-                Tool::StartSession | Tool::ListModels | Tool::ListProjects
+                Tool::StartSession | Tool::ListModels | Tool::ListProjects | Tool::Bots
             );
             if open && !approvals.other_computers_allowed() {
                 let here = work.own_name();
@@ -169,6 +172,11 @@ impl RemoteWork for Elsewhere {
                     return Ok(Answer::rows(rows));
                 }
                 Tool::StopSession => work.stop_session_tool(&engine, lead, args).await,
+                // (To make one, its own computer has the person's yes on a card there.)
+                Tool::Bots => match work.list.for_agent(args).await {
+                    Ok(done) => super::agent_tools::said(done.to_string()),
+                    Err((_, why)) => super::agent_tools::refused(why),
+                },
                 Tool::ListProjects => work.list_projects_tool(&work.own_name()).await,
                 Tool::ListModels => work.list_models_tool(&work.own_name()).await,
                 Tool::StopWork => {
@@ -186,6 +194,8 @@ impl RemoteWork for Elsewhere {
                     });
                 }
                 Tool::CompactSession => work.compact_session_tool(&engine, lead, args).await,
+                Tool::SwitchModel => work.switch_model_tool(&engine, lead, &call.request.lead.name, &work.own_name(), args).await,
+                Tool::ResumeSession => work.resume_session_tool(&engine, lead, args).await,
                 Tool::AnswerAsk => {
                     let as_lead = &call.request.lead;
                     let by = match &as_lead.bot {
@@ -243,7 +253,10 @@ impl Work {
                 .message_id()
                 .map_err(|error| not_now(error.to_string()))?,
             text: text.to_owned(),
-            metadata: None,
+            // (Marked as the box's, as a letter with such an answer is: it's never the user's word.)
+            metadata: Some(json!({ "kuvo": { "note": {
+                "from": "Your other computers", "line": text.chars().take(300).collect::<String>(),
+            } } })),
             from: "Your other computers",
             words: text,
             steer: false,

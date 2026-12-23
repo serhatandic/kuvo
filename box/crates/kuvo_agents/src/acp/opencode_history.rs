@@ -197,7 +197,7 @@ impl OpenCodeHistory {
             return Ok(Arc::clone(all));
         }
         let all = Arc::new(
-            Self::listed_view(view, BTreeSet::new()).await?.into_iter().map(Arc::new).collect::<Vec<_>>(),
+            Self::listed_view(view, BTreeSet::new(), false).await?.into_iter().map(Arc::new).collect::<Vec<_>>(),
         );
         *self.0.all.lock().expect("OpenCode's conversations") = Some((stamps, Arc::clone(&all)));
         Ok(all)
@@ -206,11 +206,19 @@ impl OpenCodeHistory {
     /// Its conversations the store doesn't have (`kept`), each as its header: the fields OpenCode's
     /// server gave it, marked as OpenCode's.
     pub async fn listed(&self, kept: BTreeSet<String>) -> io::Result<Vec<Map<String, Value>>> {
-        Self::listed_view(self.view(false).await?, kept).await
+        Self::listed_view(self.view(false).await?, kept, false).await
     }
 
-    async fn listed_view((database, scope): (PathBuf, Scope), kept: BTreeSet<String>) -> io::Result<Vec<Map<String, Value>>> {
+    /// As `listed`, or an error where one of them can't be read.
+    pub async fn every(&self, kept: BTreeSet<String>) -> io::Result<Vec<Map<String, Value>>> {
+        Self::listed_view(self.view(false).await?, kept, true).await
+    }
+
+    async fn listed_view((database, scope): (PathBuf, Scope), kept: BTreeSet<String>, every: bool) -> io::Result<Vec<Map<String, Value>>> {
         tokio::task::spawn_blocking(move || {
+            if every && let Err(error) = std::fs::metadata(&database) && error.kind() != io::ErrorKind::NotFound {
+                return Err(error);
+            }
             let Some(db) = open(&database)? else {
                 return Ok(Vec::new());
             };
@@ -220,12 +228,14 @@ impl OpenCodeHistory {
                     "SELECT {columns} FROM session_v2 ORDER BY time_created, id"
                 ))
                 .map_err(io::Error::other)?;
-            let rows = query
-                .query_map([], header)
-                .map_err(io::Error::other)?
-                .filter_map(Result::ok)
-                .filter(|header| header["id"].as_str().is_some_and(|id| !kept.contains(id) && scope.includes(id)))
-                .collect();
+            let mut rows = Vec::new();
+            for row in query.query_map([], header).map_err(io::Error::other)? {
+                match row {
+                    Ok(header) if header["id"].as_str().is_some_and(|id| !kept.contains(id) && scope.includes(id)) => rows.push(header),
+                    Err(error) if every => return Err(io::Error::other(error)),
+                    _ => {}
+                }
+            }
             Ok(rows)
         })
         .await?

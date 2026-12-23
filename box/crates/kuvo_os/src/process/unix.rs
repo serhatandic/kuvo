@@ -171,8 +171,10 @@ impl Owner {
             // SAFETY: PID is our child and info is valid for the duration of the call.
             let result = unsafe { libc::waitid(libc::P_PID, self.child.id(), &mut info, options) };
             if result == 0 {
+                // (Darwin also reports a child that's only stopped, though it's asked about exits.)
+                let ended = matches!(info.si_code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED);
                 // SAFETY: successful waitid initializes the child status, or leaves it zeroed.
-                return Ok(unsafe { info.si_pid() } != 0);
+                return Ok(ended && unsafe { info.si_pid() } != 0);
             }
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
@@ -202,7 +204,9 @@ impl Owner {
         if let Some(status) = self.status {
             return Ok(status);
         }
-        self.observe_exit(libc::WEXITED | libc::WNOWAIT)?;
+        while !self.observe_exit(libc::WEXITED | libc::WNOWAIT)? {
+            thread::sleep(Duration::from_millis(100));
+        }
         self.finish()
     }
 
@@ -494,6 +498,7 @@ struct LinuxStat {
     group: u32,
     start: u64,
     live: bool,
+    stopped: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -542,6 +547,7 @@ fn linux_stat(pid: u32) -> io::Result<Option<LinuxStat>> {
         group,
         start,
         live: !matches!(state, b"Z" | b"X" | b"x"),
+        stopped: matches!(state, b"T" | b"t"),
     }))
 }
 
@@ -560,6 +566,16 @@ fn start_record(pid: u32) -> io::Result<Option<(String, bool)>> {
         format!("{}:{:06}", record.pbi_start_tvsec, record.pbi_start_tvusec),
         record.pbi_status != libc::SZOMB,
     )))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn paused(pid: u32) -> io::Result<bool> {
+    Ok(linux_stat(pid)?.is_some_and(|stat| stat.stopped))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn paused(pid: u32) -> io::Result<bool> {
+    Ok(bsd_info(pid)?.is_some_and(|record| record.pbi_status == libc::SSTOP))
 }
 
 #[cfg(target_os = "macos")]

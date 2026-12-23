@@ -22,10 +22,11 @@ Each computer keeps its own. Pick the computer in the sidebar, then a tab:
 
 - **Overview**: the computer and the version of Kuvo it runs.
 - **Accounts**: the coding agents' sign-ins.
-- **Agents**: **Models** (what new sessions start with) and **Conversations**.
+- **Agents**: **Models** (what new sessions start with) and **Conversations** (when long ones are summarized, and whether agents suggest bots).
 - **Permissions**: what agents may do without asking.
-- **Projects**: **Git** (branch names, commit and pull request instructions) and **Worktrees**.
-- **Browser**, **Vault** and **Storage**.
+- **Projects**: **Git** (branch names, commit and pull request instructions) and **New Projects** (where projects your bots make go).
+- **Browser** and **Vault**.
+- **Storage**: how much is free, what Kuvo takes, its worktrees and where new ones go, old sessions and downloads.
 - **Advanced**: removing Kuvo from the computer, and anything else.
 
 MCP servers and skills are in **Marketplace › Integrations** and **Marketplace › Skills**.

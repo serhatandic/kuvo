@@ -13,9 +13,11 @@
 //! Commands a conversation or a subagent left running are never subagents: they're Processes.
 use super::Listed;
 use kuvo_agents::background::AT_WORK_LIMIT;
+use kuvo_engine::ListedRow;
 use kuvo_protocol::{display_words::{self, CountPiece}, section_lines::{self, SectionLine}};
 use kuvo_protocol::routes::{
     get_kuvo_work_subagents_session as panel,
+    get_kuvo_work_subagents_session_done as done_page,
     types::{
         GetKuvoWorkSubagentsSessionStatus200ActiveItem as Active,
         GetKuvoWorkSubagentsSessionStatus200DoneItem as Done,
@@ -30,10 +32,11 @@ use serde_json::Value;
 use std::{collections::HashSet, io, path::Path};
 
 const DEPTH: usize = 3;
-const MOST: usize = 200;
-const DONE_MOST: usize = 100;
+/// How many of those done are listed at once: the rest are read as they're scrolled to
+/// (`kuvo/work/subagents/<session>/done`).
+const DONE_PAGE: usize = 100;
 
-/// The inventory fields the panel uses, read from the published list only for the rows it shows.
+/// The inventory fields the panel uses.
 #[derive(Deserialize)]
 struct Row {
     facts: Facts,
@@ -96,6 +99,33 @@ struct Model {
     #[serde(rename = "providerID")]
     provider: String,
     id: String,
+}
+
+/// As the list has it in memory: every subagent is looked at each time, so none is written out as
+/// JSON for it.
+impl From<ListedRow<'_>> for Row {
+    fn from(row: ListedRow<'_>) -> Self {
+        let at = |name: &str| row.fact(name).and_then(Value::as_u64);
+        Self {
+            facts: Facts {
+                title: row.title().map(str::to_owned),
+                created: row.created(),
+                updated: row.updated(),
+                asked: at("asked"),
+                own_ask: row.flag("ownAsk"),
+                unread: at("unread"),
+                running: row.flag("running"),
+                child_only: row.flag("childOnly"),
+                away: row.flag("away"),
+                review_part: row.flag("reviewPart"),
+                subagents: row.fact("subagents").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+            },
+            work: row.work().and_then(|work| Work::deserialize(work).ok()),
+            provider: row.provider().map(str::to_owned),
+            turn: row.turn(),
+            work_since: row.work_since(),
+        }
+    }
 }
 
 fn display_model(id: &str) -> String {
@@ -197,14 +227,20 @@ impl Listed {
         let list = self.sessions.catalog();
         let models = Models::read(self.bots.parent().unwrap_or(&self.bots));
         let now = super::now();
-        let (panel, due) = listed(
-            |id| list.row(id).map(|row| row.record()),
-            &models,
-            session,
-            helpers(file),
-            now,
-        );
-        Ok(worded(panel, due, now))
+        let found = listed(|id| list.row(id).map(Row::from), &models, session, helpers(file), now, None);
+        Ok(worded(found.panel, found.all_done, found.due, now))
+    }
+
+    /// Those of `session`'s subagents done before `before` (when it ended, and its id): the next of
+    /// the list, and whether there are more after them.
+    pub(super) fn subagents_done(&self, file: &Path, session: &str, before: Option<&(u64, String)>) -> done_page::Status200 {
+        let list = self.sessions.catalog();
+        let models = Models::read(self.bots.parent().unwrap_or(&self.bots));
+        let now = super::now();
+        let found = listed(|id| list.row(id).map(Row::from), &models, session, helpers(file), now, before);
+        let (panel, _) = worded(found.panel, found.all_done, None, now);
+        let done = panel.done.into_iter().filter_map(|row| serde_json::to_value(row).and_then(serde_json::from_value).ok()).collect();
+        done_page::Status200 { done, more: found.more }
     }
 }
 
@@ -213,8 +249,8 @@ impl Listed {
     /// Subagents tab's Active, without the names it shows), and when that changes by itself.
     pub(super) fn helping(&self, file: &Path, session: &str) -> (bool, Option<u64>) {
         let list = self.sessions.catalog();
-        let (panel, due) = listed(|id| list.row(id).map(|row| row.record()), &Models(Vec::new()), session, helpers(file), super::now());
-        (panel.active.iter().any(|row| !row.asking), due)
+        let found = listed(|id| list.row(id).map(Row::from), &Models(Vec::new()), session, helpers(file), super::now(), None);
+        (found.panel.active.iter().any(|row| !row.asking), found.due)
     }
 }
 
@@ -228,18 +264,29 @@ fn helpers(file: &Path) -> Vec<(String, String, u64)> {
         .collect()
 }
 
-/// `session`'s subagents at work and done, from the list's rows (`row`, as the list keeps them) and
-/// the helpers the agents here keep going in the background (`helpers`: the session that started
-/// each, its id and since when), at `now`; and when it next changes by itself (a helper listed stops
-/// counting).
+/// What a look at a conversation's subagents found.
+struct Found {
+    /// Every one at work, and a page of those done.
+    panel: panel::Status200,
+    /// How many are done, whatever the page has.
+    all_done: usize,
+    /// There are more done after the page.
+    more: bool,
+    /// When it next changes by itself (a helper listed stops counting).
+    due: Option<u64>,
+}
+
+/// `session`'s subagents at work and done, from the list's rows (`listed`) and the helpers the
+/// agents here keep going in the background (`helpers`: the session that started each, its id and
+/// since when), at `now`. `before`: only those done before it (when it ended, and its id).
 fn listed(
-    row: impl Fn(&str) -> Option<Value>,
+    listed: impl Fn(&str) -> Option<Row>,
     models: &Models,
     session: &str,
     helpers: Vec<(String, String, u64)>,
     now: u64,
-) -> (panel::Status200, Option<u64>) {
-    let listed = |id: &str| row(id).and_then(|record| Row::deserialize(record).ok());
+    before: Option<&(u64, String)>,
+) -> Found {
     // (A helper whose end was never seen stops counting when background work does.)
     let helpers: Vec<(String, String, u64)> = helpers
         .into_iter()
@@ -247,7 +294,8 @@ fn listed(
         .collect();
     let mut due: Option<u64> = None;
     let mut active: Vec<Active> = Vec::new();
-    let mut done: Vec<Done> = Vec::new();
+    // (When each ended, its id and how: its row is made only if it's on the page.)
+    let mut done: Vec<(u64, String, State)> = Vec::new();
     let active_row = |id: &str, row: Option<&Row>, since: u64| Active {
         session: id.to_owned(),
         title: row.map_or_else(|| "Subagent".into(), |row| row.facts.title()),
@@ -268,17 +316,14 @@ fn listed(
         })
         .collect();
     for _ in 0..DEPTH {
-        if above.is_empty() || seen.len() > MOST {
+        if above.is_empty() {
             break;
         }
         let parents = std::mem::take(&mut above);
         for (id, parent_at_work) in parents
             .into_iter()
-            .flat_map(|(parent, at_work)| parent.facts.subagents.into_iter().take(100).map(move |id| (id, at_work)))
+            .flat_map(|(parent, at_work)| parent.facts.subagents.into_iter().map(move |id| (id, at_work)))
         {
-            if seen.len() > MOST {
-                break;
-            }
             let Some(row) = listed(&id) else {
                 continue;
             };
@@ -304,19 +349,7 @@ fn listed(
                 // fields: they are not subagent work.)
                 && let Some(state) = row.finished()
             {
-                done.push(Done {
-                    session: id.clone(),
-                    title: facts.title(),
-                    started: facts.created.into(),
-                    started_words: None,
-                    started_short: None,
-                    ended: row.idle().unwrap_or(facts.updated).into(),
-                    ended_words: None,
-                    ended_short: None,
-                    state,
-                    model: models.shown(row.work.as_ref()),
-                    provider: row.provider(),
-                });
+                done.push((row.idle().unwrap_or(facts.updated), id, state));
             }
             above.push((row, at_work));
         }
@@ -335,14 +368,33 @@ fn listed(
             .cmp(&a.since.as_u64())
             .then_with(|| b.session.cmp(&a.session))
     });
-    done.sort_by(|a, b| {
-        b.ended
-            .as_u64()
-            .cmp(&a.ended.as_u64())
-            .then_with(|| b.session.cmp(&a.session))
-    });
-    done.truncate(DONE_MOST);
-    (panel::Status200 { active, done, words: None, row_words: None, line: None }, due)
+    let all_done = done.len();
+    if let Some((ended, id)) = before {
+        done.retain(|one| (one.0, one.1.as_str()) < (*ended, id.as_str()));
+    }
+    done.sort_unstable_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    let more = done.len() > DONE_PAGE;
+    done.truncate(DONE_PAGE);
+    let done = done
+        .into_iter()
+        .filter_map(|(ended, session, state)| {
+            let row = listed(&session)?;
+            Some(Done {
+                session,
+                title: row.facts.title(),
+                started: row.facts.created.into(),
+                started_words: None,
+                started_short: None,
+                ended: ended.into(),
+                ended_words: None,
+                ended_short: None,
+                state,
+                model: models.shown(row.work.as_ref()),
+                provider: row.provider(),
+            })
+        })
+        .collect();
+    Found { panel: panel::Status200 { active, done, words: None, row_words: None, line: None }, all_done, more, due }
 }
 
 fn pieces(pieces: Vec<CountPiece>) -> Option<Vec<Piece>> {
@@ -359,15 +411,16 @@ fn line(line: SectionLine) -> Line {
     Line { words: words.collect(), count: line.count.into(), mark: line.mark }
 }
 
-/// Only the client's read needs the words and their deadline; at-work decisions do not.
-fn worded(mut panel: panel::Status200, mut due: Option<u64>, now: u64) -> (panel::Status200, Option<u64>) {
+/// Only the client's read needs the words and their deadline; at-work decisions do not. `done`: how
+/// many are, on the page or not.
+fn worded(mut panel: panel::Status200, done: usize, mut due: Option<u64>, now: u64) -> (panel::Status200, Option<u64>) {
     let mut age = |at: &serde_json::Number| {
         let said = display_words::age(at.as_f64()?, now as f64)?;
         due = due.into_iter().chain(said.changes_at.and_then(|at| u64::try_from(at).ok())).min();
         Some(said)
     };
     let asking = panel.active.iter().filter(|row| row.asking).count();
-    let (working, done) = (panel.active.len() - asking, panel.done.len());
+    let working = panel.active.len() - asking;
     panel.words = pieces(display_words::at_work(working, asking));
     panel.row_words = pieces(display_words::subagents_row(working, asking, done));
     panel.line = Some(line(section_lines::subagents(working, asking, done)));
@@ -402,6 +455,12 @@ mod tests {
     const NOW: u64 = 100 * AT_WORK_LIMIT;
     /// Each coding agent that reports subagents, by the provider its rows carry.
     const AGENTS: [&str; 6] = ["claude-code", "codex", "opencode", "cursor", "grok", "antigravity"];
+
+    /// The first of `rows` listed, each as the list keeps it on disk.
+    fn listed(row: impl Fn(&str) -> Option<Value>, models: &Models, session: &str, helpers: Vec<(String, String, u64)>, now: u64) -> (panel::Status200, Option<u64>) {
+        let found = super::listed(|id| Row::deserialize(row(id)?).ok(), models, session, helpers, now, None);
+        (found.panel, found.due)
+    }
 
     /// A conversation's list: `ses_lead` and its subagents, each row as the list keeps it.
     struct List(BTreeMap<String, Value>);
@@ -520,7 +579,8 @@ mod tests {
     fn the_list_words_its_heading_and_its_row() {
         let words = |list: &List| {
             let (read, due) = listed(|id| list.0.get(id).cloned(), &Models(Vec::new()), "ses_lead", Vec::new(), NOW);
-            let (read, _) = worded(read, due, NOW);
+            let done = read.done.len();
+            let (read, _) = worded(read, done, due, NOW);
             let said = serde_json::to_value(read).unwrap();
             (said["words"].clone(), said["rowWords"].clone())
         };
@@ -540,6 +600,33 @@ mod tests {
 
         list.child("codex", "ses_b", "ses_lead", false, Some("failed"));
         assert_eq!(words(&list), (json!([]), json!([{ "text": "2 done" }])), "all done");
+    }
+
+    /// Every subagent is counted and can be reached, however many: a page of those done at once,
+    /// each once, ones that ended together too.
+    #[test]
+    fn subagents_done_are_all_counted_and_all_reached_a_page_at_a_time() {
+        for count in [0, 1, DONE_PAGE, 101, 2_345] {
+            let ids: Vec<String> = (0..count).map(|at| format!("ses_{at:05}")).collect();
+            let mut list = List::new(true, &ids.iter().map(String::as_str).chain(["ses_now"]).collect::<Vec<_>>());
+            list.child("codex", "ses_now", "ses_lead", true, None);
+            for (at, id) in ids.iter().enumerate() {
+                list.child("codex", id, "ses_lead", false, Some("succeeded"));
+                list.0.get_mut(id).unwrap()["work"]["idle"] = json!(1_000 + at / 2);
+            }
+            let (mut reached, mut before) = (Vec::new(), None);
+            loop {
+                let found = super::listed(|id| Row::deserialize(list.0.get(id).cloned()?).ok(), &Models(Vec::new()), "ses_lead", Vec::new(), NOW, before.as_ref());
+                assert!(found.panel.done.len() <= DONE_PAGE);
+                let (more, (panel, _)) = (found.more, worded(found.panel, found.all_done, None, NOW));
+                let count_said = panel.line.as_ref().and_then(|line| line.count.as_u64());
+                assert_eq!((count_said, panel.active.len()), (Some(count as u64 + 1), 1), "the number is of all of them");
+                before = panel.done.last().map(|last| (last.ended.as_u64().unwrap(), last.session.clone()));
+                reached.extend(panel.done.into_iter().map(|row| row.session));
+                if !more { break; }
+            }
+            assert!(reached.iter().eq(ids.iter().rev()), "{count}");
+        }
     }
 
     /// An end never seen doesn't leave a subagent at work for good: a foreground one stops

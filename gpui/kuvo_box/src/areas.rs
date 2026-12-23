@@ -315,6 +315,9 @@ pub struct Bot {
     /// Plain subtitle when the bot's last reply takes priority over activity.
     #[serde(default, rename = "lastReply", deserialize_with = "lenient")]
     pub last_reply: Option<String>,
+    /// How its first work goes, as its box says it, where an agent made it from your yes.
+    #[serde(default, deserialize_with = "lenient")]
+    pub first: Option<crate::bots::First>,
     /// That in its box's words, and the mark beside its name. None: nothing to say or mark, or a
     /// box from before it worded them.
     #[serde(default, deserialize_with = "lenient")]
@@ -489,9 +492,6 @@ pub struct Computer {
     /// What's said of it where its Kuvo is older than the app (`compatibility`).
     #[serde(default, rename = "compatibilityNotice", deserialize_with = "readable_one")]
     pub compatibility_notice: Option<ComputerNotice>,
-    /// It can be made the main computer now.
-    #[serde(default, rename = "makeMain", deserialize_with = "readable_one")]
-    pub make_main: Option<MakeMain>,
 }
 
 /// How a computer stands at its row's right. `tone`: `quiet` (no words), `busy` (a spinner), `away`
@@ -501,11 +501,6 @@ pub struct RowStatus {
     pub tone: String,
     #[serde(default)]
     pub words: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct MakeMain {
-    pub label: String,
 }
 
 /// Where a machine still joining stands, as the box says it.
@@ -961,15 +956,9 @@ pub struct Computers {
     /// Machines the box is bringing in that aren't among `computers` yet.
     #[serde(default, deserialize_with = "readable")]
     pub joining: Vec<Computer>,
-    /// The main computer's key.
-    #[serde(default, rename = "mainComputer")]
-    pub main_computer: Option<String>,
     /// The setup's one update state, said once for all your computers.
     #[serde(default, rename = "setupUpdate", deserialize_with = "readable_one")]
     pub setup_update: Option<SetupUpdate>,
-    /// Whether a quiet sandbox offer applies (no sandbox, and work waits on an away computer).
-    #[serde(default, rename = "offerSandbox")]
-    pub offer_sandbox: bool,
 }
 
 impl<'de> Deserialize<'de> for Computers {
@@ -2218,7 +2207,6 @@ mod tests {
 #[cfg(test)]
 mod computer_action_tests {
     use super::*;
-    use crate::setup::SetupLeadershipReply;
     use crate::transport::{Closer, Response, Stream, Transport};
     use serde_json::{Value, json};
 
@@ -2233,10 +2221,6 @@ mod computer_action_tests {
                 ("PATCH", "kuvo/computers/peer") => (202, pending),
                 ("PATCH", "kuvo/computers/old") => (200, json!({ "name": "Original Box" })),
                 ("PATCH", "kuvo/computers/refused") => (409, json!({ "message": "A rename is already waiting." })),
-                ("POST", "kuvo/setup/handover") => {
-                    assert_eq!(request.body, Some(json!({ "primary": "peer", "epoch": 2 })));
-                    (202, json!({ "primary": "peer", "epoch": 3 }))
-                }
                 _ => panic!("unexpected request {request:?}"),
             };
             Ok(Response { status, content_type: Some("application/json".into()), body: serde_json::to_vec(&value).unwrap() })
@@ -2257,7 +2241,6 @@ mod computer_action_tests {
         assert_eq!(client.rename_computer_with_receipt("old", "Original Box").unwrap(),
             ComputerRename::Named { name: "Original Box".into() });
         assert!(matches!(client.rename_computer_with_receipt("refused", "Refused"), Err(Error::Refused(_))));
-        assert!(matches!(client.hand_over_setup("peer", 2).unwrap(), SetupLeadershipReply::Accepted(position) if position.epoch == 3));
     }
 }
 

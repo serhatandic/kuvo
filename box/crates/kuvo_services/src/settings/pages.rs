@@ -62,6 +62,9 @@ pub(super) async fn said(error: Refusal, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.into())
 }
 
+/// The switch for the line that suggests a bot.
+const SUGGEST_BOTS: &str = "suggest-bots";
+
 fn conversations(ctx: &Context) -> Value {
     let mut card = group("context", [(true, "compaction-bots"),
         (false, "compaction-sessions")].into_iter().map(|(bot, id)| {
@@ -75,7 +78,16 @@ fn conversations(ctx: &Context) -> Value {
         })
     }).collect());
     card["title"] = json!("Context");
-    page("conversations", "Conversations", vec![card])
+    let mut cards = vec![card];
+    if let Some(kept) = ctx.settings.usage.bot_suggestions() {
+        let mut bots = group("bots", vec![super::kit::row(json!({
+            "id": SUGGEST_BOTS, "title": "Suggest bots", "kind": "switch", "value": !kept.off, "can": true,
+            "line": "A line under an answer when you keep asking for the same thing. Once a week at most, on all your computers.",
+        }))]);
+        bots["title"] = json!("Bots");
+        cards.push(bots);
+    }
+    page("conversations", "Conversations", cards)
 }
 
 async fn git(ctx: &Context) -> Value {
@@ -164,6 +176,14 @@ pub async fn change(
         Section::Activity => {
             activity::change(&ctx.settings.usage, at, value.as_bool().ok_or_else(|| bad("Give it as on or off."))?).await?;
         }
+        Section::Conversations if at["id"] == SUGGEST_BOTS => {
+            let on = value.as_bool().ok_or_else(|| bad("Give it as on or off."))?;
+            let usage = &ctx.settings.usage;
+            let mut kept = usage.bot_suggestions().ok_or_else(|| refused(StatusCode::SERVICE_UNAVAILABLE, "This setting couldn’t be read. Try again."))?;
+            let before = kept.clone();
+            kept.off = !on;
+            usage.set_bot_suggestions(&before, &kept).await?;
+        }
         Section::Conversations => {
             let bot = match at["id"].as_str() {
                 Some("compaction-bots") => true,
@@ -249,20 +269,14 @@ pub async fn act(
     if section == Section::Archived {
         return archived::act(ctx, row, action).await;
     }
-    if section == Section::Worktrees {
-        return worktrees::act(ctx, row, action).await;
-    }
     if section == Section::Computer {
         return computer::act(ctx, row, action).await;
     }
     if section == Section::Storage {
-        return storage::act(ctx, row, action).await;
+        return storage::act(ctx, row, action, _values).await;
     }
     if section == Section::Skills {
         return skills::act(ctx, row, action, _values).await;
-    }
-    if section == Section::Advanced {
-        return advanced::act(ctx, row, action).await;
     }
     if section == Section::Browser {
         // A site said Never to, offered again (that one alone: one said Never to meanwhile stays).
@@ -297,6 +311,36 @@ pub async fn check(
         return skills::check(ctx, row, action, values).await;
     }
     json!({"fields":[],"ready":true})
+}
+
+/// What an agent may do on the Conversations page by itself (`marks`).
+const CONVERSATION_MARKS: &[Marked] = &[does("compaction-bots", None), does("compaction-sessions", None)];
+
+/// Each page's marks: what an agent may do with its rows and actions.
+pub(super) fn marks(section: Section) -> &'static [Marked] {
+    use kuvo_protocol::settings_pages as page;
+    match section {
+        Section::Clock => page::clock::MARKS,
+        Section::Instructions => page::instructions::MARKS,
+        Section::Activity => page::activity::MARKS,
+        Section::Conversations => CONVERSATION_MARKS,
+        Section::Permissions => permissions::MARKS,
+        Section::Browser => page::browser::MARKS,
+        Section::Computer => page::computer::MARKS,
+        Section::Git => page::git::MARKS,
+        Section::Worktrees => page::worktrees::MARKS,
+        Section::Storage => page::storage::MARKS,
+        Section::Archived => page::archived::MARKS,
+        Section::NewSessions => page::new_sessions::MARKS,
+        Section::Agents => page::agents::MARKS,
+        Section::Vault => vault::MARKS,
+        Section::Mcp => mcp::MARKS,
+        Section::Skills => skills::MARKS,
+        Section::Advanced => page::advanced::MARKS,
+        Section::Accounts => page::accounts::MARKS,
+        Section::Models => model_settings::MODEL_MARKS,
+        Section::Usage => model_settings::USAGE_MARKS,
+    }
 }
 
 #[cfg(test)]

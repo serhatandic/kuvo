@@ -160,6 +160,9 @@ impl Elsewhere {
             if let Some(reply) = &activity.last_reply {
                 said.insert("lastReply".into(), json!(reply));
             }
+            if let Some(first) = &activity.first {
+                said.insert("first".into(), json!(first));
+            }
             if let Some(paused) = activity.paused {
                 said.insert("paused".into(), json!(paused));
             }
@@ -180,7 +183,8 @@ mod tests {
         use kuvo_protocol::routes::{get_kuvo_bots, get_kuvo_bots_events};
         let now = json!({"working":0,"asking":0,"state":"idle","since":5});
         let activity: BotActivity = serde_json::from_value(json!({
-            "session":"ses_far","now":now,"lastReply":"The backup finished."
+            "session":"ses_far","now":now,"lastReply":"The backup finished.",
+            "first":{"state":"done","words":"Its first work is done.","result":"The backup finished."}
         })).unwrap();
         let remote = Elsewhere {
             id: "bot_far1".into(), session: "ses_far".into(), name: "Far".into(),
@@ -202,6 +206,7 @@ mod tests {
         for copy in [json!(get), json!(event)] {
             assert_eq!(copy["bots"][0]["lastReply"], "All done.");
             assert_eq!(copy["elsewhere"][0]["lastReply"], "The backup finished.");
+            assert_eq!(copy["elsewhere"][0]["first"]["result"], "The backup finished.");
         }
     }
 

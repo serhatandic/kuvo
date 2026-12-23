@@ -169,6 +169,7 @@ impl BackgroundCommands {
             }
             None => conversation_folder.clone(),
         };
+        let inside = engine.folders().enter(&folder).await.map_err(|error| error.to_string())?;
         if !folder.is_dir() {
             return Err(format!("There's no folder at {}.", folder.display()));
         }
@@ -346,6 +347,7 @@ impl BackgroundCommands {
                     wait_child(child, cancel_wait)
                 })
                 .await;
+            drop(inside);
             let exit = match waited {
                 Ok((exit, _stopped)) => exit,
                 Err(error) => {

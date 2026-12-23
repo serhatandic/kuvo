@@ -106,6 +106,7 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "model_picker::Close" => ("Model picker", "Close model picker"),
         "model_picker::NextRail" => ("Model picker", "Next model group"),
         "model_picker::PreviousRail" => ("Model picker", "Previous model group"),
+        "model_picker::LookAgain" => ("Model picker", "Look for new models"),
         "model_picker::Row1" => ("Model picker", "Pick row 1"),
         "model_picker::Row2" => ("Model picker", "Pick row 2"),
         "model_picker::Row3" => ("Model picker", "Pick row 3"),

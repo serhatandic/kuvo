@@ -49,6 +49,36 @@ pub enum Delivered {
     Held,
 }
 
+/// Who the message with an answer is from, as it shows.
+const ANSWER_FROM: &str = "Your answer";
+
+/// What the person answered to something a conversation asked, once the call that asked is over
+/// (`WakeEngine::tell_answer`): a project, a limit reset, a proposal, something from the Vault.
+pub struct LateAnswer<'a> {
+    pub session: &'a str,
+    /// The ask's id, and what tells one answer to it from the next, where it can be asked again.
+    pub ask: &'a str,
+    pub again: &'a str,
+    /// When it was asked: what its conversation's starter asked of it then goes on by it.
+    pub asked: Value,
+    /// What the agent reads.
+    pub told: &'a str,
+    /// What the conversation's list and an app without the card show.
+    pub line: &'a str,
+    /// The card as it was answered.
+    pub card: Option<&'a Value>,
+    pub group: Option<&'a str>,
+}
+
+impl LateAnswer<'_> {
+    /// Its message's id: the same each time this answer is told.
+    fn message(&self) -> String {
+        let given = [self.ask, self.again].concat();
+        let id = given.split_once('_').map_or(given.as_str(), |(_, id)| id);
+        format!("msg_answer{}", id.replace('_', ""))
+    }
+}
+
 /// A message the box writes itself: its id, its text and mark, who it's shown from and in what
 /// words while it waits on the box, and whether it's read at the conversation's next step (`steer`)
 /// rather than after its turn.
@@ -255,6 +285,53 @@ impl WakeEngine {
         crate::send::new_id(&self.engine).map_err(|_| Unreachable("No ID".into()))
     }
 
+    /// Tells a conversation what the person answered to what it asked, once the call that asked is
+    /// over: the message says it as the person's answer, keeps the card as it was answered, and
+    /// wakes its agent, or reaches it while it works. Told again (after a restart, say), it's
+    /// taken once.
+    pub async fn tell_answer(&self, answer: LateAnswer<'_>) -> Result<Delivered, Unreachable> {
+        let mut kuvo = json!({
+            "note": { "from": ANSWER_FROM, "line": answer.line },
+            "answer": { "ask": answer.ask, "asked": answer.asked },
+        });
+        if let Some(card) = answer.card {
+            kuvo["proposal"] = card.clone();
+        }
+        // (Asked in a group chat's turn: what it goes on with is that group's.)
+        if let Some(group) = answer.group {
+            kuvo["groupCard"] = json!(group);
+        }
+        self.tell(answer.session, BoxMessage {
+            id: answer.message(),
+            text: format!("[The user answered] {}", answer.told),
+            metadata: Some(json!({ "kuvo": kuvo })),
+            from: ANSWER_FROM,
+            words: answer.line,
+            steer: true,
+        }).await
+    }
+
+    /// Leaves in the conversation that nobody answered what it asked, with the card as it was. No
+    /// work depends on it, so its agent isn't woken.
+    pub async fn keep_unanswered(&self, left: LateAnswer<'_>) -> Result<(), Unreachable> {
+        // (Gone with everything in it: there's nowhere to say it.)
+        let Some(source) = self.theirs(left.session).await? else { return Ok(()) };
+        let _turn = self.engine.turn(left.session).await;
+        let _admitted = crate::session_move::admit(&self.engine, left.session, None)
+            .await
+            .map_err(|_| Unreachable("The conversation is moving.".into()))?;
+        let mut kuvo = json!({ "notice": true });
+        if let Some(card) = left.card {
+            kuvo["proposal"] = card.clone();
+        }
+        if let Some(group) = left.group {
+            kuvo["groupCard"] = json!(group);
+        }
+        source.keep_line(left.session, &left.message(), left.line.to_owned(), json!({ "kuvo": kuvo })).await
+            .map(|_| ())
+            .map_err(|error| Unreachable(error.to_string()))
+    }
+
     /// Sends the box's own message to a conversation, waiting on the box (shown from `from`, in
     /// `words`) while you stopped it; never while it moves to or from another computer. One sent
     /// again under the same id is taken once.
@@ -298,7 +375,7 @@ impl WakeEngine {
         if queue::reached(&self.engine, target, session, &prompt.id).await? {
             return Ok(Delivered::Sent);
         }
-        let force = queue::limit::admit(&self.engine, target, session).await.map_err(|error| Unreachable(error.to_string()))?;
+        let force = queue::limit::admit(&self.engine, target, session, prompt.delivery).await.map_err(|error| Unreachable(error.to_string()))?;
         let held = queues
             .keep_for_turn(
                 session,

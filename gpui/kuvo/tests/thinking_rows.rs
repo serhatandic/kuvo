@@ -1,6 +1,6 @@
 //! An agent's words and thinking as someone reads a conversation (#5250, #5166): what it wrote
-//! before its last tool calls and after them are both replies, its thinking is a Thinking row in
-//! the steps between them, and nothing spins once it's done: not a finished turn's thinking or
+//! before its last tool calls and after them are both replies, its thinking is a Thinking row among
+//! the steps its turn's line opens, and nothing spins once it's done: not a finished turn's thinking or
 //! groups, nor an earlier group while a later step runs. The parts are as the box writes them
 //! (thinking carries `time.completed` once something follows it). Against the stand-in box; clicks
 //! go through the window.
@@ -87,10 +87,11 @@ fn words_before_the_last_tool_calls_and_after_them_are_both_replies_and_nothing_
     // What it thought and did shows nothing between them: they read as one text.
     assert!(bounds(cx, "think-a:0").is_none() && bounds(cx, "tool-a:2").is_none());
     assert!(closing.top() - answer.bottom() < gpui::px(24.), "spaced as paragraphs: {:?}", closing.top() - answer.bottom());
-    // The turn's one count opens each in its place, done.
+    // The turn's one line opens them right above itself, under both answers, done.
     click(cx, "steps-a");
     let (first, answer, then, closing) = (drawn(cx, "think-a:0"), drawn(cx, "entry-a#1"), drawn(cx, "think-b:0"), drawn(cx, "entry-c"));
-    assert!(first.bottom() <= answer.top() && answer.top() < then.top() && then.bottom() <= closing.top(), "each under the words it came after");
+    assert!(answer.bottom() <= closing.top() && closing.bottom() <= first.top() && first.bottom() <= then.top(), "in order, under the whole reply");
+    assert!(drawn(cx, "tool-b:1").bottom() <= drawn(cx, "steps-a").top(), "over their line");
     for row in ["think-a:0", "tool-a:2", "think-b:0", "tool-b:1"] {
         assert!(bounds(cx, &format!("{row}-spin")).is_none(), "{row} spins after the turn ended");
     }

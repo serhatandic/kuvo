@@ -256,6 +256,9 @@ pub struct Confirm {
     pub message: String,
     /// The button that goes ahead.
     pub label: String,
+    /// Deleting a session: what of its worktree the words name, sent back with the answer.
+    #[serde(default)]
+    pub named: Option<String>,
 }
 
 /// Something that can be done with an account now, as the box says: which, its button's words,
