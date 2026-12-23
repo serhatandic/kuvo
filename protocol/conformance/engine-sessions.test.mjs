@@ -35,7 +35,7 @@ test("messages saved before parts were kept still show their parts", { timeout: 
   }
 });
 
-/** A computer whose conversations, `ids` (or `[id, options]`), are its Grok's (`acp.mjs`). */
+/** A computer whose conversations, `ids` (or `[id, options]`), are its Antigravity's (`acp.mjs`). */
 async function onAgents(t, name, ids = [], { start = true } = {}) {
   const { computer } = await bench(t, { agents: true });
   const here = await computer(name);
@@ -415,11 +415,12 @@ test("Delete with an earlier revision refuses a session changed since", { timeou
 test("a busy conversation can steer, edit and remove messages in its queue", { timeout: 45000 }, async t => {
   const session = "ses_queue";
   const { here, record: resident } = await onAgents(t, "engine-queue", [[session, { title: "Busy" }]]);
-  here.agents.script("Keep busy", [said("Working"), "hang"]);
+  here.agents.script("Keep busy", here.agents.waitsOnHelper("never"));
   const at = "kuvo/sessions/" + session;
   const send = (id, words, delivery = "queue") => request(resident, "POST", at + "/send", { id, words, delivery }, desktop);
   assert.equal((await send("msg_busy", "Keep busy", "steer")).status, 200);
   await until(() => here.agents.prompts().length === 1, "Its turn never started.", 20000);
+  here.agents.takesSteers("Keep busy");
   assert.equal((await send("msg_first", "first")).status, 200);
   assert.equal((await send("msg_edit", "edit me")).status, 200);
   assert.equal((await send("msg_drop", "take back")).status, 200);
@@ -429,8 +430,7 @@ test("a busy conversation can steer, edit and remove messages in its queue", { t
   assert.equal(steer.status, 200, steer.text);
   assert.deepEqual(here.agents.sent("session/cancel"), []);
   // The running agent takes a message to steer into its turn, so it leaves the queue at once.
-  await until(() => here.agents.sent("_x.ai/interject").some(message =>
-    message.params.interjectionId === "msg_first" && message.params.text.includes("first")),
+  await until(() => here.agents.prompts().at(-1).includes("first"),
     () => "The steered message never reached the running turn: " + JSON.stringify(here.agents.heard().slice(-8)), 20000);
   await until(async () => {
     const rows = await line();
@@ -451,15 +451,17 @@ test("a busy conversation can steer, edit and remove messages in its queue", { t
   assert.deepEqual((await line()).map(row => [row.id, row.words]), [["msg_changed", "edited words"]]);
 });
 
-/** A conversation on its Grok, at work on a turn that doesn't end by itself. */
-async function busyOnAgents(t, name, id, options) {
+/** A conversation on its Antigravity, at work on a turn that doesn't end by itself; with
+ * `takesSteers`, one that takes a message meanwhile. */
+async function busyOnAgents(t, name, id, options, { takesSteers = false } = {}) {
   const { here } = await onAgents(t, name, [[id, options ?? {}]], { start: false });
   const box = here.start();
   const record = await box.ready();
-  here.agents.script("Keep busy", [said("Working"), "hang"]);
+  here.agents.script("Keep busy", takesSteers ? here.agents.waitsOnHelper("never") : [said("Working"), "hang"]);
   const sent = await request(record, "POST", `kuvo/sessions/${id}/send`, { id: "msg_keepBusy", words: "Keep busy", delivery: "steer" }, desktop);
   assert.equal(sent.status, 200, sent.text);
   await until(() => here.agents.prompts().length === 1, "Its turn never started.", 20000);
+  if (takesSteers) here.agents.takesSteers("Keep busy");
   return { here, record, box };
 }
 
@@ -744,13 +746,12 @@ test("after a failure only your own message to steer opens the queue again", { t
 
 test("Stop pauses a queued message ahead of Resume while a steer reaches its running turn", { timeout: 45000 }, async t => {
   const session = "ses_stopOrder";
-  const { here, record } = await busyOnAgents(t, "stop-inbox-order", session);
+  const { here, record } = await busyOnAgents(t, "stop-inbox-order", session, undefined, { takesSteers: true });
   const base = `kuvo/sessions/${session}`;
   const send = (id, words, delivery) => request(record, "POST", base + "/send", { id, words, delivery }, desktop);
   assert.equal((await send("msg_later", "Later.", "queue")).status, 200);
   assert.equal((await send("msg_next", "Next.", "steer")).status, 200);
-  await until(() => here.agents.sent("_x.ai/interject").some(message =>
-    message.params.interjectionId === "msg_next" && message.params.text.includes("Next.")),
+  await until(() => here.agents.prompts().includes("Next."),
     () => "The steer never reached the running turn: " + JSON.stringify(here.agents.heard().slice(-8)), 20000);
   const stopped = await request(record, "POST", base + "/stop", undefined, desktop);
   assert.equal(stopped.status, 200, stopped.text);
@@ -761,13 +762,13 @@ test("Stop pauses a queued message ahead of Resume while a steer reaches its run
     return items?.length === 1 && items;
   }, "the queue to show the waiting message");
   assert.deepEqual(held.map(row => [row.id, row.held, row.delivery]), [["msg_later", false, "queue"]]);
-  assertPrompts(here.agents.prompts(), ["Keep busy"]);
+  assertPrompts(here.agents.prompts(), ["Keep busy", "Next."]);
   const resumed = await request(record, "POST", base + "/queue/resume", undefined, desktop);
   assert.equal(resumed.json.paused, false, resumed.text);
   await until(() => here.agents.prompts().includes("Later."), "The waiting message never went once resumed.", 20000);
   await until(async () => (await request(record, "GET", base + "/queue", undefined, desktop)).json?.held.length === 0,
     "the queue to clear its held item after delivery");
-  assertPrompts(here.agents.prompts(), ["Keep busy", "Later."]);
+  assertPrompts(here.agents.prompts(), ["Keep busy", "Next.", "Later."]);
 });
 
 // Stop names the turn the app showed. Coming as the message that waited begins its own turn, it
@@ -1052,23 +1053,23 @@ test("Stop on an empty queue keeps two later messages waiting and releases them 
 test("Steer on a held queue sends only that message into the running turn and starts a saved draft when selected", { timeout: 45000 }, async t => {
   const session = "ses_steerHeld";
   const { here } = await onAgents(t, "steer-held-queue", [session], { start: false });
-  here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }]);
+  here.agents.script("Keep busy", here.agents.waitsOnHelper("busy-done"));
   const record = await here.start().ready();
   const base = `kuvo/sessions/${session}`;
   const queue = base + "/queue";
   assert.equal((await request(record, "POST", base + "/send", { id: "msg_keepBusy", words: "Keep busy", delivery: "steer" }, desktop)).status, 200);
   await until(() => firstTold(here.agents.prompts()[0], "Keep busy"), "Its turn never started.", 20000);
+  here.agents.takesSteers("Keep busy");
   for (const id of ["msg_one", "msg_two"]) {
     assert.equal((await request(record, "POST", base + "/send", { id, words: id, delivery: "queue" }, desktop)).status, 200);
   }
   // Hold the queue without stopping the running turn. Steer while it runs sends that one message
-  // into the turn (its agent takes steers mid-turn) and leaves the rest held.
+  // into the turn (its agent takes them while it waits on a subagent) and leaves the rest held.
   assert.equal((await request(record, "POST", queue + "/hold", undefined, desktop)).json.paused, true);
   const steer = id => request(record, "POST", `${queue}/${id}/steer`, undefined, desktop);
   const steered = await steer("msg_two");
   assert.equal(steered.status, 200, steered.text);
-  await until(() => here.agents.sent("_x.ai/interject").some(message =>
-    message.params.interjectionId === "msg_two" && message.params.text.includes("msg_two")),
+  await until(() => here.agents.prompts().includes("msg_two"),
     () => "The steered message didn't reach the running turn: " + JSON.stringify(here.agents.heard().slice(-8)), 20000);
   assert.equal(steered.json.paused, true, steered.text);
   await until(async () => (await queueItems(record, session))?.map(row => row.id).join() === "msg_one",
@@ -1083,15 +1084,14 @@ test("Steer on a held queue sends only that message into the running turn and st
   here.agents.script("Take this next.", [said("Draft started"), { until: "saved-done" }]);
   const saved = await request(record, "POST", queue + "/add", { id: "msg_saved", text: "Take this next." }, desktop);
   assert.equal(saved.json.waits, true);
-  assertPrompts(here.agents.prompts(), ["Keep busy"]);
+  assertPrompts(here.agents.prompts(), ["Keep busy", "msg_two"]);
   const advance = await steer("msg_saved");
   assert.equal(advance.status, 200, advance.text);
   assert.deepEqual(advance.json, { paused: false, held: [] });
   await until(() => here.agents.prompts().includes("Take this next."), "The saved draft never reached the agent.", 20000);
   here.agents.go("saved-done");
   await until(() => here.agents.prompts().includes("msg_one"), "The held message never went once resumed.", 20000);
-  assert.deepEqual(here.agents.sent("_x.ai/interject").map(message => message.params.interjectionId), ["msg_two"]);
-  assertPrompts(here.agents.prompts(), ["Keep busy", "Take this next.", "msg_one"]);
+  assertPrompts(here.agents.prompts(), ["Keep busy", "msg_two", "Take this next.", "msg_one"]);
   assert.deepEqual(await here.agents.users(record, session), ["msg_keepBusy", "msg_two", "msg_saved", "msg_one"]);
 });
 
@@ -1250,7 +1250,7 @@ test("the same desktop send recovers a reply lost after its agent took it, with 
 test("a new chat keeps its session marks and appears in the local session list", { timeout: 45000 }, async t => {
   const { here, record: resident } = await onAgents(t, "engine-start");
   const started = await request(resident, "POST", "kuvo/sessions",
-    { title: "New conversation", chat: true, approval: "askFirst", model: { providerID: "grok-cli", id: "acp-test" } }, desktop);
+    { title: "New conversation", chat: true, approval: "askFirst", model: { providerID: "antigravity", id: "acp-test" } }, desktop);
   assert.equal(started.status, 200, started.text);
   assert.equal(started.json.title, "New conversation");
   assert.equal(started.json.project, null);
@@ -1381,7 +1381,7 @@ test("the recorded sidebar order follows the resident's session and project fact
   // (Each a coding agent's conversation, as the agents keep it.)
   for (const session of rebased(fixture.sessions.filter(session => !fixture.box.botSessions.includes(session.id)))) {
     write(path.join(here.home, "agents/sessions", session.id, "session.json"), JSON.stringify({
-      projectID: "fixture", agent: "build", model: { providerID: "grok-cli", id: "acp-test" }, cost: 0,
+      projectID: "fixture", agent: "build", model: { providerID: "antigravity", id: "acp-test" }, cost: 0,
       tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, ...session,
     }));
     write(path.join(here.home, "agents/sessions", session.id, "messages.json"), JSON.stringify(
@@ -1490,7 +1490,7 @@ test("session list cursors carry changes and tombstones, then read whole after a
   assert.equal(fs.readFileSync(savedList, "utf8"), keptBytes, "changing one conversation must not replace every conversation's saved list");
   await first.stop();
   record = await here.start().ready();
-  const added = await request(record, "POST", "kuvo/sessions", { title: "Since restart", folder: here.home, model: { providerID: "grok-cli", id: "acp-test" } }, desktop);
+  const added = await request(record, "POST", "kuvo/sessions", { title: "Since restart", folder: here.home, model: { providerID: "antigravity", id: "acp-test" } }, desktop);
   assert.equal(added.status, 200, added.text);
   const current = await until(async () => {
     const answer = await list(removed.at);
@@ -1799,7 +1799,7 @@ test("assistant tool steps carry the same words on message pages", { timeout: 45
       return { ...step, failure: { line: `${said} · ${reason}`, reason, error } };
     }) } });
   // (A coding agent's conversation, its rows as the agents keep them: with their model, and finished.)
-  const model = { agent: "build", model: { providerID: "grok-cli", id: "acp-test" }, time: { created: 1, completed: 1 } };
+  const model = { agent: "build", model: { providerID: "antigravity", id: "acp-test" }, time: { created: 1, completed: 1 } };
   here.agents.seed(session, { directory: here.home });
   write(path.join(here.home, "agents/sessions", session, "messages.json"), JSON.stringify([
     ...cases.map(entry => ({ ...model, ...entry.message, content: entry.message.content.map((part, at) => part.type === "tool" && !part.id ? { id: `added_${at}`, ...part } : part) })), { id: "msg_wordsIdle", type: "idle", outcome: "succeeded", time: { created: 2 } },
@@ -1939,7 +1939,7 @@ test("a send keeps what the user wrote and the parts that went with it", { timeo
 
 test("the line shows a reordered queue and its selected message goes first without cutting off work", { timeout: 60000 }, async t => {
   const id = "ses_reorder";
-  // The resident waits for this prompt to end naturally before passing the selected message to Grok.
+  // The resident waits for this prompt to end naturally before passing the selected message to Antigravity.
   const { here } = await onAgents(t, "engine-reorder", [[id, { title: "Reorder" }]], { start: false });
   here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }, said("Finished naturally")]);
   const record = await here.start().ready();
@@ -2126,7 +2126,7 @@ test("durability: an uncertain native handoff is shown and only an explicit Send
   const { here } = await onAgents(t, "durable-uncertain-steer", [session], { start: false });
   write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
     inbox: [{ id, text: "Unconfirmed", delivery: "steer", sendNow: true, steerReceipt: {
-      provider: "grok-cli", receipt: {thread:"", turn:"", message:id}, unconfirmed: true,
+      provider: "antigravity", receipt: {thread:"", turn:"", message:id}, unconfirmed: true,
     } }],
   }));
   const record = await here.start().ready();
@@ -2204,7 +2204,7 @@ test("durability: when a native steer already appears in the transcript its unce
   }]], { start: false });
   write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
     inbox: [{ id, text, delivery: "steer", sendNow: true, steerReceipt: {
-      provider:"grok-cli", receipt:{thread:"",turn:"",message:id}, unconfirmed:true,
+      provider:"antigravity", receipt:{thread:"",turn:"",message:id}, unconfirmed:true,
     } }],
   }));
   const record = await here.start().ready();

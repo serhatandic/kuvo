@@ -1,7 +1,7 @@
 //! The app on one of your computers, using what's on another: two real Rust boxes joined as a real
 //! setup joins, the app's client on A, the thing on B (`harness.rs`). What's real: both boxes, the
 //! join, the relay's protocol (its stand-in carries it), the app's client end to end. Stand-ins: the
-//! relay server and its leases, and each computer's coding agent (the scripted Grok, `acp.mjs`).
+//! relay server and its leases, and each computer's coding agent (the scripted Antigravity, `acp.mjs`).
 
 mod harness;
 
@@ -581,7 +581,7 @@ fn a_half_made_bot_on_b_is_listed_unfinished_on_a_and_delete_takes_it_whole() {
     std::fs::create_dir_all(&conversation).unwrap();
     std::fs::write(conversation.join("session.json"), json!({
         "id": session, "title": "testbot", "projectID": "fixture", "agent": "build",
-        "location": { "directory": workspace }, "model": { "providerID": "grok-cli", "id": "grok-test" },
+        "location": { "directory": workspace }, "model": { "providerID": "antigravity", "id": "acp-test" },
         "metadata": { "kuvo": { "bot": id } }, "time": { "created": 1, "updated": 2 }, "cost": 0,
         "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
     }).to_string()).unwrap();
@@ -722,12 +722,12 @@ fn post(url: &str, headers: &[(String, String)], body: &serde_json::Value) -> (u
 /// same port (these two boxes run on the same test host). The browser explicitly reaches A;
 /// when A forwards the return, it closes its listener first, leaving only B to answer localhost.
 #[test]
-fn signing_in_to_grok_on_b_from_a_finishes_without_a_paste() {
+fn signing_in_to_codex_on_b_from_a_finishes_without_a_paste() {
     use kuvo_box::accounts::Side;
     let two = TwoComputers::start();
     two.agents("B", "agents.browserSignIn", json!([]));
     let b = two.b_from_a();
-    let attempt = b.start_sign_in(Side::Agents, "grok-cli", "grok", None).expect("native sign-in on B");
+    let attempt = b.start_sign_in(Side::Agents, "codex-cli", "chatgpt", None).expect("native sign-in on B");
     let callback = attempt.return_to_box.as_deref().expect("B names its pending return");
     let local = callback.replace("http://localhost:", "http://127.0.0.1:");
     assert_ne!(local, callback, "the stand-in uses localhost");
@@ -737,7 +737,7 @@ fn signing_in_to_grok_on_b_from_a_finishes_without_a_paste() {
     let (head, _) = get(&format!("{local}?state=fixture-state&code=fixture-code"));
     assert!(head.starts_with("HTTP/1.1 200"), "A's return page did not load: {head}");
     until("B to finish the sign-in", Duration::from_secs(20), || {
-        let status = b.sign_in_status(Side::Agents, "grok-cli", &attempt.id).ok()?;
+        let status = b.sign_in_status(Side::Agents, "codex-cli", &attempt.id).ok()?;
         status.is_complete().then_some(())
     });
 }
@@ -1493,7 +1493,7 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     assert_eq!(heard.computer.id, two.b.key);
     assert_eq!(heard.computer.name, "B");
     assert_eq!(heard.told.notice.computer_name(), Some("B"));
-    assert_eq!(heard.told.notice.title.as_deref(), Some("Grok 2.0.0 is available"));
+    assert_eq!(heard.told.notice.title.as_deref(), Some("Codex 2.0.0 is available"));
     assert!(heard.told.notice.pending());
     assert!(heard.told.notice.in_bell());
     let provider = heard.told.notice.offers_update().expect("Update action");
@@ -1569,7 +1569,7 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     });
     until("A stayed on 1.0.0", Duration::from_secs(30), || {
         let accounts = app.sign_in_accounts().expect("A's Accounts");
-        let row = accounts.agents.iter().find(|row| row.integration.id == provider).expect("A's Grok");
+        let row = accounts.agents.iter().find(|row| row.integration.id == provider).expect("A's Codex");
         let version = row.program_version()?;
         assert_eq!(version, "1.0.0");
         Some(())
@@ -1926,7 +1926,7 @@ fn a_new_conversation_on_b_opens_before_a_lists_it() {
     };
     project(&app, &two.a.home);
     let there = project(&b, &two.b.home);
-    let model = kuvo_box::typed::ModelRef { provider_id: "grok-cli".into(), id: "acp-test".into(), variant: None };
+    let model = kuvo_box::typed::ModelRef { provider_id: "antigravity".into(), id: "acp-test".into(), variant: None };
     b.refresh_offered_models(Some(&model), None, None).unwrap();
     two.agents("B", "agents.script", json!(["Hello", [words("Hello from B.")]]));
     let how = StartHow { computer: Some(two.b.key.clone()), ..Default::default() };
@@ -2055,7 +2055,7 @@ fn a_new_side_chat_on_b_opens_before_a_lists_it() {
     let app = two.app();
     let b = two.b_from_a();
     let owner = two.on_b();
-    let model = kuvo_box::typed::ModelRef { provider_id: "grok-cli".into(), id: "acp-test".into(), variant: None };
+    let model = kuvo_box::typed::ModelRef { provider_id: "antigravity".into(), id: "acp-test".into(), variant: None };
     b.refresh_offered_models(Some(&model), None, None).unwrap();
     let main = b.start_session(&StartIn::Chat, Some(&model), &StartHow::default()).unwrap().session;
     until("A to list B's conversation", Duration::from_secs(30), || app.where_is(&main).ok());

@@ -24,8 +24,17 @@ static WRITING: Mutex<()> = Mutex::new(());
 
 #[derive(Default, Deserialize, Serialize)]
 struct Listed {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known")]
     agents: Vec<AgentKind>,
+}
+
+/// The agents this version has: one it retired (Grok's), or a later version's, is passed over,
+/// never the whole list with it.
+fn known<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<AgentKind>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(from)?
+        .into_iter()
+        .filter_map(|agent| serde_json::from_value(agent).ok())
+        .collect())
 }
 
 /// The agents a choice was made for on this computer, in a box's `agents` folder.
@@ -95,13 +104,20 @@ mod tests {
     fn removed_agents_are_kept_until_added_back() {
         let scratch = tempfile::tempdir().unwrap();
         let removed = Removed::at(scratch.path());
-        assert!(!removed.has(AgentKind::Grok));
-        removed.set(AgentKind::Grok, true).unwrap();
+        assert!(!removed.has(AgentKind::Antigravity));
+        removed.set(AgentKind::Antigravity, true).unwrap();
         removed.set(AgentKind::Cursor, true).unwrap();
         let again = Removed::at(scratch.path());
-        assert!(again.has(AgentKind::Grok) && again.has(AgentKind::Cursor));
-        again.set(AgentKind::Grok, false).unwrap();
-        assert!(!Removed::at(scratch.path()).has(AgentKind::Grok));
+        assert!(again.has(AgentKind::Antigravity) && again.has(AgentKind::Cursor));
+        again.set(AgentKind::Antigravity, false).unwrap();
+        assert!(!Removed::at(scratch.path()).has(AgentKind::Antigravity));
         assert!(Removed::at(scratch.path()).has(AgentKind::Cursor));
+    }
+
+    #[test]
+    fn a_retired_agent_in_the_list_leaves_the_others_removed() {
+        let scratch = tempfile::tempdir().unwrap();
+        fs::write(scratch.path().join("removed.json"), r#"{"agents":["grok","codex"]}"#).unwrap();
+        assert!(Removed::at(scratch.path()).has(AgentKind::Codex));
     }
 }

@@ -105,7 +105,7 @@ test('OpenCode Go reports an ended subscription in Accounts but has no rail circ
   t.after(() => new Promise(resolve => { maker.close(resolve); maker.closeAllConnections(); }));
   const { computer } = await bench(t);
   const box = await computer('GoPlan', undefined, folder => ({
-    CODEX_HOME:path.join(folder,'codex'), GROK_HOME:path.join(folder,'grok'),
+    CODEX_HOME:path.join(folder,'codex'),
     CLAUDE_CONFIG_DIR:path.join(folder,'claude'), KUVO_TEST_PATH_ONLY:'1',
     KUVO_TEST_PRICE_FEEDS:'off', KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'
   }));
@@ -202,7 +202,7 @@ async function updatedComputer(t, name, { sessions = true } = {}) {
   t.after(() => Promise.all([maker, holder].map(server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }))));
   const { computer } = await bench(t);
   const box = await computer(name, undefined, folder => ({
-    CODEX_HOME:path.join(folder,'codex'), GROK_HOME:path.join(folder,'grok'),
+    CODEX_HOME:path.join(folder,'codex'),
     CLAUDE_CONFIG_DIR:path.join(folder,'claude'), KUVO_TEST_PATH_ONLY:'1',
     KUVO_TEST_PRICE_FEEDS:'off', KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'
   }));
@@ -303,7 +303,7 @@ test('OpenCode Go ended entitlement supersedes an older reading kept from an off
   t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
   const {computer,leases} = await bench(t);
   const config = folder => ({
-    CODEX_HOME:path.join(folder,'codex'),GROK_HOME:path.join(folder,'grok'),
+    CODEX_HOME:path.join(folder,'codex'),
     CLAUDE_CONFIG_DIR:path.join(folder,'claude'),KUVO_TEST_PATH_ONLY:'1',
     KUVO_TEST_PRICE_FEEDS:'off',KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'
   });
@@ -383,7 +383,7 @@ test('OpenCode Go reads the same Console account on two computers with independe
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
   const {computer,leases} = await bench(t);
-  const config = folder => ({CODEX_HOME:path.join(folder,'codex'),GROK_HOME:path.join(folder,'grok'),
+  const config = folder => ({CODEX_HOME:path.join(folder,'codex'),
     CLAUDE_CONFIG_DIR:path.join(folder,'claude'),KUVO_TEST_PATH_ONLY:'1',
     KUVO_TEST_PRICE_FEEDS:'off',KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'});
   const first=await computer('ConsoleA',undefined,config), second=await computer('ConsoleB',undefined,config);
@@ -449,7 +449,7 @@ test('OpenCode Go rejects incomplete snapshots and keeps all three maker window 
   t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
   const {computer}=await bench(t);
   const box=await computer('GoSnapshot',undefined,folder=>({CODEX_HOME:path.join(folder,'codex'),
-    GROK_HOME:path.join(folder,'grok'),CLAUDE_CONFIG_DIR:path.join(folder,'claude'),KUVO_TEST_PATH_ONLY:'1',
+    CLAUDE_CONFIG_DIR:path.join(folder,'claude'),KUVO_TEST_PATH_ONLY:'1',
     KUVO_TEST_PRICE_FEEDS:'off',KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
   setEngineCredentials(box,[{integrationID:'opencode-go',active:true,value:{type:'key',key:'fixture-snapshot'}}]);
   const call=box.connect(await box.start().ready()), base='kuvo/agents/api/kuvo/limits';

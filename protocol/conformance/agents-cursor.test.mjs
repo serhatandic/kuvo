@@ -45,6 +45,32 @@ function storedZip(entryName, data) {
 }
 
 
+test("a Cursor sign-in and conversation from before it was called Grok Build go on as they were", { timeout: 60000 }, async (t) => {
+  const cur = await scriptedCursor();
+  t.after(() => cur.close());
+  const id = "ses_before_rename";
+  cur.seed(id);
+  write(path.join(cur.home, "agents", "accounts.json"), JSON.stringify([{ formatVersion: 1 }, { kind: "cursor", id: "work", label: "Work" }]));
+  await cur.start();
+  await cur.prompt(id, "said before the update");
+  assert.equal(idles(await cur.idles(id)).at(-1).outcome, "succeeded");
+  const agent = cur.sent().at(-1).agentId;
+  await cur.stop();
+  await cur.start();
+  const accounts = await request(cur.listener, "GET", "kuvo/agents/api/integration?fresh=1", undefined, headers, 30000);
+  const row = (id) => accounts.json.data.find((each) => each.id === id);
+  assert.equal(row(CURSOR_PROVIDER)?.name, "Grok Build", accounts.text);
+  assert.equal(row(CURSOR_PROVIDER).connections.length, 1, "it's still signed in");
+  assert.match(row(`${CURSOR_PROVIDER}@work`)?.name ?? "", /^Grok Build/, accounts.text);
+  const ready = await request(cur.listener, "GET", `kuvo/sessions/models?sessions=${id}`, undefined, headers, 30000);
+  assert.equal(ready.json.sessions[id].runs, true, ready.text);
+  await cur.prompt(id, "said after it");
+  const rows = await cur.idles(id, 2);
+  assert.equal(idles(rows).at(-1).outcome, "succeeded", JSON.stringify(idles(rows).at(-1)));
+  assert.deepEqual(rows.filter((each) => each.type === "user").map((each) => each.text), ["said before the update", "said after it"]);
+  assert.equal(cur.sent().at(-1).agentId, agent, "the same agent goes on");
+});
+
 test("Cursor discovers Auto and runs a saved default session on it", { timeout: 60000 }, async (t) => {
   const cur = await scriptedCursor();
   t.after(() => cur.close());
@@ -123,7 +149,7 @@ describe("Cursor (not set up)", () => {
     assert.ok(row, "Cursor account row missing");
     assert.equal(row.connections.length, 0);
     assert.equal(row.metadata.installed, true);
-    assert.match(row.metadata.message, /Sign in with your Cursor account/);
+    assert.match(row.metadata.message, /Sign in with your Grok Build account/);
 
     const offered = await request(cur.listener, "GET", "kuvo/models/offered?refresh=1", undefined, headers, 30000);
     assert.equal(offered.status, 200, offered.text);
@@ -247,7 +273,7 @@ describe("Cursor (sign-in, sign-out and lazy catalog)", () => {
     const row = await request(cur.listener, "GET", `kuvo/agents/api/integration/${CURSOR_PROVIDER}`, undefined, headers);
     assert.equal(row.status, 200, row.text);
     assert.equal(row.json.data.connections.length, 1);
-    assert.equal(row.json.data.metadata.account, "Cursor · Plan not checked · browser@cursor.test");
+    assert.equal(row.json.data.metadata.account, "Grok Build · Plan not checked · browser@cursor.test");
 
     const offered = await request(cur.listener, "GET", "kuvo/models/offered", undefined, headers, 30000);
     assert.equal(offered.status, 200, offered.text);
@@ -269,7 +295,7 @@ describe("Cursor (sign-in, sign-out and lazy catalog)", () => {
     const afterKey = await request(cur.listener, "GET", `kuvo/agents/api/integration/${CURSOR_PROVIDER}`, undefined, headers);
     assert.equal(afterKey.status, 200, afterKey.text);
     assert.equal(afterKey.json.data.connections.length, 1);
-    assert.equal(afterKey.json.data.metadata.account, "Cursor · Plan not checked · fixture@cursor.test");
+    assert.equal(afterKey.json.data.metadata.account, "Grok Build · Plan not checked · fixture@cursor.test");
   });
 
   test("Accounts disconnect withdraws Cursor's live usage limits rows", {
@@ -619,7 +645,7 @@ describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", ()
 
     const notices = rows.filter((r) => r.type === "synthetic").map((r) => r.text);
     assert.equal(notices.length, 1, JSON.stringify(notices));
-    assert.match(notices[0], /^Cursor can't stop to ask you before it acts here/);
+    assert.match(notices[0], /^Grok Build can't stop to ask you before it acts here/);
     const sent = cur.sent().filter((e) => e.text.includes("ask first 1")).at(-1);
     assert.equal(sent.mode, "agent");
     assert.equal(sent.autoReview, true);
@@ -642,7 +668,7 @@ describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", ()
 
     const compact = await request(cur.listener, "POST", `${cur.route(id)}/compact`, {}, headers);
     assert.equal(compact.status, 400, compact.text);
-    assert.match(compact.text, /Cursor can't summarize on request/);
+    assert.match(compact.text, /Grok Build can't summarize on request/);
   });
 
   test("usage is counted once in Insights for a Cursor turn", {

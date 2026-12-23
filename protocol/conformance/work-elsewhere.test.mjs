@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
+import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
@@ -138,7 +139,7 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   await begin(lab, labCall, "ses_docs", "Push it", [
     { update: { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", title: "Run `git push`", status: "pending", rawInput: { command: "git push" } } },
     { ask: ["session/request_permission", { toolCall: { toolCallId: "t1" }, options }] },
-    { ask: ["_x.ai/ask_user_question", { toolCallId: "q1", questions: [{ id: "color", question: "Which color?", options: [{ label: "Red" }, { label: "Blue" }] }] }] },
+    asksWhich("q1", "Which color?", ["Red", "Blue"]),
   ]);
   const push = await until(async () => (await asks("ses_docs")).find(ask => ask.kind === "permission"), "Docs never asked to push.", 20000);
   assert.deepEqual(await tool("answer_ask", { session: "ses_docs", ask: push.id, decision: "deny", reason: "Not now." }),
@@ -310,7 +311,7 @@ test("a lead on another computer starts a session here as if it lived here, then
   // Its models, read from here.
   const models = await tool("list_models", { computer: "Lab" });
   assert.equal(models.isError, false, models.text);
-  assert.match(models.text, /grok-cli\/acp-test \((?:acp-test|ACP Test)\)/);
+  assert.match(models.text, /antigravity\/acp-test \((?:acp-test|ACP Test)\)/);
   // From here, the lead stops it as one of its own.
   assert.deepEqual(await until(async () => {
     const stopped = await tool("stop_session", { session: made.id });
@@ -325,12 +326,12 @@ test("a lead on another computer starts a session here as if it lived here, then
   assert.match(refused.text, /There's no account for nowhere on this machine\. Use list_models to see the models you can use\./);
   assert.equal(storedSessions(lab).length, before);
   // One it names that runs there, with the effort it asks.
-  const named = await tool("start_session", { computer: "Lab", project: "api", title: "Named", task: "Go.", model: "grok-cli/acp-test" });
+  const named = await tool("start_session", { computer: "Lab", project: "api", title: "Named", task: "Go.", model: "antigravity/acp-test" });
   assert.equal(named.isError, false, named.text);
   assert.match(named.text, /Started "Named" in api \(address ses_\w+\): (?:acp-test|ACP Test)\./);
   const working = storedSessions(lab).find(each => each.title === "Named");
   assert.ok(working, "made on Lab");
-  assert.deepEqual(working.model, { providerID: "grok-cli", id: "acp-test" });
+  assert.deepEqual(working.model, { providerID: "antigravity", id: "acp-test" });
 
   // The lead is a bot's conversation: its Stop All on Studio reaches Lab, where what's under it
   // that's at work stops.
@@ -408,19 +409,16 @@ test("a letter from another computer honors now and explicitly queued delivery",
     lab.agents.seed("ses_docs", { title: "Docs", directory: path.join(lab.home, "..", "app") });
     lab.agents.script("Check now.", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Heard now." } } }]);
   });
-  await begin(lab, labCall, "ses_docs", "Being busy", [{ until: "busy-done" }, { until: "letter-done" }]);
+  await begin(lab, labCall, "ses_docs", "Being busy", lab.agents.waitsOnHelper("letter-done"));
+  lab.agents.takesSteers("Being busy");
   await until(async () => (await tool("list_agents")).text.includes("address: ses_docs"), "Lab did not announce Docs", 60000, 250);
   const sent = await tool("send_message", { to: "ses_docs", text: "Check now." });
   assert.equal(sent.isError, false, sent.text);
-  // The running agent takes a "now" letter at its next step, without a new prompt.
-  await until(() => lab.agents.sent("_x.ai/interject").some(message => message.params.text.includes("Check now.")),
+  // The running agent takes a "now" letter while it waits on a subagent, without being stopped.
+  await until(() => lab.agents.prompts().some(text => text.endsWith("Check now.")),
     () => "The now letter never reached the running turn: " + JSON.stringify(lab.agents.heard().slice(-8)), 60000, 250);
-  assert.equal(lab.agents.sent("session/cancel").length, 0);
-  assert.equal(lab.agents.prompts().some(text => text.endsWith("Check now.")), false);
-  lab.agents.go("busy-done");
-  await until(() => lab.agents.heard().some(line => line.steeredInto?.text.includes("Check now.")),
-    () => "The now letter was never taken at its next step: " + JSON.stringify(lab.agents.heard().slice(-8)), 60000, 250);
-  assert.equal(lab.agents.prompts().some(text => text.endsWith("Check now.")), false);
+  await until(async () => (await lab.agents.rows(readJSON(path.join(lab.home, "run", "serve.json")), "ses_docs")).some(row => row.content?.some(part => part.text?.includes("Heard now."))),
+    "The now letter was never answered in the running turn.", 20000, 250);
   assert.equal(lab.agents.sent("session/cancel").length, 0);
   const queued = await tool("send_message", { to: "ses_docs", text: "After this turn.", delivery: "queue" });
   assert.equal(queued.isError, false, queued.text);

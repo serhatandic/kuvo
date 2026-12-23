@@ -201,9 +201,9 @@ the user's SID and the registration name. The protected ACL grants only that SID
 instance rejects remote clients. Git uses Windows' own SSH client unless configured otherwise.
 Both transports use the same checks and signing code. No private key file or plaintext reaches an agent.
 
-Attribution: Claude and Cursor have a dedicated holder per conversation (exact). Codex threads get
+Attribution: Claude and Grok Build have a dedicated holder per conversation (exact). Codex threads get
 separate socket paths in the native shell configuration. OpenCode's shared server has no per-session
-shell environment, and shared holders (Grok, Antigravity) can't prove conversation identity even with
+shell environment, and Antigravity's shared holders can't prove conversation identity even with
 one active turn. A single active root may be recorded as a hint, never as a scoped authorization. An
 ambiguous holder may sign only where a grant doesn't need conversation identity. Activity records the
 holder and any known conversation. An SSH client gets SSH's standard refusal; activity and `vault_items`

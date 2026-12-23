@@ -102,6 +102,7 @@ pub(super) async fn factories(
         eprintln!("Kuvo could not register the previous Claude Code account: {error}");
     }
     kuvo_agents::acp::retire_earlier_antigravity(&home).await;
+    kuvo_agents::acp::stop_grok_holders(&home).await;
     let Ok(binary) = std::env::current_exe() else {
         return HashMap::new();
     };
@@ -109,13 +110,10 @@ pub(super) async fn factories(
         CodexFactory::new(home.clone(), binary.clone(), Some(relay.clone()))
             .with_feed(feed.clone()),
     );
-    let acp = |kind| -> Arc<dyn Factory> {
-        Arc::new(
-            AcpFactory::new(kind, home.clone(), binary.clone(), Some(relay.clone()))
-                .with_feed(feed.clone()),
-        )
-    };
-    let (grok, antigravity) = (acp(AgentKind::Grok), acp(AgentKind::Antigravity));
+    let antigravity: Arc<dyn Factory> = Arc::new(
+        AcpFactory::new(home.clone(), binary.clone(), Some(relay.clone()))
+            .with_feed(feed.clone()),
+    );
     let opencode: Arc<dyn Factory> = Arc::new(
         kuvo_agents::opencode::OpenCodeFactory::new(home.clone(), opencode).with_feed(feed.clone()),
     );
@@ -132,7 +130,6 @@ pub(super) async fn factories(
         (AgentKind::Claude, claude),
         (AgentKind::Codex, codex),
         (AgentKind::Cursor, cursor),
-        (AgentKind::Grok, grok),
         (AgentKind::Antigravity, antigravity),
         (AgentKind::OpenCode, opencode),
     ])

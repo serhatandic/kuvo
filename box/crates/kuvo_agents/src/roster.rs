@@ -115,9 +115,6 @@ pub trait Agent: Adoption {
         Box::pin(async { None })
     }
 
-    /// An added slot may inherit the default account's environment key.
-    fn inherited_identity(&self) -> Option<String> { None }
-
     /// A maker's current plan windows, on demand. Adapters without a direct reader
     /// can still report the readings heard by a turn.
     fn read_plan_limits(

@@ -11,7 +11,7 @@ const route = 'kuvo/agents/api/kuvo/usage/settings';
 /** Cards without what goes by the clock (a piece's finished `words`, `wordsChangeAt`): each piece as an older client reads it. */
 const unsaid = value => Array.isArray(value) ? value.map(unsaid) : value && typeof value === 'object'
   ? Object.fromEntries(Object.entries(value).filter(([key, each]) => key !== 'wordsChangeAt' && !(key === 'words' && typeof each === 'string')).map(([key, each]) => [key, unsaid(each)])) : value;
-const isolated = folder => ({ CODEX_HOME: path.join(folder, 'codex'), GROK_HOME: path.join(folder, 'grok'), CLAUDE_CONFIG_DIR: path.join(folder, 'claude'), KUVO_TEST_PRICE_FEEDS: 'off', KUVO_TEST_PATH_ONLY: '1' });
+const isolated = folder => ({ CODEX_HOME: path.join(folder, 'codex'), CLAUDE_CONFIG_DIR: path.join(folder, 'claude'), KUVO_TEST_PRICE_FEEDS: 'off', KUVO_TEST_PATH_ONLY: '1' });
 // Antigravity's plan limits are off in Kuvo (Google's terms); these cases turn the switch on to keep its reader proven.
 const antigravityOn = folder => ({ ...isolated(folder), KUVO_TEST_ANTIGRAVITY_LIMITS: '1' });
 
@@ -898,7 +898,7 @@ test('reset routes refuse missing or unknown accounts without creating a spend (
   assert.equal(invalid.json.message,'Say which account (row or provider), and always.');
 });
 
-test('standalone Grok, Cursor and Antigravity read their own fixture accounts, the Antigravity switch on (Rust reader)',async t=>{
+test('Cursor and Antigravity read their own fixture accounts, the Antigravity switch on (Rust reader)',async t=>{
   const http=await import('node:http');
   const fs=await import('node:fs');
   const now=Date.now();
@@ -908,7 +908,6 @@ test('standalone Grok, Cursor and Antigravity read their own fixture accounts, t
   const requests=[];
   const bucket=(bucketId,remainingFraction,resetAt=end)=>({bucketId,remainingFraction,resetTime:new Date(resetAt).toISOString()});
   const replies={
-    '/grok':{config:{currentPeriod:{start:new Date(now).toISOString(),end:new Date(end).toISOString()},creditUsagePercent:62}},
     '/cursor/exchange':{accessToken:access},
     '/cursor/GetCurrentPeriodUsage':{enabled:true,billingCycleStart:now-10*86400000,billingCycleEnd:now+20*86400000,planUsage:{limit:10000,totalSpend:2000,totalPercentUsed:20,autoPercentUsed:12,apiPercentUsed:37},spendLimitUsage:{individualLimit:5000,individualUsed:1234}},
     '/cursor/GetPlanInfo':{planInfo:{planName:'pro'}},
@@ -927,36 +926,12 @@ test('standalone Grok, Cursor and Antigravity read their own fixture accounts, t
   const box=await computer('Standalone',undefined,folder=>{
     const env=antigravityOn(folder);
     const bin=path.join(folder,'bin');fs.mkdirSync(bin,{recursive:true});
-    const program=String.raw`
-const fs=require('node:fs'),path=require('node:path'),readline=require('node:readline');
-const home=process.env.GROK_HOME;
-let authed=false;
-readline.createInterface({input:process.stdin}).on('line',line=>{
-  const request=JSON.parse(line);
-  fs.appendFileSync(path.join(home,'heard.jsonl'),JSON.stringify(request)+'\n');
-  const answer=result=>console.log(JSON.stringify({jsonrpc:'2.0',id:request.id,result}));
-  if(request.method==='initialize')answer({protocolVersion:1});
-  else if(request.method==='authenticate'){authed=request.params.methodId===(process.env.XAI_API_KEY?'xai.api_key':'cached_token');answer({});}
-  else if(request.method==='_x.ai/billing'){
-    if(!authed)console.log(JSON.stringify({jsonrpc:'2.0',id:request.id,error:{code:-32000,message:'Authentication required'}}));
-    else answer(JSON.parse(fs.readFileSync(path.join(home,'billing.json'),'utf8')));
-  }
-});
-`;
-    if(process.platform==='win32'){
-      fs.writeFileSync(path.join(bin,'grok.cjs'),program);
-      fs.writeFileSync(path.join(bin,'grok.cmd'),`@"${process.execPath}" "%~dp0grok.cjs" %*\r\n`);
-    }else fs.writeFileSync(path.join(bin,'grok'),`#!${process.execPath}\n${program}`,{mode:0o755});
-    const grokJwt=['e30',Buffer.from(JSON.stringify({sub:'grok-fixture'})).toString('base64url'),'fixture'].join('.');
-    write(path.join(env.GROK_HOME,'auth.json'),JSON.stringify({fixture:{key:grokJwt}}));
-    write(path.join(env.GROK_HOME,'billing.json'),JSON.stringify({config:{currentPeriod:{start:new Date(now).toISOString(),end:new Date(end).toISOString()},creditUsagePercent:61}}));
     return {...env,PATH:[bin,process.platform==='win32'?path.join(process.env.SystemRoot,'System32'):'/usr/bin:/bin'].join(path.delimiter), KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+provider.address().port+'/'};
   });
   write(path.join(box.home,'agents','cursor','auth.json'),JSON.stringify({apiKey:'fixture-cursor'}));
   write(path.join(box.home,'agents','antigravity','profile','antigravity-acp','kuvo-sign-in.json'),JSON.stringify({id:'agy_fixture'}));
-  writeGrokHistory(box.env.GROK_HOME,now-60_000);
-  let resident=box.start();
-  let call=box.connect(await resident.ready());
+  const resident=box.start();
+  const call=box.connect(await resident.ready());
   assert.equal(requests.length,0);
   const refresh=async()=>{
     const reply=await call('POST','kuvo/agents/api/kuvo/limits/refresh',{});
@@ -968,7 +943,6 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   };
   const data=await refresh();
   const accounts=Object.fromEntries(data.accounts.map(a=>[a.provider,a]));
-  assert.equal(accounts['grok-cli'].windows[0].used,0.61);
   assert.equal(accounts.cursor.plan,'Pro');
   assert.equal(accounts.cursor.windows.find(w=>w.id==='total').used,0.2);
   assert.deepEqual(accounts.cursor.balance,{left:17,unit:'usd'});
@@ -978,69 +952,32 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   assert.equal(accounts.antigravity.problem?.reason,'no-source');
   assert.ok(!requests.some(r=>r.url.startsWith('/antigravity/')),JSON.stringify(requests));
   assert.equal(data.refreshFailed,false);
-  const heard=fs.readFileSync(path.join(box.env.GROK_HOME,'heard.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
-  assert.deepEqual(heard.map(m=>m.method),['initialize','_x.ai/billing','authenticate','_x.ai/billing']);
   assert.equal(requests.find(r=>r.url==='/cursor/exchange').auth,'Bearer fixture-cursor');
-  // Waking/focusing the app checks usage without launching Grok's CLI or
-  // asking Cursor's optional spend endpoints (325ec30242), but does read the
+  // Waking/focusing the app checks usage without asking Cursor's optional spend endpoints (325ec30242), but does read the
   // current plan name with the meter (116d670d3a).
   const callsBefore=requests.length;
   const attention=await call('POST','kuvo/agents/api/kuvo/limits/attention',{});
   assert.equal(attention.status,200,attention.text);
   const current=await until(async()=>{
     const data=(await call('GET','kuvo/agents/api/kuvo/limits')).json.data;
-    return !data.refreshPending&&data.accounts.find(a=>a.provider==='grok-cli')?.windows[0]?.used===.62&&data;
+    return !data.refreshPending&&requests.length>callsBefore&&data;
   },'Passive attention read did not settle');
   assert.equal(current.rows.find(r=>r.provider==='cursor').rings.long.state,'fresh');
-  assert.equal(fs.readFileSync(path.join(box.env.GROK_HOME,'heard.jsonl'),'utf8').trim().split('\n').length,heard.length);
-  assert.deepEqual(requests.slice(callsBefore).map(r=>r.url).sort(),['/cursor/GetCurrentPeriodUsage','/cursor/GetPlanInfo','/grok'].sort());
-  // A changed external sign-in is admitted while the existing feed is open.
-  const {openLine}=await import('./adapter.mjs');const listener=await resident.ready();
-  const line=await openLine(listener,'','kuvo/agents/api/kuvo/limits/events',{},15000);t.after(()=>line.close());
-  const newGrok=['e30',Buffer.from(JSON.stringify({sub:'new-grok-fixture'})).toString('base64url'),'fixture'].join('.');
-  const grokAuth=path.join(box.env.GROK_HOME,'auth.json');write(grokAuth,JSON.stringify({fixture:{key:newGrok}}));
-  write(path.join(box.env.GROK_HOME,'billing.json'),JSON.stringify({config:{currentPeriod:{start:new Date(now).toISOString(),end:new Date(end).toISOString()},creditUsagePercent:70}}));
-  const switched=(await refresh()).accounts.find(a=>a.provider==='grok-cli');assert.notEqual(switched.identity,accounts['grok-cli'].identity);assert.equal(switched.windows[0].used,.70);
-  const executable=path.join(box.env.PATH.split(path.delimiter)[0],process.platform==='win32'?'grok.cmd':'grok');
-  const savedProgram=fs.readFileSync(executable);fs.unlinkSync(executable);
-  const removed=(await call('GET','kuvo/agents/api/kuvo/limits')).json.data;assert.ok(!removed.accounts.some(a=>a.provider==='grok-cli'));
-  let gone=false;for await(const frame of line.frames()){
-    if(frame.changed){const data=(await call('GET','kuvo/agents/api/kuvo/limits')).json.data;if(!data.accounts.some(a=>a.provider==='grok-cli')){gone=true;break;}}
-  }
-  line.close();assert.equal(gone,true);assert.equal(fs.existsSync(grokAuth),true);
-  fs.writeFileSync(executable,savedProgram,{mode:0o755});
+  assert.deepEqual(requests.slice(callsBefore).map(r=>r.url).sort(),['/cursor/GetCurrentPeriodUsage','/cursor/GetPlanInfo'].sort());
   // Signing out externally must withdraw the live rows without waiting for a provider fetch.
-  fs.unlinkSync(grokAuth);
   fs.unlinkSync(path.join(box.home,'agents','cursor','auth.json'));
   fs.unlinkSync(path.join(box.home,'agents','antigravity','profile','antigravity-acp','kuvo-sign-in.json'));
   await until(()=>{
     const cache=JSON.parse(fs.readFileSync(path.join(box.home,'agents','usage','accepted-limits.json'),'utf8'));
-    return !['grok-cli','cursor','antigravity'].some(id=>cache.entries[id]);
+    return !['cursor','antigravity'].some(id=>cache.entries[id]);
   },'Sign-out did not remove the retained limits while no client was reading');
   const signedOut=await call('GET','kuvo/agents/api/kuvo/limits');
   assert.equal(signedOut.status,200,signedOut.text);
   assert.deepEqual(signedOut.json.data.accounts,[]);
   assert.deepEqual(signedOut.json.data.rows,[]);
-  const accountRow=async()=>{const reply=await call('GET','kuvo/agents/api/integration?fresh=1');assert.equal(reply.status,200,reply.text);return reply.json.data.find(r=>r.id==='grok-cli');};
-  assert.deepEqual((await accountRow()).connections,[],'Accounts agrees the Grok sign-in is gone');
-  const history=await call('POST','kuvo/agents/api/kuvo/usage/refresh?zone=UTC',{});
-  assert.ok(history.json.data.rows.find(r=>r.provider==='grok-cli')?.days.some(d=>d.tokens>0));
-  // The same environment API-key sign-in Accounts uses also counts as a real
-  // credential. The CLI stand-in answers only for that auth method, never a real key.
-  await resident.stop();
-  resident=box.start(undefined,{XAI_API_KEY:'fixture-key'});
-  call=box.connect(await resident.ready());
-  const withKey=await refresh();
-  assert.equal(withKey.accounts.find(a=>a.provider==='grok-cli')?.windows[0]?.used,0.70);
-  const keyCalls=fs.readFileSync(path.join(box.env.GROK_HOME,'heard.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
-  assert.equal(keyCalls.filter(m=>m.method==='authenticate').at(-1)?.params.methodId,'xai.api_key');
-  assert.ok((await accountRow()).connections.some(c=>c.status.status==='connected'),'Accounts recognises the same environment key');
-  const bin=box.env.PATH.split(path.delimiter)[0];fs.unlinkSync(path.join(bin,process.platform==='win32'?'grok.cmd':'grok'));
-  const missing=await call('GET','kuvo/agents/api/kuvo/limits');assert.ok(!missing.json.data.rows.some(r=>r.provider==='grok-cli'));
-  assert.deepEqual((await accountRow()).connections,[],'Accounts and live limits also agree when the CLI disappears');
 });
 
-test('a Cursor or Grok sign-in without a paid plan has no circle, and Cursor never makes up a total (Rust correction)',{timeout:120000},async t=>{
+test('a Grok Build sign-in without a paid plan has no circle, and never a made-up total (Rust correction)',{timeout:120000},async t=>{
   const http=await import('node:http');
   const fs=await import('node:fs');
   const now=Date.now();
@@ -1060,28 +997,9 @@ test('a Cursor or Grok sign-in without a paid plan has no circle, and Cursor nev
   await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>{provider.close(resolve);provider.closeAllConnections();}));
   const {computer,leases}=await bench(t);
-  const billing=tier=>JSON.stringify({config:{currentPeriod:{start:new Date(now).toISOString(),end:new Date(end).toISOString()}},...tier});
   const box=await computer('No plan',undefined,folder=>{
     const env=isolated(folder);
     const bin=path.join(folder,'bin');fs.mkdirSync(bin,{recursive:true});
-    const program=String.raw`
-const fs=require('node:fs'),path=require('node:path'),readline=require('node:readline');
-const home=process.env.GROK_HOME;
-readline.createInterface({input:process.stdin}).on('line',line=>{
-  const request=JSON.parse(line);
-  const answer=result=>console.log(JSON.stringify({jsonrpc:'2.0',id:request.id,result}));
-  if(request.method==='_x.ai/billing')answer(JSON.parse(fs.readFileSync(path.join(home,'billing.json'),'utf8')));
-  else answer({protocolVersion:1});
-});
-`;
-    if(process.platform==='win32'){
-      fs.writeFileSync(path.join(bin,'grok.cjs'),program);
-      fs.writeFileSync(path.join(bin,'grok.cmd'),`@"${process.execPath}" "%~dp0grok.cjs" %*\r\n`);
-    }else fs.writeFileSync(path.join(bin,'grok'),`#!${process.execPath}\n${program}`,{mode:0o755});
-    const grokJwt=['e30',Buffer.from(JSON.stringify({sub:'grok-free-fixture'})).toString('base64url'),'fixture'].join('.');
-    write(path.join(env.GROK_HOME,'auth.json'),JSON.stringify({fixture:{key:grokJwt}}));
-    // Grok without SuperGrok: xAI's free allowance, its subscription none (Grok leaves 0 used out).
-    write(path.join(env.GROK_HOME,'billing.json'),billing({subscription_tier:null,on_demand_enabled:false}));
     return {...env,PATH:[bin,process.platform==='win32'?path.join(process.env.SystemRoot,'System32'):'/usr/bin:/bin'].join(path.delimiter),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+provider.address().port+'/'};
   });
   write(path.join(box.home,'agents','cursor','auth.json'),JSON.stringify({apiKey:'fixture-cursor'}));
@@ -1107,32 +1025,26 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const remoteView=async()=> (await remote('GET','kuvo/agents/api/kuvo/limits')).json.data;
   const data=await refresh();
   const accounts=Object.fromEntries(data.accounts.map(a=>[a.provider,a]));
-  // Both still signed in (named in Accounts), with nothing to draw: no circle for either.
+  // Still signed in (named in Accounts), with nothing to draw: no circle.
   assert.equal(accounts.cursor?.plan,'Free',JSON.stringify(data.accounts));
   assert.deepEqual(accounts.cursor.windows,[]);
-  assert.ok(accounts['grok-cli'],JSON.stringify(data.accounts));
-  assert.deepEqual(accounts['grok-cli'].windows,[]);
   assert.deepEqual(data.rail.map(item=>item.key),[],JSON.stringify(data.rail));
-  // A SuperGrok plan and a paid Cursor plan are drawn, with the plan's name; Cursor's models'
-  // own shares, but no total Cursor didn't give.
-  write(path.join(box.env.GROK_HOME,'billing.json'),billing({subscription_tier:'supergrok_heavy',config:{currentPeriod:{start:new Date(now).toISOString(),end:new Date(end).toISOString()},creditUsagePercent:30}}));
+  // A paid plan is drawn, with its name and its models' own shares, but no total it didn't give.
   replies['/cursor/GetPlanInfo']={planInfo:{planName:'pro'}};
   replies['/cursor/GetCurrentPeriodUsage']={enabled:true,billingCycleStart:now-86400000,billingCycleEnd:end,planUsage:{autoPercentUsed:30,apiPercentUsed:10}};
   const paid=await refresh();
   const after=Object.fromEntries(paid.accounts.map(a=>[a.provider,a]));
-  assert.equal(after['grok-cli'].plan,'SuperGrok Heavy');
-  assert.equal(after['grok-cli'].windows[0].used,0.3);
   assert.equal(after.cursor.plan,'Pro');
   assert.deepEqual(after.cursor.windows.filter(w=>w.id!=='grok_bot').map(w=>[w.id,w.used]),[['auto',0.3],['api',0.1]]);
-  assert.deepEqual(paid.rail.map(item=>item.key).sort(),['cursor','grok']);
-  await until(async()=>{const d=await remoteView();return d.rail.some(r=>r.key==='cursor')&&d.rail.some(r=>r.key==='grok');},'Paid readings did not reach the viewer');
+  assert.deepEqual(paid.rail.map(item=>item.key),['cursor']);
+  await until(async()=>{const d=await remoteView();return d.rail.some(r=>r.key==='cursor');},'Paid readings did not reach the viewer');
   await t.test('saved free readings are rejudged after restart',async()=>{
     await resident.stop();await viewerResident.stop();
     const file=path.join(box.home,'agents','usage','accepted-limits.json');
     const saved=JSON.parse(fs.readFileSync(file,'utf8'));
-    const cursor=saved.entries.cursor,grok=saved.entries['grok-cli'];
-    cursor.facts.plan='Free';delete grok.facts.plan;delete cursor.facts.noAllowance;delete grok.facts.noAllowance;
-    for(const entry of [cursor,grok])for(const trail of Object.values(entry.trails)){
+    const cursor=saved.entries.cursor;
+    cursor.facts.plan='Free';delete cursor.facts.noAllowance;
+    for(const trail of Object.values(cursor.trails)){
       trail.current.used=0;
       for(const sample of trail.samples)sample.used=0;
     }
@@ -1141,7 +1053,8 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     const peerFile=path.join(viewer.home,'agents','usage','accepted-limits-peers.json');
     const peers=JSON.parse(fs.readFileSync(peerFile,'utf8'));
     for(const peer of Object.values(peers.peers))for(const account of peer.accounts){
-      if(account.service==='cursor')account.plan='Free';else if(account.service==='grok')delete account.plan;else continue;
+      if(account.service!=='cursor')continue;
+      account.plan='Free';
       delete account.noAllowance;for(const window of account.windows)window.used=0;
       const oldKey=account.service+'#'+account.identity,newKey=oldKey+'/'+account.provider;
       // Simulate the previous cache on disk, whose trails were keyed by
@@ -1157,28 +1070,26 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     resident=box.start(undefined,releasedStart(box.home,box.env));call=box.connect(await resident.ready());
     viewerResident=viewer.start(undefined,releasedStart(viewer.home,viewer.env));remote=viewer.connect(await viewerResident.ready());
     for(const read of [()=>call('GET','kuvo/agents/api/kuvo/limits').then(r=>r.json.data),remoteView]){
-      const d=await read();assert.deepEqual(d.rows.filter(r=>['cursor','grok'].includes(r.service)),[]);
+      const d=await read();assert.deepEqual(d.rows.filter(r=>r.service==='cursor'),[]);
       assert.deepEqual(d.rail,[]);
     }
   });
   // Cursor can omit GetPlanInfo while returning zero plan allowance and placeholder percentages.
-  // Its usage-summary still identifies the free membership. Grok may omit the tier and percent.
+  // Its usage-summary still identifies the free membership.
   delete replies['/cursor/GetPlanInfo'];
   replies['/cursor/usage-summary']={membershipType:'free'};
   replies['/cursor/GetCurrentPeriodUsage']={enabled:true,billingCycleStart:now-86400000,billingCycleEnd:end,planUsage:{limit:0,totalPercentUsed:0,autoPercentUsed:0,apiPercentUsed:0}};
-  write(path.join(box.env.GROK_HOME,'billing.json'),billing({on_demand_enabled:false}));
   const free=await refresh();
-  assert.deepEqual(free.rows.filter(r=>['cursor','grok'].includes(r.service)),[],'No-allowance accounts must not have plan rows');
+  assert.deepEqual(free.rows.filter(r=>r.service==='cursor'),[],'No-allowance accounts must not have plan rows');
   assert.deepEqual(free.rail,[]);
-  await until(async()=>{const d=await remoteView();return !d.rows.some(r=>['cursor','grok'].includes(r.service));},'Free plan rows remained on the receiving computer');
+  await until(async()=>{const d=await remoteView();return !d.rows.some(r=>r.service==='cursor');},'Free plan rows remained on the receiving computer');
   // The hidden sign-in still belongs to the reader: a manual refresh from elsewhere can discover a purchase.
   const peerFile=path.join(viewer.home,'agents','usage','accepted-limits-peers.json');
   await until(()=>Object.values(JSON.parse(fs.readFileSync(peerFile,'utf8')).peers).some(p=>p.accounts.some(a=>a.service==='cursor'&&a.checked===free.accounts.find(a=>a.provider==='cursor').checked)), 'The free reading did not reach the viewer');
   replies['/cursor/GetPlanInfo']={planInfo:{planName:'pro'}};
   replies['/cursor/GetCurrentPeriodUsage']={enabled:true,billingCycleStart:now-86400000,billingCycleEnd:end,planUsage:{limit:1000,totalPercentUsed:10}};
-  write(path.join(box.env.GROK_HOME,'billing.json'),billing({subscription_tier:'supergrok',config:{currentPeriod:{start:new Date(now).toISOString(),end:new Date(end).toISOString()},creditUsagePercent:20}}));
   assert.equal((await remote('POST','kuvo/agents/api/kuvo/limits/refresh',{})).status,200);
-  await until(async()=>{const d=await remoteView();return d.rows.some(r=>r.service==='cursor'&&r.rings.long?.used===.1)&&d.rows.some(r=>r.service==='grok'&&r.rings.long?.used===.2);},'Manual refresh on the viewer did not discover paid plans',30000,100);
+  await until(async()=>{const d=await remoteView();return d.rows.some(r=>r.service==='cursor'&&r.rings.long?.used===.1);},'Manual refresh on the viewer did not discover paid plans',30000,100);
   await resident.stop();
 });
 
@@ -1244,26 +1155,6 @@ test('Antigravity’s plan limits are off: a full refresh asks Google and a runn
   assert.deepEqual(local,[],'The running Antigravity is not asked');
   assert.ok(!fs.existsSync(path.join(box.home,'agents','usage','antigravity')),'No refusal record is kept for it');
   await resident.stop();
-});
-
-function writeGrokHistory(folder,at){
-  const update={sessionUpdate:'turn_completed',usage:{modelUsage:{'grok-5':{inputTokens:1000,cachedReadTokens:200,cacheCreationTokens:100,outputTokens:300,reasoningTokens:120,costUsdTicks:120000000}}}};
-  write(path.join(folder,'sessions','old-session','updates.jsonl'),JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:'old-session',update,_meta:{eventId:'fixture-grok-history',agentTimestampMs:at}}})+'\n');
-}
-
-test('old Grok transcripts are history, never proof of a current sign-in',async t=>{
-  const {computer}=await bench(t);
-  const box=await computer('GrokHistory',undefined,isolated);
-  writeGrokHistory(box.env.GROK_HOME,Date.now()-60_000);
-  const call=box.connect(await box.start().ready());
-  const history=await call('POST','kuvo/agents/api/kuvo/usage/refresh?zone=UTC',{});
-  assert.equal(history.status,200,history.text);
-  const grok=history.json.data.rows.find(r=>r.provider==='grok-cli');
-  assert.ok(grok?.days.some(d=>d.tokens>0),JSON.stringify(grok));
-  const limits=await call('GET','kuvo/agents/api/kuvo/limits');
-  assert.equal(limits.status,200,limits.text);
-  assert.ok(!limits.json.data.accounts.some(a=>a.provider==='grok-cli'));
-  assert.ok(!limits.json.data.rows.some(a=>a.provider==='grok-cli'));
 });
 
 test('Insights decodes only changed SQLite transcript projections (Rust writer)',async t=>{
@@ -1728,7 +1619,7 @@ test('empty usage history retains service order on both boxes', async t=>{
   const response=await call('POST','kuvo/agents/api/kuvo/usage/refresh?zone=UTC',{});
   assert.equal(response.status,200,response.text);
   const rows=response.json.data.rows;
-  assert.deepEqual(rows.map(r=>r.provider),['claude-code','codex-cli','grok-cli','antigravity']);
+  assert.deepEqual(rows.map(r=>r.provider),['claude-code','codex-cli','antigravity']);
   assert.ok(rows.every(r=>r.boxes[0].here&&r.scanned>0&&r.days.length===0));
   assert.equal(response.json.data.serviceTitles.codex,'Codex');
   assert.equal(response.json.data.serviceTitles.opencode,'OpenCode');
@@ -3086,67 +2977,6 @@ test('a slow maker keeps the previous ring while refresh is pending and publishe
     assert.equal(completed.refreshFailed,false);
     assert.ok(completed.refreshCompletedAt>=first.refreshCompletedAt);
   }finally{release();line.close();}
-});
-
-test('the shared Grok corpus counts completed model turns once and keeps append-only history through restart',async t=>{
-  const fs=await import('node:fs');
-  const fixture=name=>new URL('../../box/test/fixtures/usage/'+name,import.meta.url);
-  const expected=JSON.parse(fs.readFileSync(fixture('grok-expected.json'),'utf8'));
-  const utcDay=at=>new Date(at).toISOString().slice(0,10);
-  const shift=(Math.floor(Date.now()/86400000)-1)*86400000-Date.parse('2026-11-12T00:00:00Z');
-  const shiftDay=day=>utcDay(Date.parse(day+'T00:00:00Z')+shift);
-  const {computer}=await bench(t);
-  const box=await computer('GrokCorpus',undefined,isolated);
-  write(path.join(box.home,'agents','accounts.json'),JSON.stringify([{formatVersion:1},{kind:'grok',id:'work',label:'Work'}]));
-  const home=path.join(box.home,'agents','grok','accounts','work');
-  const priceFolder=path.join(box.home,'agents','usage','pricing');
-  write(path.join(priceFolder,'litellm.json'),fs.readFileSync(fixture('pricing-grok-litellm.json')));
-  write(path.join(priceFolder,'models_dev.json'),fs.readFileSync(fixture('pricing-grok-models-dev.json')));
-  const files=[];
-  for(const name of expected.files){
-    const target=path.join(home,...name.split('/').slice(1));files.push(target);
-    const shifted=fs.readFileSync(fixture(name),'utf8').trimEnd().split('\n').map(line=>{
-      let row;try{row=JSON.parse(line);}catch{return line;}
-      for(const meta of [row._meta,row.params?._meta])if(typeof meta?.agentTimestampMs==='number')meta.agentTimestampMs+=shift;
-      if(typeof row.timestamp==='number')row.timestamp+=shift/1000;
-      if(typeof row.timestamp==='string')row.timestamp=new Date(Date.parse(row.timestamp)+shift).toISOString();
-      return JSON.stringify(row);
-    });
-    write(target,shifted.join('\n')+'\n');
-  }
-  // Other files and the CLI debug log are not usage inputs.
-  write(path.join(home,'sessions','not-updates.jsonl'),fs.readFileSync(files[0]));
-  write(path.join(home,'grok.log'),fs.readFileSync(files[0]));
-  let resident=box.start(),call=box.connect(await resident.ready());
-  const base='kuvo/agents/api/kuvo/usage';
-  const refresh=async()=>{const r=await call('POST',base+'/refresh?zone=UTC',{});assert.equal(r.status,200,r.text);};
-  const get=async()=>{
-    const r=await call('GET',base+'?zone=UTC');assert.equal(r.status,200,r.text);return r.json.data;
-  };
-  await refresh();
-  const first=await until(async()=>{
-    const data=await get();
-    return data.rows.find(r=>r.provider==='grok-cli@work')?.days.some(d=>d.models.length)&&data;
-  },'The native Grok corpus did not reach usage');
-  const rows=first.rows.filter(r=>r.service==='grok'&&r.days.some(d=>d.models.length||d.unknown));
-  assert.equal(rows.length,1);
-  assert.equal(rows[0].provider,'grok-cli@work');
-  assert.equal(rows[0].label,'Work');
-  const days=first.totals.grok.filter(d=>d.models.length).map(({date,tokens,cost,models})=>({date,tokens,cost,models}));
-  // UsageKit's fixture rounds this one decimal; the bridge's wire value is
-  // the exact sum of the two per-token price terms, not that rounded decimal.
-  const exact=expected.days.map(d=>({...d,date:shiftDay(d.date),models:d.models.map(m=>m.model==='grok-5-mini'?{...m,cost:1000*0.3/1e6+1000*0.5/1e6}:m)}));
-  assert.deepEqual(days,exact);
-  assert.deepEqual(Object.fromEntries(first.totals.grok.filter(d=>d.unknown).map(d=>[d.date,d.unknown])),Object.fromEntries(Object.entries(expected.unknown).map(([date,models])=>[shiftDay(date),models])));
-  const at=Date.parse('2026-11-12T13:30:00Z')+shift;
-  fs.appendFileSync(files.at(-1),JSON.stringify({params:{update:{sessionUpdate:'turn_completed',usage:{modelUsage:{'grok-5':{inputTokens:40,outputTokens:2,costUsdTicks:10000000}}}},_meta:{eventId:'fixture-new',agentTimestampMs:at}}})+'\n');
-  await refresh();
-  const grown=await until(async()=>{const data=await get();const day=data.totals.grok.find(d=>d.date===shiftDay('2026-11-12'));return day?.tokens===days[0].tokens+42&&day;},'Appended Grok turn did not reach usage');
-  assert.equal(grown.cost,days[0].cost+0.001);
-  await resident.stop();resident=box.start();call=box.connect(await resident.ready());
-  await until(async()=>{const day=(await get()).totals.grok.find(d=>d.date===grown.date);return day?.tokens===grown.tokens;},'Grok history did not survive restart');
-  const restored=(await get()).totals.grok.find(d=>d.date===grown.date);
-  assert.deepEqual(restored,grown,`Grok restart: ${JSON.stringify({before:days[0],grown,restored,files:files.map(file=>({name:path.basename(file),bytes:fs.statSync(file).size}))})}`);
 });
 
 test('the shared Claude corpus prices canonical replies, advisor calls and fast usage without counting replays',async t=>{
@@ -5082,22 +4912,6 @@ test('Engine ChatGPT history prices the shared zero-billed corpus, including clo
   await resident.stop();write(files[0],updated);write(files[1],original[1]);resident=box.start();call=box.connect(await resident.ready());await until(async()=> (await read())?.days.reduce((n,d)=>n+d.tokens,0)===total+15,'Recovered ChatGPT history was counted twice');
 });
 
-test('The default Grok home includes its Terminal history and a linked account does not count it twice',async t=>{
-  const fs=await import('node:fs');const {computer}=await bench(t);
-  const box=await computer('GrokSameFolder',undefined,folder=>({...isolated(folder),GROK_HOME:path.join(folder,'box','agents','grok','accounts','linked')}));
-  const home=box.env.GROK_HOME;write(path.join(box.home,'agents','accounts.json'),JSON.stringify([{formatVersion:1},{kind:'grok',id:'linked',label:'Linked'}]));
-  const at=Date.now()-10000,file=path.join(home,'sessions','terminal-history','updates.jsonl');
-  write(file,JSON.stringify({params:{update:{sessionUpdate:'turn_completed',usage:{modelUsage:{'grok-5':{inputTokens:40,outputTokens:2,costUsdTicks:10000000}}}},_meta:{eventId:'fixture-terminal-grok',agentTimestampMs:at}}})+'\n');
-  const original=fs.readFileSync(file),call=box.connect(await box.start().ready()),route='kuvo/agents/api/kuvo/usage';
-  await call('POST',route+'/refresh?zone=UTC',{});
-  const data=await until(async()=>{const r=await call('GET',route+'?zone=UTC');assert.equal(r.status,200,r.text);return r.json.data.rows.some(row=>row.provider==='grok-cli')&&r.json.data.totals.grok.some(d=>d.tokens===42)&&r.json.data;},'The linked Grok home was not counted exactly once');
-  const rows=data.rows.filter(r=>r.service==='grok');
-  assert.equal(rows.find(r=>r.provider==='grok-cli').days.reduce((n,d)=>n+d.tokens,0),42);
-  assert.equal(rows.filter(r=>r.provider!=='grok-cli').flatMap(r=>r.days).reduce((n,d)=>n+d.tokens,0),0);
-  assert.equal(data.totals.grok.reduce((n,d)=>n+d.cost,0),.001);
-  assert.deepEqual(fs.readFileSync(file),original);
-});
-
 test('Codex’s running totals are folded through append, restart and complete log replacement',async t=>{
   const fs=await import('node:fs');const {computer}=await bench(t);const box=await computer('CodexRunningTotals',undefined,isolated),at=new Date(Date.now()-10000).toISOString();
   const file=path.join(box.env.CODEX_HOME,'sessions','rollout.jsonl'),start=[{type:'session_meta',timestamp:at,payload:{id:'fixture-running'}},{type:'turn_context',timestamp:at,payload:{model:'gpt-5'}}];
@@ -5189,9 +5003,9 @@ test('A newly available native call replaces a saved partial step before Insight
   if(account)assert.equal((await view('&account='+encodeURIComponent(account))).totals.processed,130);
 });
 
-test('Managed Codex and Grok observations join their own saved steps, including completed skill use',async t=>{
+test('Managed Codex observations join their own saved steps, including completed skill use',async t=>{
   const {computer}=await bench(t);const box=await computer('NativeInsightJoins',undefined,isolated),at=Date.now()-5000;
-  const roots=path.join(box.home,'agents');write(path.join(roots,'accounts.json'),JSON.stringify([{formatVersion:1},{kind:'codex',id:'work',label:'Work'},{kind:'grok',id:'work',label:'Work'}]));
+  const roots=path.join(box.home,'agents');write(path.join(roots,'accounts.json'),JSON.stringify([{formatVersion:1},{kind:'codex',id:'work',label:'Work'}]));
   const seed=(name,provider,stateField,native,modelID)=>{
     const id='ses_native_'+name,folder=path.join(roots,'sessions',id),model={providerID:provider,id:modelID};
     write(path.join(folder,'session.json'),JSON.stringify({id,title:'Native '+name,model,agent:'build',projectID:'fixture',time:{created:at-1500,updated:at+500},location:{directory:box.home}}));
@@ -5199,15 +5013,13 @@ test('Managed Codex and Grok observations join their own saved steps, including 
     write(path.join(folder,'messages.json'),JSON.stringify([{id:'step-'+name,type:'assistant',time:{created:at-1000,completed:at+500},model,agent:'build',content:[{type:'tool',id:'read',name:'Read',state:{status:'completed',input:{path:'.agents/skills/fixture/SKILL.md'},content:[]}}]}]));
     return id;
   };
-  const codex=seed('codex','codex-cli@work','codexThread','native-codex','gpt-5'),grok=seed('grok','grok-cli@work','acpSession','native-grok','grok-5'),timestamp=new Date(at).toISOString();
+  const codex=seed('codex','codex-cli@work','codexThread','native-codex','gpt-5'),timestamp=new Date(at).toISOString();
   const count={type:'event_msg',timestamp,payload:{type:'token_count',info:{total_token_usage:{input_tokens:100,cached_input_tokens:20,output_tokens:25,total_tokens:125}}}};
   write(path.join(roots,'codex','accounts','work','sessions','rollout.jsonl'),[{type:'session_meta',timestamp,payload:{id:'native-codex'}},{type:'turn_context',timestamp,payload:{model:'gpt-5'}},count,count].map(JSON.stringify).join('\n')+'\n');
-  const update={params:{sessionId:'native-grok',_meta:{agentTimestampMs:at,eventId:'fixture-grok-event'},update:{sessionUpdate:'turn_completed',usage:{modelUsage:{'grok-5':{inputTokens:20,outputTokens:5,costUsdTicks:1000000}}}}}};
-  write(path.join(roots,'grok','accounts','work','sessions','native-grok','updates.jsonl'),JSON.stringify(update)+'\n');
   const call=box.connect(await box.start().ready()),base='kuvo/agents/api/kuvo/insights',q='?period=7&zone=UTC';
   await call('GET',base+'/summary'+q+'&refresh=1');
-  await until(async()=>{const r=await call('GET',base+q);assert.equal(r.status,200,r.text);return r.json.data.totals.processed===150&&r.json.data.totals.calls===2;},'Codex and Grok calls did not join their own saved steps');
-  for(const [id,count,provider] of [[codex,105,'codex'],[grok,25,'grok']]){
+  await until(async()=>{const r=await call('GET',base+q);assert.equal(r.status,200,r.text);return r.json.data.totals.processed===125&&r.json.data.totals.calls===1;},'Codex calls did not join their own saved steps');
+  for(const [id,count,provider] of [[codex,105,'codex']]){
     const response=await call('GET',base+'/sessions/'+id+q);assert.equal(response.status,200,response.text);const calls=response.json.data.calls;assert.equal(calls.length,1);assert.equal(calls[0].tokenCount,count);assert.equal(calls[0].provider,provider);assert.deepEqual(calls[0].skills,['fixture']);
   }
 });
@@ -5334,7 +5146,7 @@ for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='c
 // Usage-card presentation regressions use the same area and real limits route.
 import "./usage-cards.test.mjs";
 import "./usage-go-regression.test.mjs";
-import "./usage-grok-regressions.test.mjs";
+import "./usage-renewed.test.mjs";
 
 test('OpenUsage-shaped Codex readings use explicit duration and the header only when the value is missing', async t=>{
   const at=Date.now(),reset=Math.floor(at/1000)+86400;
@@ -5402,11 +5214,11 @@ test('Cursor displays unified plan usage and keeps different failure reasons in 
   assert.ok(!calls.some(url=>url.includes('GetSandUsageStatus')||url.includes('GetCreditGrantsBalance')));
   assert.equal(row.currentPlan,'Ultra');
   planName='Pro';const changed=await refresh();assert.equal(changed.currentPlan,'Pro');
-  assert.match(changed.title,/Cursor · Pro/);assert.equal(calls.filter(url=>url==='/cursor/GetPlanInfo').length,2);
+  assert.match(changed.title,/Grok Build · Pro/);assert.equal(calls.filter(url=>url==='/cursor/GetPlanInfo').length,2);
   for(const [kind,reason,words] of [
-    ['connection','connection',"Couldn't reach Cursor's usage reader."],
+    ['connection','connection',"Couldn't reach Grok Build's usage reader."],
     ['refused','request-refused','HTTP 503'],
-    ['changed','invalid-response',"Cursor's usage reader returned an answer Kuvo couldn't read."],
+    ['changed','invalid-response',"Grok Build's usage reader returned an answer Kuvo couldn't read."],
   ]){
     mode=kind;const result=await refresh();
     assert.equal(result.problem.reason,reason,JSON.stringify(result));

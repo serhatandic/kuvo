@@ -240,7 +240,7 @@ pub(super) fn agent_title(provider: &str) -> Option<&'static str> {
         "codex-cli" => Some("Codex"),
         "opencode-agent" => Some("OpenCode"),
         "grok-cli" => Some("Grok"),
-        "cursor" => Some("Cursor"),
+        "cursor" => Some("Grok Build"),
         "antigravity" => Some("Antigravity"),
         _ => None,
     }

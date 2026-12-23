@@ -277,7 +277,7 @@ impl TwoComputers {
         TwoComputers::with(Some(build), false, Some(search))
     }
 
-    /// B has a newer release of its scripted Grok, from a stand-in registry.
+    /// B has a newer release of its scripted Codex, from a stand-in registry.
     pub fn with_agent_update() -> TwoComputers {
         TwoComputers::with(None, true, None)
     }

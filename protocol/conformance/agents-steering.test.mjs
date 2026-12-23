@@ -26,7 +26,7 @@ const acpWords = text => ({ update: { sessionUpdate: "agent_message_chunk", cont
 
 for (const [name, provider] of Object.entries({ agy: providers.agy })) {
   async function fixture(t) {
-    const acp = await scriptedAcp({ names: [name], grok: name === "grok", agy: name === "agy" });
+    const acp = await scriptedAcp();
     t.after(() => acp.close());
     seed(acp, (id, options) => acp.seed(id, provider, options));
     await acp.start();
@@ -76,11 +76,8 @@ for (const [name, provider] of Object.entries({ agy: providers.agy })) {
     acp.script("Next step message", [acpWords("Heard next step")]);
     await acp.prompt(target, "Second task");
     await until(async () => texts(await acp.rows(target)).join("").includes("Working second"), "Second turn didn't start");
-    const next = name === "grok"
-      ? await sendLetter(acp, "Next step message", "steer")
-      : await send(acp, "msg_nextStep", "Next step message", "steer");
+    const next = await send(acp, "msg_nextStep", "Next step message", "steer");
     assert.equal(next.status, 200, next.text);
-    if (name === "grok") assert.equal(next.json.delivery, "queued", next.text);
     assert.equal(heard(acp, "Next step message").length, 0, "Sent before the step ended");
     assert.equal(acp.sent("session/cancel").length, 0);
     acp.go("tool-ended");
@@ -118,66 +115,6 @@ for (const [name, provider] of Object.entries({ agy: providers.agy })) {
     assert.equal(acp.sent("session/cancel").length, 0);
   });
 }
-
-test("Grok: letters and messages for the next step reach the same running turn", { timeout: 90000 }, async t => {
-  const acp = await scriptedAcp({ names: ["grok"], grok: true, agy: false });
-  t.after(() => acp.close());
-  seed(acp, (id, options) => acp.seed(id, providers.grok, options));
-  acp.script("First task", [
-    acpWords("Working"),
-    { update: { sessionUpdate: "tool_call", toolCallId: "tool1", kind: "execute", title: "Run make", status: "in_progress", rawInput: { command: "make" } } },
-    { until: "tool-ended" },
-    { update: { sessionUpdate: "tool_call_update", toolCallId: "tool1", status: "completed", rawOutput: { stdout: "done", exit_code: 0 } } },
-    acpWords("Continuing after tool"), { until: "turn-ended" }, acpWords("Task completed."),
-  ]);
-  acp.script("Now letter", [acpWords("Heard now letter")]);
-  acp.script("Next step message", [acpWords("Heard next step")]);
-  await acp.start();
-  await acp.prompt(target, "First task");
-  await until(async () => texts(await acp.rows(target)).join("").includes("Working"), "Turn didn't start");
-  const answer = await sendLetter(acp, "Now letter");
-  assert.equal(answer.status, 200, answer.text);
-  assert.equal(answer.json.delivery, "steered", answer.text);
-  const next = await send(acp, "msg_nextStep", "Next step message", "steer");
-  assert.equal(next.status, 200, next.text);
-  const interjections = await until(() => {
-    const sent = acp.sent("_x.ai/interject");
-    return sent.length === 2 && sent;
-  }, () => "Grok never got both interjections: " + JSON.stringify(acp.heard().slice(-8)));
-  const promptSession = acp.sent("session/prompt")[0].params.sessionId;
-  assert.ok(interjections.every(message => message.params.sessionId === promptSession));
-  assert.ok(JSON.stringify(interjections[0].params).includes("Now letter"));
-  assert.equal(interjections[1].params.interjectionId, "msg_nextStep");
-  assert.match(interjections[1].params.text, /Next step message/);
-  assert.ok(interjections[0].params.interjectionId && interjections[0].params.interjectionId !== "msg_nextStep");
-  assert.equal(acp.sent("session/prompt").length, 1);
-  assert.equal(acp.sent("session/cancel").length, 0);
-  // Taken into the running turn: both rows land before the turn ends, each with the ID it was sent as.
-  const beforeTool = await until(async () => {
-    const rows = await acp.rows(target);
-    const users = rows.filter(row => row.type === "user");
-    return users.some(row => row.id === interjections[0].params.interjectionId && row.text?.includes("Now letter"))
-      && users.some(row => row.id === "msg_nextStep" && row.text?.includes("Next step message")) && rows;
-  }, () => "The steered messages never showed in the running conversation: " + JSON.stringify(acp.heard().slice(-8)), 8000);
-  assert.equal(beforeTool.filter(row => row.type === "idle").length, 0, "The turn ended before the steered messages arrived");
-  const queue = await request(acp.listener, "GET", `kuvo/sessions/${target}/queue?items=1`, undefined, headers);
-  assert.equal(queue.status, 200, queue.text);
-  assert.deepEqual(queue.json.items ?? [], [], queue.text);
-  acp.go("tool-ended");
-  const heard = await until(async () => {
-    const rows = await acp.rows(target);
-    const said = texts(rows).join("");
-    return said.includes("Heard now letter") && said.includes("Heard next step") && said.includes("Continuing after tool") && rows;
-  }, () => "Grok didn't hear both messages at its next step: " + JSON.stringify(acp.heard().slice(-8)), 10000);
-  assert.equal(heard.filter(row => row.type === "idle").length, 0, "The turn ended before the steered messages were heard");
-  assert.equal(acp.sent("session/cancel").length, 0);
-  acp.go("turn-ended");
-  const rows = await acp.idles(target, 1);
-  assert.equal(rows.filter(row => row.type === "idle").length, 1);
-  assert.ok(texts(rows).join("").includes("Task completed."));
-  assert.equal(acp.sent("session/prompt").length, 1);
-  assert.equal(acp.sent("session/cancel").length, 0);
-});
 
 test("Claude Code: letters and messages for the next step reach the same running turn", { timeout: 90000 }, async t => {
   const claude = await scriptedClaude();
@@ -265,7 +202,7 @@ test("Codex: a confirmed native refusal waits without stopping the running turn"
 });
 
 test("Antigravity: completing a hidden tool does not interrupt the prompt", { timeout: 90000 }, async t => {
-  const acp = await scriptedAcp({ names: ["agy"], agy: true, grok: false });
+  const acp = await scriptedAcp();
   t.after(() => acp.close());
   seed(acp, (id, options) => acp.seed(id, providers.agy, options));
   acp.script("Hidden task", [
@@ -293,7 +230,7 @@ test("Antigravity: completing a hidden tool does not interrupt the prompt", { ti
 });
 
 test("Antigravity: a message sent while it waits on a subagent steers into the turn", { timeout: 90000 }, async t => {
-  const acp = await scriptedAcp({ names: ["agy"], agy: true, grok: false });
+  const acp = await scriptedAcp();
   t.after(() => acp.close());
   seed(acp, (id, options) => acp.seed(id, providers.agy, options));
   const brain = path.join(acp.home, "agents", "antigravity", "profile", "antigravity-acp", "brain");
@@ -349,7 +286,7 @@ test("Antigravity: a message sent while it waits on a subagent steers into the t
 });
 
 test("Antigravity: closing a failed turn isn't a next-step boundary", { timeout: 90000 }, async t => {
-  const acp = await scriptedAcp({ names: ["agy"], agy: true, grok: false });
+  const acp = await scriptedAcp();
   t.after(() => acp.close());
   seed(acp, (id, options) => acp.seed(id, providers.agy, options));
   acp.script("Failing task", [

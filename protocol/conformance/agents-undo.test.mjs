@@ -409,7 +409,7 @@ test("Undo restores a replaced file and link without deleting through that link"
 for(const during of [true,false])test(during?"an agent's own turn during Undo is turned away without committing the Undo":"an agent's own turn after Undo is staged is turned away without committing it",{
   skip:process.platform==="win32"&&"The controlled Git shim is a Unix fixture.",timeout:120000
 },async()=>{
-  const acp=await scriptedAcp({names:["grok"],agy:false});
+  const acp=await scriptedAcp();
   const id="ses_undoOwn"+(during?"During":"After"),folder=path.join(acp.home,"own-project"),gate=path.join(acp.home,"git-gate"),bin=path.join(acp.home,"git-bin");
   const real=execFileSync("which",["git"],{encoding:"utf8"}).trim(),marker=name=>path.join(gate,name);
   try{
@@ -428,9 +428,9 @@ fi
 exec "$KUVO_TEST_GIT_REAL" "$@"
 `,{mode:0o700});
     acp.env.PATH=bin+path.delimiter+acp.env.PATH;acp.env.KUVO_TEST_GIT_GATE=gate;acp.env.KUVO_TEST_GIT_REAL=real;
-    acp.seed(id,providers.grok,{directory:folder});
+    acp.seed(id,providers.agy,{directory:folder});
     const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
-    acp.script("Change my file",[words("Working."),{until:"finish"},words("Done."),{own:{until:"own-go",steps:[words("A background task carried on."),{ext:["_x.ai/session/prompt_complete",{promptId:"own-undo",stopReason:"end_turn"}]}]}}]);
+    acp.script("Change my file",[words("Working."),{until:"finish"},words("Done."),{own:{until:"own-go",steps:[words("A background task carried on.")]}}]);
     await acp.start();await acp.prompt(id,"Change my file");
     await until(async()=>texts(await acp.rows(id)).join("").includes("Working."),()=>acp.log(),30000);
     fs.writeFileSync(path.join(folder,"a.txt"),"after\n");acp.go("finish");
@@ -457,7 +457,7 @@ exec "$KUVO_TEST_GIT_REAL" "$@"
 });
 
 test("Stop before a native own turn is taken interrupts it even during repository capture",{skip:process.platform==="win32"&&"The controlled Git shim is a Unix fixture.",timeout:90000},async()=>{
-  const acp=await scriptedAcp({names:["grok"],agy:false});
+  const acp=await scriptedAcp();
   const id="ses_ownStopCapture",folder=path.join(acp.home,"own-project"),gate=path.join(acp.home,"git-gate"),bin=path.join(acp.home,"git-bin");
   const real=execFileSync("which",["git"],{encoding:"utf8"}).trim(),marker=name=>path.join(gate,name);
   try{
@@ -476,9 +476,9 @@ fi
 exec "$KUVO_TEST_GIT_REAL" "$@"
 `,{mode:0o700});
     acp.env.PATH=bin+path.delimiter+acp.env.PATH;acp.env.KUVO_TEST_GIT_GATE=gate;acp.env.KUVO_TEST_GIT_REAL=real;
-    acp.seed(id,providers.grok,{directory:folder});
+    acp.seed(id,providers.agy,{directory:folder});
     const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
-    acp.script("Change my file",[words("Working."),{until:"finish"},words("Done."),{own:{until:"own-go",steps:[words("A background task carried on."),{ext:["_x.ai/session/prompt_complete",{promptId:"own-undo",stopReason:"end_turn"}]}]}}]);
+    acp.script("Change my file",[words("Working."),{until:"finish"},words("Done."),{own:{until:"own-go",steps:[words("A background task carried on.")]}}]);
     await acp.start();await acp.prompt(id,"Change my file");
     await until(async()=>texts(await acp.rows(id)).join("").includes("Working."),()=>acp.log(),30000);
     fs.writeFileSync(path.join(folder,"a.txt"),"after\n");acp.go("finish");
@@ -977,14 +977,14 @@ exec "$EDIT_REAL_GIT" "$@"
 test("Edit and resend: a maker without rewind receives only retained history", {
   timeout: 90000,
 }, async t => {
-  const acp = await scriptedAcp({ names: ["grok"], agy: false });
+  const acp = await scriptedAcp();
   t.after(() => acp.close());
   gitOnFixture(acp);
   const id = "ses_editFallback", directory = path.join(acp.home, "fallback-project");
   fs.mkdirSync(directory, { recursive: true });
   execFileSync("git", ["-C", directory, "init", "-q"], { env: acp.env });
   fs.writeFileSync(path.join(directory, "notes.txt"), "before\n");
-  acp.seed(id, providers.grok, { directory });
+  acp.seed(id, providers.agy, { directory });
   const reply = text => [{update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text}}}];
   for (const [prompt, answer] of [
     ["Replacement words", "Replacement reply"],

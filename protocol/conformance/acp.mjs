@@ -1,5 +1,5 @@
-// A scripted ACP agent that the resident runs, as Grok's CLI (`grok agent stdio`) and as
-// Google's `agy` (`agy acp`), and the harness their cases share.
+// A scripted ACP agent that the resident runs, as Google's `agy` (`agy acp`), and the harness its
+// cases share.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -9,7 +9,7 @@ import {
 } from "./adapter.mjs";
 import { headers, stopFixtureHolders, transcript } from "./claude.mjs";
 
-export const providers = { grok: "grok-cli", agy: "antigravity" };
+export const providers = { agy: "antigravity" };
 
 /**
  * The stand-in's program, by the name it runs as. A prompt plays `acp-script.json` (by a line its
@@ -37,7 +37,6 @@ const name = path.basename(process.argv[1]).replace(/\.c?js$/, "");
 const args = process.argv.slice(2);
 const own = (file) => path.join(root, file);
 const heard = (line) => fs.appendFileSync(own("acp-heard.jsonl"), JSON.stringify({ pid: process.pid, name, ...line }) + "\n");
-const grokHome = process.env.GROK_HOME || path.join(process.env.HOME || process.env.USERPROFILE, ".grok");
 const defaultModels = [{ modelId: "acp-test", name: "ACP Test", _meta: { reasoningEfforts: [{ value: "low" }, { value: "high", default: true }] } }, { modelId: "acp-fast", name: "ACP Fast" }];
 const models = fs.existsSync(own("acp-models.json")) ? JSON.parse(fs.readFileSync(own("acp-models.json"), "utf8")) : defaultModels;
 const thinking = [{ value: "low", name: "Low" }, { value: "high", name: "High" }, { value: "xhigh", name: "Extra" }];
@@ -55,43 +54,7 @@ if (args[0] === "update") {
   }
   process.exit(0);
 }
-if (name === "grok" && args[0] === "logout") { fs.rmSync(path.join(grokHome, "auth.json"), { force: true }); heard({ logout: true }); process.exit(0); }
-// Only a fixture that expressly asks for this login uses a stand-in browser callback. The
-// two computers share a test host: B listens on IPv6 and A on IPv4, at the same port.
-if (name === "grok" && args[0] === "login" && !args.includes("--device-auth") && fs.existsSync(own("browser-sign-in"))) {
-  const http = require("node:http");
-  const server = http.createServer((req, res) => {
-    const url = new URL(req.url, "http://localhost");
-    if (url.pathname !== "/callback" || url.searchParams.get("state") !== "fixture-state" || url.searchParams.get("code") !== "fixture-code") {
-      res.writeHead(400).end(); return;
-    }
-    fs.mkdirSync(grokHome, { recursive: true });
-    fs.writeFileSync(path.join(grokHome, "auth.json"), JSON.stringify({ "https://grok.example.test": { key: "grok-fixture-key" } }));
-    res.writeHead(200, { "Connection": "close" }).end("Signed in");
-    server.close(() => process.exit(0));
-  });
-  server.listen({ host: "::1", port: 0, ipv6Only: true }, () => {
-    const callback = "http://localhost:" + server.address().port + "/callback";
-    const page = "https://auth.example.test/authorize?redirect_uri=" + encodeURIComponent(callback) + "&state=fixture-state";
-    require("node:child_process").execFileSync(process.env.BROWSER, [page], { shell: process.platform === "win32" });
-  });
-  return;
-}
-if (name === "grok" && args[0] === "models") {
-  heard({ argv: args });
-  const signed = fs.existsSync(path.join(grokHome, "auth.json"));
-  // Its maker's answer, as the test says (acp-published.json, a name by id): kept in its home and
-  // listed. Without one it names the models built into it, and keeps nothing.
-  if (signed && fs.existsSync(own("acp-published.json"))) {
-    const published = JSON.parse(fs.readFileSync(own("acp-published.json"), "utf8"));
-    fs.writeFileSync(path.join(grokHome, "models_cache.json"), JSON.stringify({ models: Object.fromEntries(Object.entries(published).map(([id, name]) => [id, { info: { id, name } }])) }));
-    process.stdout.write("You are logged in.\n" + Object.keys(published).map((id, i) => (i ? "- " + id : "* " + id + " (default)")).join("\n") + "\n");
-    process.exit(0);
-  }
-  process.stdout.write(signed ? "You are logged in.\n" + models.map((m, i) => "* " + m.modelId + (i ? "" : " (default)")).join("\n") + "\n" : "Not logged in: run grok login\n");
-  process.exit(0);
-}
-if (name === "agy" && args.includes("--login")) {
+if (args.includes("--login")) {
   heard({ login: true });
   process.stdout.write("Open this page to sign in: https://accounts.example.test/o/oauth2?client=agy\nPaste the authorization code here and press Enter: ");
   let typed = "";
@@ -104,8 +67,8 @@ if (name === "agy" && args.includes("--login")) {
   });
   return;
 }
-heard({ argv: args, script: process.argv[1], startedVersion: currentVersion(), env: { GROK_HOME: process.env.GROK_HOME ?? null, GEMINI_HOME: process.env.GEMINI_HOME ?? null, threshold: process.env.GROK_AUTO_COMPACT_THRESHOLD_PERCENT ?? null } });
-const signedIn = () => name === "grok" ? fs.existsSync(path.join(grokHome, "auth.json")) || Boolean(process.env.XAI_API_KEY) : fs.existsSync(path.join(process.env.GEMINI_HOME, "agy-signed-in"));
+heard({ argv: args, script: process.argv[1], startedVersion: currentVersion(), env: { GEMINI_HOME: process.env.GEMINI_HOME ?? null } });
+const signedIn = () => fs.existsSync(path.join(process.env.GEMINI_HOME, "agy-signed-in"));
 const read = (file, fallback) => { try { return JSON.parse(fs.readFileSync(own(file), "utf8")); } catch { return fallback; } };
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const waiting = new Map();
@@ -189,41 +152,25 @@ async function askBox(sessionId, [method, params]) {
 }
 const setup = (sessionId) => ({
   sessionId,
-  models: name === "agy" ? { availableModels: agyModels, currentModelId: "acp-test-high" } : { availableModels: models, currentModelId: "acp-test" },
-  configOptions: name === "agy"
-    ? [{ id: "model", category: "model", currentValue: "acp-test", options: models.map((m) => ({ value: m.modelId, name: m.name })) },
+  models: { availableModels: agyModels, currentModelId: "acp-test-high" },
+  configOptions: [
+       { id: "model", category: "model", currentValue: "acp-test", options: models.map((m) => ({ value: m.modelId, name: m.name })) },
        { id: "thought_level", category: "thought_level", type: "select", currentValue: "high", options: thinking },
-       { id: "mode", category: "mode", currentValue: "default", options: [{ value: "default" }, { value: "yolo" }, { value: "plan" }] }]
-    : [{ id: "reasoning_effort", category: "thought_level", currentValue: "high", options: [] }],
+       { id: "mode", category: "mode", currentValue: "default", options: [{ value: "default" }, { value: "yolo" }, { value: "plan" }] }],
 });
-// What an interjected message says at its next safe point: the script matching its words.
-async function steeredSteps(sessionId, state) {
-  const queued = (state.steers ?? []).splice(0);
-  if (!queued.length) return;
-  const scripts = read("acp-script.json", {});
-  for (const steer of queued) {
-    const steps = Object.entries(scripts).find(([key]) => steer.text.includes(key))?.[1] ?? [];
-    for (const step of steps) {
-      if (step.update) send({ method: "session/update", params: { sessionId, update: step.update } });
-      else if (step.ext) send({ method: step.ext[0], params: { sessionId, ...step.ext[1] } });
-    }
-    heard({ steeredInto: { sessionId, interjectionId: steer.interjectionId, text: steer.text } });
-  }
-}
 async function play(sessionId, id, steps, earlier) {
-  const state = { stop: undefined, id, over: false };
+  const state = { stop: undefined, id, over: false, earlier };
   state.done = new Promise((resolve) => (state.ended = resolve));
   running.set(sessionId, state);
   let stopReason = "end_turn";
   let own;
   for (const step of steps) {
-    if (state.steers?.length) await steeredSteps(sessionId, state);
     // {own: {until, steps}}: once this prompt is answered and the file is there, it goes on by itself.
     if (step.own) { own = step.own; continue; }
     if (state.cancelled) break;
     if (step === "hang") { await new Promise((resolve) => (state.stop = resolve)); break; }
     if (step.until) { await wait(step.until); continue; }
-    if (step.left) { state.left = true; await wait(step.left); state.left = false; continue; }
+    if (step.left) { state.left = true; await Promise.race([wait(step.left), new Promise((resolve) => (state.stop = resolve))]); state.left = false; continue; }
     if (step.usage) { state.usage = step.usage; continue; }
     if (step.wait) { await new Promise((resolve) => setTimeout(resolve, step.wait)); continue; }
     if (step.say) { process.stdout.write(step.say + "\n"); continue; }
@@ -252,7 +199,6 @@ async function play(sessionId, id, steps, earlier) {
     if (step.ext) { send({ method: step.ext[0], params: { sessionId, ...step.ext[1] } }); continue; }
     if (step.ask) await askBox(sessionId, step.ask);
   }
-  if (state.steers?.length) await steeredSteps(sessionId, state);
   // (What it left running ends within the newest prompt, answered after it.)
   if (earlier) { state.left = true; await earlier.done; state.left = false; }
   if (running.get(sessionId) === state) running.delete(sessionId);
@@ -284,7 +230,7 @@ process.stdin.on("data", (chunk) => {
     if (method === undefined) { waiting.get(id)?.(message); waiting.delete(id); continue; }
     const answer = (result) => send({ id, result });
     const refuse = (code, words) => send({ id, error: { code, message: words } });
-    if (method === "initialize") answer({ protocolVersion: 1, authMethods: name === "grok" ? [{ id: "cached_token" }, { id: "xai.api_key" }] : [{ id: "oauth-personal" }], agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, mcpCapabilities: { http: true }, auth: { logout: name === "agy" }, ...read("acp-capabilities.json", {}) } });
+    if (method === "initialize") answer({ protocolVersion: 1, authMethods: [{ id: "oauth-personal" }], agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, mcpCapabilities: { http: true }, auth: { logout: true }, ...read("acp-capabilities.json", {}) } });
     else if (method === "authenticate") signedIn() ? answer({}) : refuse(-32000, "Authentication required");
     else if (method === "logout") { fs.rmSync(path.join(process.env.GEMINI_HOME, "agy-signed-in"), { force: true }); answer({}); }
     else if (method === "session/new") {
@@ -292,7 +238,7 @@ process.stdin.on("data", (chunk) => {
         if (!signedIn()) return refuse(-32000, "Authentication required");
         if (fs.existsSync(own("agy-open-fails"))) return refuse(-32603, "Antigravity couldn't open a conversation.");
         const sessionId = "acp-" + process.pid + "-" + ++made;
-        if (name === "agy" && process.env.KUVO_TEST_AGY_QUOTA_PORT) quotaServer(sessionId);
+        if (process.env.KUVO_TEST_AGY_QUOTA_PORT) quotaServer(sessionId);
         toolServers.set(sessionId, kuvoServer(params));
         answer(setup(sessionId));
       };
@@ -306,7 +252,7 @@ process.stdin.on("data", (chunk) => {
       for (const update of read("acp-replay.json", [])) send({ method: "session/update", params: { sessionId: params.sessionId, update, _meta: { isReplay: true } } });
       answer(setup(params.sessionId));
     }
-    else if (name === "agy" && method === "session/set_config_option" && params.configId === "model" && fs.existsSync(own("agy-model-defaults.json"))) {
+    else if (method === "session/set_config_option" && params.configId === "model" && fs.existsSync(own("agy-model-defaults.json"))) {
       const defaults = read("agy-model-defaults.json", {});
       const options = setup(params.sessionId).configOptions;
       options.find(option => option.id === "model").currentValue = params.value;
@@ -315,17 +261,7 @@ process.stdin.on("data", (chunk) => {
     }
     else if (method === "session/close") { quotaGone(); answer({}); }
     else if (method === "session/set_model" || method === "session/set_config_option") answer({});
-    else if (method === "session/cancel") { const state = running.get(params.sessionId); if (state) { state.cancelled = true; state.stop?.(); } }
-    else if (name === "grok" && method === "_x.ai/interject") {
-      const state = running.get(params.sessionId);
-      if (!state || state.over) refuse(-32602, "session not found: " + params.sessionId);
-      else {
-        state.steers = state.steers ?? [];
-        state.steers.push({ text: params.text, interjectionId: params.interjectionId, content: params.content });
-        heard({ interjected: { sessionId: params.sessionId, text: params.text, interjectionId: params.interjectionId } });
-        answer({ result: { status: "queued" } });
-      }
-    }
+    else if (method === "session/cancel") { for (let state = running.get(params.sessionId); state; state = state.earlier) { state.cancelled = true; state.stop?.(); } }
     else if (method === "session/prompt") {
       const text = params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n");
       const queue = read("acp-observe-queue.json", null);
@@ -339,7 +275,7 @@ process.stdin.on("data", (chunk) => {
       const scripts = read("acp-script.json", {});
       const steps = Object.entries(scripts).find(([key]) => text.includes(key))?.[1] ?? [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } }];
       // As agy: a prompt while it waits on what it left running has the earlier one answered now.
-      const earlier = name === "agy" ? running.get(params.sessionId) : undefined;
+      const earlier = running.get(params.sessionId);
       if (earlier?.left && earlier.id !== undefined) {
         send({ id: earlier.id, result: { stopReason: "end_turn" } });
         heard({ answeredEarly: earlier.id });
@@ -352,8 +288,15 @@ process.stdin.on("data", (chunk) => {
 });
 `;
 
-/** Puts the stand-in `grok` and `agy` in `root`'s `.local/bin` (or `binDir`). */
-export function standInAcp(root, names = ["grok", "agy"], binDir = path.join(root, ".local", "bin")) {
+/** A step of its turn where it asks you `question`, to be answered with one of `labels`: `agy`'s way,
+ * an ask for permission on a call named `interaction_…`. Its field's key is `answer`. */
+export const asksWhich = (id, question, labels) => ({ ask: ["session/request_permission", {
+  toolCall: { toolCallId: "interaction_" + id, title: question },
+  options: labels.map(label => ({ optionId: label, kind: "allow_once", name: label })),
+}] });
+
+/** Puts the stand-in `agy` in `root`'s `.local/bin` (or `binDir`). */
+export function standInAcp(root, names = ["agy"], binDir = path.join(root, ".local", "bin")) {
   fs.mkdirSync(binDir, { recursive: true });
   for (const name of names) {
     if (process.platform === "win32") {
@@ -366,11 +309,6 @@ export function standInAcp(root, names = ["grok", "agy"], binDir = path.join(roo
   return binDir;
 }
 
-/** Grok signed in, as `grok login` keeps it. */
-export function seedGrokAuth(grokHome) {
-  write(path.join(grokHome, "auth.json"), JSON.stringify({ "https://grok.example.test": { key: "grok-fixture-key" } }));
-}
-
 /** Antigravity's home in the box signed in with `agy`, with the models it listed. */
 export function seedAgyAuth(home, { listed = true } = {}) {
   const profile = path.join(home, "agents", "antigravity", "profile");
@@ -381,6 +319,13 @@ export function seedAgyAuth(home, { listed = true } = {}) {
     const credential = createHash("sha256").update("agy_fixture").digest("hex").slice(0, 16);
     write(path.join(profile, "kuvo-models.json"), JSON.stringify({ credential, current: "acp-test", models: [{ value: "acp-test", name: "ACP Test" }, { value: "acp-claude", name: "Claude Fixture" }] }));
   }
+}
+
+/** Antigravity signed out, its sign-in gone from the box's home for it. */
+export function forgetAgyAuth(home) {
+  const profile = path.join(home, "agents", "antigravity", "profile");
+  fs.rmSync(path.join(profile, "agy-signed-in"), { force: true });
+  fs.rmSync(path.join(profile, "antigravity-acp", "kuvo-sign-in.json"), { force: true });
 }
 
 /**
@@ -408,14 +353,13 @@ export function seedAcpSession(home, id, provider, { directory = home, model = "
 }
 
 /**
- * The scripted Grok on a computer whose `env` and `home` a harness of its own makes (`bench.mjs`):
+ * The scripted `agy` on a computer whose `env` and `home` a harness of its own makes (`bench.mjs`):
  * what to add to its environment, and its script, gates and what it heard.
  */
 export function agentsOn(home, env) {
   const root = env.HOME;
-  const bin = standInAcp(root, ["grok"]);
-  const grokHome = path.join(root, ".grok");
-  seedGrokAuth(grokHome);
+  const bin = standInAcp(root);
+  seedAgyAuth(home);
   const system = process.platform === "win32" ? path.join(env.SystemRoot, "System32") : "/usr/bin:/bin";
   const heardFile = path.join(root, "acp-heard.jsonl");
   const scripts = {};
@@ -423,15 +367,13 @@ export function agentsOn(home, env) {
   const turns = new Map();
   const agents = {
     root,
-    browserSignIn() {
-      fs.rmSync(path.join(grokHome, "auth.json"), { force: true });
-      write(path.join(root, "browser-sign-in"), "yes");
-    },
-    // (The scripted Grok's update checks ask a registry that isn't there, not npm's: a new Grok
-    // release would add "Grok … is available" to the bell of every scenario that runs it.)
-    env: { GROK_HOME: grokHome, KUVO_ACP_ROOT: root, KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:1", PATH: [bin, system].join(path.delimiter) },
-    /** A conversation on Grok, in `directory`. */
-    seed: (id, options) => seedAcpSession(home, id, providers.grok, options),
+    signIn: () => seedAgyAuth(home),
+    signOut: () => forgetAgyAuth(home),
+    // (Update checks ask a registry that isn't there, not npm's: a new release would add "… is
+    // available" to the bell of every scenario that runs it.)
+    env: { KUVO_ACP_ROOT: root, KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:1", PATH: [bin, system].join(path.delimiter) },
+    /** A conversation on Antigravity, in `directory`. */
+    seed: (id, options) => seedAcpSession(home, id, providers.agy, options),
     script(text, steps) {
       scripts[text] = steps;
       write(path.join(root, "acp-script.json"), JSON.stringify(scripts));
@@ -456,6 +398,26 @@ export function agentsOn(home, env) {
     prompts: () => agents.sent("session/prompt").map((message) => message.params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n")),
     /** Record the queue links exactly when a prompt reaches the agent, before it does any work. */
     observeQueuePrompts: folder => write(path.join(root, "acp-observe-queue.json"), JSON.stringify(folder)),
+    /** The steps of a turn that waits on a subagent until `gate`: the only time `agy` takes a
+     * message into a running turn (another prompt, `takesSteers` once it's at it). */
+    waitsOnHelper: (gate) => [
+      { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working" } } },
+      { update: { sessionUpdate: "tool_call", toolCallId: "helper", kind: "other", title: "invoke_subagent", status: "in_progress", rawInput: { name: "invoke_subagent" } } },
+      { left: gate },
+    ],
+    /** Its own record of the turn that `text` began says it waits on that subagent. */
+    takesSteers(text) {
+      const native = agents.sent("session/prompt").find((message) => message.params.prompt.some((part) => part.text?.includes(text))).params.sessionId;
+      const at = new Date().toISOString();
+      const steps = [
+        { type: "USER_INPUT", created_at: at, content: text },
+        { type: "PLANNER_RESPONSE", tool_calls: [{ name: "invoke_subagent", args: { Role: '"Helper"' } }] },
+        { type: "GENERIC", content: `Created At: ${at}\nCreated the following subagent: {\n  "conversationId":  "0b9e5c2e-1d2a-4f6b-9c3e-7a1b2c3d4e5f",\n  "role":  "Helper"\n}` },
+        { type: "PLANNER_RESPONSE", content: "Working" },
+      ];
+      write(path.join(home, "agents", "antigravity", "profile", "antigravity-acp", "brain", native, ".system_generated", "logs", "transcript.jsonl"),
+        steps.map((step, index) => JSON.stringify({ step_index: index, status: "DONE", ...step })).join("\n") + "\n");
+    },
     // A real turn on the stand-in agent, held at a tool call until the test releases it.
     // Use the resident's public transcript to wait for the tool before invoking its route.
     async holdTurn(id, tool) {
@@ -524,24 +486,17 @@ export function agentsOn(home, env) {
 }
 
 /** One resident on the scripted ACP agents. */
-export async function scriptedAcp({ names = ["grok", "agy"], grok = true, agy = true, grokNative = false, released = false, env: extra = () => ({}) } = {}) {
+export async function scriptedAcp({ names = ["agy"], agy = true, released = false, env: extra = () => ({}) } = {}) {
   const binary = boxBinary();
   const root = scratch();
   const home = path.join(root, "box");
   const relay = await localRelay();
   privateHome(home);
   const base = isolatedEnv(root);
-  const bin = grokNative
-    ? [
-        ...(names.includes("grok") ? [standInAcp(base.HOME, ["grok"], path.join(base.HOME, ".grok", "bin"))] : []),
-        ...(names.filter((each) => each !== "grok").length ? [standInAcp(base.HOME, names.filter((each) => each !== "grok"))] : []),
-      ].join(path.delimiter)
-    : standInAcp(base.HOME, names);
-  const grokHome = path.join(base.HOME, ".grok");
-  if (grok) seedGrokAuth(grokHome);
+  const bin = standInAcp(base.HOME, names);
   if (agy) seedAgyAuth(home);
   const system = process.platform === "win32" ? path.join(base.SystemRoot, "System32") : "/usr/bin:/bin";
-  const given = { ...base, CODEX_HOME: path.join(base.HOME, ".codex"), GROK_HOME: grokHome, CLAUDE_CONFIG_DIR: path.join(base.HOME, ".claude"), KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_ACP_ROOT: base.HOME, PATH: [bin, system].join(path.delimiter), ...extra(base.HOME) };
+  const given = { ...base, CODEX_HOME: path.join(base.HOME, ".codex"), CLAUDE_CONFIG_DIR: path.join(base.HOME, ".claude"), KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_ACP_ROOT: base.HOME, PATH: [bin, system].join(path.delimiter), ...extra(base.HOME) };
   // (`released`: as a released box's start runs it.)
   const env = released ? releasedStart(home, given) : given;
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
@@ -550,7 +505,7 @@ export async function scriptedAcp({ names = ["grok", "agy"], grok = true, agy = 
   const scripts = {};
   let resident, listener;
   const acp = {
-    binary, home, env, root: base.HOME, grokHome,
+    binary, home, env, root: base.HOME,
     get listener() { return listener; },
     async start() {
       resident = startBox({ binary, home, env, relay });

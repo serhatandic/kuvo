@@ -197,8 +197,7 @@ impl Account {
             .iter()
             .filter(|method| match method.kind.as_str() {
                 "oauth" => {
-                    !(self.id == "openai" && method.id.starts_with("chatgpt")
-                        || self.id == "xai" && method.id == "device")
+                    !(self.id == "openai" && method.id.starts_with("chatgpt"))
                 }
                 "key" | "external" => true,
                 _ => false,
@@ -232,11 +231,6 @@ impl Plan {
                 name: "ChatGPT",
                 agent: "Codex",
                 provider: "codex-cli",
-            }),
-            "xai" => Some(Self {
-                name: "SuperGrok",
-                agent: "Grok",
-                provider: "grok-cli",
             }),
             _ => None,
         }
@@ -585,6 +579,8 @@ pub(crate) fn action(do_what: &str, label: &str, help: impl AsRef<str>) -> Value
     json!({ "do": do_what, "label": label, "help": help.as_ref() })
 }
 
+/// (Grok's, retired, too: its conversations are the coding agents' to open, and none of its models
+/// is offered.)
 pub(crate) fn agent_provider(provider: &str) -> bool {
     matches!(
         provider.split('@').next(),

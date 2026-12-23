@@ -138,8 +138,7 @@ delivery copies separate from the originals:
 | --- | --- |
 | Claude Code | Content-addressed plugin, `--plugin-dir`. |
 | Codex | Extra skill roots and disabled skill paths through its app-server. |
-| Cursor | A content-addressed extra workspace with `.cursor/skills`. |
-| Grok | Content-addressed plugin, `--plugin-dir`. |
+| Grok Build | A content-addressed extra workspace with `.cursor/skills`. |
 | Antigravity | Generated, marked copies in its managed profile's `config/skills`; existing native files are not claimed. The account profile is shared across conversations, so it reflects the computer's switch, not an individual turn's narrower permission list. |
 | OpenCode | The Kuvo skill store and settings in its launch configuration; a quiet restart refreshes a changed skill generation. |
 
@@ -174,7 +173,7 @@ that fits without being asked. Their names and descriptions are in the agent's o
 session starts on), or the start is refused with the list of what is there; the task then names
 them as the new session's agent knows them (`kuvo:<name>` for Claude Code, the plain name
 for the others). A skill an agent loads is a step in its conversation: Claude Code's and
-OpenCode's skill tools, and a read of a delivered `SKILL.md` for Grok, Cursor and Antigravity.
+OpenCode's skill tools, and a read of a delivered `SKILL.md` for Grok Build and Antigravity.
 Codex reads a skill with a command, so it shows as that command.
 
 The vendor APIs are not all the same. Immutable delivery copies are retained

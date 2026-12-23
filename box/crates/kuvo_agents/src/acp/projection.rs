@@ -76,8 +76,6 @@ pub(super) struct Projection {
     pub cost: Option<(String, f64)>,
     /// Model reported on `usage_update`, if any.
     reported_model: Option<String>,
-    /// Whether `turn_completed` already reported per-model token usage for this turn.
-    reported_turn_usage: bool,
     /// A message was steered in as another prompt: what it says next is a step of its own, after
     /// that message.
     pub steered: bool,
@@ -202,18 +200,6 @@ impl Projection {
                     events.push(TurnEvent::Cost(self.cost_now(cx.native, *total)));
                 }
             }
-            Update::TurnCompleted(usages) => {
-                if !usages.is_empty() {
-                    self.reported_turn_usage = true;
-                    for usage in usages {
-                        events.push(TurnEvent::StepEnded {
-                            usage: Some(usage.clone()),
-                            finish: None,
-                            error: None,
-                        });
-                    }
-                }
-            }
             Update::Mode(mode) => events.push(TurnEvent::Notice(format!(
                 "{} switched to its {mode} mode.",
                 cx.flavour.name()
@@ -227,36 +213,6 @@ impl Projection {
                     ]);
                 }
                 self.compacted = true;
-            }
-            Update::AutoCompactStarted { window, used } => {
-                if let Some(window) = window {
-                    self.window = Some(*window);
-                    cx.flavour.note_context(cx.model, *window);
-                }
-                events.push(TurnEvent::Context {
-                    used: *used,
-                    window: self.window,
-                });
-                if !self.compacting {
-                    events.push(TurnEvent::CompactionStarted);
-                }
-            }
-            Update::AutoCompactCompleted { after } => {
-                events.push(match after {
-                    Some(after) => TurnEvent::Context {
-                        used: Some(*after),
-                        window: self.window,
-                    },
-                    None => TurnEvent::ContextCleared,
-                });
-                if !self.compacting {
-                    events.push(TurnEvent::CompactionEnded { succeeded: true });
-                }
-            }
-            Update::AutoCompactEnded => {
-                if !self.compacting {
-                    events.push(TurnEvent::CompactionEnded { succeeded: false });
-                }
             }
             Update::Plan(entries) => {
                 let todos: Vec<Value> = entries
@@ -668,9 +624,7 @@ impl Projection {
             }
             // (One whose answers say what it used, with none: not known, so not counted.)
             None if cx.flavour.reports_prompt_usage() => None,
-            None => (!self.reported_turn_usage)
-                .then(|| self.step_usage())
-                .flatten(),
+            None => self.step_usage(),
         };
         events.push(TurnEvent::StepEnded {
             usage,

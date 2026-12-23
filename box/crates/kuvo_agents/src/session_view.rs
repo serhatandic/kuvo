@@ -150,7 +150,7 @@ pub fn chooses(kind: AgentKind, summarizes: bool) -> bool {
     summarizes
         && matches!(
             kind,
-            AgentKind::Claude | AgentKind::Codex | AgentKind::Grok | AgentKind::Antigravity
+            AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity
         )
 }
 
@@ -238,14 +238,7 @@ pub fn summarize_at(
     if at > summary_ceiling(kind, window) {
         return None;
     }
-    Some(if kind == AgentKind::Grok {
-        ((grok_percent(at, window) as u128 * window as u128) / 100) as u64
-    } else { at })
-}
-
-/// Grok's nearest whole percent, capped at its native margin.
-pub fn grok_percent(tokens: u64, window: u64) -> u64 {
-    (((tokens as u128 * 100 + window as u128 / 2) / window as u128).clamp(1, 85)) as u64
+    Some(at)
 }
 
 /// The header with what a client shows for it.
@@ -312,7 +305,7 @@ mod tests {
             summarize_at(AgentKind::Claude, Some(1_000_000), never, true),
             None
         );
-        assert_eq!(summarize_at(AgentKind::Grok, None, never, true), None);
+        assert_eq!(summarize_at(AgentKind::Codex, None, never, true), None);
     }
 
     #[test]
@@ -453,7 +446,6 @@ mod tests {
                 Ok(Compaction::At(tokens))
             );
         }
-        assert_eq!(grok_percent(250000, 400000), 63);
     }
 
     #[test]

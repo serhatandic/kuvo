@@ -11,6 +11,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { openLine, request, until, write } from "./adapter.mjs";
 import { offShape } from "./match.mjs";
+import { asksWhich } from "./acp.mjs";
 import { askFirst, canUse, provider, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -1004,7 +1005,7 @@ test("a started session's step names the session and its computer", { timeout: 9
   const dir=path.join(botFolder,"workspace");
   fs.mkdirSync(dir,{recursive:true});
   lab.agents.seed("ses_lead",{directory:dir,title:"Foreman"});
-  write(path.join(botFolder,"bot.json"),JSON.stringify({kuvo:1,id:"bot_foreman",name:"Foreman",model:{providerID:"grok-cli",id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
+  write(path.join(botFolder,"bot.json"),JSON.stringify({kuvo:1,id:"bot_foreman",name:"Foreman",model:{providerID:"antigravity",id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
   for(const [file,value] of [["directory",dir],["session","ses_lead"],["via","bridge"],["MEMORY.md",""]]) write(path.join(botFolder,file),value);
   const record=await lab.start().ready();
   const ask=lab.connect(record);
@@ -1119,7 +1120,7 @@ test("waiting question news and answered session steps are exact on both compute
   const dir=path.join(botFolder,"workspace");
   fs.mkdirSync(dir,{recursive:true});
   lab.agents.seed("ses_foreman",{directory:dir,title:"Foreman"});
-  write(path.join(botFolder,"bot.json"),JSON.stringify({kuvo:1,id:"bot_foreman",name:"Foreman",model:{providerID:"grok-cli",id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
+  write(path.join(botFolder,"bot.json"),JSON.stringify({kuvo:1,id:"bot_foreman",name:"Foreman",model:{providerID:"antigravity",id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
   for(const [file,value] of [["directory",dir],["session","ses_foreman"],["via","bridge"],["MEMORY.md",""]]) write(path.join(botFolder,file),value);
   // A bot handles its direct session's question. An ordinary session leading
   // another child also hears its news, but the user's ask remains visible.
@@ -1137,7 +1138,7 @@ test("waiting question news and answered session steps are exact on both compute
   const joined=await studio.join(invite.json.code); assert.equal(joined.code,0,joined.log);
   const studioRecord=await studio.start().ready(), there=studio.connect(studioRecord);
   lab.agents.script("Ask the bot", [
-    {ask:["_x.ai/ask_user_question",{toolCallId:"direct",questions:[{id:"size",question:"Which size?",options:[{label:"Small"},{label:"Large"}]}]}]},
+    asksWhich("direct", "Which size?", ["Small", "Large"]),
   ]);
   const direct = await ask("POST","kuvo/agents/api/session/ses_direct/prompt",{id:"msg_direct",text:"Ask the bot"},headers);
   assert.equal(direct.status, 200, direct.text);
@@ -1156,7 +1157,7 @@ test("waiting question news and answered session steps are exact on both compute
     const question="Which color "+number+"?";
     const prompt="Ask question "+number;
     lab.agents.script(prompt,[
-      {ask:["_x.ai/ask_user_question",{toolCallId:"q"+number,questions:[{id:"color",question,options:[{label:"Red"},{label:"Blue"}]}]}]},
+      asksWhich("q"+number, question, ["Red", "Blue"]),
     ]);
     // Subscribe before the ask so the first asking change cannot go unheard.
     const streams = await Promise.all([record, studioRecord].map(record =>
@@ -1189,7 +1190,7 @@ test("waiting question news and answered session steps are exact on both compute
     for (const stream of streams) stream.close();
     for (const row of [before, remoteBefore]) {
       assert.match(row.asking?.messageID ?? "", /^msg_/, "The first asking row must name its news message");
-      assert.equal(row.provider, "grok", "The owning computer supplies the resolved provider on both streams");
+      assert.equal(row.provider, "antigravity", "The owning computer supplies the resolved provider on both streams");
       if(prior) assert.notEqual(row.asking.messageID,prior,"the old question must not reopen");
     }
     const message=await until(()=>news(question),"The question's news never reached the lead.",30000);
@@ -1276,7 +1277,7 @@ test("a remote answer step names the computer that answered", { timeout: 120000 
   for(const [number,target] of [[1,"ses_child"],[2,"Child"]]){
     await t.test("answer remotely by "+target,async()=>{
       const prompt="Ask remotely "+number;
-      lab.agents.script(prompt,[{ask:["_x.ai/ask_user_question",{toolCallId:"q"+number,questions:[{id:"color",question:"Which color?",options:[{label:"Red"},{label:"Blue"}]}]}]}]);
+      lab.agents.script(prompt,[asksWhich("q"+number, "Which color?", ["Red", "Blue"])]);
       const sent=await there("POST","kuvo/agents/api/session/ses_child/prompt",{id:"msg_remoteask"+number,text:prompt},{"x-kuvo-from":"app"});
       assert.equal(sent.status,200,sent.text);
       const pending=await until(async()=>(await there("GET","kuvo/sessions/ses_child/asks")).json?.asks?.[0],"Child never asked.");
@@ -1297,7 +1298,7 @@ test("a starting bot's remote answer clears only its question from the bell on b
   const { bench } = await import("./bench.mjs");
   const { computer, leases } = await bench(t, { agents: true });
   // The scenario seeds one update notice below. Keep background version
-  // discovery away from the public registry, or new Grok releases add one
+  // discovery away from the public registry, or new releases add one
   // notice per computer and make the exact bell count depend on today's npm.
   const offlineRegistry = () => ({ KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:1" });
   const studio = await computer("Studio", undefined, offlineRegistry), lab = await computer("Lab", undefined, offlineRegistry);
@@ -1305,7 +1306,7 @@ test("a starting bot's remote answer clears only its question from the bell on b
   const directory = path.join(bot, "workspace");
   fs.mkdirSync(directory, { recursive: true });
   studio.agents.seed("ses_lead", { directory, title: "Foreman" });
-  write(path.join(bot, "bot.json"), JSON.stringify({ kuvo: 1, id: "bot_foreman", name: "Foreman", model: { providerID: "grok-cli", id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
+  write(path.join(bot, "bot.json"), JSON.stringify({ kuvo: 1, id: "bot_foreman", name: "Foreman", model: { providerID: "antigravity", id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
   for (const [file, value] of [["directory", directory], ["session", "ses_lead"], ["via", "bridge"], ["MEMORY.md", ""]]) write(path.join(bot, file), value);
   const record = await studio.start().ready(), ask = studio.connect(record);
   const setup = await ask("GET", "kuvo/setup");
@@ -1339,9 +1340,7 @@ test("a starting bot's remote answer clears only its question from the bell on b
   const requests = [];
   for (const [id, question] of [["ses_child", "Which color?"], ["ses_other", "Which shape?"]]) {
     const prompt = "Ask " + id;
-    lab.agents.script(prompt, [{ ask: ["_x.ai/ask_user_question", {
-      toolCallId: "q", questions: [{ id: "choice", question, options: [{ label: "Red" }, { label: "Blue" }] }],
-    }] }]);
+    lab.agents.script(prompt, [asksWhich("q", question, ["Red", "Blue"])]);
     const sent = await there("POST", `kuvo/agents/api/session/${id}/prompt`, { id: "msg_" + id, text: prompt }, headers);
     assert.equal(sent.status, 200, sent.text);
     requests.push(await until(async () => (await there("GET", `kuvo/sessions/${id}/asks`)).json?.asks?.[0], id + " never asked."));
@@ -1400,7 +1399,7 @@ test("an answer step resolves a session name", { timeout: 90000 }, async t => {
   lab.agents.seed("ses_child",{directory:lab.home,title:"Child",metadata:{kuvo:{startedBy:"ses_lead",line:["ses_lead"],depth:1}}});
   const record=await lab.start().ready(),ask=lab.connect(record);
   const key=(await ask("GET","kuvo/setup")).json.you.key;
-  lab.agents.script("Ask by name",[{ask:["_x.ai/ask_user_question",{toolCallId:"q1",questions:[{id:"color",question:"Which color?",options:[{label:"Red"},{label:"Blue"}]}]}]}]);
+  lab.agents.script("Ask by name",[asksWhich("q1", "Which color?", ["Red", "Blue"])]);
   const sent=await ask("POST","kuvo/agents/api/session/ses_child/prompt",{id:"msg_namedask",text:"Ask by name"},{"x-kuvo-from":"app"});
   assert.equal(sent.status,200,sent.text);
   const pending=await until(async()=>(await ask("GET","kuvo/sessions/ses_child/asks")).json?.asks?.[0],"Child never asked.");
@@ -1428,7 +1427,7 @@ test("a late answer step recovers its exact identity without guessing the title"
   lab.agents.seed("ses_child",{directory:lab.home,title:"Child",metadata:{kuvo:{startedBy:"ses_lead",line:["ses_lead"],depth:1}}});
   const record=await lab.start().ready(),ask=lab.connect(record);
   const key=(await ask("GET","kuvo/setup")).json.you.key;
-  lab.agents.script("Ask for delayed tool",[{ask:["_x.ai/ask_user_question",{toolCallId:"q1",questions:[{id:"color",question:"Which color?",options:[{label:"Red"},{label:"Blue"}]}]}]}]);
+  lab.agents.script("Ask for delayed tool",[asksWhich("q1", "Which color?", ["Red", "Blue"])]);
   const sent=await ask("POST","kuvo/agents/api/session/ses_child/prompt",{id:"msg_delayedask",text:"Ask for delayed tool"},{"x-kuvo-from":"app"});
   assert.equal(sent.status,200,sent.text);
   const pending=await until(async()=>(await ask("GET","kuvo/sessions/ses_child/asks")).json?.asks?.[0],"Child never asked.");

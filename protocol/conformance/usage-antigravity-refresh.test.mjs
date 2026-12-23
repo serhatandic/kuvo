@@ -43,7 +43,7 @@ before(async () => {
   cloud = createServer((req, res) => { cloudCalls.push(req.url); res.writeHead(500); res.end("{}"); });
   await listen(quota);
   await listen(cloud);
-  box = await scriptedAcp({ names: ["agy"], grok: false, env: root => ({
+  box = await scriptedAcp({ env: root => ({
     KUVO_TEST_ANTIGRAVITY_LIMITS: "1",
     KUVO_TEST_AG_PROC_ROOT: path.join(root, "fixture-proc"),
     KUVO_TEST_USAGE_BASE: `http://127.0.0.1:${cloud.address().port}/`,

@@ -37,7 +37,7 @@ message, and its prompt stays cached. It's given again, as the file is then:
 
 Each agent takes a change of its instructions its own way: Claude Code starts again with the new
 system prompt (the whole prompt is cached again once), Codex and OpenCode are told what changed
-ahead of the next message, Cursor and the ACP agents (Grok, Antigravity) get their instructions
+ahead of the next message, Grok Build and Antigravity get their instructions
 again with it. These moments cost that once; a summary or a new agent rebuilds the cache anyway.
 
 The bot's own edits are in its conversation already: at the end of each turn the box notes the
@@ -56,7 +56,7 @@ agents report tells those apart.
 The agents' own memories are off for bots' runs, never in the person's settings, and on for every
 other conversation: Claude Code's auto memory (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for the run),
 Codex's memories (`features.memories`, `memories.use_memories` and `memories.generate_memories`
-false in the thread's config), Grok's (`--no-memory` for the bot's own process). Cursor has no
+false in the thread's config). Grok Build has no
 switch, Antigravity no documented one (below), and OpenCode keeps no memory of its own.
 
 ### Antigravity's own memory

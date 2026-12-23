@@ -586,15 +586,6 @@ async fn run(
                             "That coding agent isn't available on this computer.",
                         ));
                     }
-                    // The new Grok slot would inherit the existing environment
-                    // key. This identity is already known without a sign-in.
-                    if let Some(identity) = roster.all().iter()
-                        .find(|entry| entry.account.kind == kind && entry.account.id == "default")
-                        .and_then(|entry| entry.agent.inherited_identity())
-                        && duplicate_identity(&roster, kind, None, &identity).await
-                    {
-                        return Err(already_added());
-                    }
                     // These agents do not expose an identity that can safely
                     // be compared, and keep their existing account flow.
                     let provisional = !matches!(kind, AgentKind::Antigravity | AgentKind::OpenCode);

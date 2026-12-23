@@ -293,6 +293,25 @@ process.stdin.on("data", (chunk) => {
         continue;
       }
       const loginId = "login-" + Date.now();
+      // Only a fixture that expressly asks for it answers a browser. The two computers share a test
+      // host: B listens on IPv6 and A on IPv4, at the same port.
+      if (params.type === "chatgpt" && fs.existsSync(own("browser-sign-in"))) {
+        const server = require("node:http").createServer((req, res) => {
+          const url = new URL(req.url, "http://localhost");
+          if (url.pathname !== "/callback" || url.searchParams.get("state") !== "fixture-state" || url.searchParams.get("code") !== "fixture-code") {
+            res.writeHead(400).end(); return;
+          }
+          signIn({ type: "chatgpt", email: "you@example.test", planType: "plus" });
+          res.writeHead(200, { "Connection": "close" }).end("Signed in");
+          server.close();
+          send({ method: "account/login/completed", params: { loginId, success: true, error: null } });
+        });
+        server.listen({ host: "::1", port: 0, ipv6Only: true }, () => {
+          const callback = "http://localhost:" + server.address().port + "/callback";
+          answer({ type: "chatgpt", loginId, authUrl: "https://auth.example.test/authorize?redirect_uri=" + encodeURIComponent(callback) + "&state=fixture-state" });
+        });
+        continue;
+      }
       if (params.type === "chatgptDeviceCode") answer({ type: "chatgptDeviceCode", loginId, verificationUrl: "https://auth.example.test/device", userCode: "ABCD-1234" });
       else answer({ type: "chatgpt", loginId, authUrl: "https://auth.example.test/codex" });
       wait("codex-login-complete").then(() => {
@@ -582,7 +601,7 @@ export async function scriptedCodex(fixture = {}) {
   const base = isolatedEnv(root);
   const bin = standInCodex(base.HOME, fixture);
   const system = process.platform === "win32" ? path.join(base.SystemRoot, "System32") : "/usr/bin:/bin";
-  const given = { ...base, CODEX_HOME: path.join(base.HOME, ".codex"), GROK_HOME: path.join(base.HOME, ".grok"), CLAUDE_CONFIG_DIR: path.join(base.HOME, ".claude"), KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_CODEX_ROOT: base.HOME, PATH: [bin, system].join(path.delimiter) };
+  const given = { ...base, CODEX_HOME: path.join(base.HOME, ".codex"),  CLAUDE_CONFIG_DIR: path.join(base.HOME, ".claude"), KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_CODEX_ROOT: base.HOME, PATH: [bin, system].join(path.delimiter) };
   // (`released`: as a released box's start runs it.)
   const env = fixture.released ? releasedStart(home, given) : given;
   write(path.join(home, "folder-version.json"), '{"version":23}\n');

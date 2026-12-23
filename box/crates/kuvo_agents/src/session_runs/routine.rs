@@ -221,7 +221,6 @@ pub(super) fn cheap_model(kind: AgentKind, provider_id: &str, models: &[Model]) 
         AgentKind::Claude => &["haiku"],
         AgentKind::Codex => &["mini", "nano", "small"],
         AgentKind::Cursor => &["mini", "flash", "haiku", "small", "nano"],
-        AgentKind::Grok => &["mini", "flash", "haiku", "small", "nano"],
         AgentKind::Antigravity => &["flash", "mini", "haiku", "small", "nano"],
         AgentKind::OpenCode => &["mini", "flash", "haiku", "small", "nano"],
     };
@@ -365,15 +364,6 @@ mod tests {
                 "gpt-5-mini",
             ),
             (
-                AgentKind::Grok,
-                "grok-cli",
-                vec![
-                    listed("grok-5", "Grok 5"),
-                    listed("grok-5-mini", "Grok 5 mini"),
-                ],
-                "grok-5-mini",
-            ),
-            (
                 AgentKind::Antigravity,
                 "antigravity",
                 vec![
@@ -420,11 +410,6 @@ mod tests {
                 vec![listed("grok-4.7", "Grok 4.7")],
             ),
             (
-                AgentKind::Grok,
-                "grok-cli",
-                vec![listed("grok-5", "Grok 5")],
-            ),
-            (
                 AgentKind::Antigravity,
                 "antigravity",
                 vec![listed("gemini-4-neon", "Gemini 4 Neon")],
@@ -467,11 +452,6 @@ mod tests {
                     listed("cursor-fast", "Cursor Fast"),
                     listed("composer-2.5", "Composer 2.5"),
                 ],
-            ),
-            (
-                AgentKind::Grok,
-                "grok-cli",
-                vec![listed("grok-code-fast-1", "Grok Code Fast 1")],
             ),
             (
                 AgentKind::OpenCode,

@@ -784,18 +784,18 @@ mod tests {
         let agent = |id: &str, name: &str, metadata: Value| json!({ "id": id, "name": name, "methods": [{"type": "oauth", "id": "browser", "label": "Sign in"}], "connections": [{"type": "agent", "label": "sam@example.com", "method": "oauth"}], "metadata": metadata });
         let said = |account: &Value| state(account, &offered(account), true, None, "lokum", false);
         let remove = |account: &Value| said(account)["actions"].as_array().unwrap().iter().find(|action| action["id"] == "remove").cloned();
-        let ours = agent("grok-cli", "Grok", json!({"agent": "grok", "installed": true, "removable": true, "signsOut": true, "signOutShared": true, "program": {"path": "~/.local/bin/grok"}}));
+        let ours = agent("codex-cli", "Codex", json!({"agent": "codex", "installed": true, "removable": true, "signsOut": true, "signOutShared": true, "program": {"path": "~/.local/bin/codex"}}));
         let confirm = remove(&ours).expect("Remove")["confirm"].clone();
-        assert_eq!(confirm["title"], "Remove Grok from Kuvo Code on lokum?");
+        assert_eq!(confirm["title"], "Remove Codex from Kuvo Code on lokum?");
         assert_eq!(confirm["label"], "Remove");
-        assert_eq!(confirm["message"], "Grok leaves Accounts and the model picker on lokum; your sessions stay, to read. Grok itself stays installed and signed in, for use outside Kuvo Code.");
+        assert_eq!(confirm["message"], "Codex leaves Accounts and the model picker on lokum; your sessions stay, to read. Codex itself stays installed and signed in, for use outside Kuvo Code.");
         // Its sign-in isn't the terminal's (Antigravity's is in Kuvo Code's folder): only its
         // program is said to stay.
         let kept = agent("antigravity", "Antigravity", json!({"agent": "antigravity", "installed": true, "removable": true, "signsOut": true, "program": {"path": "~/.local/bin/agy"}}));
         assert_eq!(remove(&kept).expect("Remove")["confirm"]["message"], "Antigravity leaves Accounts and the model picker on lokum; your sessions stay, to read. Antigravity itself stays installed, for use outside Kuvo Code.");
-        // None on the computer (Cursor's comes with Kuvo Code): nothing said to stay.
-        let none = agent("cursor", "Cursor", json!({"agent": "cursor", "installed": true, "removable": true}));
-        assert_eq!(remove(&none).expect("Remove")["confirm"]["message"], "Cursor leaves Accounts and the model picker on lokum; your sessions stay, to read.");
+        // None on the computer (Grok Build's comes with Kuvo Code): nothing said to stay.
+        let none = agent("cursor", "Grok Build", json!({"agent": "cursor", "installed": true, "removable": true}));
+        assert_eq!(remove(&none).expect("Remove")["confirm"]["message"], "Grok Build leaves Accounts and the model picker on lokum; your sessions stay, to read.");
         // Not one you added (that's Remove Account), nor where the box doesn't say it can.
         let added = agent("claude-code@w0rk", "Claude Code · Work", json!({"agent": "claude", "installed": true, "removable": true, "accountID": "w0rk"}));
         assert_eq!(remove(&added).unwrap()["label"], "Remove Account");
@@ -806,14 +806,14 @@ mod tests {
         assert_eq!(ids, [json!("install")], "an agent that isn't installed offers Install, not Remove");
 
         // Removed: off its place, last, under Add a Coding Agent, with Add.
-        let removed = agent("grok-cli", "Grok", json!({"agent": "grok", "installed": false, "install": "curl …", "removed": true}));
+        let removed = agent("codex-cli", "Codex", json!({"agent": "codex", "installed": false, "install": "curl …", "removed": true}));
         assert_eq!(said(&removed), json!({ "state": "signedOut", "line": "Removed from lokum", "actions": [{"id": "install", "label": "Add"}], "connections": [] }));
         let kept = agent("claude-code", "Claude Code", json!({"agent": "claude", "installed": true, "removed": true, "program": {"path": "/opt/homebrew/bin/claude"}}));
         assert_eq!(said(&kept)["line"], "Removed · still installed at /opt/homebrew/bin/claude");
         let row = |id: &str, section: &str| json!({ "id": id, "section": section, "state": "signedIn", "actions": [] });
-        let (rows, _) = rows(vec![row("grok-cli", REMOVED_SECTION), row("claude-code", "codingAgents"), row("codex-cli", "codingAgents")], Some(Vec::new()));
+        let (rows, _) = rows(vec![row("codex-cli", REMOVED_SECTION), row("claude-code", "codingAgents"), row("antigravity", "codingAgents")], Some(Vec::new()));
         let order: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
-        assert_eq!(order, ["claude-code", "codex-cli", "grok-cli"]);
+        assert_eq!(order, ["claude-code", "antigravity", "codex-cli"]);
     }
 
     /// Signed out of Claude Code's own sign-in while an added Claude account stays signed in

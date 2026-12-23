@@ -285,14 +285,13 @@ impl Default for Settings {
             integration("claude-code@w0rk1a2b", "Claude Code · Work", signed_in("sam@studio.example", "oauth"), json!({ "addedAccounts": true, "agent": "claude", "installed": true, "version": "2.4.1", "accountID": "w0rk1a2b", "accountLabel": "Work", "remoteSignIn": true, "accountName": "Claude Code · Max · sam@studio.example · Work", "accountShortName": "Max · sam@studio.example · Work", "plan": "Max" })),
             integration("codex-cli", "Codex", signed_in("sam@example.com", "oauth"), json!({ "addedAccounts": true, "agent": "codex", "installed": true, "version": "0.98.0", "signsOut": true, "signOutShared": true, "remoteSignIn": true })),
             integration("antigravity", "Antigravity", signed_in("sam@example.com", "oauth"), json!({ "addedAccounts": true, "agent": "antigravity", "installed": true, "signInEnded": true, "remoteSignIn": true })),
-            integration("cursor", "Cursor", json!([]), json!({ "addedAccounts": true, "agent": "cursor", "installed": true, "remoteSignIn": true })),
-            integration("grok-cli", "Grok", json!([]), json!({ "addedAccounts": true, "agent": "grok", "installed": false, "install": "npm install -g @stand-in/grok-cli", "remoteSignIn": true })),
+            integration("cursor", "Grok Build", json!([]), json!({ "addedAccounts": true, "agent": "cursor", "installed": true, "remoteSignIn": true })),
             // Its accounts are the engine's providers it's signed in to.
             integration("opencode-agent", "OpenCode", json!([]), json!({ "agent": "opencode", "programOnly": true, "installed": true, "version": "2.4.4" })),
         ];
         let mut all = BTreeMap::new();
         let browser_sign_in = json!([{ "type": "oauth", "id": "browser", "label": "Sign in" }]);
-        for agent in ["claude-code", "claude-code@w0rk1a2b", "antigravity", "grok-cli"] {
+        for agent in ["claude-code", "claude-code@w0rk1a2b", "antigravity"] {
             all.insert(format!("agents:{agent}"), ways(browser_sign_in.clone(), json!([]), "Sign in"));
         }
         for agent in ["codex-cli", "cursor"] {

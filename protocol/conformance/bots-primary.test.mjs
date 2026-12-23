@@ -1,12 +1,11 @@
 // A fresh setup creates one welcome bot with no account required. This runs real Rust
-// resident processes, a stand-in relay and (for the signed-in case) the scripted Grok.
+// resident processes, a stand-in relay and (for the signed-in case) the scripted Antigravity.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { boxBinary, readJSON, until, write, openLine } from "./adapter.mjs";
 import { bench, setEngineCredentials } from "./bench.mjs";
-import { seedGrokAuth } from "./acp.mjs";
 
 const kit = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
 const headers = { "x-kuvo-from": "app" };
@@ -60,7 +59,7 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
   const { computer } = await bench(t, { agents: true });
   const a = await computer("Studio");
   // The CLI is installed but not signed in; its account is the fixture's scratch home.
-  fs.unlinkSync(path.join(a.agents.root, ".grok", "auth.json"));
+  a.agents.signOut();
   installKit(a, true);
   let process = a.start();
   let record = await process.ready();
@@ -124,13 +123,13 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
   assert.doesNotMatch(instructions(a, bot), /setup-state\.json|shows new users around|show them around/);
   // Sign in and choose a model the usual way, without replacing the conversation.
   await process.stop();
-  seedGrokAuth(path.join(a.agents.root, ".grok"));
+  a.agents.signIn();
   process = a.start();
   ask = a.connect(await process.ready());
   assert.doesNotMatch(instructions(a, bot), /setup-state\.json|shows new users around|show them around/);
   const selected = await until(async () => {
     const offered = await ask("GET", "kuvo/models/offered?refresh=1");
-    return offered.json?.models?.find(row => row.providerID === "grok-cli");
+    return offered.json?.models?.find(row => row.providerID === "antigravity");
   }, "The signed-in agent never offered a model.", 30000, 150);
   const changed = await ask("PATCH", `kuvo/bots/${bot.id}`, { model: selected }, headers);
   assert.equal(changed.status, 200, changed.text);
@@ -559,7 +558,7 @@ test("an existing bot named Chief is kept and a new one is made on update", { ti
 test("Chief made before any sign-in gets the computer's usual model once one is signed in, and answers", { timeout: 180000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const a = await computer("Studio");
-  fs.unlinkSync(path.join(a.agents.root, ".grok", "auth.json"));
+  a.agents.signOut();
   installKit(a, true);
   let process = a.start();
   let ask = a.connect(await process.ready());
@@ -569,12 +568,12 @@ test("Chief made before any sign-in gets the computer's usual model once one is 
   const refused = await ask("PATCH", `kuvo/bots/${bot.id}`, { effort: null }, headers);
   assert.equal(refused.status, 400, refused.text);
   await process.stop();
-  seedGrokAuth(path.join(a.agents.root, ".grok"));
+  a.agents.signIn();
   process = a.start();
   ask = a.connect(await process.ready());
   // Nothing picked: it's given the usual one, its settings show it, and its effort can be set.
   const given = await until(async () => (await primary(ask)).model, "Chief was never given a model.", 30000, 150);
-  assert.equal(given.providerID, "grok-cli");
+  assert.equal(given.providerID, "antigravity");
   const effort = await ask("PATCH", `kuvo/bots/${bot.id}`, { effort: null }, headers);
   assert.equal(effort.status, 200, effort.text);
   const sent = await ask("POST", `kuvo/sessions/${bot.session}/send`, { id: "msg_firstword", words: "How do I start?", delivery: "steer" }, headers);
@@ -588,7 +587,7 @@ test("joining a second computer shares the existing welcome bot and advances its
   const a = await computer("Studio");
   const b = await computer("Lab");
   // Only the joining computer is signed in at first.
-  fs.unlinkSync(path.join(a.agents.root, ".grok", "auth.json"));
+  a.agents.signOut();
   installKit(a, true);
   installKit(b, true);
   let mainProcess = a.start();
@@ -616,9 +615,9 @@ test("joining a second computer shares the existing welcome bot and advances its
   assert.equal(readJSON(checklist).firstSessionRun, false);
   assert.equal(readJSON(checklist).firstBotMade, false);
   // The sign-in fact updates on the merged list, including a false delta.
-  fs.unlinkSync(path.join(b.agents.root, ".grok", "auth.json"));
+  b.agents.signOut();
   await until(() => !readJSON(checklist).agentSignedIn, "A signed-out computer's old sign-in stayed.", 30000, 100);
-  seedGrokAuth(path.join(b.agents.root, ".grok"));
+  b.agents.signIn();
   await until(() => readJSON(checklist).agentSignedIn, "The new sign-in did not reach the guide.", 30000, 100);
   // The guide's computer is away while the new computer runs and reads a session.
   // A transient unread/working bit is not sufficient evidence when it comes back.
@@ -638,7 +637,7 @@ test("joining a second computer shares the existing welcome bot and advances its
     const row = (await member("GET", "kuvo/sessions/list")).json?.sessions?.[session];
     return row && row.unread === undefined && row.running !== true;
   }, "The already-read session stayed unread.");
-  seedGrokAuth(path.join(a.agents.root, ".grok"));
+  a.agents.signIn();
   mainProcess = a.start();
   main = a.connect(await mainProcess.ready());
   await until(() => readJSON(checklist).firstSessionRun, "The guide never learned that a session ran.");
@@ -647,7 +646,7 @@ test("joining a second computer shares the existing welcome bot and advances its
   assert.equal(readJSON(checklist).firstBotMade, false);
   const model = await until(async () => {
     const offered = await member("GET", "kuvo/models/offered?refresh=1");
-    return offered.json?.models?.find(row => row.providerID === "grok-cli");
+    return offered.json?.models?.find(row => row.providerID === "antigravity");
   }, "The signed-in agent never offered a model.", 30000, 150);
   const made = await member("POST", "kuvo/bots", { name: "My bot", model, job: { line: "My first bot", details: "" } }, headers);
   assert.equal(made.status, 201, made.text);
@@ -668,7 +667,7 @@ test("joining a second computer shares the existing welcome bot and advances its
   assert.equal((await main("GET", "kuvo/bots")).json.primaryOnboardingDone, true);
   assert.doesNotMatch(instructions(a, bot), /setup-state\.json/);
   // The primary can answer a user on an already signed-in setup.
-  const primaryModel = await until(async () => (await main("GET", "kuvo/models/offered?refresh=1")).json?.models?.find(row => row.providerID === "grok-cli"), "Main never offered a model.", 30000, 150);
+  const primaryModel = await until(async () => (await main("GET", "kuvo/models/offered?refresh=1")).json?.models?.find(row => row.providerID === "antigravity"), "Main never offered a model.", 30000, 150);
   assert.equal((await main("PATCH", `kuvo/bots/${bot.id}`, { model: primaryModel }, headers)).status, 200);
   const prompted = await main("POST", `kuvo/sessions/${bot.session}/send`, { id: "msg_askchief", words: "How does Kuvo work?", delivery: "steer" }, headers);
   assert.equal(prompted.status, 200, prompted.text);
@@ -699,7 +698,7 @@ for (const [used, brokenJob] of [[false, false], [true, false], [true, true]]) {
     const b = await computer("Lab");
     installKit(a, true);
     installKit(b, true);
-    if (!used) fs.unlinkSync(path.join(b.agents.root, ".grok", "auth.json"));
+    if (!used) b.agents.signOut();
     const main = a.connect(await a.start().ready());
     const own = await primary(main);
     let process = b.start();
@@ -709,7 +708,7 @@ for (const [used, brokenJob] of [[false, false], [true, false], [true, true]]) {
     let before;
     if (used) {
       const model = await until(async () =>
-        (await member("GET", "kuvo/models/offered?refresh=1")).json?.models?.find(row => row.providerID === "grok-cli"),
+        (await member("GET", "kuvo/models/offered?refresh=1")).json?.models?.find(row => row.providerID === "antigravity"),
         "The signed-in agent never offered a model.");
       assert.equal((await member("PATCH", `kuvo/bots/${former.id}`, { model }, headers)).status, 200);
       const sent = await member("POST", `kuvo/sessions/${former.session}/send`,

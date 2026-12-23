@@ -126,7 +126,7 @@ fn the_lists_switch_and_a_period_reads_again(cx: &mut TestAppContext) {
     let (_, cx) = insights(cx, stand_in.clone());
     click(cx, "insights-tab-providers");
     assert!(shown(cx, "insights-on-Providers"));
-    assert!(shown(cx, "insights-row-3") && !shown(cx, "insights-row-4") && !shown(cx, "insights-show-all"));
+    assert!(shown(cx, "insights-row-2") && !shown(cx, "insights-row-3") && !shown(cx, "insights-show-all"));
     click(cx, "insights-row-0");
     assert!(last_asked(&stand_in).ends_with("&provider=claude"));
     // Narrowed: back to the first list.

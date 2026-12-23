@@ -31,7 +31,7 @@ shares types, rules and test vectors with the desktop.
   is answered in-process; no separate bridge process), services, wake-ups, and OpenCode and browser
   supervision.
 - `hold`: one per agent process, speaking `hold/1`; holders keep agents alive across a resident restart.
-  When only the socket drops, Codex, Cursor and the ACP agents' connection takes the same holder up again
+  When only the socket drops, Codex's, Grok Build's and Antigravity's connection takes the same holder up again
   for up to five seconds (`kuvo_agents/src/rpc/link.rs`), under the generation it already has, so it never
   displaces a newer controller. `hold/1` has no receipt for a line: with a request left that no answer or
   later note shows arrived, it ends as lost instead. An answer to the agent's own request then goes only
@@ -70,9 +70,9 @@ binary 20 MB stripped.
 | Agent | How the box drives it |
 |---|---|
 | Codex | `codex app-server`, JSON-RPC on stdio. |
-| Grok, Antigravity | ACP on stdio through one shared ACP client (several sessions per process under one holder). Grok adds `_x.ai/*` ext methods. Antigravity runs `agy acp` only. |
+| Antigravity | ACP on stdio (several sessions per process under one holder), `agy acp` only. |
 | Claude Code | The user's Claude CLI over stream-json and its control protocol, directly (no SDK sidecar). |
-| Cursor | The pinned `@cursor/sdk` in a small pinned Bun sidecar under a holder, installed on first use (the headless CLI's stream lacks what Kuvo consumes). The only SDK sidecar. |
+| Grok Build | The pinned `@cursor/sdk` in a small pinned Bun sidecar under a holder, installed on first use (the headless CLI's stream lacks what Kuvo consumes). The only SDK sidecar. |
 | OpenCode | Its own server (`opencode serve`), one process per computer, started only when needed ([design](opencode-agent.md)). Opening the app starts none. |
 
 A permission ask answered Always goes to the agent as allow-once: remembering Always is Kuvo's job,
@@ -103,7 +103,7 @@ the native turn's exact task first, and must never be used on a prompt that carr
 result's `origin.runId` may name the task's run, but only as that turn ends, and the types don't say
 which results carry it: check it on real output before relying on it.
 
-**Cursor sidecar.** One JSON object per line. Requests `{id, method, params}`: `create {options, resume?}`
+**Grok Build's sidecar.** One JSON object per line. Requests `{id, method, params}`: `create {options, resume?}`
 returns `{agentId}` (null for a missing resume; store options carry `local.store.root`); `send {agent,
 run, message, options}`, `cancel {run}` and `close {agent}` return `{}`. Notifications: `delta {run,
 update}` and `ended {run, result|error}`; subscribe by run ID before sending or replaying holder lines.
@@ -292,7 +292,7 @@ move and reconnect intents; Connect waits for its published state before answeri
   expiry and paired-trust grace.
 - Line, streaming HTTP and SSE heartbeat and retention, per client; the keepalive interval is part of the
   client contract.
-- Usage: connected-peer digests, grant/away expiry, rate-limit reset and demand deadlines, the Cursor HTTP
+- Usage: connected-peer digests, grant/away expiry, rate-limit reset and demand deadlines, the Grok Build HTTP
   refresh for a connected client, the price lookup; none with no reachable members.
 - Installer, SSH adding, shared numbering forward, backup relay, release and keeper handover: transaction
   resend or timeout, only while the transaction exists.

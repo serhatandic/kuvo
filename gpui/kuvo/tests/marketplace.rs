@@ -2024,7 +2024,7 @@ fn importing_skills_reads_nothing_until_opened_lists_agents_reviews_clashes_and_
     click(cx, "market-import");
     assert_eq!(stand_in.seen_at("GET", "kuvo/marketplace/skill-import").len(), 1);
     assert!(shown(cx, "import-skills") && shown(cx, "import-step-pick"));
-    for agent in ["claude", "codex", "cursor", "grok", "antigravity", "opencode"] {
+    for agent in ["claude", "codex", "cursor", "antigravity", "opencode"] {
         assert!(shown(cx, &format!("source-{agent}")), "{agent} is listed");
     }
     // Nothing is picked yet; Claude's skills show, including the one whose name is taken.

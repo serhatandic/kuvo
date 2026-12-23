@@ -8,6 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, queueOpening, queueReady, readJSON, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { stopFixtureHolders } from "./claude.mjs";
 import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
@@ -1008,7 +1009,7 @@ test("setup waiting counts follow Needs you and linked questions on both compute
   assert.equal(joined.code, 0, joined.log);
   lab.agents.seed(session, { title: "A decision", directory: lab.home });
   lab.agents.script("Ask about the queue", [
-    { ask: ["_x.ai/ask_user_question", { toolCallId: "q1", questions: [{ id: "step", question: "Which step?", options: [{ label: "Ship" }] }] }] },
+    asksWhich("q1", "Which step?", ["Ship"]),
     { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Shipping." } } },
   ]);
   const stamp = { at: Date.now(), by: { user: true } };
@@ -1076,7 +1077,7 @@ test("linked work waits for all its questions, and an unlinked question stops ho
   for (const id of [first, second, editor]) lab.agents.seed(id, { title: id, directory: lab.home });
   for (const id of [first, second]) {
     lab.agents.script("Question " + id, [
-      { ask: ["_x.ai/ask_user_question", { toolCallId: id, questions: [{ id: "answer", question: "Which step?", options: [{ label: "Continue" }] }] }] },
+      asksWhich(id, "Which step?", ["Continue"]),
       { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Continuing." } } },
     ]);
   }
@@ -1175,7 +1176,7 @@ test("unlinking a session that asked leaves the status to restore with the one s
   const asker = "ses_QueueUnlinkAsker", worker = "ses_QueueUnlinkWorker", editor = "ses_QueueUnlinkEditor";
   for (const id of [asker, worker, editor]) lab.agents.seed(id, { title: id, directory: lab.home });
   lab.agents.script("Question " + asker, [
-    { ask: ["_x.ai/ask_user_question", { toolCallId: asker, questions: [{ id: "answer", question: "Which step?", options: [{ label: "Continue" }] }] }] },
+    asksWhich(asker, "Which step?", ["Continue"]),
     { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Continuing." } } },
   ]);
   const id = "wqi_" + "u".repeat(20), stamp = { at: 1, by: { user: true } };
@@ -2772,7 +2773,7 @@ test("a session an agent starts is linked to the item it names before it sees it
   lab.agents.observeQueuePrompts(queues);
   const started = async (args, verified = true) => {
     const before = lab.agents.heard().length;
-    const answer = await call("kuvo/agent-tools", "start_session", { chat: true, model: "grok-cli/acp-test", ...args }, verified);
+    const answer = await call("kuvo/agent-tools", "start_session", { chat: true, model: "antigravity/acp-test", ...args }, verified);
     assert.equal(answer.json.isError, false, answer.text);
     const session = /address (ses_[A-Za-z0-9]+)/.exec(answer.json.text)?.[1];
     assert.ok(session, answer.text);
@@ -7112,7 +7113,7 @@ test("Kuvo tools refuse unknown parameters before doing work", { timeout: 45000 
   assert.equal((await ask("GET", "kuvo/work-queue/items/171")).json.item.status, "done");
   // Older tool definitions advertised wait on send_message and start_session.
   // A stale caller still gets the ordinary answer, with a warning.
-  const legacy = await call("start_session", { task: "Legacy caller", title: "Legacy caller", chat: true, model: "grok-cli/acp-test", wait: false, mode: "build" });
+  const legacy = await call("start_session", { task: "Legacy caller", title: "Legacy caller", chat: true, model: "antigravity/acp-test", wait: false, mode: "build" });
   assert.equal(legacy.isError, false, JSON.stringify(legacy));
   assert.match(legacy.content[0].text, /Started "Legacy caller"/);
   assert.match(legacy.content.map(c => c.text).join("\n"), /Warning: start_session no longer uses 'mode', 'wait'/);

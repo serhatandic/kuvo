@@ -28,9 +28,6 @@ pub struct Command {
     /// A coding agent's: read through their bridge.
     #[serde(default)]
     pub agents: bool,
-    /// Only Grok can stop this task, using this ID.
-    #[serde(rename = "grokTask")]
-    pub grok_task: Option<String>,
     /// What it's called, as its box says it: what its agent said it's for, or how it starts
     /// ([`Command::title`]).
     #[serde(default)]

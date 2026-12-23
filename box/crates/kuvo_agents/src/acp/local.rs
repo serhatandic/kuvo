@@ -1,17 +1,13 @@
-//! What the ACP flavours share of this computer: where an agent's program is, the user's home,
-//! a short command of the agent's (its `logout`), and the catalog it last listed.
+//! What the ACP flavours share of this computer: where an agent's program is, the user's home
+//! and the catalog it last listed.
 
 use std::{
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 
-use kuvo_os::{
-    platform::{Account, Environment, Executable, Platform, env_value, which},
-    process::Spawn,
-};
+use kuvo_os::platform::{Account, Environment, Executable, Platform, env_value, which};
 use kuvo_store::home::Home;
 use serde::{Deserialize, Serialize};
 
@@ -33,12 +29,6 @@ pub(super) fn user_home(env: &Environment) -> Option<PathBuf> {
         .ok()
 }
 
-pub(super) fn variable(env: &Environment, name: &str) -> Option<String> {
-    env_value(Platform::current(), env, name)
-        .map(|value| value.to_string_lossy().trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
-
 /// `name` where its maker's installer puts it (`places`, under the user's home), else on the PATH.
 pub(super) fn program(name: &str, places: &[&str], env: &Environment) -> Option<Executable> {
     let mut folders: Vec<PathBuf> = Vec::new();
@@ -55,30 +45,6 @@ pub(super) fn program(name: &str, places: &[&str], env: &Environment) -> Option<
 pub(super) fn agents_update_themselves(home: &Home) -> bool {
     fs::read(home.settings().join("agents-update-themselves.json"))
         .is_ok_and(|bytes| matches!(serde_json::from_slice::<bool>(&bytes), Ok(true)))
-}
-
-/// Runs the agent's own short command (its `logout`), at most 20 seconds: whether it went well.
-pub(super) fn run(
-    executable: Executable,
-    env: Environment,
-    args: &[&str],
-    cwd: &Path,
-) -> io::Result<bool> {
-    let mut spawn = Spawn::new(executable.path(), env);
-    spawn.priority = kuvo_os::process::Priority::Background;
-    spawn.executable = executable;
-    spawn.args = args.iter().map(Into::into).collect();
-    spawn.cwd = Some(cwd.to_owned());
-    let mut child = spawn.spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !child.has_exited()? {
-        if Instant::now() >= deadline {
-            child.stop(Duration::from_secs(1), |_| {})?;
-            return Err(io::Error::from(io::ErrorKind::TimedOut));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    Ok(child.wait()?.success())
 }
 
 /// A model as the agent last listed it.
@@ -205,13 +171,3 @@ pub(crate) fn provisional(name: &str) -> Models {
 
 /// The model the agent picks itself: none is chosen for it.
 pub(crate) const DEFAULT_MODEL: &str = "default";
-
-
-// A maker's subject from its saved JWT, for comparing its own logins locally.
-// Never use a display name or email in its place.
-pub(crate) fn jwt_subject(token: &str) -> Option<String> {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let payload = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?.trim_end_matches('=')).ok()?;
-    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
-    claims["sub"].as_str().filter(|sub| !sub.is_empty()).map(str::to_owned)
-}

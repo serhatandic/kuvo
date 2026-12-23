@@ -869,7 +869,7 @@ fn accounts_lists_the_agents_and_their_accounts_as_the_box_says_them(cx: &mut Te
     let rows = ["row-program-claude-code", "row-account-agents-claude-code", "row-account-agents-claude-code@w0rk1a2b",
         "row-program-codex-cli", "row-account-agents-codex-cli", "row-program-antigravity", "row-account-agents-antigravity",
         "row-program-cursor", "row-account-agents-cursor", "row-program-opencode-agent", "row-account-engine-github-copilot",
-        "row-account-engine-openrouter", "row-account-engine-gitlab", "row-account-agents-grok-cli"];
+        "row-account-engine-openrouter", "row-account-engine-gitlab"];
     let listed: Vec<String> = view.read_with(cx, |view, _| view.page_rows()).into_iter()
         .filter(|key| key.starts_with("row-account-") || key.starts_with("row-program-")).collect();
     assert_eq!(listed, rows);
@@ -903,7 +903,6 @@ fn accounts_lists_the_agents_and_their_accounts_as_the_box_says_them(cx: &mut Te
     assert!(shown(cx, "row-account-engine-gitlab-needs-you") && shown(cx, "row-account-engine-gitlab-needs-you-icon"), "the ended sign-in's notice in its row");
     assert!(!shown(cx, "row-account-agents-codex-cli-needs-you"), "none on one that's fine");
     assert!(shown(cx, "row-account-agents-cursor-sign-in"));
-    assert!(shown(cx, "row-account-agents-grok-cli-install"));
     assert!(shown(cx, "row-program-opencode-agent-add-provider"));
     // What each offers is the box's `actions`, no more: the agent's own sign-in has no Remove
     // Account (only one you added does), and one signed in from where nothing's kept, no Disconnect.
@@ -1407,7 +1406,7 @@ fn an_account_is_drawn_from_the_boxs_state_line_and_actions(cx: &mut TestAppCont
     cx.simulate_keystrokes("escape");
 
     // A sign-in whose page comes back to the box's computer: only where this app runs there.
-    stand_in.set_account_said("cursor", json!({ "actions": [{ "id": "signIn", "label": "Sign In", "sheetTitle": "Sign In to Cursor", "here": true }] }));
+    stand_in.set_account_said("cursor", json!({ "actions": [{ "id": "signIn", "label": "Sign In", "sheetTitle": "Sign In to Grok Build", "here": true }] }));
     again(&workspace, cx);
     assert!(shown(cx, "row-account-agents-cursor-sign-in"));
     stand_in.set_elsewhere(true);
@@ -1833,6 +1832,7 @@ mod live {
             kuvo::bind_keys(cx);
         });
         let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.set_agent_metadata("cursor", json!({ "installed": false, "install": "npm install -g @stand-in/agent" }));
         let client = BoxClient::new(RequestBox(stand_in.clone()));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let settings = cx.new(|cx| SettingsView::new(client, true, cx));
@@ -1842,10 +1842,12 @@ mod live {
         cx.simulate_resize(size(px(1280.), px(1400.)));
         host.update(cx, |host, cx| host.settings.update(cx, |settings, cx| settings.set_place("Accounts", cx)));
         park(cx);
-        click(cx, "row-account-agents-grok-cli-install");
+        click(cx, "row-account-agents-cursor-install");
         park(cx);
-        assert_eq!(acted(&stand_in, "account-agents-grok-cli", "install").len(), 1);
+        assert_eq!(acted(&stand_in, "account-agents-cursor", "install").len(), 1);
         assert!(shown(cx, "sign-in"), "on to signing in");
+        click(cx, "sign-in-way-0");
+        park(cx);
         assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 1, "its sign-in started");
     }
 }

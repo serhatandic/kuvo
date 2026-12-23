@@ -10,7 +10,7 @@ pub(super) const GREETING: &str = "Hi, I'm Chief. I run things for you in Kuvo: 
 const MAIN_JOB: &str = "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you";
 const JOB: &str = concat!("Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you", ", and shows new users around");
 const ORIGINAL_INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to sign in to Claude or Codex. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
-const INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to help the user sign in to Claude Code, Codex, Cursor, Grok, Antigravity or an OpenCode provider. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
+const INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to help the user sign in to Claude Code, Codex, Grok Build, Antigravity or an OpenCode provider. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
 const ONBOARDING: &str = "While the user is getting started, show them around. Before suggesting a setup step, read setup-state.json in your folder: it records what this setup has done so far, not what it needs. One computer is enough. Answer their question first and offer at most one next step; never ask for credentials in chat or check in unasked.";
 pub(super) const DISMISS_ERROR: &str = "This bot has no getting-started checklist to dismiss.";
 const CHECKLIST: &str = "setup-state.json";
@@ -619,7 +619,7 @@ mod tests {
             instruction_job(job, true, false).section
         };
         let current = prompt(ORIGINAL_INSTRUCTIONS);
-        for name in ["Claude Code", "Codex", "Cursor", "Grok", "Antigravity", "OpenCode"] {
+        for name in ["Claude Code", "Codex", "Grok Build", "Antigravity", "OpenCode"] {
             assert!(current.contains(name));
         }
         let edited = format!("{ORIGINAL_INSTRUCTIONS} Focus on releases.");

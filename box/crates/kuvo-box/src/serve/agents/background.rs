@@ -56,9 +56,6 @@ struct Work {
     subagents: Vec<Helper>,
     #[serde(default)]
     tasks: Vec<Helper>,
-    /// Those of `tasks` listed with the commands: counted once, as tasks.
-    #[serde(default)]
-    processes: Vec<Command>,
 }
 
 #[derive(Default, Deserialize)]
@@ -124,8 +121,7 @@ fn read_list(file: &Path, now: u64) -> Value {
 }
 
 /// What runs for `session`, each one, from every place it runs: the commands it left running (a
-/// coding agent's marked `agents`) and the tasks its agent lists itself, however long they've run,
-/// and the subagents at work under it.
+/// coding agent's marked `agents`), however long they've run, and the subagents at work under it.
 fn read_session(file: &Path, session: &str) -> (Vec<Value>, Vec<Value>) {
     let mut commands = Vec::new();
     let mut subagents = Vec::new();
@@ -133,8 +129,7 @@ fn read_session(file: &Path, session: &str) -> (Vec<Value>, Vec<Value>) {
         let Some(work) = kept.sessions.get(session) else {
             continue;
         };
-        let task_prefix = format!("task:{session}:");
-        for command in work.commands.iter().chain(&work.processes) {
+        for command in &work.commands {
             let mut row = json!({
                 "id": command.id, "command": command.command, "started": command.started,
                 "title": section_lines::command_title(command.title.as_deref(), &command.command),
@@ -147,9 +142,6 @@ fn read_session(file: &Path, session: &str) -> (Vec<Value>, Vec<Value>) {
             }
             if place == "bridge" {
                 row["agents"] = json!(true);
-                if let Some(task) = command.id.strip_prefix(&task_prefix) {
-                    row["grokTask"] = json!(task);
-                }
             }
             commands.push(row);
         }
@@ -412,8 +404,7 @@ async fn read_output(
         return unread("unread");
     }
     let Some(job) = background.command(id) else {
-        // (A task its agent lists itself: what it prints isn't given here.)
-        return unread(if background.is_agent_task(id) { "unread" } else { "ended" });
+        return unread("ended");
     };
     let size = background
         .output(id, 0, Some(1))
@@ -779,38 +770,5 @@ mod tests {
             subagents,
             [json!({ "session": "ses_sub", "since": now - 2 })]
         );
-    }
-
-    /// A task its agent lists itself is a row under its own session, beside the commands, until it
-    /// ends; a task with no row of its own (Claude Code's other work) stays only counted.
-    #[test]
-    fn an_agents_own_tasks_are_listed_under_their_session_until_they_end() {
-        let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("background.json");
-        let task = |session: &str, command: &str| json!({
-            "commands": [],
-            "tasks": [{ "id": "bg1", "since": 20 }],
-            "processes": [{ "id": format!("task:{session}:bg1"), "command": command, "started": 20 }],
-        });
-        let mut a = task("ses_a", "npm run dev");
-        a["commands"] = json!([{ "id": "shl_1", "command": "make", "started": 10 }]);
-        let b = task("ses_b", "cargo watch");
-        let c = json!({ "tasks": [{ "id": "monitor", "since": 20 }] });
-        std::fs::write(&file, json!({ "bridge": { "sessions": { "ses_a": a, "ses_b": b, "ses_c": c } } }).to_string()).unwrap();
-        let rows = |session: &str| read_session(&file, session).0;
-        assert_eq!(rows("ses_a"), [
-            json!({ "id": "shl_1", "command": "make", "title": "make", "started": 10, "agents": true }),
-            json!({ "id": "task:ses_a:bg1", "command": "npm run dev", "title": "npm run dev", "started": 20, "agents": true, "grokTask": "bg1" }),
-        ]);
-        assert_eq!(rows("ses_b"), [json!({ "id": "task:ses_b:bg1", "command": "cargo watch", "title": "cargo watch", "started": 20, "agents": true, "grokTask": "bg1" })]);
-        assert!(rows("ses_c").is_empty());
-        // Counted once, though it's listed too.
-        assert_eq!(read_list(&file, 30)["sessions"]["ses_a"], json!({ "commands": 1, "subagents": 0, "tasks": 1, "since": 10 }));
-
-        // The first session's ends: its command and the other session's task stay.
-        let ended = json!({ "commands": [{ "id": "shl_1", "command": "make", "started": 10 }] });
-        std::fs::write(&file, json!({ "bridge": { "sessions": { "ses_a": ended, "ses_b": task("ses_b", "cargo watch") } } }).to_string()).unwrap();
-        assert_eq!(rows("ses_a").len(), 1);
-        assert_eq!(rows("ses_b").len(), 1);
     }
 }

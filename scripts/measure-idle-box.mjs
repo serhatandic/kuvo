@@ -117,7 +117,7 @@ async function withKeeper() {
   const base = isolatedEnv(root);
   const bin = standInCodex(base.HOME);
   const env = {
-    ...base, CODEX_HOME: path.join(base.HOME, ".codex"), GROK_HOME: path.join(base.HOME, ".grok"),
+    ...base, CODEX_HOME: path.join(base.HOME, ".codex"),
     CLAUDE_CONFIG_DIR: path.join(base.HOME, ".claude"), KUVO_TEST_PRICE_FEEDS: "off",
     KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_CODEX_ROOT: base.HOME,
     KUVO_TEST_TIMER_REPORT: "1", PATH: [bin, "/usr/bin:/bin"].join(":"),

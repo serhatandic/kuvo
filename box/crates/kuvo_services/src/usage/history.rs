@@ -376,7 +376,7 @@ const SERVICES: [(&str, &str); 6] = [
     ("codex", "Codex"),
     ("grok", "Grok"),
     ("opencode", "OpenCode"),
-    ("cursor", "Cursor"),
+    ("cursor", "Grok Build"),
     ("antigravity", "Antigravity"),
 ];
 pub fn own(

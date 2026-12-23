@@ -270,7 +270,7 @@ mod tests {
             // Started by the bot, from one here or one there, whatever it runs on.
             told("ses_task", json!("claude-code"), true, json!({"line": ["ses_mira"]})),
             told("ses_deep", json!("codex-cli"), false, json!({"kind": "subagent", "parent": "ses_task"})),
-            told("ses_named", json!("grok-cli"), false, json!({"bot": "bot_mira"})),
+            told("ses_named", json!("antigravity"), false, json!({"bot": "bot_mira"})),
             // An earlier Kuvo says no agent, and a later one may name one not known here: its title
             // and its being at work say nothing.
             told("ses_old", Value::Null, true, json!({"title": "Claude Code"})),
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(found("bot_mira"), ["bots"]);
         // The conversation that keeps it still finds it too.
         assert_eq!(found("ses_idle"), ["idle"]);
-        assert!(found("grok-cli").is_empty());
+        assert!(found("antigravity").is_empty());
     }
 
     /// What a released client and an agent's `queue_list` ask by: the item's owner as it is.

@@ -18,17 +18,20 @@ reading usage. The box owns the list; clients draw it (the account picker, first
 - The first account keeps the provider ID `<base>`, so sessions, bots and model choices keep it.
   Added accounts are `<base>@<id>`.
 - **Removing an added account** first signs it out through the agent, in its folder (`codex logout`,
-  `grok logout`, `claude auth logout`). The Keychain or keyring entry tied to that folder goes
+  `claude auth logout`). The Keychain or keyring entry tied to that folder goes
   too, then the folder. The first account isn't removed: signing out of it signs out Terminal
   too, and the app says so.
 
 | Agent | The switch | First account's folder | Sign-in (here / from another device) |
 |---|---|---|---|
 | Codex | `CODEX_HOME` | `$CODEX_HOME` or `~/.codex` | app-server `account/login/start`: browser / device code |
-| Grok | `GROK_HOME` | `$GROK_HOME` or `~/.grok` | `grok login` / `grok login --device-auth` |
 | Claude | `CLAUDE_CONFIG_DIR` (also names the Mac Keychain item) | `$CLAUDE_CONFIG_DIR` or `~/.claude` | `claude auth login`: browser / code paste-back |
-| Cursor | the SDK's key store, one per account | `agents/cursor` (the SDK has no Terminal sign-in) | SDK browser login, or a pasted key |
+| Grok Build (`cursor`) | the SDK's key store, one per account | `agents/cursor` (the SDK has no Terminal sign-in) | SDK browser login, or a pasted key |
 | Antigravity | `GEMINI_HOME` | a private folder (`agy` shares one keyring entry across folders) | `agy acp --login`: browser code paste-back |
+
+Kuvo ran Grok's own command line (`grok-cli`) until December 2026. Its conversations stay to read
+and go on with another model (`Provider::retired`), its past usage stays in the totals, and its
+program, sign-ins and accounts' folders are left as they are.
 
 ## Rules that must hold
 
@@ -51,11 +54,10 @@ The usage reader fingerprints each account's sign-in to notice when it changes.
 - **Codex:** a short `codex app-server`: `account/rateLimits/read` gives windows, credits, reset
   credits and account. `account/rateLimitResetCredit/consume` spends a reset, with the box
   journal's request as Codex's idempotency key.
-- **Grok:** a short `grok agent stdio`: ACP `_x.ai/billing`, after `authenticate`.
 - **Claude:** Kuvo asks the installed Claude Code CLI for `get_usage` with `skip_behaviors` set to
   true. Where Claude Code keeps OAuth credentials in a file, Kuvo can also check and use reset
   grants through Anthropic's API.
-- **Cursor:** with the account's SDK key.
+- **Grok Build:** with the account's SDK key.
 - **Antigravity (`agy`):** only its own server while it runs (`RetrieveUserQuotaSummary`,
   `GetUserStatus` on its loopback port, with the CSRF token `agy` started it with), no credential
   sent; a ↻ opens `agy` briefly where it's idle. Google's terms let no other program use an
@@ -107,11 +109,10 @@ maker's installer. Antigravity is Google's `agy` CLI, run as `agy acp --gemini-d
 |---|---|---|
 | Claude Code | `DISABLE_AUTOUPDATER=1` | `claude update` channel (npm `@anthropic-ai/claude-code`) |
 | Codex | `check_for_update_on_startup=false` | npm `@openai/codex` / GitHub releases |
-| Grok | `GROK_DISABLE_AUTOUPDATER=1` | npm `@xai-official/grok` |
 | Antigravity (`agy`) | `AGY_CLI_DISABLE_AUTO_UPDATE=1` | Google's feed `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<os>_<arch>.json` (`version`) |
-| Cursor SDK | n/a: a library inside Kuvo | updates with Kuvo's releases; no notice |
+| Grok Build's SDK | n/a: a library inside Kuvo | updates with Kuvo's releases; no notice |
 
-See [Coding agents](../upstreams.md#coding-agents) for Cursor's SDK pin and the programs
+See [Coding agents](../upstreams.md#coding-agents) for the pin of Grok Build's SDK and the programs
 Kuvo runs directly.
 
 ## First run and existing sign-ins
@@ -121,12 +122,12 @@ plan; agents not signed in get the in-place sign-in. There is no step that copie
 Kuvo's folder.
 
 On update, once and automatically per box, an older layout is moved to the agent's own folder:
-- **Codex, Grok on a Mac:** already the agent's own folder. Nothing moves.
-- **Codex, Grok, Claude on Linux** (old `agents/<kind>/home`): the conversations move into the
+- **Codex on a Mac:** already the agent's own folder. Nothing moves.
+- **Codex, Claude on Linux** (old `agents/<kind>/home`): the conversations move into the
   agent's own folder so sessions keep their threads. If that folder has no sign-in, the old one
   moves there (moved, not copied). If it has one, that stays the first account and the old one
   becomes an added account, "Earlier sign-in".
 - **Claude on a Mac:** a `setup-token` token or Kuvo's Console folder. If `~/.claude` is signed
   in, it is used and the token deleted; if not, the token keeps working, marked "Sign in again to
   see your plan's usage". The Console folder becomes an added account.
-- **Cursor:** unchanged.
+- **Grok Build:** unchanged.

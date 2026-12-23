@@ -25,7 +25,7 @@ function scout(box) {
   for (const [file, value] of [["directory", directory], ["session", "ses_scout"], ["MEMORY.md", ""]]) write(path.join(folder, file), value);
   const session = { ...sessionOf({ id: "ses_scout", title: "Scout", directory }), metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } };
   box.engine.sessions.push(session);
-  seedAcpSession(box.home, session.id, providers.grok, { title: session.title, directory });
+  seedAcpSession(box.home, session.id, providers.agy, { title: session.title, directory });
   return session;
 }
 

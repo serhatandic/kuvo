@@ -47,7 +47,7 @@
       "periodMs": 2592000000
      },
      {
-      "label": "Cursor Models",
+      "label": "Grok Build Models",
       "used": 40,
       "limit": 100,
       "format": "percent",
@@ -217,7 +217,7 @@
       "periodMs": 2592000000
      },
      {
-      "label": "Cursor Models",
+      "label": "Grok Build Models",
       "used": 0,
       "limit": 100,
       "format": "percent",
@@ -359,7 +359,7 @@
       "periodMs": 2592000000
      },
      {
-      "label": "Cursor Models",
+      "label": "Grok Build Models",
       "used": 10,
       "limit": 100,
       "format": "percent",
@@ -746,7 +746,7 @@
      },
      {
       "id": "auto",
-      "name": "Cursor Models",
+      "name": "Grok Build Models",
       "used": 0.4,
       "amount": null
      },

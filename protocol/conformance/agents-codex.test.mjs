@@ -2708,12 +2708,12 @@ for (const [mode, action] of [["paginated", "edit"], ["legacy", "undo"], ["unsup
       write(path.join(codex.root, "codex-rewind-mode"), mode);
       codex.seed(id, { directory });
       const mixed = action === "mixed";
-      let grok;
+      let agy;
       if (mixed) {
         const { agentsOn } = await import("./acp.mjs");
-        grok = agentsOn(codex.home, codex.env);
-        Object.assign(codex.env, { ...grok.env, PATH: codex.env.PATH });
-        grok.script("Keep the other maker's words", [{update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text: "Other maker's reply"}}}]);
+        agy = agentsOn(codex.home, codex.env);
+        Object.assign(codex.env, { ...agy.env, PATH: codex.env.PATH });
+        agy.script("Keep the other maker's words", [{update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text: "Other maker's reply"}}}]);
       }
       await codex.start();
       let count = 0;
@@ -2729,7 +2729,7 @@ for (const [mode, action] of [["paginated", "edit"], ["legacy", "undo"], ["unsup
             const r = await request(codex.listener, "POST", codex.route(id) + "/model", {model}, headers);
             assert.equal(r.status, 200, r.text);
           };
-          await choose({providerID: "grok-cli", id: "acp-test"});
+          await choose({providerID: "antigravity", id: "acp-test"});
           await codex.prompt(id, "Keep the other maker's words", {id: "msg_nativeMixed"});
           await codex.idles(id, ++count);
           await choose({providerID: provider, id: "gpt-test"});

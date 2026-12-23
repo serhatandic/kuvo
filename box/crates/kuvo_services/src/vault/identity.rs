@@ -228,7 +228,7 @@ impl Reader {
         }
         let targets = self.targets().await;
         let mut session = self.session(&targets, id).await;
-        let ssh_shared = session.as_ref().and_then(|session| session.context_model.as_ref().or(session.model.as_ref())).and_then(|model| model["providerID"].as_str()).and_then(kuvo_agents::accounts::Provider::of_model).is_some_and(|provider| matches!(provider.kind, kuvo_agents::accounts::AgentKind::OpenCode | kuvo_agents::accounts::AgentKind::Grok | kuvo_agents::accounts::AgentKind::Antigravity));
+        let ssh_shared = session.as_ref().and_then(|session| session.context_model.as_ref().or(session.model.as_ref())).and_then(|model| model["providerID"].as_str()).and_then(kuvo_agents::accounts::Provider::of_model).is_some_and(|provider| matches!(provider.kind, kuvo_agents::accounts::AgentKind::OpenCode | kuvo_agents::accounts::AgentKind::Antigravity));
         for _ in 0..5 {
             let Some(above) = session.as_ref().and_then(Session::above) else {
                 break;

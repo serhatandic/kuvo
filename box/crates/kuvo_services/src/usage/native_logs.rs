@@ -17,6 +17,7 @@ const LONGEST: usize = 64 << 20;
 pub enum Kind {
     Claude,
     Codex,
+    /// A retired agent's: its logs aren't read any more, and what they gave before stays counted.
     Grok,
     Antigravity,
 }
@@ -109,11 +110,6 @@ fn text(v: &Value) -> Option<&str> {
 }
 fn trim(v: &Value) -> Option<&str> {
     v.as_str().map(str::trim).filter(|s| !s.is_empty())
-}
-fn number(v: &Value) -> Option<f64> {
-    v.as_f64()
-        .or_else(|| v.as_str()?.trim().parse().ok())
-        .filter(|v| v.is_finite())
 }
 fn count(v: &Value) -> u64 {
     v.as_f64().filter(|n| n.is_finite()).unwrap_or(0.0).max(0.0) as u64
@@ -472,82 +468,6 @@ impl Codex {
         }]
     }
 }
-fn grok(value: &Value) -> Vec<Observation> {
-    let p = &value["params"];
-    let update = p
-        .get("update")
-        .filter(|v| v.is_object())
-        .unwrap_or(&value["update"]);
-    if update["sessionUpdate"] != "turn_completed" {
-        return vec![];
-    }
-    let usage = &update["usage"];
-    let Some(models) = usage["modelUsage"].as_object() else {
-        return vec![];
-    };
-    let meta = p
-        .get("_meta")
-        .filter(|v| v.is_object())
-        .unwrap_or(&value["_meta"]);
-    let at = [&p["_meta"], &value["_meta"]]
-        .iter()
-        .find_map(|m| {
-            number(&m["agentTimestampMs"])
-                .filter(|t| *t > 0.0)
-                .map(|t| t as i64)
-        })
-        .or_else(|| {
-            number(&value["timestamp"])
-                .filter(|t| *t > 0.0)
-                .map(|t| (t * 1000.0) as i64)
-        })
-        .or_else(|| time(&value["timestamp"]));
-    let Some(at) = at else { return vec![] };
-    let bound = |v: &Value| number(v).unwrap_or(0.0).clamp(0.0, 1e12) as u64;
-    let mut events = vec![];
-    let mut names = models.keys().collect::<Vec<_>>();
-    names.sort();
-    for name in names {
-        let v = &models[name];
-        let name = name.trim();
-        if name.is_empty() || number(&v["inputTokens"]).is_none_or(|n| n < 0.0) {
-            continue;
-        }
-        let input = bound(&v["inputTokens"]);
-        let cache_read = bound(&v["cachedReadTokens"]).min(input);
-        let cache_write = bound(&v["cacheCreationTokens"]).min(input - cache_read);
-        let billed = number(&v["costUsdTicks"])
-            .or_else(|| {
-                if models.len() == 1 {
-                    number(&usage["costUsdTicks"])
-                } else {
-                    None
-                }
-            })
-            .filter(|n| *n >= 0.0)
-            .map(|n| n / 10_000_000_000.0);
-        events.push(Observation {
-            at,
-            session: text(&p["sessionId"]).map(str::to_owned),
-            model: Some(name.into()),
-            pricing_model: None,
-            counts: Counts {
-                input: input - cache_read - cache_write,
-                cache_read,
-                cache_write_5m: cache_write,
-                output: bound(&v["outputTokens"]),
-                ..Default::default()
-            },
-            billed,
-            call: trim(&meta["eventId"]).map(str::to_owned),
-            message: None,
-            request: None,
-            sidechain: false,
-            has_speed: false,
-        });
-    }
-    events
-}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Cursor {
     pub size: u64,
@@ -727,8 +647,7 @@ pub fn read(file: &Path, kind: Kind, previous: &Cursor, since: i64) -> io::Resul
                 let codex_usage = kind == Kind::Codex && cursor.codex.wants(&buf);
                 let keep = match kind {
                     Kind::Claude => buf.windows(7).any(|w| w == br#""usage""#),
-                    Kind::Grok => buf.windows(14).any(|w| w == b"turn_completed"),
-                    Kind::Antigravity => false,
+                    Kind::Grok | Kind::Antigravity => false,
                     Kind::Codex => {
                         codex_usage
                             || [b"rate_limits".as_slice(), b"rateLimits"]
@@ -742,8 +661,7 @@ pub fn read(file: &Path, kind: Kind, previous: &Cursor, since: i64) -> io::Resul
                     }
                     let events = match kind {
                         Kind::Claude => claude(&row),
-                        Kind::Grok => grok(&row),
-                        Kind::Antigravity => vec![],
+                        Kind::Grok | Kind::Antigravity => vec![],
                         Kind::Codex if codex_usage => cursor.codex.line(&row),
                         Kind::Codex => vec![],
                     };

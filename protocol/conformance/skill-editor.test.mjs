@@ -164,8 +164,8 @@ test("the agent streams a draft, Stop revokes its tool, Undo restores the editor
   const edit = (d,action,extra={}) => checked(call("POST",route,{version:d.version,action,...extra},app));
   let d = await read();
   d = await edit(d,"update",{name:"release",description:"Old description",instructions:"Original body"});
-  const model = {providerID:"grok-cli",id:"acp-test"};
-  let running = await edit(d,"draft",{agent:"grok",model,request:"Draft the release skill"});
+  const model = {providerID:"antigravity",id:"acp-test"};
+  let running = await edit(d,"draft",{agent:"antigravity",model,request:"Draft the release skill"});
   assert.equal(running.draftState,"drafting");
   assert.equal(running.ready,false);
   const agentTool = async phrase => {

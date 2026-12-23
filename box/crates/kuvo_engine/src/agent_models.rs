@@ -446,15 +446,15 @@ mod tests {
     #[test]
     fn a_removed_agents_model_offers_adding_it_back() {
         let account = |removed: bool| ModelAccount {
-            provider: "grok-cli".into(), kind: "grok".into(), id: "default".into(), name: "Grok".into(), short_name: "Grok".into(),
+            provider: "antigravity".into(), kind: "antigravity".into(), id: "default".into(), name: "Antigravity".into(), short_name: "Antigravity".into(),
             label: None, signed_in_as: None, plan: None, installed: true, signed_in: !removed, complete: true, removed, state: None,
         };
         let model = || AgentModel {
-            provider: "grok-cli".into(), id: "grok-5".into(), name: "Grok 5".into(), aliases: vec![], efforts: vec![],
+            provider: "antigravity".into(), id: "gemini-5".into(), name: "Gemini 5".into(), aliases: vec![], efforts: vec![],
             default_effort: None, speeds: vec![], hidden: false, retiring: false, provisional: false,
         };
         let catalog = |removed: bool| AgentCatalog { accounts: vec![account(removed)], models: vec![model()], unavailable: vec![], generations: BTreeMap::new() };
-        let wanted = ModelRef { provider: "grok-cli".into(), id: "grok-5".into(), variant: None };
+        let wanted = ModelRef { provider: "antigravity".into(), id: "gemini-5".into(), variant: None };
         assert_eq!(catalog(false).models().count(), 1);
         assert_eq!(catalog(false).readiness(&wanted, None).unwrap()["runs"], true);
 
@@ -464,9 +464,9 @@ mod tests {
         let said = removed.readiness(&wanted, None).unwrap();
         assert_eq!(said["runs"], false);
         assert_eq!(said["missing"], "removed");
-        assert_eq!(said["account"], json!({ "id": "grok-cli", "name": "Grok", "shortName": "Grok" }));
-        assert_eq!(said["refusal"], "Grok was removed from this computer: add it back to use Grok 5, or choose another model.");
-        assert_eq!(said["action"], json!({ "do": "add", "label": "Add Back", "help": "Add Grok back" }));
+        assert_eq!(said["account"], json!({ "id": "antigravity", "name": "Antigravity", "shortName": "Antigravity" }));
+        assert_eq!(said["refusal"], "Antigravity was removed from this computer: add it back to use Gemini 5, or choose another model.");
+        assert_eq!(said["action"], json!({ "do": "add", "label": "Add Back", "help": "Add Antigravity back" }));
     }
 
     /// A conversation started on the model its agent picks itself, before the agent had listed its
@@ -475,19 +475,19 @@ mod tests {
     #[test]
     fn the_model_an_agent_picks_itself_runs_once_its_models_are_listed() {
         let account = ModelAccount {
-            provider: "grok-cli".into(), kind: "grok".into(), id: "default".into(), name: "Grok".into(), short_name: "Grok".into(),
+            provider: "antigravity".into(), kind: "antigravity".into(), id: "default".into(), name: "Antigravity".into(), short_name: "Antigravity".into(),
             label: None, signed_in_as: None, plan: None, installed: true, signed_in: true, complete: true, removed: false, state: None,
         };
         let listed = AgentModel {
-            provider: "grok-cli".into(), id: "grok-5".into(), name: "Grok 5".into(), aliases: vec![], efforts: vec![],
+            provider: "antigravity".into(), id: "gemini-5".into(), name: "Gemini 5".into(), aliases: vec![], efforts: vec![],
             default_effort: None, speeds: vec![], hidden: false, retiring: false, provisional: false,
         };
         let catalog = AgentCatalog { accounts: vec![account], models: vec![listed], unavailable: vec![], generations: BTreeMap::new() };
-        let picks = ModelRef { provider: "grok-cli".into(), id: "default".into(), variant: None };
+        let picks = ModelRef { provider: "antigravity".into(), id: "default".into(), variant: None };
         assert_eq!(catalog.readiness(&picks, None).unwrap()["runs"], true);
         assert_eq!(catalog.starting(picks.clone()).map(|model| model.id), Some("default".into()));
         // One that really is gone still says so.
-        let gone = ModelRef { provider: "grok-cli".into(), id: "grok-3".into(), variant: None };
+        let gone = ModelRef { provider: "antigravity".into(), id: "gemini-3".into(), variant: None };
         assert_eq!(catalog.readiness(&gone, None).unwrap()["missing"], "gone");
     }
 }

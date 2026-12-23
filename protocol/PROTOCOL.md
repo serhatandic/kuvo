@@ -1155,12 +1155,8 @@ and another ask names its own news. Other computers receive the same Activity fa
   when resolving a shell by ID after it leaves the active list. Claude Code supplies a live SDK
   tail and a final output file. Codex reports liveness through its terminal list and output
   through command events. The terminal list supplies neither an exit code nor past output.
-  Grok reports background tasks through ACP: each is listed with its session's commands, under an
-  id of its session's own. The optional `grokTask` gives the ID to ask Grok to stop. Show these rows read-only. Its output is `unread`: a file Grok says it prints to is never
-  opened. No request is confirmed to end one task (Grok's guide lists `x.ai/terminal/kill`, not
-  what it takes; `session/cancel` ends the whole turn), so `POST kuvo/shell/<id>/stop` answers
-  409 for it, with why, and ends nothing else. Antigravity tracks background timers as subagent
-  work. Cursor reports subagents within a turn. The agent's final `session.idle` clears the
+  Antigravity tracks background timers as subagent
+  work. Grok Build reports subagents within a turn. The agent's final `session.idle` clears the
   session's turn from Activity. Any remaining background work counts separately.
 
 ## The coding agents' state
@@ -1602,8 +1598,8 @@ What a client must know that the routes don't say.
   `{}` for a passive read without starting coding agents; older computers do not have this
   route. The ring uses the supplied `state` and `freshUntil` (including reset and failed
   reads), not a client age threshold. A reset is spent once, journalled first under the maker's request id.
-  Cursor's `grok_bot` window is a Cursor dashboard pool, independent of Grok's own `weekly`
-  subscription window; neither is a reading for the other agent.
+  Grok Build's (`cursor`) `grok_bot` window is a pool of its dashboard, independent of a SuperGrok
+  plan's own `weekly` window (`grok`); neither is a reading for the other.
 - **Usage.** A client takes a service's totals from one box, never adding boxes together. The box
   that read a limit decides its notice. Usage settings are shared in one setup, each part changed
   whole, the newest (`{v, by}`) winning.

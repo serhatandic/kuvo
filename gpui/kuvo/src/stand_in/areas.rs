@@ -284,7 +284,7 @@ pub enum UsageSample {
     CardsFable,
     /// A card for each agent, every kind of limit (#6321): Claude Code's 5-hour, week and Fable's
     /// week; Codex's month, its 5-hour read longer ago than its whole window (`unread`); OpenCode
-    /// Go's 5-hour, week and month; Cursor's month; Antigravity's Gemini 5-hour read 40 minutes ago
+    /// Go's 5-hour, week and month; Grok Build's month; Antigravity's Gemini 5-hour read 40 minutes ago
     /// beside its current week.
     CardsEveryKind,
     /// One of a card's states (`usage_rows::CASES`).
@@ -401,7 +401,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
                 }
             };
             let updated = rows.iter().filter_map(|row| row["usage"]["updatedAt"].as_f64()).max_by(f64::total_cmp);
-            let mut data = json!({ "accounts": [], "services": ["claude", "codex", "copilot", "grok", "openrouter"],
+            let mut data = json!({ "accounts": [], "services": ["claude", "codex", "copilot", "cursor", "openrouter"],
                 "rows": rows, "usageUpdatedAt": updated, "refreshPending": areas.usage_refresh_pending,
                 "refreshCompletedAt": areas.usage_refresh_completed.then_some(now) });
             data["rail"] = rail;
@@ -958,7 +958,7 @@ fn computers(alone: bool, more: usize) -> Vec<Value> {
     let remove = |name: &str| json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name}?"), "message": format!("Your other computers stop reaching {name}. It keeps running, with its sessions, and you can add it again later."), "label": "Remove" }, "removal": { "choices": ["unlink", "wipe"] } });
     let mut computers = vec![json!({
         "key": "key_stand_in", "name": super::NAME, "kind": "mac", "here": true, "reach": "connected",
-        "version": "0.8.0-beta.12", "kuvo": HERE_KUVO, "engine": "2.3.0", "system": "macOS 15.1", "working": 1, "atWork": [{ "id": "ses_limits", "title": "Plan limits" }], "limits": ["claude", "codex", "copilot", "grok", "openrouter"],
+        "version": "0.8.0-beta.12", "kuvo": HERE_KUVO, "engine": "2.3.0", "system": "macOS 15.1", "working": 1, "atWork": [{ "id": "ses_limits", "title": "Plan limits" }], "limits": ["claude", "codex", "copilot", "cursor", "openrouter"],
         "features": kuvo_box::gate::REQUIRED, "actions": [],
     })];
     if !alone {
@@ -1065,11 +1065,11 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     };
     let mut rows = vec![
         row("claude", "Claude · Work", Some("claude"), "Work", "Max 20x", vec![window("five_hour", "Session", 0.46, 3.7 * HOUR, Some(300), None, None), window("seven_day", "Weekly", 0.38, 4.0 * DAY, Some(10080), None, None), window("seven_day_sonnet", "Sonnet", 0.12, 4.0 * DAY, Some(10080), Some("Sonnet"), None)]),
-        // A plan that ended (Cursor said no active subscription): no windows, no rings, `ended`.
+        // A plan that ended (Grok Build said no active subscription): no windows, no rings, `ended`.
         {
-            let mut ended = row("cursor", "Cursor", Some("cursor"), "", "Pro", Vec::new());
+            let mut ended = row("cursor", "Grok Build", Some("cursor"), "", "Pro", Vec::new());
             ended["ended"] = json!(true);
-            ended["problem"] = json!({ "kind": "ended", "message": "Its Cursor plan isn't active now." });
+            ended["problem"] = json!({ "kind": "ended", "message": "Its Grok Build plan isn't active now." });
             ended
         },
         // Signed in only on another computer (its `boxes` don't say `here`): listed in Usage, no ring here.
@@ -1081,7 +1081,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
         row("claude", "Claude · Personal", Some("claude"), "Personal", "Pro", vec![window("five_hour", "Session", 0.18, 4.1 * HOUR, Some(300), None, None), window("seven_day", "Weekly", 0.22, 2.0 * DAY, Some(10080), None, None)]),
         row("codex", "Codex", Some("codex"), "", "Pro", vec![window("primary", "Session", 0.74, 52.0 * MINUTE, Some(300), None, None), window("secondary", "Weekly", 0.41, 5.0 * DAY, Some(10080), None, None)]),
         row("copilot", "Copilot", None, "", "Pro+", vec![window("premium", "Premium requests", 0.35, 17.0 * DAY, None, None, Some("Premium requests"))]),
-        row("grok", "Grok", Some("grok"), "", "SuperGrok", vec![window("week", "Weekly", 0.12, 3.0 * DAY, Some(10080), None, None)]),
+        row("grok", "SuperGrok", None, "", "SuperGrok", vec![window("week", "Weekly", 0.12, 3.0 * DAY, Some(10080), None, None)]),
         row("openrouter", "OpenRouter · Team key", None, "Team key", "Credits", vec![window("credits", "Credits", 0.58, 20.0 * DAY, None, None, Some("Credits"))]),
     ];
     match sample {
@@ -1620,7 +1620,7 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             (vec![only], rail)
         }
         UsageSample::Landing | UsageSample::LandingOut => {
-            // Claude's two plans (Max, and Pro for the evenings), Codex, Antigravity and Grok.
+            // Claude's two plans (Max, and Pro for the evenings), Codex, Antigravity and Grok Build.
             let five = if sample == UsageSample::LandingOut {
                 window("five_hour", "Session", 1.0, 2.3 * HOUR, 300)
             } else {
@@ -1639,9 +1639,9 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
                 window("gemini-5h", "Gemini · 5-hour", 0.12, 4.2 * HOUR, 300),
                 window("gemini-weekly", "Gemini · Weekly", 0.35, 3.0 * DAY, 10080),
             ], json!({ "title": "Antigravity", "name": "Pro" }));
-            let grok = row("grok#super", "grok", "Grok", "", "SuperGrok", vec![
-                window("week", "Weekly", 0.09, 6.0 * DAY, 10080),
-            ], json!({ "title": "Grok", "name": "SuperGrok" }));
+            let grok = row("cursor#pro", "cursor", "Grok Build", "", "Pro", vec![
+                window("cycle", "Monthly", 0.09, 6.0 * DAY, 43200),
+            ], json!({ "title": "Grok Build", "name": "Pro" }));
             let rail = json!([group(vec![max.clone(), pro.clone()]), single(&codex), single(&gemini), single(&grok)]);
             (vec![max, pro, codex, gemini, grok], rail)
         }
@@ -1686,7 +1686,7 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
                 read(window("weekly", "Weekly", 1.0, 3.0 * DAY, 10080), 2.),
                 read(monthly("monthly", 0.53, 15.0 * DAY + 5.0 * HOUR), 2.),
             ], json!({ "title": "OpenCode Go", "name": "Go" }));
-            let cursor = row("cursor#pro", "cursor", "Cursor", "", "Pro", vec![read(monthly("cycle", 0.2, 20.0 * DAY), 2.)], json!({ "title": "Cursor", "name": "Pro" }));
+            let cursor = row("cursor#pro", "cursor", "Grok Build", "", "Pro", vec![read(monthly("cycle", 0.2, 20.0 * DAY), 2.)], json!({ "title": "Grok Build", "name": "Pro" }));
             let gemini = row("antigravity#pro", "antigravity", "Antigravity", "", "Pro", vec![
                 read(window("gemini-5h", "Gemini · 5-hour", 0.35, 3.0 * HOUR, 300), 40.),
                 read(window("gemini-weekly", "Gemini · Weekly", 0.52, 4.0 * DAY, 10080), 2.),

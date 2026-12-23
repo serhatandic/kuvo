@@ -836,7 +836,7 @@ fn base_title(row: &Value) -> String {
         (true, "claude") => "Claude".into(),
         (true, "codex") => "Codex".into(),
         (true, "grok") => "Grok".into(),
-        (true, "cursor") => "Cursor".into(),
+        (true, "cursor") => "Grok Build".into(),
         (true, "antigravity") => "Antigravity".into(),
         (false, "codex") => "ChatGPT".into(),
         (false, "grok") => "SuperGrok".into(),

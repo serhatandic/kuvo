@@ -8,7 +8,7 @@ import { boxBinary, isolatedEnv, openLine, request, until, write } from "./adapt
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
-// The box makes real checkouts with Git directly, and its conversations are the scripted Grok's,
+// The box makes real checkouts with Git directly, and its conversations are the scripted Antigravity's,
 // without an OpenCode server.
 
 test("worktree locations use the main checkout, distinguish projects and never create folders", { timeout: 45000 }, async t => {
@@ -70,7 +70,7 @@ test("archiving the last session saves its edits and restoring puts them back", 
   git(env, project, "commit", "-qm", "First");
   write(path.join(here.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: project, name: "Fixture" }] }));
   const record = await here.start().ready();
-  const started = await request(record, "POST", "kuvo/sessions", { project: "Fixture", worktree: true, title: "Worktree edits", model: { providerID: "grok-cli", id: "acp-test" } }, {}, 45000);
+  const started = await request(record, "POST", "kuvo/sessions", { project: "Fixture", worktree: true, title: "Worktree edits", model: { providerID: "antigravity", id: "acp-test" } }, {}, 45000);
   assert.equal(started.status, 200, started.text);
   const { session, worktree } = started.json;
   assert.equal(worktree.folder, worktree.root);

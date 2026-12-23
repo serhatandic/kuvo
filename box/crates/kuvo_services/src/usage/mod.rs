@@ -3,7 +3,6 @@ mod antigravity_history;
 mod codex_pricing;
 mod engine_index;
 pub mod engine_readers;
-mod grok_native;
 mod history;
 pub mod insights;
 pub mod limits;

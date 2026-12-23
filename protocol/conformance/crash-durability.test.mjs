@@ -65,9 +65,8 @@ test("seeded resident crashes preserve confirmed work, messages, wakes and outpu
     return reply.json;
   };
   await queueReady(ask);
-  // What reached the model: a prompt, or (Grok steered mid-turn) an interjection into its turn.
-  const said = () => [...here.agents.prompts(),
-    ...here.agents.heard().filter(line => line.interjected).map(line => line.interjected.text)];
+  // What reached the model.
+  const said = () => here.agents.prompts();
   const heard = words => said().filter(text => text.includes(words)).length;
   const verify = async (released = false) => {
     const rows = (await ok("GET", "kuvo/work-queue?owner=all")).items;

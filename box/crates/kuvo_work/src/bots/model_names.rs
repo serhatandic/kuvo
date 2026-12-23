@@ -135,7 +135,7 @@ mod tests {
     fn names(models: &[Value]) -> Names {
         Names {
             models: models.iter().filter_map(Usable::of).collect(),
-            signed_out: BTreeSet::from(["grok-cli".to_owned()]),
+            signed_out: BTreeSet::from(["antigravity".to_owned()]),
             listing: false,
         }
     }
@@ -152,7 +152,7 @@ mod tests {
         assert_eq!(words(&names, json!({"providerID": "claude-code", "id": "haiku"})).as_deref(), Some("Haiku 5.5"));
         let gone = json!({"providerID": "claude-code", "id": "opus-3"});
         assert_eq!(words(&names, gone.clone()).as_deref(), Some("Model unavailable"));
-        assert_eq!(words(&names, json!({"providerID": "grok-cli", "id": "grok"})).as_deref(), Some("Model unavailable"), "signed out");
+        assert_eq!(words(&names, json!({"providerID": "antigravity", "id": "grok"})).as_deref(), Some("Model unavailable"), "signed out");
         assert_eq!(words(&names, json!({"providerID": "openai", "id": "gpt-6"})), None, "its provider couldn't be read: not known");
         names.listing = true;
         assert_eq!(words(&names, gone), None, "still being listed: not known");

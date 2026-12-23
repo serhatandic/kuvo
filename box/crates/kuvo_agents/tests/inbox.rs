@@ -185,7 +185,7 @@ impl Agent for StandAgent {
     fn compacts(&self) -> bool {
         matches!(
             self.1,
-            AgentKind::Claude | AgentKind::Codex | AgentKind::Grok | AgentKind::Antigravity
+            AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity
         )
     }
 
@@ -3467,7 +3467,6 @@ fn provider_for(kind: AgentKind) -> &'static str {
         AgentKind::Claude => "claude-code",
         AgentKind::Codex => "codex-cli",
         AgentKind::Cursor => "cursor",
-        AgentKind::Grok => "grok-cli",
         AgentKind::Antigravity => "antigravity",
         AgentKind::OpenCode => "opencode-go",
     }
@@ -3505,13 +3504,6 @@ fn sample_models(kind: AgentKind) -> (Vec<kuvo_agents::catalog::Model>, &'static
             ],
             "gpt-5-mini",
         ),
-        AgentKind::Grok => (
-            vec![
-                model("grok-5", "Grok 5"),
-                model("grok-5-mini", "Grok 5 mini"),
-            ],
-            "grok-5-mini",
-        ),
         AgentKind::Antigravity => (
             vec![
                 model("gemini-4-neon", "Gemini 4 Neon"),
@@ -3534,7 +3526,6 @@ fn expensive_models(kind: AgentKind) -> Vec<kuvo_agents::catalog::Model> {
         AgentKind::Claude => vec![model("opus", "Opus"), model("sonnet", "Sonnet")],
         AgentKind::Codex => vec![model("gpt-5.4", "GPT-5.4")],
         AgentKind::Cursor => vec![model("grok-4.7", "Grok 4.7")],
-        AgentKind::Grok => vec![model("grok-5", "Grok 5")],
         AgentKind::Antigravity => vec![model("gemini-4-neon", "Gemini 4 Neon")],
         AgentKind::OpenCode => vec![model("opencode-go/glm-5.2", "GLM 5.2")],
     }
@@ -3641,10 +3632,6 @@ async fn providers_with_only_fast_composer_or_free_models_wake_in_full() {
                 model("cursor-fast", "Cursor Fast"),
                 model("composer-2.5", "Composer 2.5"),
             ],
-        ),
-        (
-            AgentKind::Grok,
-            vec![model("grok-code-fast-1", "Grok Code Fast 1")],
         ),
         (
             AgentKind::OpenCode,
@@ -4003,7 +3990,7 @@ async fn first_message_title_skips_opencode_and_messages_without_words() {
 
 #[tokio::test]
 async fn first_message_title_uses_displayed_words_and_leaves_existing_titles_alone() {
-    for kind in [AgentKind::Grok, AgentKind::Antigravity, AgentKind::Cursor] {
+    for kind in [AgentKind::Claude, AgentKind::Antigravity, AgentKind::Cursor] {
         let mut case = Case::new_on(kind).await;
         let id = case.create_on("ses_words", kind.provider());
         let mut input = Input::new("msg_words".into(), "Expanded prompt".into(), vec![], Delivery::Steer);
@@ -4393,7 +4380,7 @@ async fn a_stop_while_a_turns_start_waits_for_its_held_database_ends_it_at_once(
     assert!(case.inbox(&id).await.iter().any(|input| input.id == turn), "its unsaved start was settled");
 }
 
-// The five adapters with question cards share this posted-answer path. Cursor's
+// The four adapters with question cards share this posted-answer path. Cursor's
 // SDK sidecar exposes no native question form.
 #[tokio::test]
 async fn posted_answers_in_the_conversation_keep_their_author_and_are_readable_by_old_clients() {

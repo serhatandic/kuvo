@@ -24,7 +24,7 @@ pub use activity::Activity;
 pub enum Where {
     /// The box's engine (`api/…`).
     Engine,
-    /// The coding agents' bridge (`kuvo/agents/api/…`): Claude Code, Codex, Cursor, Grok…
+    /// The coding agents' bridge (`kuvo/agents/api/…`): Claude Code, Codex, Grok Build…
     Agents,
 }
 

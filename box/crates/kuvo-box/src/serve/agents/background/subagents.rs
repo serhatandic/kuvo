@@ -401,7 +401,7 @@ mod tests {
 
     const NOW: u64 = 100 * AT_WORK_LIMIT;
     /// Each coding agent that reports subagents, by the provider its rows carry.
-    const AGENTS: [&str; 6] = ["claude-code", "codex", "opencode", "cursor", "grok", "antigravity"];
+    const AGENTS: [&str; 5] = ["claude-code", "codex", "opencode", "cursor", "antigravity"];
 
     /// A conversation's list: `ses_lead` and its subagents, each row as the list keeps it.
     struct List(BTreeMap<String, Value>);

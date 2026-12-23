@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { request, until } from "./adapter.mjs";
-import { seedGrokAuth } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { headers } from "./claude.mjs";
 
@@ -26,21 +25,21 @@ test("a lead's session that pauses at its account's limit holds the account back
   let held;
   await until(async () => {
     held = (await ask("GET", "kuvo/work/unanswering")).json?.held ?? [];
-    return held.some(each => each.provider === "grok-cli");
-  }, () => `Grok's account was never held back: ${JSON.stringify(held)}`, 30000, 200);
+    return held.some(each => each.provider === "antigravity");
+  }, () => `Antigravity's account was never held back: ${JSON.stringify(held)}`, 30000, 200);
   const notice = await until(async () => (await lab.agents.rows(listener, "ses_lead"))
     .find(row => row.type === "user" && row.text?.includes("ses_step")), "The lead never heard about its session.", 30000);
   assert.ok(notice.text.startsWith("[Session paused]"), notice.text);
   const { limit } = (await ask("GET", "kuvo/sessions/ses_step/queue")).json;
   assert.equal(limit.goesOn, "check", JSON.stringify(limit));
-  assert.ok((await ask("GET", "kuvo/work/unanswering")).json.held.some(each => each.provider === "grok-cli"), "still held back");
+  assert.ok((await ask("GET", "kuvo/work/unanswering")).json.held.some(each => each.provider === "antigravity"), "still held back");
   // The account changes (here, you sign out of it, to sign in again): it's no longer held back.
-  const out = await ask("POST", "kuvo/agents/api/integration/grok-cli/disconnect", {});
+  const out = await ask("POST", "kuvo/agents/api/integration/antigravity/disconnect", {});
   assert.equal(out.status, 200, out.text);
   // Signed in again: its models are offered, and none is held back.
-  seedGrokAuth(lab.env.GROK_HOME);
-  await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(model => model.providerID === "grok-cli"),
-    "Grok's models never came back.", 30000, 250);
+  lab.agents.signIn();
+  await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(model => model.providerID === "antigravity"),
+    "Antigravity's models never came back.", 30000, 250);
   held = (await ask("GET", "kuvo/work/unanswering")).json?.held ?? [];
-  assert.deepEqual(held.filter(each => each.provider === "grok-cli"), [], "held back after its account changed");
+  assert.deepEqual(held.filter(each => each.provider === "antigravity"), [], "held back after its account changed");
 });

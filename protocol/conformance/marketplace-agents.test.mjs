@@ -246,7 +246,7 @@ test("Catalog edits and removals leave the added integration, skill and bot inta
   const agent = `marketplace/agents/${fixtureAgent.id}`;
   const computerKey = (await ask(agent)).computers[0].key;
   const options = await ask(`${agent}/options?computer=${encodeURIComponent(computerKey)}`);
-  const { providerID, id } = options.models.find(each => each.providerID === "grok-cli");
+  const { providerID, id } = options.models.find(each => each.providerID === "antigravity");
   const { bot } = await ask(`${agent}/add`, {
     version: fixtureAgent.version, computer: computerKey, request: "keep-garden-log-bot-request", model: { providerID, id },
   }, 201);
@@ -287,7 +287,7 @@ test("Catalog edits and removals leave the added integration, skill and bot inta
 });
 
 test("Add Agent offers the models that run here and makes its bot once, with its job, scope and a paused routine", { timeout: 90000 }, async t => {
-  // (Its bot's conversation is a coding agent's: the scripted Grok's.)
+  // (Its bot's conversation is a coding agent's: the scripted Antigravity's.)
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const { home } = lab;
@@ -304,8 +304,8 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   const here = details.json.computers[0].key;
   const options = await ask("GET", `${agent}/options?computer=${encodeURIComponent(here)}`);
   assert.equal(options.status, 200, options.text);
-  // (Grok's, as this box offers it: its own list, or its default until it has listed them.)
-  const offered = options.json.models.find(each => each.providerID === "grok-cli");
+  // (Antigravity's, as this box offers it: its own list, or its default until it has listed them.)
+  const offered = options.json.models.find(each => each.providerID === "antigravity");
   assert.ok(offered, JSON.stringify(options.json.models));
   const model = { providerID: offered.providerID, id: offered.id };
   assert.ok(options.json.models.every(each => each.providerID !== "auto" && !each.retiring && !each.hidden));
@@ -326,7 +326,7 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   const refusals = [
     [{ ...body, request: "another-marketplace-request", routines: ["nightly"] }, 400],
     [{ ...body, request: "another-marketplace-request", version: "0.9.0" }, 409],
-    [{ ...body, request: "another-marketplace-request", model: { providerID: "grok-cli", id: "not-here" } }, 422],
+    [{ ...body, request: "another-marketplace-request", model: { providerID: "antigravity", id: "not-here" } }, 422],
   ];
   for (const [given, status] of refusals) {
     const refused = await ask("POST", `${agent}/add`, given);
@@ -430,7 +430,7 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
   const own = await primary("GET", `${agent}/options?computer=${encodeURIComponent(key)}`, undefined, app);
   assert.equal(own.status, 200, own.text);
   assert.deepEqual(far.json, own.json);
-  const offered = far.json.models.find(each => each.providerID === "grok-cli");
+  const offered = far.json.models.find(each => each.providerID === "antigravity");
   assert.ok(offered, JSON.stringify(far.json.models));
   const model = { providerID: offered.providerID, id: offered.id };
   const body = { computer: key, version: fixtureAgent.version, request: "remote-marketplace-request", model };
@@ -472,7 +472,7 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
   }, "Studio never heard of Lab's Marketplace.", 30000);
   const otherOptions = await primary("GET", `${agent}/options?computer=${encodeURIComponent(labKey)}`, undefined, app);
   assert.equal(otherOptions.status, 200, otherOptions.text);
-  const otherModel = otherOptions.json.models.find(each => each.providerID === "grok-cli");
+  const otherModel = otherOptions.json.models.find(each => each.providerID === "antigravity");
   assert.ok(otherModel, JSON.stringify(otherOptions.json.models));
   const otherBody = { ...body, computer: labKey, request: "remote-marketplace-agent-on-lab", model: { providerID: otherModel.providerID, id: otherModel.id } };
   const other = await primary("POST", `${agent}/add`, otherBody, app);

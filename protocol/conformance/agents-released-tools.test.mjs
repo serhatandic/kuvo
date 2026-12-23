@@ -98,11 +98,11 @@ describe("Kuvo's tools for every agent, on a box started as a released one is", 
     });
   });
 
-  for (const [name, kind] of [["Grok", "grok"], ["Antigravity", "agy"]]) {
+  for (const [name, kind] of [["Antigravity", "agy"]]) {
     test(name, { timeout: 90000 }, async () => {
       const id = `ses_released${kind}`;
       await released(async () => {
-        const acp = await scriptedAcp({ names: [kind], grok: kind === "grok", agy: kind === "agy", released: true });
+        const acp = await scriptedAcp({ released: true });
         acp.seed(id, providers[kind], { directory: folder(acp.home, id) });
         return acp;
       }, async (acp, count) => {

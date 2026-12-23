@@ -311,19 +311,19 @@ fn an_unread_duplicate_cannot_hide_a_failed_sign_in() {
     for (reason, words) in [
         (
             ProblemReason::Connection,
-            "Couldn't reach Cursor's usage reader.",
+            "Couldn't reach Grok Build's usage reader.",
         ),
         (
             ProblemReason::Timeout,
-            "Cursor's usage reader took too long to answer.",
+            "Grok Build's usage reader took too long to answer.",
         ),
         (
             ProblemReason::InvalidResponse,
-            "Cursor's usage reader returned an answer Kuvo couldn't read.",
+            "Grok Build's usage reader returned an answer Kuvo couldn't read.",
         ),
         (
             ProblemReason::RequestRefused,
-            "Cursor's usage reader refused the request (HTTP 503).",
+            "Grok Build's usage reader refused the request (HTTP 503).",
         ),
         (
             ProblemReason::NoSource,
@@ -570,7 +570,7 @@ pub(super) fn known_service_and_window_names_are_projected_by_the_resident() {
         (Provider::Codex, false, "ChatGPT", "8-hour", 480),
         (Provider::Grok, true, "Grok", "6-day", 8640),
         (Provider::Grok, false, "SuperGrok", "Weekly", 10080),
-        (Provider::Cursor, true, "Cursor", "Monthly", 43200),
+        (Provider::Cursor, true, "Grok Build", "Monthly", 43200),
         (Provider::Antigravity, true, "Antigravity", "Session", 300),
         (Provider::Copilot, false, "Copilot", "Monthly", 43200),
         (Provider::Openrouter, false, "OpenRouter", "Monthly", 43200),
@@ -664,7 +664,7 @@ pub(super) fn cursor_extras_are_from_the_newest_successful_read_and_ended_plan_h
             checked: Some(NOW),
             problem: Some(Problem::new(
                 ProblemKind::Ended,
-                "Its Cursor plan isn't active now.",
+                "Its Grok Build plan isn't active now.",
             )),
             ..Default::default()
         },
