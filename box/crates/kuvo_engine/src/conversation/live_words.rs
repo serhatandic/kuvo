@@ -7,10 +7,12 @@
 //!
 //! - What a command does is said only where its program, its form and the place of the name in it
 //!   are known ([`shell`]'s list), and an agent's description only where it's plain words. Anything
-//!   else is "Running a command". A value after an option is never said, and a path only by its file.
+//!   else is "Running a command". A value after an option is never said, a path only by its file, and
+//!   of a search only where it looks: never what for.
 //! - Words for something done come only from a step that ended well ([`End`]). One still running in
 //!   the background was started, and one that failed keeps the words it had under way.
-//! - Of several commands in one, only what holds for the whole is said.
+//! - Of several commands in one, only what holds for the whole is said; of a failure among them, only
+//!   that a command failed.
 
 mod described;
 mod names;
@@ -21,7 +23,7 @@ mod tests;
 use serde_json::Value;
 
 use super::tool_words;
-use names::{file, host, list, only_words, plain, searched};
+use names::{file, host, list, only_words, plain, searched, searches};
 
 /// How a step ended, as far as that's known.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,9 +33,7 @@ pub(super) enum End {
     /// It ended, and what came of it isn't known: another command's end stands for it. Whether
     /// that hides nothing anyone would miss: it only looked.
     Ended(bool),
-    /// All of it ended well, but which parts of it ran isn't known.
-    Over,
-    /// Not even whether it ended well is known.
+    /// It ended, and not even what of it ran is known.
     Unsure,
     /// It goes on in the background.
     Left,
@@ -63,14 +63,14 @@ struct Exits {
     zero: End,
     /// Exit code 1, where that's an answer and no failure.
     one: Option<End>,
-    /// Whether any other is the end of what its words name.
-    named: bool,
+    /// Whether it's one command alone: what failed is what its words name.
+    alone: bool,
 }
 
 impl Exits {
     /// Of a command that wasn't understood.
     fn unread() -> Self {
-        Self { zero: End::Ended(false), one: None, named: true }
+        Self { zero: End::Ended(false), one: None, alone: false }
     }
 }
 
@@ -118,7 +118,7 @@ impl Words {
         match end {
             Some(End::Did | End::Left) => (&self.did, &self.object),
             Some(End::Ended(_)) if let Some((verb, object)) = &self.ended => (verb, object),
-            Some(End::Ended(_) | End::Over | End::Unsure) => ("Ran", "a command"),
+            Some(End::Ended(_) | End::Unsure) => ("Ran", "a command"),
             None | Some(End::Failed | End::Not(_)) => (&self.doing, &self.object),
         }
     }
@@ -154,10 +154,8 @@ impl Words {
             }
             _ if !failed => exits.zero,
             Some(1) if let Some(end) = exits.one => end,
-            // (Timed out or killed: all of it was.)
-            None => End::Failed,
-            Some(_) => {
-                if !exits.named {
+            _ => {
+                if !exits.alone {
                     *self = Self::command();
                 }
                 End::Failed
@@ -235,17 +233,12 @@ pub(super) fn words(name: &str, input: &Value) -> Words {
     match tool {
         "shell" | "bash" | "exec_command" | "shell_command" | "powershell" => {
             let command = command(&input["command"]).or_else(|| command(&input["cmd"])).unwrap_or_default();
-            let mut words = match text(&["description"]).and_then(described::words) {
-                Some(own) => {
-                    // (It's about all of the command. That a part of it is hidden, nobody can say then.)
-                    let exits = shell::exits(&command);
-                    let zero = if exits.zero == End::Over { End::Ended(false) } else { exits.zero };
-                    Words { exits: Some(Exits { zero, named: true, ..exits }), ..own }
-                }
+            let mut words = match text(&["description"]).filter(|_| !searches(&command)).and_then(described::words) {
+                Some(own) => Words { exits: Some(shell::exits(&command)), ..own },
                 None => shell::words(&command),
             };
             if input["background"] == true || input["run_in_background"] == true || words.exits.is_some_and(|exits| exits.zero == End::Left) {
-                words.exits = Some(Exits { zero: End::Left, one: None, named: true });
+                words.exits = Some(Exits { zero: End::Left, one: None, alone: true });
                 words.starts();
             }
             words
@@ -264,15 +257,12 @@ pub(super) fn words(name: &str, input: &Value) -> Words {
         }
         "write" => Words::new("Writing", "Wrote", named("a file")).of(paths()),
         "grep" | "grep_files" | "file_search" => {
-            let what = text(&["pattern", "query"]).and_then(searched);
-            Words::new("Searching", "Searched", what.map_or_else(|| "the files".into(), |what| format!("for {what}")))
+            Words::new("Searching", "Searched", searched(path, text(&["glob", "include"])))
         }
         "codesearch" => new("Searching", "Searched", "for code"),
         "glob" | "list" | "ls" | "list_dir" => new("Looking", "Looked", "through the files"),
         "webfetch" => Words::new("Reading", "Read", text(&["url"]).and_then(host).unwrap_or_else(|| "a web page".into())),
-        "websearch" | "web_search" | "search_query" => {
-            Words::new("Searching", "Searched", quoted(&["query"]).map_or_else(|| "the web".into(), |what| format!("the web for {what}")))
-        }
+        "websearch" | "web_search" | "search_query" => new("Searching", "Searched", "the web"),
         "task" | "subagent" | "agent" | "spawn_agent" => subagent(input, text(&["description"])),
         "skill" | "skill_read" => match text(&["name", "skill"]).filter(|name| plain(name)) {
             Some(name) => Words::new("Reading", "Read", format!("the skill {name}")),
@@ -351,7 +341,7 @@ fn edited(input: &Value) -> Vec<String> {
 }
 
 fn subagent(input: &Value, task: Option<&str>) -> Words {
-    let task = task.map(|task| task.lines().next().unwrap_or_default().trim_end_matches(['.', ':', '…'])).filter(|task| task.chars().count() <= 80 && only_words(task));
+    let task = task.map(|task| task.lines().next().unwrap_or_default().trim_end_matches(['.', ':', '…'])).filter(|task| task.chars().count() <= 80 && only_words(task) && !described::looks_for(task));
     let away = input["background"] == true || input["run_in_background"] == true;
     let (doing, did) = if away { ("Starting a subagent", "Started a subagent") } else { ("Waiting for a subagent", "A subagent finished") };
     let words = match task {

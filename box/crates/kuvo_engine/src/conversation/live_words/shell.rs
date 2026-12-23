@@ -92,26 +92,17 @@ fn server() -> Option<Act> {
 const FILES: &str = "through the files";
 const SEVERAL: &str = "several commands";
 
+/// The longest command that's read at all.
+const LONGEST: usize = 10_000;
+
 /// The words of a whole command, and what its exit code will say of them.
 pub(super) fn words(command: &str) -> Words {
     let Some(line) = Line::read(command) else { return Words { exits: Some(Exits::unread()), ..Words::command() } };
     if line.left == Some(true) {
-        let exits = Exits { zero: End::Left, one: None, named: true };
-        return Words { exits: Some(exits), ..Words::new("Starting", "Started", "a command in the background") };
+        return Words { exits: Some(line.exits()), ..Words::new("Starting", "Started", "a command in the background") };
     }
-    let acts = line.acts.as_deref().unwrap_or_default();
-    let mut exits = line.exits(acts);
-    let Some(mut act) = line.whole() else { return Words { exits: Some(exits), ..Words::command() } };
-    if exits.zero == End::Over {
-        // (What's true of whichever of them ran. A `cd` that failed was one of several, too.)
-        let looked = act.kind == Kind::Looks && (0..acts.len()).any(|at| acts[at].kind == Kind::Looks && line.begins(at));
-        if looked && !act.reads.is_empty() {
-            act.ended = Some(("Looked", FILES.into()));
-        }
-        if looked || act.object == SEVERAL {
-            exits.zero = End::Ended(looked);
-        }
-    }
+    let exits = line.exits();
+    let Some(act) = line.whole() else { return Words { exits: Some(exits), ..Words::command() } };
     let mut words = Words::new(act.doing, act.did, act.object);
     words.ended = act.ended.map(|(verb, object)| (verb.into(), object));
     if !act.reads.is_empty() {
@@ -122,10 +113,7 @@ pub(super) fn words(command: &str) -> Words {
 
 /// What the exit code of `command` says of all of it, for words that are about all of it.
 pub(super) fn exits(command: &str) -> Exits {
-    Line::read(command).map_or(Exits::unread(), |line| match line.left {
-        Some(true) => Exits { zero: End::Left, one: None, named: true },
-        _ => line.exits(line.acts.as_deref().unwrap_or_default()),
-    })
+    Line::read(command).map_or(Exits::unread(), |line| line.exits())
 }
 
 /// A command as it was understood.
@@ -135,13 +123,13 @@ struct Line {
     acts: Option<Vec<Act>>,
     /// Whether it leaves something running: all of it, or a part.
     left: Option<bool>,
-    /// `set -e` and `set -o pipefail`, before anything else.
-    strict: bool,
-    pipefail: bool,
 }
 
 impl Line {
     fn read(command: &str) -> Option<Self> {
+        if command.len() > LONGEST {
+            return None;
+        }
         let mut command = command.to_owned();
         // (`bash -lc '…'` around all of it. Each time what's left is shorter.)
         let (pipes, left) = loop {
@@ -154,13 +142,8 @@ impl Line {
                 _ => break (pipes, left),
             }
         };
-        let sets = |on: &dyn Fn(&str) -> bool| {
-            pipes.first().is_some_and(|(_, first)| first[0].words[0] == "set" && first[0].words.iter().skip(1).any(|word| on(word)))
-        };
-        let strict = sets(&|word| word.starts_with('-') && word.contains('e'));
-        let pipefail = sets(&|word| word == "pipefail");
         let acts = pipes.iter().map(|(join, piped)| does_what(*join, piped)).collect();
-        Some(Self { pipes, acts, left, strict, pipefail })
+        Some(Self { pipes, acts, left })
     }
 
     /// What holds for all of it, from its start to its end.
@@ -182,40 +165,31 @@ impl Line {
         }
     }
 
-    /// Whether the one at `at` runs whatever came of those before.
-    fn begins(&self, at: usize) -> bool {
-        at == 0 || self.pipes[at].0 == Join::Then && !self.strict
-    }
-
     /// What its exit code says of what it does.
-    fn exits(&self, acts: &[Act]) -> Exits {
-        let begins = |at: usize| self.begins(at);
-        let last = (0..self.pipes.len()).rev().find(|at| begins(*at)).unwrap_or(0);
+    fn exits(&self) -> Exits {
+        let acts = self.acts.as_deref().unwrap_or_default();
+        // Whether the one at `at` runs whatever came of those before; all from `last` on ended well
+        // where the whole did, but for what `||` excused and what a pipe hides.
+        let begins = |at: usize| at == 0 || self.pipes[at].0 == Join::Then;
+        let last = (0..self.pipes.len()).rfind(|at| begins(*at)).unwrap_or(0);
+        let excuses = self.pipes.iter().any(|(join, _)| *join == Join::Or);
         // (Where any of them isn't known, any may be what matters.)
         let real: Vec<usize> = (0..self.pipes.len()).filter(|at| acts.get(*at).is_none_or(|act| act.kind != Kind::Nothing)).collect();
-        // Whether another command's end stands for this one's.
-        let hidden = |at: usize| self.pipes[at].1.len() > 1 && !self.pipefail;
-        // (`… || true`: a good end says nothing then.)
-        let excused = |at: usize| self.pipes[at + 1..].iter().take_while(|(join, _)| *join != Join::Then).any(|(join, _)| *join == Join::Or);
-        let looks = real.iter().all(|at| acts.get(*at).is_some_and(|act| act.kind == Kind::Looks));
-        let zero = if real.iter().all(|at| *at >= last && !hidden(*at) && !excused(*at)) {
-            End::Did
-        } else if real.iter().all(|at| *at >= last && !excused(*at) || begins(*at)) {
-            End::Ended(looks)
-        } else {
-            End::Over
+        let looks = !acts.is_empty() && real.iter().all(|at| acts[*at].kind == Kind::Looks);
+        let ran = |at: &usize| *at >= last && !excuses;
+        let zero = match self.left {
+            Some(true) => End::Left,
+            Some(false) => End::Unsure,
+            None if real.iter().all(|at| ran(at) && self.pipes[*at].1.len() == 1) => End::Did,
+            None if real.iter().all(|at| ran(at) || begins(*at)) => End::Ended(looks),
+            None => End::Unsure,
         };
-        let end = real.last().copied().filter(|at| *at >= last).unwrap_or(self.pipes.len() - 1);
-        let answers = match self.pipes[end].1.as_slice() {
-            [_] => acts.get(end).is_some_and(|act| act.answers),
-            [.., filter] => matches!(base(&filter.words[0]), "grep" | "egrep" | "fgrep" | "rg"),
-            [] => false,
-        };
-        // (Where something before it had to go well too, either may be what ended it so.)
-        let alone = !(self.pipefail && self.pipes[end].1.len() > 1) && real.iter().all(|at| begins(*at));
-        let one = answers.then_some(if alone { End::Ended(looks) } else { End::Unsure });
-        let named = real.iter().all(|at| *at >= last && !hidden(*at));
-        Exits { zero: if self.left.is_some() { End::Unsure } else { zero }, one, named }
+        let alone = self.pipes.len() == 1 && self.pipes[0].1.len() == 1;
+        // (`grep -q x a.rs && echo yes`: nothing found is no failure.)
+        let end = real.last().copied().unwrap_or(0);
+        let finds = |command: &Simple| matches!(base(&command.words[0]), "grep" | "egrep" | "fgrep" | "rg");
+        let answers = acts.get(end).is_some_and(|act| act.answers) || self.pipes[end].1.last().is_some_and(finds);
+        Exits { zero, one: answers.then_some(if alone { End::Ended(looks) } else { End::Unsure }), alone }
     }
 }
 
@@ -691,14 +665,9 @@ fn searching(rest: &[String]) -> Option<Act> {
     if rest.iter().any(|word| word == "--files") {
         return looks("Looking", "Looked", FILES);
     }
-    let bare = [
-        "-n", "-i", "-l", "-L", "-c", "-w", "-v", "-F", "-S", "-s", "-o", "-u", "-H", "-h", "-N", "-a", "-U", "-P", "-q", "-r", "-R", "-E", "-x", "-I", "--hidden", "--no-ignore", "--no-heading",
-        "--line-number", "--ignore-case", "--files-with-matches", "--count", "--fixed-strings", "--recursive", "--include", "--exclude", "--exclude-dir", "--color", "--multiline",
-    ];
-    let valued = ["-g", "-t", "-T", "-A", "-B", "-C", "-m", "-M", "-j", "--glob", "--iglob", "--type", "--sort", "--max-count", "--max-depth", "--context", "--max-columns"];
-    // (A pattern given by an option isn't in the first word's place, and isn't shown.)
-    let what = form(rest, &bare, &valued).and_then(|words| names::searched(words.first()?));
-    looks("Searching", "Searched", what.map_or_else(|| "the files".into(), |what| format!("for {what}")))
+    // (Never what for, nor any word of it: which is the one searched for depends on its options.)
+    let away = rest.iter().any(|word| word.starts_with(['/', '~']));
+    looks("Searching", "Searched", if away { "the files" } else { "the code" })
 }
 
 fn installs(rest: &[String], bare: &[&str], valued: &[&str]) -> Option<Act> {

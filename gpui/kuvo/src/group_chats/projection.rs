@@ -5,6 +5,8 @@ use super::*;
 pub(super) struct Projection {
     pub group_chat: Reference,
     pub detail: Option<GroupChatDetail>,
+    /// What its speaker does, as it came with `detail`: its time counts from then.
+    line: Option<kuvo_box::messages::Activity>,
     pub messages: Vec<Message>,
     pub problem: Option<String>,
     pub ready: bool,
@@ -23,6 +25,7 @@ impl Projection {
             live,
             transcript,
             detail: None,
+            line: None,
             messages: vec![],
             problem: None,
             ready: false,
@@ -147,6 +150,7 @@ impl Projection {
         {
             self.ready = false;
         } else {
+            self.line = d.line.take().and_then(|line| serde_json::from_value(line).ok());
             self.detail = Some(d);
             self.ready = !more;
         }
@@ -173,6 +177,12 @@ impl Projection {
         }
     }
 
+    /// What its speaker does, as its own conversation's line says it, once it's at something.
+    pub(super) fn said(&self, d: &GroupChatDetail) -> Option<(LineWords, Look, u32)> {
+        let activity = self.line.clone().filter(|activity| activity.line.is_some() && d.wait.is_none())?;
+        Some(crate::entries::said_line(activity, None)).filter(|(_, look, _)| *look != Look::Start)
+    }
+
     pub fn status(&self, d: &GroupChatDetail, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         let stale = !self.fresh();
@@ -189,11 +199,8 @@ impl Projection {
         if !stale && !idle && !closed && !attention {
             // (Whose turn it is, by its own face; between turns, a plain one.)
             let speaker = d.speaker.as_ref().and_then(|speaker| person(d, speaker));
-            // What it does, as its own conversation's line says it, once it's at something.
-            let said = speaker.filter(|_| d.wait.is_none()).and_then(|speaker| {
-                let activity: kuvo_box::messages::Activity = serde_json::from_value(d.line.clone()?).ok()?;
-                let (words, look, nods) = activity.line.is_some().then(|| crate::entries::said_line(activity, None))?;
-                (look != Look::Start).then(|| WorkingLine::new("working-row", worker(Some(speaker)), look, words).named(Some(speaker.name.clone().into())).nods(nods))
+            let said = speaker.zip(self.said(d)).map(|(speaker, (words, look, nods))| {
+                WorkingLine::new("working-row", worker(Some(speaker)), look, words).named(Some(speaker.name.clone().into())).nods(nods)
             });
             let line = said.unwrap_or_else(|| {
                 let look = if speaker.is_some() && d.wait.is_none() { Look::Work } else { Look::Start };

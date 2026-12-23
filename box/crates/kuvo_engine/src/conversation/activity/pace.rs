@@ -6,6 +6,8 @@
 //! - of several waiting their turn, one still running is said, else the last, and several of a kind
 //!   as one ("Read 4 files");
 //! - a step that ends while the line says it turns to what was done, and stays so until the next;
+//! - one the agent went on without, as it does something else now, is left with no word of its end
+//!   until that comes;
 //! - one that failed is always said, before what else waits;
 //! - a step counts, and nods if it ended well, once the line has had its turn to say it: several at
 //!   once nod once, and are told once;
@@ -122,6 +124,8 @@ impl Pace {
                 Some(step) => {
                     *shown = Shown::of(step);
                     step.seen = true;
+                    // (The agent went on without it: its words go, and nothing says it's done.)
+                    over = step.ended.is_none() && !step.holds();
                 }
                 // (Its turn went on in another without it.)
                 None => over = true,
@@ -137,11 +141,11 @@ impl Pace {
         let waits: Vec<usize> = (0..evidence.steps.len())
             .filter(|at| {
                 let step = &evidence.steps[*at];
-                !step.seen && (step.ended.is_some() || now >= step.began + LATE)
+                !step.seen && (step.ended.is_some() || !step.aside && now >= step.began + LATE)
             })
             .collect();
         let open = |at: &usize| evidence.steps[*at].ended.is_none();
-        let back = || (0..evidence.steps.len()).rev().filter(|_| !running && waits.is_empty()).find(|at| evidence.steps[*at].seen && open(at));
+        let back = || (0..evidence.steps.len()).rev().filter(|_| !running && waits.is_empty()).find(|at| evidence.steps[*at].seen && evidence.steps[*at].holds());
         let next = waits.iter().copied().rev().find(open).or_else(back);
         if self.at.is_none_or(|at| now >= at + HOLD) && (next.is_some() || !waits.is_empty() || over) {
             self.at = Some(now);
@@ -217,7 +221,7 @@ impl Pace {
         }
         let quiet = evidence.quiet(now);
         let running = quiet.is_none() && self.shown.as_ref().is_some_and(|shown| shown.ended.is_none());
-        let idle = !evidence.steps.iter().any(|step| step.ended.is_none());
+        let idle = !evidence.steps.iter().any(Step::holds);
         let mut said = match &self.shown {
             None => {
                 let (word, phase) = if evidence.woke.is_some_and(|at| now >= at + THINKS) || !evidence.whole { ("Thinking", "thinking") } else { ("Starting", "starting") };
@@ -257,12 +261,12 @@ impl Pace {
     /// When the line may change next, with nothing new heard.
     pub(super) fn due(&self, evidence: &Evidence, now: Instant) -> Option<Instant> {
         let free = self.at.map_or(now, |at| at + HOLD);
-        let running = self.shown.as_ref().is_some_and(|shown| shown.ended.is_none() && evidence.steps.iter().any(|step| step.of == shown.of && step.ended.is_none()));
+        let running = self.shown.as_ref().is_some_and(|shown| shown.ended.is_none() && evidence.steps.iter().any(|step| step.of == shown.of && step.holds()));
         let steps = evidence.steps.iter().filter_map(|step| match (step.seen, step.ended) {
             (false, Some(_)) => Some(free),
-            (false, None) => Some(free.max(step.began + LATE)),
+            (false, None) => (!step.aside).then(|| free.max(step.began + LATE)),
             // (One it goes back to.)
-            (true, None) => (!running).then_some(free),
+            (true, None) => (!running && step.holds()).then_some(free),
             (true, Some(_)) => None,
         });
         let over = self.shown.as_ref().is_some_and(|shown| shown.ended.is_none()) && !running;

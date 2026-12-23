@@ -51,8 +51,8 @@ fn a_command_whose_form_is_known_is_said_by_what_it_does() {
         ("sed -n '1,80p' src/activity/pace.rs", "Reading pace.rs", "Read pace.rs"),
         ("cat src/activity/mod.rs src/a.rs", "Reading a.rs and mod.rs", "Read a.rs and mod.rs"),
         ("head -5 a.rs && tail -n 5 b.rs && cat c.rs", "Reading a.rs and 2 more", "Read a.rs and 2 more"),
-        ("rg -n 'fn working_line' gpui", "Searching for “working_line”", "Searched for “working_line”"),
-        ("grep -rn \"[a-z]+\\(\" src", "Searching the files", "Searched the files"),
+        ("rg -n 'fn working_line' gpui", "Searching the code", "Searched the code"),
+        ("grep -rn ERROR /var/log", "Searching the files", "Searched the files"),
         ("git add -A && git commit -m \"$(cat <<'EOF'\nFix the (thing\nEOF\n)\"", "Committing the changes", "Committed the changes"),
         ("git push -u origin main", "Pushing the changes", "Pushed the changes"),
         ("git status --short && git diff --stat", "Looking at the changes", "Looked at the changes"),
@@ -66,7 +66,7 @@ fn a_command_whose_form_is_known_is_said_by_what_it_does() {
         ("npm test > test.log 2>&1", "Running the tests", "Ran the tests"),
         ("npm run build:docs", "Running the script build:docs", "Ran the script build:docs"),
         ("rm *.log", "Deleting files", "Deleted files"),
-        ("rg S3cretPass .env", "Searching the files", "Searched the files"),
+        ("cd web && git grep -n x", "Searching the code", "Searched the code"),
         ("curl -s https://api.example.com/v1/users?key=abc", "Checking api.example.com", "Checked api.example.com"),
         ("sleep 30", "Waiting 30 s", "Waited 30 s"),
         ("bash -lc 'pytest -q'", "Running the tests", "Ran the tests"),
@@ -95,7 +95,7 @@ fn a_value_after_an_option_is_never_said() {
         ("npm install foo --otp 123456", "Installing packages", "Installed packages"),
         ("npm install --otp=123456 foo", "Installing packages", "Installed packages"),
         ("pip install -r requirements.txt", "Installing packages", "Installed packages"),
-        ("rg -e hunter src", "Searching the files", "Searched the files"),
+        ("rg -e hunter src", "Searching the code", "Searched the code"),
         ("cargo test --test hunter -p hunter", "Running the tests", "Ran the tests"),
         ("cat --password hunter", PLAIN.0, PLAIN.1),
         ("rm --what hunter", PLAIN.0, PLAIN.1),
@@ -113,7 +113,13 @@ fn of_several_commands_only_what_holds_for_all_is_said() {
         ("sleep 30; tail -5 build.log", several.0, several.1),
         ("sleep 1; echo start; npm test", "Running the tests", "Ran the tests"),
     ]);
-    assert_eq!(exited("npm test && git push", 1), ("Running several commands · failed".into(), false));
+    // (Which of them failed, or whether the others ran at all, nobody says.)
+    for command in ["npm test && git push", "cd missing && npm test", "cd missing; npm test", "npm test | tee test.log", "cd a && rm b.rs"] {
+        assert_eq!(exited(command, 2), ("Running a command · failed".into(), false), "{command}");
+    }
+    let mut described = words("bash", &json!({ "command": "cd missing && npm test", "description": "Run the settings tests" }));
+    let end = described.ends(true, &json!({ "error": { "message": "Exit code 1" } }));
+    assert_eq!((whole(&described, Some(end)).as_str(), end), ("Running a command", End::Failed));
 }
 
 /// What another command's end hides isn't known: not that it went well, nor that it failed.
@@ -122,32 +128,32 @@ fn an_exit_code_says_only_what_it_can() {
     for (command, exit, said, nods) in [
         ("npm test", 0, "Ran the tests", true),
         ("npm test", 1, "Running the tests · failed", false),
-        ("cd web && npm test", 1, "Running the tests · failed", false),
-        ("npm test | grep ERROR", 1, "Ran the tests", false),
+        ("cd web && npm test", 0, "Ran the tests", true),
+        ("npm test | grep ERROR", 1, "Ran a command", false),
         ("npm test | grep ERROR", 2, "Running a command · failed", false),
         ("npm test 2>&1 | tail -20", 0, "Ran the tests", false),
         ("npm test | tail -20; echo done", 0, "Ran the tests", false),
-        ("set -o pipefail; npm test | tail -20", 1, "Running the tests · failed", false),
+        ("cd web && npm test | tail -20", 0, "Ran the tests", false),
         ("npm run build | tail -20", 0, "Ran the build", false),
         ("npm run build || true", 0, "Ran the build", false),
         ("git push || true", 0, "Ran a command", false),
         ("git push 2>&1 | tail -1", 0, "Ran a command", false),
         ("git push; echo done", 0, "Ran a command", false),
-        ("set -e; git push; echo done", 0, "Pushed the changes", true),
         ("cd web && npm test; echo done", 0, "Ran a command", false),
         ("npm test; ls", 0, "Ran several commands", false),
-        ("cd web && npm test; git push", 0, "Ran several commands", false),
-        ("cd web && rg a; ls", 0, "Looked through the files", true),
-        ("cd web && cat a.rs; cat b.rs", 0, "Looked through the files", true),
+        ("cd web && npm test; git push", 0, "Ran a command", false),
+        ("rg a; ls", 0, "Looked through the files", true),
+        ("cd web && rg a; ls", 0, "Ran a command", false),
         ("npm test && npm run build", 0, "Ran several commands", true),
         ("for f in a b; do x; done", 0, "Ran a command", false),
         ("frobnicate", 0, "Ran a command", true),
         ("rm report.pdf", 1, "Deleting report.pdf · failed", false),
         ("cat gone.rs", 1, "Reading gone.rs · failed", false),
         ("cat gone.rs | head", 0, "Looked at gone.rs", true),
-        ("rg nothing src", 1, "Searched for “nothing”", true),
-        ("rg nothing gone", 2, "Searching for “nothing” · failed", false),
-        ("diff a.rs b.rs && echo same", 1, "Compared files", true),
+        ("rg nothing src", 1, "Searched the code", true),
+        ("rg nothing gone", 2, "Searching the code · failed", false),
+        ("diff a.rs b.rs", 1, "Compared files", true),
+        ("grep -q x a.rs && echo yes", 1, "Ran a command", false),
         // (Either there's no such folder, or nothing was found.)
         ("cd web && rg nothing", 1, "Ran a command", false),
         ("frobnicate", 3, "Running a command · failed", false),
@@ -214,8 +220,6 @@ fn an_agents_own_description_is_said_only_in_plain_words() {
     let described = |said: &str| self::said("bash", json!({ "command": "true && x", "description": said }));
     let both = |doing: &str, did: &str| (doing.to_owned(), did.to_owned());
     assert_eq!(described("Run the settings tests"), both("Running the settings tests", "Ran the settings tests"));
-    assert_eq!(described("Search for the caller."), both("Searching for the caller", "Searched for the caller"));
-    assert_eq!(described("Find who calls it"), both("Looking for who calls it", "Looked for who calls it"));
     assert_eq!(described("Fix the login test"), both("Fixing the login test", "Worked on the login test"));
     assert_eq!(described("Show the last 20 lines"), both("Showing the last 20 lines", "Showed the last 20 lines"));
     for not_plain in [
@@ -251,7 +255,10 @@ fn a_path_is_only_its_files_name() {
 fn no_command_goes_round_in_circles() {
     assert_eq!(ran("uv run uv pip list").0, PLAIN.0);
     assert_eq!(ran(&"uv run ".repeat(20_000)).0, PLAIN.0);
-    assert_eq!(ran(&format!("{}npm test", "npx ".repeat(20_000))).0, "Running the tests");
+    // One too long to be read line by line isn't read.
+    for long in ["npx ".repeat(20_000) + "npm test", "npm test && ".repeat(20_000) + "npm test", format!("npm test # {}", "x".repeat(10_000))] {
+        assert_eq!(ran(&long).0, PLAIN.0);
+    }
     let pieces = [
         "uv", "run", "npx", "env", "A=b", "sh", "-c", "bash -lc", "'", "\"", "\\", "$(", ")", "(", "`", "<<EOF", "EOF", "<<=0", "<", ">", ">>", "2>&1", "&", "&&", "|", "||", ";", "\n", "\\\n", "-", "--", "-n", "-e", "-m", "-abc",
         "git", "npm", "cargo", "python3", "sed", "set -e", "test", "x.sh", "", " ", "é", "“", "\0", "#", "{", "}", "timeout", "5", "sleep 9", "999999999999999999999", "cat", "a.rs",
@@ -288,7 +295,7 @@ fn every_agents_kind_of_step_has_words() {
         // Codex
         ("patch", json!({ "files": ["/w/a.rs", "/w/b.rs", "/w/c.rs"] }), "Editing a.rs and 2 more", "Edited a.rs and 2 more"),
         ("functions.wait", json!({}), "Waiting for code to finish", "Waited for code to finish"),
-        ("websearch", json!({ "query": "gpui reduce motion" }), "Searching the web for “gpui reduce motion”", "Searched the web for “gpui reduce motion”"),
+        ("websearch", json!({ "query": "gpui reduce motion" }), "Searching the web", "Searched the web"),
         ("wait", json!({ "description": "Waiting for its subagents" }), "Waiting for subagents", "Waited for subagents"),
         ("generate_image", json!({ "prompt": "a cat" }), "Making an image", "Made an image"),
         ("shell", json!({ "command": ["bash", "-lc", "npm test"] }), "Running the tests", "Ran the tests"),
@@ -296,7 +303,7 @@ fn every_agents_kind_of_step_has_words() {
         ("read", json!({ "filePath": "/w/shots/one.png" }), "Looking at one.png", "Looked at one.png"),
         ("write", json!({ "filePath": "/w/index.html", "content": "x" }), "Writing index.html", "Wrote index.html"),
         ("glob", json!({ "pattern": "**/*.rs" }), "Looking through the files", "Looked through the files"),
-        ("grep", json!({ "pattern": "WorkingLine" }), "Searching for “WorkingLine”", "Searched for “WorkingLine”"),
+        ("grep", json!({ "pattern": "WorkingLine" }), "Searching the code", "Searched the code"),
         ("webfetch", json!({ "url": "https://docs.rs/gpui?x=1" }), "Reading docs.rs", "Read docs.rs"),
         ("execute", json!({ "code": "return 1" }), "Running a small script", "Ran a small script"),
         ("apply_patch", json!({ "patchText": "*** Begin Patch\n*** Update File: src/pace.rs\n@@" }), "Editing pace.rs", "Edited pace.rs"),
@@ -376,6 +383,30 @@ fn nothing_secret_is_ever_said() {
     // Nobody's name at a computer, and nothing of an address but its host.
     assert_eq!(said("bash", json!({ "command": "ssh sam@host", "description": "Connect to sam@host.example.com" })).0, "Working on another computer");
     assert_eq!(ran("curl 'https://example.com/reset?code=1234'").0, "Checking example.com");
+}
+
+/// Neither a key nor a person's name, by any agent, tool or description.
+#[test]
+fn what_is_searched_for_is_never_said() {
+    for what in ["Bearer sk-live-abcdef", "Anna Schmidt", "working_line"] {
+        for (name, input, said) in [
+            ("bash", json!({ "command": format!("rg '{what}'") }), "Searching the code"),
+            ("bash", json!({ "command": format!("rg -r '{what}' x src") }), "Searching the code"),
+            ("bash", json!({ "command": format!("cat a.log | grep '{what}'"), "description": format!("Show {what} in the log") }), "Reading a.log"),
+            ("bash", json!({ "command": format!("find . -name '{what}'"), "description": format!("List {what} files") }), "Looking through the files"),
+            ("bash", json!({ "command": "x", "description": format!("Check for {what}") }), PLAIN.0),
+            ("bash", json!({ "command": "x", "description": format!("Search for {what}") }), PLAIN.0),
+            ("shell", json!({ "command": ["bash", "-lc", format!("git grep '{what}'")] }), "Searching the code"),
+            ("Grep", json!({ "pattern": what, "path": "/Users/sam/notes" }), "Searching the files"),
+            ("Grep", json!({ "pattern": what, "path": "crates/engine/src", "glob": "**/*.rs" }), "Searching the .rs files in src"),
+            ("grep", json!({ "pattern": what, "path": "../other", "include": format!("*{what}*") }), "Searching the files"),
+            ("grep", json!({ "pattern": what, "path": "src/a.rs" }), "Searching the code in a.rs"),
+            ("websearch", json!({ "query": what }), "Searching the web"),
+            ("task", json!({ "description": format!("Find {what}") }), "Waiting for a subagent"),
+        ] {
+            assert_eq!(self::said(name, input.clone()).0, said, "{name} {input}");
+        }
+    }
 }
 
 #[test]

@@ -399,29 +399,66 @@ async fn a_failure_beside_newer_steps_is_never_hidden() {
     assert_eq!((notes(&heard).last().unwrap().as_str(), heard.line()["nods"].as_u64()), ("2 steps", Some(0)));
 }
 
-/// Some agents' plan is one call that stays open until the turn ends.
+/// Some agents' plan is one call that stays open until the turn ends: it's changed only once the
+/// agent says so, and meanwhile never what it's at.
 #[tokio::test(start_paused = true)]
-async fn a_plan_that_stays_open_is_never_what_it_does_now() {
-    let mut heard = Heard::new();
+async fn a_plan_is_updated_only_once_its_agent_says_so() {
+    let nods = |heard: &Heard| heard.line()["nods"].as_u64().unwrap();
     let plan = json!({ "todos": [{ "content": "Look", "status": "pending" }] });
-    heard.runs(1_000, "plan", "todowrite", plan.clone()).await;
+    let mut heard = Heard::new();
+    heard.command(500, 900, "a", "npm test").await;
+    heard.runs(2_000, "plan", "todowrite", plan.clone()).await;
     heard.until(2_500).await;
-    assert_eq!((words(heard.last()).as_str(), heard.line()["running"].as_bool()), ("Updated its plan", Some(false)));
-    heard.command(3_000, 5_000, "a", "npm test").await;
+    assert_eq!((words(heard.last()).as_str(), nods(&heard)), ("Updating its plan", 1));
     heard.until(20_000).await;
-    assert_eq!((words(heard.last()).as_str(), heard.line()["timed"].as_str()), ("Ran the tests", Some("{} ago")), "it isn't gone back to");
-    // Told again as it changes: the same step.
+    assert_eq!((words(heard.last()).as_str(), heard.line()["running"].as_bool(), nods(&heard)), ("Ran the tests", Some(false), 1), "the line doesn't stay on it");
+    // Told again as it changes, and then it fails.
     heard.then(21_000, "session.tool.called", json!({ "id": "plan", "name": "todowrite", "input": plan })).await;
     heard.until(23_000).await;
-    assert_eq!((words(heard.last()).as_str(), heard.last()["steps"].as_u64()), ("Updated its plan", Some(2)));
+    assert_eq!(heard.said()[heard.said().len() - 2..], ["Updating its plan", "Ran the tests"]);
     // Nor does it hide that its agent is silent.
     heard.until(150_000).await;
     assert_eq!(heard.line()["look"], "shut");
-    let told = heard.seen.len();
-    heard.ends(151_000, "plan").await;
+    heard.then(151_000, "session.tool.failed", json!({ "id": "plan", "name": "todowrite", "input": plan })).await;
     heard.until(155_000).await;
-    assert_eq!((words(heard.last()).as_str(), heard.last()["steps"].as_u64(), heard.line()["nods"].as_u64()), ("Updated its plan", Some(2), Some(3)));
-    assert_eq!(heard.seen.len(), told + 1, "only that it's heard again");
+    assert_eq!((words(heard.last()).as_str(), heard.line()["note"].as_str(), nods(&heard)), ("Updating its plan", Some("failed"), 1));
+    // One that ends as it's told is done, as any step.
+    heard.runs(160_000, "quick", "todowrite", plan).await;
+    heard.ends(160_050, "quick").await;
+    assert_eq!((words(heard.last()).as_str(), nods(&heard)), ("Updated its plan", 2));
+}
+
+/// A step whose end is never told is over once its agent goes on: with another answer, or words.
+#[tokio::test(start_paused = true)]
+async fn a_step_whose_end_never_comes_is_left_once_the_agent_goes_on() {
+    for on in ["session.step.started", "session.text.started", "session.reasoning.started", "session.step.ended"] {
+        let mut heard = Heard::new();
+        heard.runs(1_000, "lost", "shell", json!({ "command": "npm run build" })).await;
+        heard.then(3_000, on, json!({})).await;
+        heard.command(4_000, 5_000, "a", "npm test").await;
+        heard.until(100_000).await;
+        assert_eq!((words(heard.last()).as_str(), heard.line()["running"].as_bool()), ("Ran the tests", Some(false)), "{on}: it isn't gone back to");
+        assert_eq!((heard.last()["steps"].as_u64(), heard.line()["nods"].as_u64()), (Some(1), Some(1)), "{on}: nobody says it's done");
+        heard.until(126_000).await;
+        assert_eq!((heard.line()["note"].as_str(), heard.line()["look"].as_str()), (Some("no word for 2 min"), Some("shut")), "{on}");
+        // Its end comes after all.
+        heard.ends(130_000, "lost").await;
+        heard.until(132_000).await;
+        assert_eq!((words(heard.last()).as_str(), heard.line()["nods"].as_u64()), ("Built the project", Some(2)), "{on}");
+    }
+    // Two of the same answer do run side by side, and so does one that still says something.
+    for says in [false, true] {
+        let mut heard = Heard::new();
+        heard.then(500, "session.step.started", json!({})).await;
+        heard.runs(1_000, "build", "shell", json!({ "command": "npm run build" })).await;
+        if says {
+            heard.then(2_000, "session.step.started", json!({})).await;
+            heard.then(2_500, "session.tool.progress", json!({ "id": "build" })).await;
+        }
+        heard.command(3_000, 5_000, "a", "npm test").await;
+        heard.until(300_000).await;
+        assert_eq!((words(heard.last()).as_str(), heard.line()["running"].as_bool()), ("Building the project", Some(true)));
+    }
 }
 
 /// Kuvo's call_tool is told first as itself, then as the tool its input names.

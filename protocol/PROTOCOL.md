@@ -1023,14 +1023,15 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
   them. The box makes them from the tool and its input, for every agent. What a command does is said
   only where its program, its form and the place of the name in it are known, an agent's own
   description of it only where it's plain words, and of several commands in one only what holds for all;
-  else it's "Running a command". They never hold a command itself, a value after an option, more of a
-  path than its file's name or anything that reads like a key.
+  else it's "Running a command". They never hold a command itself, a value after an option, what a
+  search is for, more of a path than its file's name or anything that reads like a key.
 - The past ("Built") comes only from a step that ended well. One that failed keeps the words it had
-  ("Building the project" and `note` "failed"), one that goes on in the background was "Started", and
+  ("Building the project" and `note` "failed"; of several commands in one, "Running a command"), one that goes on in the background was "Started", and
   where another command's end hides how it went, the past says only that it ran, with no nod.
 - `step` tells which step they're about. While it's the same, only the verb turns ("Ran"), once the
   step ends. What was done stays until the next step, also while the agent thinks. `running` says
-  whether it still goes on.
+  whether it still goes on. A step whose end the agent never told is left, with no word of how it
+  went, once the agent goes on with another answer; its end is said if it still comes.
 - `nods` goes up by one for what ended well since the line was last told, however many steps that is. A
   client that draws a face or a logo nods it once each time. A step that failed gives none, and is
   always said, also where a newer one has ended since.
@@ -1055,8 +1056,11 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
 
 A group chat says the same of the bot speaking: `said` on its `activity` entry (`kuvo/groups/:id`),
 beside `call.line` for an app from before it, and `line` on `kuvo/group_chats/:id`, where the speaker's
-conversation runs on the computer asked. A client draws it with the speaker's name before it. An event
-of `kuvo/group_chats/:id/events` that only changes `line` has a `page` with no messages.
+conversation runs on the computer asked. A client draws it with the speaker's name before it. `line` is
+there only while the speaker's turn answers the group's own message: busy with anything else, `status`
+says so and nothing of that work. An event of `kuvo/group_chats/:id/events` that only changes what the
+speaker does has a `page` with no messages, and the next `sequence`, as any other: a gap means that
+something was missed.
 
 A client alone knows when it can't hear the computer, and says that in the same line. It draws one
 line of one height for a running turn and no row for each step; a finished turn leaves the count

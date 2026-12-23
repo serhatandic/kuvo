@@ -1,5 +1,5 @@
-//! What a line may name: files, hosts and searched words, only where they read as words and can't
-//! be a password, a token or a key. What can't be named safely isn't named at all.
+//! What a line may name: files, folders and hosts, only where they read as words and can't be a
+//! password, a token or a key. What can't be named safely isn't named at all.
 
 use std::sync::LazyLock;
 
@@ -131,24 +131,24 @@ pub(super) fn list(names: impl IntoIterator<Item = String>, whole: usize) -> Str
     }
 }
 
-static BEFORE: LazyLock<Regex> = LazyLock::new(|| pattern(r#"^(\\[bsSwW<]|\\?[({\["'`]|[\^\s@#.*/-])+"#));
-static AFTER: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(\\[bsSwW>][*+]?|\\?[()\[\]{}$"'`]|\.[*+]|[\s:=;,.<*+?/\\])+$"#));
-static KEYWORDS: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^((pub|fn|struct|class|enum|trait|impl|function|func|def|const|let|var|static|export|async)\s+)+"));
-static ESCAPED: LazyLock<Regex> = LazyLock::new(|| pattern(r"\\([.-])"));
+/// What runs a search in a shell.
+static SEARCHES: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)(^|[^\w.-])(rg|ag|ack|[ef]?grep|find|fd|mdfind|locate|findstr|select-string)([^\w.-]|$)"));
 
-/// What's searched for, in quotes, where it reads as words: the first of its choices.
-pub(super) fn searched(given: &str) -> Option<String> {
-    let first = given.split('|').next()?.trim_end_matches('\\');
-    let words = BEFORE.replace(first, "");
-    let words = AFTER.replace(&words, "");
-    let words = KEYWORDS.replace(&words, "");
-    let words = ESCAPED.replace_all(&words, "$1");
-    let letters = words.split(|c: char| !c.is_alphabetic()).any(|run| run.chars().count() >= 3);
-    // (A word with a digit in it may be a password somebody looks for.)
-    let guarded = words.contains(|c: char| c.is_ascii_digit() || "()@".contains(c));
-    let shown = (3..=32).contains(&words.chars().count()) && letters && !guarded && plain(&words);
-    shown.then(|| format!("“{words}”"))
+/// Whether a command searches: what for is never said, in nobody's words.
+pub(super) fn searches(command: &str) -> bool {
+    SEARCHES.is_match(command)
+}
+
+static KIND: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:\*\*/)?\*(\.[a-z][a-z0-9]{0,4})$"));
+
+/// Where a tool searches, never for what: "the .rs files in src". A folder or a kind of file is
+/// said only of the project's own; elsewhere it may be no code at all.
+pub(super) fn searched(path: Option<&str>, kind: Option<&str>) -> String {
+    let kind = kind.and_then(|kind| KIND.captures(kind)).map(|found| format!("the {} files", &found[1]));
+    let own = path.is_none_or(|path| !path.starts_with(['/', '~', '\\']) && !path.contains(':') && path.split(['/', '\\']).all(|part| part != ".."));
+    let folder = path.filter(|_| own).and_then(file);
+    let what = kind.unwrap_or_else(|| if own { "the code" } else { "the files" }.into());
+    folder.map_or(what.clone(), |folder| format!("{what} in {folder}"))
 }
 
 /// A web address's host, and nothing more of it.

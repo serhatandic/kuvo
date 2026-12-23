@@ -25,7 +25,6 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Ensure", "Checking", "Checked"),
     ("Extract", "Extracting", "Extracted"),
     ("Fetch", "Fetching", "Fetched"),
-    ("Find", "Looking for", "Looked for"),
     ("Fix", "Fixing", "Worked on"),
     ("Format", "Tidying", "Tidied"),
     ("Generate", "Generating", "Generated"),
@@ -34,7 +33,6 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Install", "Installing", "Installed"),
     ("Keep", "Keeping", "Kept"),
     ("List", "Listing", "Listed"),
-    ("Locate", "Looking for", "Looked for"),
     ("Log", "Logging", "Logged"),
     ("Look", "Looking", "Looked"),
     ("Make", "Making", "Made"),
@@ -65,7 +63,6 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Run", "Running", "Ran"),
     ("Save", "Saving", "Saved"),
     ("Scan", "Scanning", "Scanned"),
-    ("Search", "Searching", "Searched"),
     ("See", "Looking at", "Looked at"),
     ("Send", "Sending", "Sent"),
     ("Show", "Showing", "Showed"),
@@ -88,7 +85,7 @@ const VERBS: &[(&str, &str, &str)] = &[
 
 /// Those whose past says only that it ended.
 const ONLY_ENDED: &[&str] = &[
-    "Checked", "Compared", "Counted", "Inspected", "Listed", "Looked", "Looked at", "Looked for", "Looked over", "Measured", "Printed", "Ran", "Reviewed", "Scanned", "Searched", "Showed", "Tested",
+    "Checked", "Compared", "Counted", "Inspected", "Listed", "Looked", "Looked at", "Looked over", "Measured", "Printed", "Ran", "Reviewed", "Scanned", "Showed", "Tested",
     "Traced", "Used", "Waited", "Watched", "Worked on",
 ];
 
@@ -99,10 +96,17 @@ fn verb(word: &str) -> Option<(&'static str, &'static str)> {
     VERBS.iter().find(|(verb, doing, _)| *verb == word || *doing == word).map(|(_, doing, did)| (*doing, *did))
 }
 
+/// Whether it's told to look for something ("Search for x", "Check for x"): what for is never said.
+pub(super) fn looks_for(said: &str) -> bool {
+    let mut words = said.split_whitespace().map(str::to_lowercase);
+    let first = words.next().unwrap_or_default();
+    ["search", "find", "locat", "grep"].iter().any(|verb| first.starts_with(verb)) || !first.starts_with("wait") && words.next().is_some_and(|word| word == "for")
+}
+
 /// The words of a description: one thing done, said with a verb Kuvo knows and in plain words only.
 pub(super) fn words(said: &str) -> Option<Words> {
     let line = said.lines().next()?.trim().trim_end_matches(['.', '…']);
-    if line.chars().count() > LONGEST || !only_words(line) {
+    if line.chars().count() > LONGEST || !only_words(line) || looks_for(line) {
         return None;
     }
     let (first, rest) = line.split_once(' ')?;
@@ -117,8 +121,6 @@ pub(super) fn words(said: &str) -> Option<Words> {
     if more {
         return None;
     }
-    // ("Search for x" keeps its "for"; "Looking for" has its own.)
-    let rest = if doing.ends_with(" for") { rest.strip_prefix("for ").unwrap_or(rest) } else { rest };
     let mut words = Words::new(doing, did, rest);
     words.ended = ONLY_ENDED.contains(&did).then(|| (did.to_owned(), rest.to_owned()));
     Some(words)
