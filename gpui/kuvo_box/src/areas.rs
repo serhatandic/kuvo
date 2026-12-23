@@ -187,7 +187,8 @@ pub struct Look {
 /// What a bot is doing now, as facts (`bots.now`): how many of its sessions are at work, how many
 /// wait on you, and, with neither, when the newest of them last changed (ms); how many of those at
 /// work are thinking and how many are blocked (stopped on an error or a limit you haven't seen);
-/// and the one state the box says it's in, since when (`bots.state`).
+/// and the one state the box says it's in, since when (`bots.state`): the bot's own, so it can be idle
+/// with a session of its at work.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 pub struct BotNow {
     #[serde(default)]

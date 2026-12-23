@@ -249,6 +249,8 @@ impl Actor {
         >::new();
         let mut active = HashMap::<String, AbortHandle>::new();
         let mut alarm = None;
+        // When to try again to tell the bot the person asked.
+        let mut again = None;
         let mut retry = Duration::from_secs(1);
         let mut reload = false;
         let mut clock = (Instant::now(), 0u64);
@@ -265,7 +267,14 @@ impl Actor {
                     let Some(Ok((mut delivery,error)))=done else {continue};
                     if let Some(handle)=active.get(&delivery.id){handle.abort()}
                     let Some(error)=error else {continue};
-                    if matches!(error,GroupChatError::Unavailable(_)) && matches!(delivery.effect,Effect::Note(_)|Effect::Card(_)|Effect::Cancel(_)){continue}
+                    if matches!(error,GroupChatError::Unavailable(_)) && matches!(delivery.effect,Effect::Note{..}|Effect::Card{..}|Effect::Cancel(_)){
+                        if matches!(delivery.effect,Effect::Card{tell:true,..}){
+                            let at=Instant::now()+Duration::from_secs(60);
+                            again=Some(at);
+                            alarm=Some(alarm.map_or(at,|old:Instant|old.min(at)));
+                        }
+                        continue
+                    }
                     delivery.status=DeliveryStatus::Failed;
                     delivery.reason=Some(error.to_string());
                     (Command::Delivery(delivery),elapsed(),None)
@@ -273,6 +282,7 @@ impl Actor {
             };
             clock = (Instant::now(), now);
             let resume = matches!(c, Command::Resume);
+            again = again.filter(|at| *at > Instant::now());
             // A failed seal may have already replaced the file. Read and
             // seal the published revision before replaying its deadlines.
             let changed = (|| {
@@ -325,6 +335,7 @@ impl Actor {
                     .checked_add(Duration::from_millis(d.saturating_sub(now)))
                     .unwrap_or_else(|| Instant::now() + Duration::from_secs(86400))
             });
+            alarm = alarm.into_iter().chain(again).min();
             let Some(group_chat) = current else { continue };
             let pending = |d: &Delivery| match &d.effect {
                 Effect::Prompt(g) => group_chat.grant.as_ref().is_some_and(|live| live.key == g.key),
@@ -386,6 +397,8 @@ mod tests {
     #[derive(Default)]
     struct Directory {
         moved: AtomicBool,
+        /// `far`, on another computer, has joined.
+        joined: AtomicBool,
     }
     impl Host for Directory {
         fn member(&self, _: &GroupChatRef, spec: &MemberSpec, op: &str) -> Reply<Member> {
@@ -400,7 +413,7 @@ mod tests {
                 } else {
                     "A"
                 };
-            let pending = matches!(spec, MemberSpec::Fresh(_));
+            let pending = matches!(spec, MemberSpec::Fresh(_)) || name == "far" && !self.joined.load(Ordering::SeqCst);
             Ok(Member {
                 spec: spec.clone(),
                 name: name.clone(),
@@ -418,7 +431,7 @@ mod tests {
                     },
                     reason: None,
                 },
-                answer_by: None,
+                invited_at: None,
                 unavailable: None,
                 read_through: 0,
             })
@@ -535,6 +548,7 @@ mod tests {
                     name: "Review".into(),
                     purpose: "Ready?".into(),
                     item: Some(418),
+                    asked: false,
                     members: serde_json::from_value(members).unwrap(),
                 }),
             }))
@@ -559,18 +573,58 @@ mod tests {
             assert!(matches!(result, ToolOutcome::Finished { .. }), "{result:?}");
             self.closed(EndKind::Decided);
         }
+        /// A result was written, and nothing more is due.
         fn closed(&self, end: EndKind) {
             let r = self.group_chat();
-            assert_eq!(r.state, GroupChatState::Closed);
-            assert_eq!(r.result.unwrap().end, end);
+            assert_eq!(r.result().unwrap().end, end);
             assert_eq!(
                 r.messages
                     .iter()
                     .filter(|m| m.kind == MessageKind::Result)
                     .count(),
-                1
+                r.results.len()
             );
-            assert!(r.grant.is_none());
+            self.rests(RestReason::Result);
+        }
+        fn rests(&self, reason: RestReason) {
+            let r = self.group_chat();
+            assert_eq!(r.state, GroupChatState::Resting);
+            assert_eq!(r.rest.unwrap().reason, reason);
+            assert!(r.grant.is_none() && !r.leader_due && r.asked.is_empty() && r.reserved.is_empty());
+        }
+        /// The call does nothing, and says why.
+        async fn refused(&self, name: &str, args: Value) -> String {
+            let before = self.group_chat();
+            let mut call = self.call(name, args);
+            if let Command::Tool(call) = &mut call {
+                call.operation.push_str("_again");
+            }
+            let Err(error) = self.actor.submit(self.key.clone(), call, self.now).await else {
+                panic!("{name} was accepted")
+            };
+            assert_eq!(self.group_chat(), before);
+            error.to_string()
+        }
+        async fn say_as_user(&self, operation: &str, text: &str, mentions: Value) {
+            self.send(self.client("send", json!({"operation":operation,"text":text,"mentions":mentions}))).await;
+        }
+        async fn settle(&self, outcome: Settlement) {
+            self.send(Command::Settled { key: self.grant().key, outcome }).await;
+        }
+        fn prompts(&self) -> usize {
+            self.group_chat().outbox.iter().filter(|d| matches!(d.effect, Effect::Prompt(_))).count()
+        }
+        /// Who it waits for, as its page says it at `now`, with `away` out of reach.
+        fn waiting(&self, away: &str, arrived: bool) -> Option<view::WaitingFor> {
+            let place = |id: &str, _: Option<&String>| {
+                let state = if id == away { "unavailable" } else { "fresh" };
+                serde_json::from_value(json!({"key":id,"name":id,"freshness":state})).unwrap()
+            };
+            let facts = view::Facts { now: self.now, zone: jiff::tz::TimeZone::UTC, arrived };
+            view::waiting_for(&self.group_chat(), place, &facts)
+        }
+        fn why(&self, away: &str, arrived: bool) -> String {
+            self.waiting(away, arrived).unwrap().why_words
         }
         async fn next(&mut self) -> (Arc<GroupChat>, Delivery) {
             tokio::time::timeout(Duration::from_secs(1), self.mail.recv())
@@ -598,12 +652,12 @@ mod tests {
         s.open(json!([])).await;
         assert_eq!(s.grant().kind, GrantKind::Plan);
         s.finish().await;
-        let saved = s.group_chat().result;
+        let saved = s.group_chat().results;
         let note = s
             .group_chat()
             .outbox
             .into_iter()
-            .find(|d| matches!(d.effect, Effect::Note(_)))
+            .find(|d| matches!(d.effect, Effect::Note { .. }))
             .unwrap();
         s.restart().await;
         let mut got = vec![];
@@ -620,17 +674,17 @@ mod tests {
         s.send(ack).await;
         s.restart().await;
         assert_eq!(s.group_chat().revision, revision);
-        assert_eq!(s.group_chat().result, saved);
-        assert!(matches!(s.next().await.1.effect, Effect::Card(_)));
+        assert_eq!(s.group_chat().results, saved);
+        assert!(matches!(s.next().await.1.effect, Effect::Card { .. }));
         assert_eq!(
             s.group_chat()
                 .outbox
                 .iter()
-                .filter(|d| matches!(d.effect, Effect::Note(_)))
+                .filter(|d| matches!(d.effect, Effect::Note { .. }))
                 .count(),
             1
         );
-        let text = result::note(&s.group_chat()).unwrap();
+        let text = result::note(&s.group_chat(), &saved[0].result.id).unwrap();
         assert!(text.contains("group_chat_test") && text.contains("More evidence needed."));
     }
 
@@ -694,7 +748,7 @@ mod tests {
         assert_eq!(s.grant().kind, GrantKind::Record);
         s.act("group_chat_finish",json!({"summary":"Still open","decided":[],"open":[{"point":"p","question":"Include phones?","positions":["Local fix passed","Phone missing"],"cites":{"messages":[4,6]}}]})).await;
         s.closed(EndKind::Open);
-        assert_eq!(s.group_chat().result.unwrap().open[0].positions.len(), 2);
+        assert_eq!(s.group_chat().result().unwrap().clone().open[0].positions.len(), 2);
     }
 
     #[tokio::test(start_paused = true)]
@@ -730,29 +784,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_rephrased_request_after_a_pass_goes_to_the_result_then_falls_back() {
+    async fn a_refused_choice_leaves_the_turn_and_a_silent_leader_leaves_one_reason() {
         let s = Script::new();
         s.open(json!([{"session":"review"}])).await;
         s.plan(json!([{"id":"b","role":"Reviewer","essential":true}]))
             .await;
         s.ask("review", &need("b")).await;
         s.act("group_chat_pass", json!({})).await;
-        assert!(matches!(s.act("group_chat_floor",json!({"point":"p","member":{"session":"review"},"question":"Anything else?","needs":[need("b")]})).await,ToolOutcome::Refused{..}));
-        assert_eq!(s.grant().kind, GrantKind::Record);
-        s.send(Command::Settled {
-            key: s.grant().key,
-            outcome: Settlement::NoReply,
-        })
-        .await;
-        s.closed(EndKind::Incomplete);
-        assert_eq!(
-            s.group_chat().result.unwrap().open[0].missing.as_deref(),
-            Some("Reviewer")
-        );
+        s.refused("group_chat_floor",json!({"point":"p","member":{"session":"review"},"question":"Anything else?","needs":[need("b")]})).await;
+        let asked = s.prompts();
+        s.settle(Settlement::NoReply).await;
+        s.rests(RestReason::NoAnswer);
+        assert!(s.group_chat().results.is_empty());
+        assert_eq!(s.prompts(), asked);
+        // The person takes it up again. The gap is in the result.
+        s.say_as_user("on", "Write it up.", json!([])).await;
+        s.act("group_chat_finish", json!({"summary":"No review","decided":[],"open":[]})).await;
+        s.closed(EndKind::Open);
+        assert_eq!(s.group_chat().result().unwrap().open[0].missing.as_deref(), Some("Reviewer"));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn first_send_hands_off_once_and_user_mentions_interrupt_a_pending_close_in_order() {
+    async fn messages_sent_while_someone_answers_wait_their_turn_and_reach_everyone_mentioned() {
         let mut s = Script::new();
         s.send(s.client("create",json!({"operation":"new","host":"A","leader":"lead","members":[{"session":"review"},{"session":"builder"}]}))).await;
         s.restart().await;
@@ -763,21 +816,39 @@ mod tests {
         );
         s.send(first.clone()).await;
         s.send(first).await;
-        assert_eq!(s.grant().kind, GrantKind::Plan);
         assert_eq!(s.group_chat().messages.len(), 1);
-        let stale = s.call(
-            "group_chat_finish",
-            json!({"summary":"old","open":[],"decided":[]}),
-        );
-        let input=s.client("send",json!({"operation":"interrupt","text":"Wait.","mentions":[{"session":"review"},{"session":"review"},{"session":"builder"}]}));
-        s.send(input).await;
-        assert!(s.actor.submit(s.key.clone(), stale, s.now).await.is_err());
-        assert_eq!(s.grant().key.member, MemberId::Session("review".into()));
+        assert_eq!((s.grant().kind, s.grant().key.member), (GrantKind::Mention, MemberId::Session("builder".into())));
         s.act("group_chat_pass", json!({})).await;
-        assert_eq!(s.grant().key.member, MemberId::Session("builder".into()));
-        s.act("group_chat_say", json!({"text":"Wait until next week."}))
-            .await;
+        assert_eq!(s.grant().kind, GrantKind::Plan);
+        s.plan(sources()).await;
+        s.ask("builder", &need("a")).await;
+        let speaking = s.grant();
+        s.say_as_user("one", "Wait.", json!([{"session":"review"},{"session":"review"},{"session":"builder"}])).await;
+        s.say_as_user("two", "And the date?", json!([{"session":"builder"}])).await;
+        assert_eq!(s.grant(), speaking);
+        s.act("group_chat_say", json!({"text":"Titles."})).await;
+        for (member, question) in [("review", "Wait."), ("builder", "Wait."), ("builder", "And the date?")] {
+            let grant = s.grant();
+            assert_eq!(grant.key.member, MemberId::Session(member.into()));
+            assert_eq!(grant.question, question);
+            let old = s.call("group_chat_say", json!({"text":"Late."}));
+            s.act("group_chat_pass", json!({})).await;
+            // The same turn again finds out whose turn it is and what to do.
+            let Command::Tool(mut old) = old else { panic!() };
+            old.operation = "late".into();
+            let why = s.actor.submit(s.key.clone(), Command::Tool(old), s.now).await.unwrap_err().to_string();
+            assert!(why.contains("group_chat_read") && why.contains("group_chat_test"), "{why}");
+        }
         assert_eq!(s.grant().key.member, s.group_chat().leader_id());
+        // Something new while the leader decides is read before the result.
+        s.say_as_user("three", "Only drafts, please.", json!([])).await;
+        let why = s.refused("group_chat_finish", json!({"summary":"Hold.","decided":[],"open":[]})).await;
+        assert!(why.contains("group_chat_read"), "{why}");
+        let mut read = s.call("group_chat_read", json!({"groupChat":s.key,"after":0}));
+        if let Command::Tool(call) = &mut read {
+            call.operation = "read".into();
+        }
+        s.send(read).await;
         s.finish().await;
         let changed = s.client("send", json!({"operation":"first","text":"Changed."}));
         assert!(matches!(
@@ -824,40 +895,38 @@ mod tests {
         s.send(completion()).await;
         s.act("group_chat_finish",json!({"summary":"Ready","decided":[{"point":"p","text":"Proceed","why":"Feed passed","cites":{"evidence":["feed"]}}],"open":[]})).await;
         s.closed(EndKind::Decided);
-        let result = s.group_chat().result.unwrap();
+        let result = s.group_chat().result().unwrap().clone();
         assert_eq!(result.decided[0].cites.evidence, ["feed"]);
         assert!(result.open.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_failed_deadline_write_recovers_without_another_command() {
-        let s = Script::new();
-        s.open(json!([])).await;
+    async fn a_failed_check_in_write_recovers_without_another_command() {
+        let s = release().await;
         let mut updates = s.actor.watch(&s.key).unwrap();
-        let file = s.home.path().join("group_chats/group_chat_test/group_chat.json");
+        let file = s.home.path().join("group_chats/group_chat_test/group_chat-v2.json");
         let saved = file.with_extension("saved");
         std::fs::rename(&file, &saved).unwrap();
         std::fs::create_dir(&file).unwrap();
-        tokio::time::advance(Duration::from_secs(601)).await;
+        tokio::time::advance(Duration::from_secs(7001)).await;
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
-        assert_eq!(updates.borrow().state, GroupChatState::Planning);
+        assert_eq!(updates.borrow().state, GroupChatState::WaitingForEvidence);
         std::fs::remove_dir(&file).unwrap();
         std::fs::rename(saved, file).unwrap();
-        let _closed = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(30),
-            updates.wait_for(|r| r.state == GroupChatState::Closed),
+            updates.wait_for(|r| r.checks[0].outcome == Some(CheckOutcome::Overdue)),
         )
         .await
         .unwrap()
         .unwrap();
-        s.closed(EndKind::Incomplete);
+        assert_eq!(s.grant().key.member, s.group_chat().leader_id());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_deadline_conflict_reloads_the_published_revision_after_backoff() {
-        let s = Script::new();
-        s.open(json!([])).await;
+    async fn a_check_in_conflict_reloads_the_published_revision_after_backoff() {
+        let s = release().await;
         let mut updates = s.actor.watch(&s.key).unwrap();
         let mut newer = s.group_chat();
         let previous = newer.revision;
@@ -866,43 +935,42 @@ mod tests {
         store::Store::new(s.home.path())
             .save(&newer, Some(previous))
             .unwrap();
-        let deadline = newer.grant.unwrap().answer_by;
         assert!(matches!(
             s.actor
-                .submit(s.key.clone(), Command::Resume, deadline)
+                .submit(s.key.clone(), Command::Resume, 7_000_000)
                 .await,
             Err(GroupChatError::Conflict)
         ));
         tokio::time::advance(Duration::from_millis(500)).await;
         assert!(!updates.has_changed().unwrap());
-        let closed = tokio::time::timeout(
+        let woken = tokio::time::timeout(
             Duration::from_secs(5),
-            updates.wait_for(|r| r.state == GroupChatState::Closed),
+            updates.wait_for(|r| r.grant.is_some()),
         )
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(closed.name, "Renamed");
-        assert_eq!(closed.revision, previous + 2);
+        assert_eq!(woken.name, "Renamed");
+        assert_eq!(woken.revision, previous + 2);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn evidence_after_a_progress_question_cannot_reopen_a_finished_group_chat() {
-        let s = release().await;
-        s.send(s.client(
-            "send",
-            json!({"operation":"progress","text":"How’s it going?"}),
-        ))
-        .await;
-        s.act(
-            "group_chat_finish",
-            json!({"summary":"Hold","decided":[],"open":[]}),
-        )
-        .await;
-        s.closed(EndKind::Open);
-        let closed = s.group_chat();
+    async fn a_running_check_holds_the_result_and_survives_a_progress_question() {
+        let mut s = release().await;
+        s.say_as_user("progress", "How’s it going?", json!([])).await;
+        s.refused("group_chat_finish", json!({"summary":"Hold","decided":[],"open":[]})).await;
+        s.act("group_chat_say", json!({"text":"Still running."})).await;
+        s.settle(Settlement::NoReply).await;
+        assert_eq!(s.group_chat().state, GroupChatState::WaitingForEvidence);
+        assert_eq!(s.group_chat().checks[0].wait.needed_by, 7_000_000);
+        s.restart().await;
+        let asked = s.prompts();
         s.send(completion()).await;
-        assert_eq!(s.group_chat(), closed);
+        assert_eq!(s.prompts(), asked + 1);
+        s.finish().await;
+        let rested = s.group_chat();
+        s.send(completion()).await;
+        assert_eq!(s.group_chat(), rested);
     }
 
     #[tokio::test(start_paused = true)]
@@ -927,26 +995,19 @@ mod tests {
         s.act("group_chat_finish",json!({"summary":"Ready","decided":[{"point":"p","text":"Proceed","why":"Feed passed","cites":{"evidence":["feed"]}}],"open":[]})).await;
         s.closed(EndKind::Decided);
         s.send(completion()).await;
-        assert!(s.group_chat().tasks.is_empty());
+        assert!(s.group_chat().tasks().next().is_none());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_missed_check_in_and_a_lost_leader_preserve_the_missing_evidence() {
+    async fn a_missed_check_in_wakes_the_leader_and_stays_in_the_result() {
         let mut s = release().await;
         s.now = 7_000_001;
         s.restart().await;
         s.send(completion()).await;
         assert_eq!(s.group_chat().checks[0].outcome, Some(CheckOutcome::Overdue));
-        s.now = s.grant().answer_by;
-        s.restart().await;
-        s.closed(EndKind::Incomplete);
-        assert!(
-            s.group_chat().result.unwrap().open[0]
-                .missing
-                .as_ref()
-                .unwrap()
-                .contains("feed")
-        );
+        s.act("group_chat_finish", json!({"summary":"Hold","decided":[],"open":[]})).await;
+        s.closed(EndKind::Open);
+        assert!(s.group_chat().result().unwrap().open[0].missing.as_ref().unwrap().contains("feed"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -957,14 +1018,11 @@ mod tests {
         s.send(stop).await;
         s.send(completion()).await;
         s.restart().await;
-        s.closed(EndKind::Stopped);
-        assert!(
-            s.group_chat()
-                .outbox
-                .iter()
-                .all(|d| d.status != DeliveryStatus::Pending
-                    || matches!(d.effect, Effect::Note(_) | Effect::Card(_)))
-        );
+        s.rests(RestReason::Stopped);
+        let chat = s.group_chat();
+        assert!(chat.results.is_empty());
+        assert_eq!(chat.messages.iter().filter(|m| m.text.starts_with("You stopped")).count(), 1);
+        assert!(chat.outbox.iter().all(|d| d.status != DeliveryStatus::Pending));
     }
 
     #[tokio::test(start_paused = true)]
@@ -974,16 +1032,15 @@ mod tests {
         s.act("group_chat_finish",json!({"summary":"Review","decided":[],"open":[],"go":true,"assignments":[
             {"member":{"session":"builder"},"task":"Build"},{"member":{"bot":"ops"},"task":"Deploy"}]})).await;
         let r = s.group_chat();
-        assert_eq!(r.tasks.len(), 2);
+        assert_eq!(r.tasks().count(), 2);
         let start = s.client(
-            "start-work",
-            json!({"operation":"start","resultId":r.result.unwrap().id,"revision":r.revision}),
+            "answer",
+            json!({"operation":"start","ask":format!("split:{}", r.result().unwrap().id),"yes":true}),
         );
         assert!(s.actor.submit(s.key.clone(), start, s.now).await.is_err());
         assert!(
             s.group_chat()
-                .tasks
-                .iter()
+                .tasks()
                 .all(|t| t.status == TaskStatus::Proposed)
         );
         assert!(
@@ -1002,11 +1059,11 @@ mod tests {
         s.act("group_chat_finish",json!({"summary":"Build then review","decided":[],"open":[],"go":true,"assignments":[
             {"member":{"session":"builder"},"task":"Build"},{"member":{"session":"review"},"task":"Review","dependsOn":[{"session":"builder"}]}]})).await;
         let r = s.group_chat();
-        assert_eq!(r.tasks.len(), 2);
-        assert!(r.tasks.iter().all(|t| t.status == TaskStatus::Proposed));
+        assert_eq!(r.tasks().count(), 2);
+        assert!(r.tasks().all(|t| t.status == TaskStatus::Proposed));
         let start = s.client(
-            "start-work",
-            json!({"operation":"start","resultId":r.result.unwrap().id,"revision":r.revision}),
+            "answer",
+            json!({"operation":"start","ask":format!("split:{}", r.result().unwrap().id),"yes":true}),
         );
         s.send(start.clone()).await;
         s.restart().await;
@@ -1022,40 +1079,237 @@ mod tests {
         let report = Command::Task(Task {
             status: TaskStatus::Completed,
             report: Some("Built".into()),
-            ..r.tasks[0].clone()
+            ..r.results[0].tasks[0].clone()
         });
         s.send(report.clone()).await;
         s.send(report).await;
         assert_eq!(deliveries().len(), 2);
-        assert_eq!(deliveries()[1].effect, Effect::Task(r.tasks[1].id.clone()));
+        assert_eq!(deliveries()[1].effect, Effect::Task(r.results[0].tasks[1].id.clone()));
         s.closed(EndKind::Decided);
     }
+    /// What the group chat asks the person now, by title.
+    fn asked(s: &Script) -> Vec<String> {
+        asks::cards(&s.group_chat()).iter().map(|a| a["shown"]["title"].as_str().unwrap().to_owned()).collect()
+    }
+
+    fn split(before_work: bool) -> Value {
+        json!({"summary":"Two ways","decided":[],"open":[{"point":"first","question":"Which clip first?","forYou":true,"beforeWork":before_work,
+            "suggestions":[{"text":"Overnight","by":{"bot":"lead"}},{"text":"The switch","by":{"session":"builder"}}],"cites":{}},
+            {"point":"date","question":"Can it be filmed?","missing":"builder checks it.","cites":{}}],
+            "assignments":[{"member":{"session":"builder"},"task":"Record it"}]})
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn no_check_in_from_a_silent_member_or_leader_closes_without_any_client() {
+    async fn a_question_for_the_person_is_asked_once_and_the_work_after_its_answer() {
+        let mut s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.act("group_chat_finish", split(true)).await;
+        s.closed(EndKind::Open);
+        let card = asks::cards(&s.group_chat()).remove(0);
+        assert_eq!(card["questions"][0]["options"], json!([
+            {"value":"Overnight","label":"Overnight","description":"lead suggests it"},
+            {"value":"The switch","label":"The switch","description":"builder suggests it"}]));
+        assert_eq!(asked(&s), ["Which clip first?"]);
+        let waits = s.prompts();
+        s.now += 5_000_000;
+        s.restart().await;
+        assert_eq!((asked(&s).len(), s.prompts()), (1, waits));
+        let answer = |op: &str, yes: bool, text: &str| s.client("answer", json!({"operation":op,"ask":card["id"],"yes":yes,"text":text}));
+        assert!(s.actor.submit(s.key.clone(), answer("empty", true, " "), s.now).await.is_err());
+        s.send(answer("mine", true, "The switch")).await;
+        // The leader hears it with its question, and can still change who does what.
+        let said = s.group_chat().messages.last().unwrap().clone();
+        assert_eq!((said.kind, said.text.as_str(), said.answers.as_deref()), (MessageKind::User, "The switch", Some("Which clip first?")));
+        assert!(s.grant().question.contains("“Which clip first?”: The switch"));
+        assert!(asked(&s).is_empty());
+        assert!(s.actor.submit(s.key.clone(), answer("other computer", true, "Overnight"), s.now).await.is_err());
+        s.act("group_chat_say", json!({"text":"Then the switch."})).await;
+        s.settle(Settlement::NoReply).await;
+        assert_eq!(asked(&s), ["Hand out the work?"]);
+        // It stays while you talk of something else, also once that's discussed.
+        s.say_as_user("else", "Is it raining?", json!([])).await;
+        assert_eq!(asked(&s), ["Hand out the work?"]);
+        let said = s.group_chat().messages.last().unwrap().sequence;
+        s.act("group_chat_plan", json!({"scopeMessage":said,"points":[{"id":"rain","question":"Is it raining?","sources":[]}]})).await;
+        assert_eq!(asked(&s), ["Hand out the work?"]);
+        s.act("group_chat_finish", json!({"summary":"It isn’t.","decided":[],"open":[]})).await;
+        let id = asks::cards(&s.group_chat())[0]["id"].clone();
+        s.send(s.client("answer", json!({"operation":"go","ask":id,"yes":true}))).await;
+        assert!(asked(&s).is_empty());
+        assert_eq!(s.group_chat().tasks().next().unwrap().status, TaskStatus::Pending);
+        assert_eq!(s.group_chat().messages.last().unwrap().text, "You handed out the work.");
+        s.rests(RestReason::Result);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn skipping_and_not_now_wake_nobody_and_a_later_result_settles_what_is_left() {
         let s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.act("group_chat_finish", split(true)).await;
+        let prompts = s.prompts();
+        for (op, title) in [("skip", "Which clip first?"), ("later", "Hand out the work?")] {
+            assert_eq!(asked(&s), [title]);
+            let id = asks::cards(&s.group_chat())[0]["id"].clone();
+            s.send(s.client("answer", json!({"operation":op,"ask":id,"yes":false}))).await;
+        }
+        assert!(asked(&s).is_empty());
+        assert_eq!(s.prompts(), prompts);
+        assert_eq!(s.group_chat().tasks().next().unwrap().status, TaskStatus::Proposed);
+        s.rests(RestReason::Result);
+
+        let s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.act("group_chat_finish", split(false)).await;
+        assert_eq!(asked(&s), ["Which clip first?", "Hand out the work?"]);
+        s.say_as_user("write", "Take the switch first.", json!([])).await;
+        assert_eq!(asked(&s).len(), 2);
+        s.act("group_chat_finish", json!({"summary":"The switch","decided":[{"point":"first","text":"The switch","why":"You said so.","cites":{}}],"open":[]})).await;
+        assert_eq!(asked(&s), ["Hand out the work?"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_member_is_waited_for_however_long_it_takes() {
+        let mut s = Script::new();
         s.open(json!([{"session":"review"}])).await;
         s.plan(json!([{"id":"b","role":"Remote reviewer","essential":true}]))
             .await;
         s.ask("review", &need("b")).await;
-        let mut snapshots = s.actor.watch(&s.key).unwrap();
-        let closed = tokio::time::timeout(
-            Duration::from_secs(1300),
-            snapshots.wait_for(|r| r.state == GroupChatState::Closed),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(closed.result.as_ref().unwrap().end, EndKind::Incomplete);
-        assert_eq!(
-            closed.result.as_ref().unwrap().open[0].missing.as_deref(),
-            Some("Remote reviewer")
-        );
-        assert!(
-            closed
-                .outbox
-                .iter()
-                .any(|d| matches!(&d.effect,Effect::Cancel(key) if key.computer=="B"))
-        );
+        let asked = s.group_chat();
+        tokio::time::advance(Duration::from_secs(9000)).await;
+        s.now += 9_000_000;
+        s.restart().await;
+        assert_eq!(s.group_chat(), asked);
+        assert_eq!(s.grant().since, 1000);
+        s.act("group_chat_say", json!({"text":"It holds."})).await;
+        s.finish().await;
+    }
+
+    // Mentioned at once: a member that's there, one still on its way into the chat, and the leader.
+    #[tokio::test(start_paused = true)]
+    async fn whoever_the_first_message_mentions_answers_before_the_leader_plans() {
+        let begin = async || {
+            let s = Script::new();
+            s.send(s.client("create", json!({"operation":"new","host":"A","leader":"lead","members":[{"session":"far"},{"session":"review"}]}))).await;
+            s.say_as_user("first", "Which index?", json!([{"session":"far"},{"bot":"lead"},{"session":"review"}])).await;
+            let grant = s.grant();
+            assert_eq!((grant.kind, grant.key.member, grant.question.as_str()), (GrantKind::Mention, MemberId::Session("review".into()), "Which index?"));
+            s.act("group_chat_say", json!({"text":"Titles."})).await;
+            // The leader waits for the other one, and so do you.
+            let chat = s.group_chat();
+            assert!(chat.grant.is_none() && chat.rest.is_none(), "{chat:?}");
+            let waiting = s.waiting("", false).unwrap();
+            assert!(waiting.go_on && waiting.kind == kuvo_protocol::routes::types::GetKuvoGroupChatsIdStatus200WaitingKind::Joining);
+            (s, chat.members.iter().find(|m| m.name == "far").unwrap().admission.clone(), waiting.id)
+        };
+        let plans = |s: &Script, last: &str| {
+            let (chat, grant) = (s.group_chat(), s.grant());
+            assert_eq!((grant.kind, grant.key.member), (GrantKind::Plan, MemberId::Bot("lead".into())));
+            assert_eq!(grant.question, "Which index?");
+            assert_eq!(chat.messages.last().unwrap().text, last);
+            assert!(chat.asked.is_empty());
+        };
+        let (mut s, invited, _) = begin().await;
+        s.restart().await;
+        s.directory.joined.store(true, Ordering::SeqCst);
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Joined, ..invited })).await;
+        assert_eq!((s.grant().kind, s.grant().key.member), (GrantKind::Mention, MemberId::Session("far".into())));
+        s.act("group_chat_say", json!({"text":"Tags too."})).await;
+        plans(&s, "Tags too.");
+        let (s, invited, _) = begin().await;
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Failed, reason: Some("It’s gone.".into()), ..invited })).await;
+        plans(&s, "far couldn’t join. It’s gone.");
+        let (s, _, waiting) = begin().await;
+        s.send(s.client("go-on", json!({"operation":"on","waiting":waiting}))).await;
+        plans(&s, "You went on without far.");
+        let (s, ..) = begin().await;
+        s.send(s.client("stop", json!({"operation":"stop"}))).await;
+        s.rests(RestReason::Stopped);
+        assert_eq!(s.group_chat().messages.last().unwrap().text, "You stopped the chat before far answered.");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_names_who_and_why_and_you_can_go_on_without_them() {
+        let mut s = Script::new();
+        let noon = 1_798_027_080_000; // 11:58 UTC
+        s.now = noon;
+        s.open(json!([{"session":"builder"},{"session":"review"}])).await;
+        s.plan(json!([{"id":"b","role":"Reviewer","essential":true}])).await;
+        s.ask("review", &need("b")).await;
+        let asked = s.grant();
+        s.now += 3 * 3_600_000;
+        let waiting = s.waiting("", false).unwrap();
+        assert_eq!((waiting.id.as_str(), waiting.leads, waiting.go_on), (asked.key.grant.as_str(), false, true));
+        assert_eq!(waiting.since_words, "11:58");
+        assert!(waiting.leaders.is_empty());
+        assert_eq!(s.why("", false), "on its way to B");
+        assert_eq!(s.why("", true), "it answers after its current task");
+        assert_eq!(s.why("B", true), "B is offline");
+        s.send(Command::Delivered { key: asked.key.clone(), through: 0 }).await;
+        assert_eq!(s.why("", true), "no reply yet");
+        // At a limit it goes on after by itself: a wait, and an older word about it is void.
+        let limited = |n, until: Option<u64>| Command::Limited {
+            key: asked.key.clone(), n, limit: until.map(|until| Limit { until: Some(until) }),
+        };
+        s.send(limited(1, Some(s.now + 3_600_000))).await;
+        assert_eq!(s.why("", true), "at its limit until 15:58");
+        s.send(limited(3, None)).await;
+        s.send(limited(2, Some(s.now + 7_200_000))).await;
+        assert_eq!(s.why("", true), "no reply yet");
+        s.restart().await;
+        assert_eq!(s.grant(), asked);
+
+        let on = s.client("go-on", json!({"operation":"on","waiting":asked.key.grant}));
+        let late = s.call("group_chat_say", json!({"text":"Here now."}));
+        s.send(on).await;
+        let went = s.group_chat();
+        assert_eq!(went.messages.last().unwrap().text, "You went on without review.");
+        let leader = went.grant.clone().unwrap();
+        assert_eq!(leader.key.member, went.leader_id());
+        assert_eq!(went.agenda[0].needs[0].settled, None, "the question stays open");
+        // Pressed again, on another computer: it's settled, so nothing more happens.
+        s.send(s.client("go-on", json!({"operation":"again","waiting":asked.key.grant}))).await;
+        assert_eq!(s.grant(), leader);
+        assert_eq!(s.group_chat().messages, went.messages);
+        assert!(s.actor.submit(s.key.clone(), late, s.now).await.is_err());
+        assert_eq!(s.group_chat().messages, went.messages);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_bot_leads_only_once_you_choose_it_and_the_old_leader_loses_its_turn() {
+        let mut s = Script::new();
+        s.open(json!([{"bot":"extra"},{"session":"builder"}])).await;
+        let old = s.grant();
+        let waiting = s.waiting("", true).unwrap();
+        assert!(waiting.leads && !waiting.go_on);
+        assert_eq!(json!(waiting.leaders), json!([{"bot":"extra"}]));
+        s.now += 3 * 24 * 3_600_000;
+        s.restart().await;
+        assert_eq!(s.grant(), old, "no time that passes chooses for you");
+
+        let late = s.call("group_chat_plan", json!({"points":[{"id":"p","question":"Ready?","sources":sources()}]}));
+        s.send(s.client("lead", json!({"operation":"lead","leader":"extra","waiting":old.key.grant}))).await;
+        assert!(s.actor.submit(s.key.clone(), late, s.now).await.is_err());
+        s.restart().await;
+        let led = s.group_chat();
+        assert_eq!(led.leader, "extra");
+        assert_eq!(led.messages.last().unwrap().text, "You made extra the leader.");
+        assert_eq!((s.grant().kind, s.grant().key.member), (GrantKind::Plan, MemberId::Bot("extra".into())));
+        // Its own computer was away and still said it: whoever leads now stays.
+        s.send(Command::Settled { key: old.key.clone(), outcome: Settlement::Failed }).await;
+        s.send(s.client("lead", json!({"operation":"twice","leader":"lead","waiting":old.key.grant}))).await;
+        assert_eq!(s.group_chat().leader, "extra");
+
+        // A leader that ended without a word leaves a rest another one can take up.
+        s.settle(Settlement::NoReply).await;
+        s.rests(RestReason::NoAnswer);
+        s.send(s.client("lead", json!({"operation":"back","leader":"lead"}))).await;
+        assert_eq!(s.grant().key.member, MemberId::Bot("lead".into()));
+        s.plan(sources()).await;
+        s.finish().await;
+        let asked = s.prompts();
+        s.send(s.client("lead", json!({"operation":"after","leader":"extra"}))).await;
+        assert_eq!(s.prompts(), asked, "after a result, a new leader waits for a message");
+        assert_eq!(s.group_chat().state, GroupChatState::Resting);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1093,8 +1347,8 @@ mod tests {
         )
         .await;
         let r = s.group_chat();
-        assert_eq!(r.tasks[0].status, TaskStatus::Pending);
-        let task = &r.tasks[0];
+        assert_eq!(r.results[0].tasks[0].status, TaskStatus::Pending);
+        let task = &r.results[0].tasks[0];
         let sent = r
             .outbox
             .iter()
@@ -1104,22 +1358,25 @@ mod tests {
         let s = Script::new();
         s.open(json!([{"session":"builder"},{"session":"review"}]))
             .await;
-        let outcome=s.act("group_chat_finish",json!({"summary":"Build","decided":[],"open":[],"go":true,
+        let outcome=s.refused("group_chat_finish",json!({"summary":"Build","decided":[],"open":[],"go":true,
             "assignments":[{"member":{"session":"builder"},"task":"Build","dependsOn":[{"session":"review"}]},
                            {"member":{"session":"review"},"task":"Review","dependsOn":[{"session":"builder"}]}]})).await;
-        assert!(matches!(outcome, ToolOutcome::Refused { .. }));
-        assert_eq!(s.grant().kind, GrantKind::Record);
-        assert!(s.group_chat().tasks.is_empty());
+        assert!(outcome.contains("depend on each other"), "{outcome}");
+        assert!(s.group_chat().tasks().next().is_none());
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_unverified_check_cannot_put_the_group_chat_to_sleep() {
+    async fn a_wrong_wait_can_be_corrected_in_the_same_turn() {
         let s = Script::new();
         s.open(json!([])).await;
         s.plan(sources()).await;
-        s.act("group_chat_wait",json!({"need":need("a"),"operation":{"computer":"B","event":"invented"},"neededBy":7000000})).await;
-        assert_eq!(s.grant().kind, GrantKind::Record);
-        assert!(s.group_chat().checks.is_empty());
+        let wait = |event: &str| json!({"need":need("a"),"operation":{"computer":"B","event":event},"neededBy":7000000});
+        let turn = s.grant();
+        s.refused("group_chat_wait", wait("invented")).await;
+        assert_eq!(s.grant(), turn);
+        s.act("group_chat_wait", wait("feed")).await;
+        assert_eq!(s.group_chat().state, GroupChatState::WaitingForEvidence);
+        assert_eq!(s.group_chat().checks.len(), 1);
     }
     #[tokio::test(start_paused = true)]
     async fn a_bot_raises_its_hand_once_then_answers_from_memory() {
@@ -1155,11 +1412,11 @@ mod tests {
             .await;
         s.act("group_chat_finish",json!({"summary":"Keep titles","decided":[{"point":"p","text":"Keep titles","why":"Covered by the pilot","cites":{"messages":[3]}}],"open":[]})).await;
         s.closed(EndKind::Decided);
-        assert_eq!(s.group_chat().result.unwrap().decided[0].cites.messages, vec![3]);
+        assert_eq!(s.group_chat().result().unwrap().clone().decided[0].cites.messages, vec![3]);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn stopping_a_draft_or_recording_suppresses_the_unsent_prompt() {
+    async fn stopping_keeps_the_chat_and_only_a_message_takes_it_up_again() {
         let s = Script::new();
         s.send(s.client(
             "create",
@@ -1167,21 +1424,19 @@ mod tests {
         ))
         .await;
         s.send(s.client("stop", json!({"operation":"stop"}))).await;
-        assert_eq!(s.group_chat().state, GroupChatState::Closed);
-        assert!(
-            s.group_chat().messages.is_empty() && s.group_chat().outbox.is_empty() && s.group_chat().result.is_none()
-        );
+        s.rests(RestReason::Stopped);
+        assert!(s.group_chat().messages.is_empty() && s.group_chat().outbox.is_empty());
+        s.say_as_user("first", "Decide.", json!([])).await;
+        assert_eq!(s.grant().kind, GrantKind::Plan);
         let s = Script::new();
-        s.open(json!([])).await;
-        s.act("group_chat_pass", json!({})).await;
-        assert_eq!(s.grant().kind, GrantKind::Record);
-        let late = s.call(
-            "group_chat_finish",
-            json!({"summary":"Ready","open":[],"decided":[]}),
-        );
+        s.open(json!([{"session":"review"}])).await;
+        s.plan(sources()).await;
+        s.ask("review", &need("b")).await;
+        let late = s.call("group_chat_say", json!({"text":"Ready"}));
         s.send(s.client("stop", json!({"operation":"end"}))).await;
         assert!(s.actor.submit(s.key.clone(), late, s.now).await.is_err());
-        s.closed(EndKind::Stopped);
+        s.rests(RestReason::Stopped);
+        assert_eq!(s.group_chat().messages.last().unwrap().text, "You stopped the chat before review answered.");
         assert!(
             !s.group_chat()
                 .outbox
@@ -1189,6 +1444,322 @@ mod tests {
                 .any(|d| matches!(d.effect, Effect::Prompt(_))
                     && d.status == DeliveryStatus::Pending)
         );
+        // Its questions are still there.
+        s.say_as_user("on", "Go on.", json!([])).await;
+        assert!(s.grant().needs.contains(&need("b")));
+        s.ask("review", &need("b")).await;
+        s.act("group_chat_say", json!({"text":"Ready"})).await;
+        s.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_expert_that_matters_cannot_be_skipped() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"},{"session":"review"},{"bot":"extra"}])).await;
+        s.plan(json!([{"id":"a","role":"Builder"},{"id":"b","role":"Reviewer","essential":true}])).await;
+        let turn = s.grant();
+        for (tool, args) in [
+            ("group_chat_finish", json!({"summary":"Hold.","decided":[],"open":[]})),
+            ("group_chat_floor", json!({"point":"p","stage":"propose"})),
+            ("group_chat_floor", json!({"point":"p","needs":[],"decision":{"point":"p","text":"Go","why":"Fine","cites":{}}})),
+        ] {
+            let why = s.refused(tool, args).await;
+            assert!(why.contains("Reviewer hasn’t been asked"), "{why}");
+        }
+        assert_eq!(s.grant(), turn);
+        s.ask("review", &need("b")).await;
+        s.act("group_chat_say", json!({"text":"It holds."})).await;
+        // One answer is enough. No second vote is needed before the result.
+        s.finish().await;
+        assert_eq!(s.prompts(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_result_waits_for_the_answer_to_an_objection_and_its_one_reply() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"},{"session":"review"}])).await;
+        s.plan(sources()).await;
+        s.ask("review", &need("b")).await;
+        s.act("group_chat_say", json!({"text":"No.","objections":["It loses edits."]})).await;
+        let decide = json!({"summary":"Ship","decided":[{"point":"p","text":"Ship","why":"Ready","recommendation":true,"cites":{}}],"open":[]});
+        s.refused("group_chat_finish", decide.clone()).await;
+        let answer = s.grant().needs.into_iter().find(|n| n.objection.is_some()).unwrap();
+        s.ask("builder", &answer).await;
+        s.act("group_chat_say", json!({"text":"Fixed."})).await;
+        let why = s.refused("group_chat_finish", decide.clone()).await;
+        assert!(why.contains("review"), "{why}");
+        s.ask("review", &Need { rebuttal: true, ..answer }).await;
+        s.act("group_chat_pass", json!({})).await;
+        s.act("group_chat_finish", decide).await;
+        s.closed(EndKind::Decided);
+        // A recommendation starts nothing.
+        assert!(s.group_chat().tasks().next().is_none());
+    }
+
+    fn own(s: &Script, member: MemberId, prompt: &str, name: &str, mut args: Value) -> Command {
+        args["groupChat"] = json!(s.key);
+        let id = match &member {
+            MemberId::Bot(id) | MemberId::Session(id) => id,
+        };
+        Command::Tool(ToolCall {
+            operation: format!("{prompt}_{name}"),
+            conversation: format!("ses_{id}"),
+            computer: if id == "review" { "B" } else { "A" }.into(),
+            member,
+            prompt: prompt.into(),
+            grant: None,
+            work_source: None,
+            tool: serde_json::from_value(json!({"name":name,"arguments":args})).unwrap(),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_leader_plans_in_the_turn_that_opens_the_chat_or_is_asked_once_after_it() {
+        for here in [true, false] {
+            let mut s = Script::new();
+            s.open(json!([{"session":"review"}])).await;
+            let opening = s.grant();
+            assert_eq!((opening.kind, opening.key.prompt.as_str()), (GrantKind::Plan, "home"));
+            s.restart().await;
+            assert_eq!(s.grant(), opening);
+            let end = Command::Settled { key: opening.key, outcome: Settlement::NoReply };
+            let lead = MemberId::Bot("lead".into());
+            let plan = json!({"points":[{"id":"p","question":"Ready?","sources":sources()}]});
+            if here {
+                s.send(own(&s, lead, "home", "group_chat_plan", plan)).await;
+                let asked = s.group_chat();
+                s.send(end.clone()).await;
+                assert_eq!(s.group_chat().grant, asked.grant);
+            } else {
+                s.send(end.clone()).await;
+                assert_eq!(s.grant().kind, GrantKind::Plan);
+                assert_ne!(s.grant().key.prompt, "home");
+                s.plan(sources()).await;
+            }
+            s.send(end).await;
+            assert_eq!(s.grant().kind, GrantKind::Choose);
+            let plans = s.group_chat().outbox.iter()
+                .filter(|d| matches!(&d.effect, Effect::Prompt(g) if g.kind == GrantKind::Plan && !g.key.opens()))
+                .count();
+            assert_eq!(plans, usize::from(!here));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_ends_the_turn_that_opened_the_chat_even_while_it_still_runs() {
+        for planned in [false, true] {
+            let s = Script::new();
+            s.open(json!([{"session":"review"}])).await;
+            let lead = || MemberId::Bot("lead".into());
+            let plan = json!({"points":[{"id":"p","question":"Ready?","sources":sources()}]});
+            if planned {
+                s.send(own(&s, lead(), "home", "group_chat_plan", plan.clone())).await;
+            }
+            s.send(s.client("stop", json!({"operation":"stop"}))).await;
+            let mut late = own(&s, lead(), "home", "group_chat_plan", plan);
+            if let Command::Tool(call) = &mut late {
+                call.operation = "late".into();
+            }
+            let why = s.actor.submit(s.key.clone(), late, s.now).await.unwrap_err().to_string();
+            assert!(why.contains("stopped"), "{why}");
+            s.rests(RestReason::Stopped);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_leader_that_stops_by_itself_isnt_you_stopping_the_chat() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"},{"bot":"ops"}])).await;
+        s.plan(sources()).await;
+        s.settle(Settlement::Cancelled).await;
+        s.rests(RestReason::NoAnswer);
+        s.send(s.client("lead", json!({"operation":"lead","leader":"ops"}))).await;
+        assert_eq!(s.grant().key.member, MemberId::Bot("ops".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn someone_who_couldnt_join_can_be_invited_again() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.plan(json!([{"id":"a","role":"Builder"}])).await;
+        let add = json!({"additions":[{"member":{"fresh":{"title":"late","computer":"A","chat":true,"model":"small"}},"need":need("a")}],
+            "floor":{"point":"p","question":"What about a?","needs":[need("a")]}});
+        let ToolOutcome::Added { admissions: first, .. } = s.act("group_chat_add", add.clone()).await else { panic!() };
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Failed, reason: Some("It’s offline.".into()), ..first[0].clone() })).await;
+        // Nobody tries again by itself. Something new from you allows it.
+        assert!(s.refused("group_chat_add", add.clone()).await.contains("didn’t answer"));
+        s.say_as_user("retry", "It’s back.", json!([])).await;
+        s.settle(Settlement::NoReply).await;
+        let members = s.group_chat().members.len();
+        let ToolOutcome::Added { admissions: again, .. } = s.act("group_chat_add", add).await else { panic!() };
+        assert_ne!(again[0].operation, first[0].operation);
+        assert_eq!(s.group_chat().members.len(), members);
+        // A late answer to the first invitation is no answer to this one.
+        let late = Command::Admitted(AdmissionReceipt { status: Admission::Joined, ..first[0].clone() });
+        assert!(s.actor.submit(s.key.clone(), late, s.now).await.is_err());
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Joined, ..again[0].clone() })).await;
+        assert_eq!(s.group_chat().messages.iter().filter(|m| m.text == "late joined the group chat.").count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_sent_again_carries_only_what_there_was_when_it_was_given() {
+        let s = Script::new();
+        s.open(json!([])).await;
+        let grant = s.grant();
+        s.say_as_user("later", "And tags?", json!([])).await;
+        let page = service::prompt_page(&s.group_chat(), &grant);
+        assert!(page.messages.iter().all(|m| m.text != "And tags?") && !page.more);
+        s.send(Command::Delivered { key: grant.key, through: page.through }).await;
+        s.settle(Settlement::NoReply).await;
+        assert!(s.grant().question.contains("And tags?"));
+    }
+
+    /// The bot's conversation can be out of reach just when the result is written.
+    #[tokio::test(start_paused = true)]
+    async fn telling_the_bot_you_asked_is_tried_again_by_itself() {
+        struct Away(mpsc::UnboundedSender<bool>);
+        impl Dispatch for Away {
+            fn deliver(&self, _: Arc<GroupChat>, d: Delivery) -> Pending<'_, ()> {
+                Box::pin(async move {
+                    let Effect::Card { tell, .. } = d.effect else { return Ok(()) };
+                    let _ = self.0.send(tell);
+                    Err(GroupChatError::Unavailable("Its conversation is moving.".into()))
+                })
+            }
+        }
+        let mut s = Script::new();
+        let (tx, mut told) = mpsc::unbounded_channel();
+        s.actor = Runner::new(Arc::new(store::Store::new(s.home.path())), Arc::new(Away(tx)), s.directory.clone());
+        s.send(Command::Tool(ToolCall {
+            operation: "open".into(), member: MemberId::Bot("lead".into()), computer: "A".into(), conversation: "ses_lead".into(),
+            prompt: "home".into(), grant: None, work_source: None,
+            tool: GroupChatTool::GroupChatOpen(Open { name: "Review".into(), purpose: "Ready?".into(), item: None, asked: true, members: vec![] }),
+        })).await;
+        s.finish().await;
+        for _ in 0..3 {
+            assert_eq!(told.recv().await, Some(true));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_members_own_message_takes_up_a_resting_chat_once_and_never_a_stopped_one() {
+        let review = || MemberId::Session("review".into());
+        let lead = || MemberId::Bot("lead".into());
+        let s = Script::new();
+        s.open(json!([{"session":"review"}])).await;
+        s.plan(sources()).await;
+        s.finish().await;
+        let asked = s.prompts();
+        let news = own(&s, review(), "later", "group_chat_say", json!({"text":"The feed is live."}));
+        s.send(news.clone()).await;
+        s.send(news).await;
+        assert_eq!(s.prompts(), asked + 1);
+        assert_eq!(s.grant().key.member, lead());
+        assert!(s.grant().question.contains("The feed is live."));
+        let said = s.group_chat().messages.last().cloned().unwrap();
+        assert_eq!(said.turn.unwrap().prompt, "later");
+        // It allows a new plan, and the leader's own words wake nobody.
+        s.act("group_chat_plan", json!({"scopeMessage":said.sequence,"points":[{"id":"promo","question":"Announce it?","sources":[]}]})).await;
+        s.settle(Settlement::NoReply).await;
+        s.rests(RestReason::NoAnswer);
+        s.send(own(&s, lead(), "home2", "group_chat_say", json!({"text":"I’ll announce it."}))).await;
+        s.rests(RestReason::NoAnswer);
+        s.say_as_user("more", "Now.", json!([])).await;
+        s.send(s.client("stop", json!({"operation":"stop"}))).await;
+        let again = own(&s, review(), "after", "group_chat_say", json!({"text":"One more thing."}));
+        assert!(s.actor.submit(s.key.clone(), again, s.now).await.unwrap_err().to_string().contains("stopped"));
+        s.rests(RestReason::Stopped);
+        // Only the leader, or you.
+        let plan = json!({"points":[{"id":"next","question":"When?","sources":sources()}]});
+        let refused = own(&s, review(), "after", "group_chat_plan", plan.clone());
+        assert!(s.actor.submit(s.key.clone(), refused, s.now).await.is_err());
+        s.send(own(&s, lead(), "home3", "group_chat_plan", plan)).await;
+        assert_eq!(s.grant().kind, GrantKind::Choose);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn someone_still_joining_holds_up_only_their_own_question() {
+        let s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.plan(sources()).await;
+        let add = |title: &str, source: &str| json!({"additions":[{"member":{"fresh":{"title":title,"computer":"A","chat":true,"model":"small"}},"need":need(source)}],
+            "floor":{"point":"p","question":format!("What about {source}?"),"needs":[need(source)]}});
+        let ToolOutcome::Added { admissions: late, .. } = s.act("group_chat_add", add("late", "a")).await else { panic!() };
+        // The other question goes on meanwhile.
+        assert!(!s.grant().needs.contains(&need("a")));
+        let ToolOutcome::Added { admissions: lost, .. } = s.act("group_chat_add", add("lost", "b")).await else { panic!() };
+        assert!(s.group_chat().grant.is_none());
+        assert_eq!(s.group_chat().state, GroupChatState::Discussing);
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Failed, reason: Some("No such model.".into()), ..lost[0].clone() })).await;
+        assert!(s.grant().needs.contains(&need("b")));
+        s.ask("builder", &need("b")).await;
+        let joined = AdmissionReceipt { status: Admission::Joined, ..late[0].clone() };
+        s.send(Command::Admitted(joined.clone())).await;
+        s.act("group_chat_say", json!({"text":"Tags."})).await;
+        assert_eq!(s.grant().question, "What about a?");
+        s.send(Command::Admitted(joined)).await;
+        s.act("group_chat_say", json!({"text":"Titles."})).await;
+        assert_eq!(s.grant().key.member, s.group_chat().leader_id());
+        s.finish().await;
+        assert_eq!(s.group_chat().messages.iter().filter(|m| m.kind == MessageKind::Speech).count(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unresolved_choice_rests_and_a_later_message_adds_a_second_result() {
+        let mut s = Script::new();
+        s.open(json!([{"session":"builder"}])).await;
+        s.plan(sources()).await;
+        s.act("group_chat_finish", json!({"summary":"Two ways","decided":[],"open":[{"point":"p","question":"Which one?","positions":["Titles","Tags"],"cites":{}}]})).await;
+        s.closed(EndKind::Open);
+        let (first, asked) = (s.group_chat().results, s.prompts());
+        s.now += 5_000_000;
+        s.restart().await;
+        assert_eq!(s.prompts(), asked);
+        s.say_as_user("answer", "Titles.", json!([])).await;
+        assert_eq!(s.grant().kind, GrantKind::Plan);
+        s.finish().await;
+        let chat = s.group_chat();
+        assert_eq!(chat.results[..1], first);
+        assert_eq!(chat.results.len(), 2);
+        assert_ne!(chat.results[0].result.id, chat.results[1].result.id);
+        assert!(chat.results[1].result.open.is_empty());
+        let notes: Vec<_> = chat.outbox.iter().filter_map(|d| match &d.effect {
+            Effect::Note { result, .. } => Some(result::note(&chat, result).unwrap()),
+            _ => None,
+        }).collect();
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].contains("Which one?") && notes[1].contains("Hold."));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_plan_choice_or_result_rests_with_one_reason_and_asks_nobody_again() {
+        for step in ["plan", "choose", "record"] {
+            let mut s = Script::new();
+            s.open(json!([{"session":"builder"}])).await;
+            if step != "plan" {
+                s.plan(json!([{"id":"a","role":"Builder"}])).await;
+            }
+            if step == "record" {
+                for stage in [Stage::Gather, Stage::Propose] {
+                    s.ask("builder", &Need { stage, ..need("a") }).await;
+                    s.act("group_chat_say", json!({"text":"Agreed."})).await;
+                }
+                assert_eq!(s.grant().kind, GrantKind::Record);
+            }
+            if step == "plan" {
+                // Only the turn that opened the chat has a second try.
+                s.settle(Settlement::NoReply).await;
+            }
+            let asked = s.prompts();
+            s.settle(Settlement::NoReply).await;
+            s.rests(RestReason::NoAnswer);
+            let rested = s.group_chat();
+            s.now += 5_000_000;
+            s.restart().await;
+            assert_eq!(s.group_chat(), rested, "{step}");
+            assert_eq!(s.prompts(), asked);
+            assert!(rested.results.is_empty());
+        }
     }
     #[tokio::test(start_paused = true)]
     async fn restart_reattaches_to_the_delivered_prompt_and_only_acknowledged_context_is_skipped() {

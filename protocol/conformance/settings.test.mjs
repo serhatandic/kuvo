@@ -208,7 +208,7 @@ test("a model chosen on a newly joined computer counts on every computer", { tim
   assert.equal(answer.status, 200, answer.text);
   const models = answer.json;
   assert.deepEqual(models.groups.flatMap(group => group.rows.map(item => item.id)),
-    ["new-model", "title-model", "subagent-model"]);
+    ["new-model", "title-model", "subagent-model", "suggestion-model"]);
   assert.equal(row(models, "new-model").value, "automatic");
   assert.equal(existsSync(path.join(lab.home, settingsFile)), false);
   const changed = await member("PATCH", "kuvo/config", {

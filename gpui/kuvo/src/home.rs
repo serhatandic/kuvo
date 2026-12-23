@@ -193,6 +193,10 @@ impl Home {
         if sends {
             home.ask_usage_note(cx);
         }
+        // Whether you're at this computer, for its own Kuvo.
+        if live && let Some(nearest) = boxes.nearest().filter(BoxClient::here) {
+            crate::at_computer::start(nearest);
+        }
         // Links opened in the app (`kuvo-code://open`: the menu bar's Kuvo Helper opens its
         // computers and their sessions so), shown as a notification clicked would show them,
         // those from before the window was there first.
@@ -504,9 +508,9 @@ impl Home {
     fn open_notice(&mut self, open: &Open, window: &mut Window, cx: &mut Context<Self>) {
         use crate::notifications::Destination;
         let destination = open.destination();
-        // The nearest computer already lists the setup's usage and queue. A
+        // The nearest computer already lists the setup's usage, queue and group chats. A
         // notification's sender need not be reachable (or even own the account).
-        let shared = matches!(destination, Some(Destination::Usage { .. } | Destination::Item(_))) && self.boxes.nearest().is_some();
+        let shared = matches!(destination, Some(Destination::Usage { .. } | Destination::Item(_) | Destination::GroupChat(_))) && self.boxes.nearest().is_some();
         if !shared && self.slot(&open.computer) != NEAREST && self.boxes.client(&open.computer).is_none() {
             cx.activate(true);
             window.activate_window();
@@ -543,6 +547,7 @@ impl Home {
                         view.update(cx, |view, cx| view.select(Some(format!("group:{group}")), cx));
                     }
                 }
+                Some(Destination::GroupChat(group_chat)) => workspace.open_group_chat(&group_chat, window, cx),
                 Some(Destination::Session(session)) => workspace.open_session_now(session, window, cx),
                 Some(Destination::Item(item)) => workspace.open_queue_reference(item, window, cx),
                 Some(Destination::Usage { row, computer, account }) => {

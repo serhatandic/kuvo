@@ -284,6 +284,20 @@ pub(crate) async fn call_oneshot(
     params: Value,
     timeout: Duration,
 ) -> io::Result<Result<Value, SidecarError>> {
+    let never = tokio_util::sync::CancellationToken::new();
+    call_stoppable(bun, runtime_dir, env, method, params, timeout, never).await
+}
+
+/// The same, its program ended early once `stop` says so.
+pub(crate) async fn call_stoppable(
+    bun: PathBuf,
+    runtime_dir: PathBuf,
+    env: Environment,
+    method: &'static str,
+    params: Value,
+    timeout: Duration,
+    stop: tokio_util::sync::CancellationToken,
+) -> io::Result<Result<Value, SidecarError>> {
     kuvo_os::process::wait_for_background_memory().await;
     tokio::task::spawn_blocking(move || {
         let mut child = spawn_sidecar(bun, runtime_dir, env)?;
@@ -314,7 +328,14 @@ pub(crate) async fn call_oneshot(
                 .find(|v| v["id"].as_u64() == Some(1));
             let _ = tx.send(found);
         });
-        let answer = rx.recv_timeout(timeout);
+        let deadline = std::time::Instant::now() + timeout;
+        let answer = loop {
+            let answer = rx.recv_timeout(Duration::from_millis(50));
+            let waits = matches!(answer, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            if !waits || stop.is_cancelled() || std::time::Instant::now() >= deadline {
+                break answer;
+            }
+        };
         drop(stdin);
         let _ = child.stop(Duration::from_secs(1), |_| {});
         let _ = child.wait();
@@ -328,6 +349,7 @@ pub(crate) async fn call_oneshot(
                 &err_text,
                 "Cursor stopped before answering.",
             ))),
+            Err(_) if stop.is_cancelled() => Err(crate::generate::stopped()),
             Err(_) => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "Cursor didn't answer in time.",

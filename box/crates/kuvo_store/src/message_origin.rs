@@ -73,7 +73,20 @@ pub fn from_person(text: &str, metadata: Option<&Value>) -> bool {
     {
         return from == "Your answer";
     }
-    !note.is_object() && !kuvo["groupChatGrant"].is_object() && !has_automated_opening(text)
+    !note.is_object()
+        && !kuvo["groupChatGrant"].is_object()
+        && !kuvo["groupChatTask"].is_string()
+        && !has_automated_opening(text)
+}
+
+/// Kuvo's word to go on after a usage limit: the turn that stopped there is still the same one.
+pub fn goes_on(row: &serde_json::Value) -> bool {
+    row["type"] == "user" && row["metadata"]["kuvo"]["goesOn"] == true
+}
+
+/// A group chat gave this turn, for its own discussion.
+pub fn groups_word(row: &serde_json::Value) -> bool {
+    row["type"] == "user" && row["metadata"]["kuvo"]["groupChatGrant"].is_object()
 }
 
 /// A proven self-edit has no deadline. Older deferred watches did not
@@ -123,6 +136,8 @@ mod tests {
         assert!(!persons_word(&row("Of a later kind", json!({ "person": false, "hologram": {} }))));
         assert!(persons_word(&json!({ "type": "user", "text": "From before the mark" })));
         assert!(!persons_word(&row("[Message from Mira · ses_mira]\n\nHello", json!({}))));
+        assert!(!persons_word(&row("[Group Chat] Reply to everyone", json!({ "groupChatGrant": {} }))));
+        assert!(!persons_word(&row("[Group chat assignment] Build", json!({ "groupChatTask": "task_1" }))));
         assert!(!persons_word(&json!({ "type": "assistant", "text": "Hello", "metadata": { "kuvo": { "person": true } } })));
 
         let mut unsaid = None;

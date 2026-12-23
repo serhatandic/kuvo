@@ -2,7 +2,7 @@
 
 use super::{Conversation, Shared};
 use crate::{
-    generate::{Collect, prompt_input},
+    generate::{Collect, OneOff, prompt_input},
     session::{ModelRef, SessionContext, Thread},
 };
 use std::{
@@ -10,6 +10,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
 
 const ANSWER: Duration = Duration::from_secs(120);
 const CLOSE: Duration = Duration::from_secs(15);
@@ -18,7 +19,8 @@ pub(super) async fn answer(
     shared: Arc<Shared>,
     prompt: String,
     model: Option<ModelRef>,
-) -> io::Result<String> {
+    stop: CancellationToken,
+) -> io::Result<OneOff> {
     let scratch = shared.home.run().join("agents/tmp");
     kuvo_store::files::private_folder(&scratch)?;
     let folder = tempfile::tempdir_in(&scratch)?;
@@ -43,7 +45,7 @@ pub(super) async fn answer(
     let input = prompt_input(message, prompt, model);
     let answer = async {
         let turn = conversation.start(input, sink.clone()).await?;
-        match sink.result(ANSWER).await {
+        match sink.result(ANSWER, &stop).await {
             Ok(text) => Ok(text),
             Err(error) => {
                 if matches!(
@@ -58,5 +60,5 @@ pub(super) async fn answer(
     }
     .await;
     let _ = tokio::time::timeout(CLOSE, conversation.close(false)).await;
-    answer
+    answer.map(OneOff::from)
 }

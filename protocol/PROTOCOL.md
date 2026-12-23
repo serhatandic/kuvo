@@ -561,6 +561,23 @@ sent to the box that lists `to`.
   most 18 parts and 512 KiB together); each resend sends every part again. To any other box, its
   text and a note's words are cut to fit, and the cut is said in the text itself.
 
+### Whether you're at a computer
+
+`person.at-computer`. One answer for the setup: here, away since, or not known.
+
+- **The app and its own box.** The app follows `kuvo/at-computer/app/events?app=<id>` for as long as
+  it's open. Each time the line says `{idleAfter}`, it posts how it stands to `kuvo/at-computer/app`,
+  and again only when that changes: here, away since the last input (locked, asleep, or unused for
+  `idleAfter` ms), or unknown where the system doesn't say. What it said counts only while it
+  follows; `left` marks a session or computer that's ending, which stands with the app closed. Post
+  "away" before the computer sleeps, and wait for the answer: it comes once the others were sent it
+  (`told`), or after a moment.
+- **Between computers.** `atComputer: {state, for?, offset?, left?, ask?}` goes on a change, and once as
+  two computers connect (`ask` wants the other's back). `for` is how long ago in ms, never a clock's time.
+- **The answer.** One computer in use is enough. One lost while in use, or whose app closed, makes it
+  not known for a day; one that said away stays away while it's gone. Nothing else is sent or kept:
+  never which app is used, what for or where.
+
 ### Calls, starts and rows
 
 - **Calls** (`work.elsewhere`). A call runs `list_sessions`, `stop_session`, `compact_session` or
@@ -580,11 +597,21 @@ sent to the box that lists `to`.
   (45 s for a start, 20 s for a read) the tool says it couldn't confirm, so nothing starts late or
   twice.
 - **Rows** push sessions whose lead lives on the receiver; an empty `leads` clears them.
-- **Group chats** (`group_chats.v1`). Each remote host contributes all open group chats and up to
-  32 closed group chats to the live list. For more closed group chats, call
-  `GET kuvo/group_chats?host=<key>&before=<id>` with that host’s last closed group chat ID.
+- **Group chats** (`group_chats.v2`). Each remote host contributes all group chats that work or wait and up to
+  32 at rest (`state: "resting"`) to the live list. For more of those, call
+  `GET kuvo/group_chats?host=<key>&before=<id>` with that host’s last resting group chat ID.
   Continue with the last ID of each full page. The detail route still accepts
   any saved group chat link. Use the detail revision for actions.
+  Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
+  `result` is the latest one. `rest` says why nothing goes on.
+  `asks` is what the chat asks the person, in the shape of a conversation’s asks: the questions its
+  results leave to them (`question:<result>:<n>`), then who does what (`split:<result>`).
+  `POST kuvo/group_chats/:id/answer` answers one, from any computer. A question’s answer is also a
+  message of the person, with the question as `answers`. The host tells each once as a notice
+  (`question` or `permission`, `data.requestSession` the chat’s ID, no `session`), which leaves
+  every bell with the ask. `waiting` says who the chat waits for
+  before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
+  `limit` with `until`).
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
   another box takes its turn in its own conversation there, and only words travel: the home tells
   that conversation the chat's new lines once per turn id and sends back its answer. A bot busy
@@ -642,6 +669,15 @@ source only once the item is listed where it lives now.
 A bot's whole folder moves, its memory with it: `MEMORY.md` and `memory/` (one file per subject).
 The box of the computer it lives on gives that memory to whichever agent runs it, up to 8 KB of
 `MEMORY.md`; a client only shows and edits the files ([A bot's memory](../docs/architecture/bot-memory.md)).
+With `bots.memory`, a client reads the page with `memory=apart` and the notes from
+`kuvo/bots/:id/memory`: the list with the revision it has, then only the texts that changed. A save's
+409 has both versions; a client asks which to keep and never saves over the other by itself.
+With `bots.memory.remove`, `DELETE kuvo/bots/:id/memory` puts a note in its computer's trash and
+`POST …/memory/restore` puts it back, by an ID the client chose when it removed it.
+With `bots.job-base`, a job is saved the same way: `PATCH kuvo/bots/:id` takes `jobBase`, the job
+`jobDetails` was written from, and its 409 has both versions and who changed it.
+With `work=short` the page carries only the work it shows, and the older sessions are read a page at
+a time.
 
 ## Conversations
 
@@ -1165,12 +1201,17 @@ counts nothing itself. The feeds list the latest that ended (60 sessions, 100 su
 to (`work.finished.pages`: `kuvo/work/background/<session>/finished`, `kuvo/work/subagents/<session>/done`). A session on a computer that can't be reached is in
 `activity.lastSeenSessions`, never in `finished`: draw it as away, with `activity.awayWords`.
 
-- A bot's `state` is the first of these that holds: `needsYou`; `thinking`; `working`; `blocked`
+- A bot's `state` is what the bot itself does, which its face acts out; its sessions' and
+  subagents' work is only counted (`working`: "1 at work" and the green mark). It's the first of
+  these that holds: `needsYou` (it or a session of its waits on you); `thinking` and `working` (its
+  own conversation's turn); `blocked` with nothing at work
   (its own conversation's last turn stopped on an error or a limit, not seen and not run since; a
   session it started that failed is no news of the bot's: its own row says it); `done` (a turn
   ended well that you haven't seen);
-  `asleep`; `idle`. Vectors: `box/test/fixtures/bot-states.json`. `longWork` beside `done`: the
-  work it ended took ten minutes or more, as this box saw it.
+  `asleep`; `idle`. So `working` may be above 0 with any of the last three: whether anything of a
+  bot is at work is `working`, never `state`. A box from before this said its sessions' work as
+  the bot's `state`. Vectors: `box/test/fixtures/bot-states.json`. `longWork` beside `done`: the
+  bot's own work it ended took ten minutes or more, as this box saw it.
 - A bot shows offline while its computer's `reach` is `away`: that's the client's to show. Seen
   (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client.
 
@@ -1460,7 +1501,8 @@ handshake; older receivers ignore it.
 - Offer Open only for a session or a supported `data.open` destination. Both the bell and a
   system notification use `usage:<limits row>|<computer key>|<Accounts row>` to select that plan
   on the shared rail, falling back to the named computer’s Accounts row. The sender can be a
-  different computer. `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace ›
+  different computer. `group_chat:<id>:<host key>` opens a group chat, whose own card has the ask.
+  `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace ›
   Skills. A `skill-updates` notice has one body naming the skills with new versions; it is told once
   per check that finds versions not told before, and never twice for the same versions.
 - An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or

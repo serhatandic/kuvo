@@ -247,6 +247,28 @@ impl BotEngine {
         crate::queue::limit::automatic_resume(&self.engine, session, error).await
     }
 
+    /// Whether a turn that ended at a limit at `ended` goes on by itself, as its queue is now.
+    pub async fn limit_goes_on(&self, session: &str, ended: u64) -> bool {
+        crate::queue::limit::goes_on_still(&self.engine, session, ended).await
+    }
+
+    /// Whether the conversation is held at a usage limit or cap it goes on after by itself: when,
+    /// where that's known.
+    pub async fn limit_until(&self, session: &str) -> Option<Option<u64>> {
+        let queue = self.engine.queues.get(session).await.ok()?;
+        queue.limit_until()
+    }
+
+    /// Told as any conversation's queue changes.
+    pub fn queue_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.engine.queues.changes()
+    }
+
+    /// Told as any conversation stops at a limit or goes on.
+    pub fn limit_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.engine.queues.limit_changes()
+    }
+
     /// Why the conversation's line is held at a usage limit, in words; none where it isn't.
     pub async fn limit_stop(&self, session: &str) -> Option<String> {
         let queue = self.engine.queues.get(session).await.ok()?;

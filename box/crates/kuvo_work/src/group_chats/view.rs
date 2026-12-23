@@ -10,12 +10,16 @@ use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsCandidatesStatus200CandidatesItemPersonMember as Pick,
     GetKuvoGroupChatsIdStatus200Actions as Actions, GetKuvoGroupChatsIdStatus200MembersItem as Seat,
     GetKuvoGroupChatsIdStatus200Page as Page, GetKuvoGroupChatsIdStatus200PageMessagesItem as Line,
+    GetKuvoGroupChatsIdStatus200Rest as Resting, GetKuvoGroupChatsIdStatus200RestReason as Reason,
     GetKuvoGroupChatsIdStatus200Result as ResultCard, GetKuvoGroupChatsIdStatus200ResultNote as Note,
     GetKuvoGroupChatsIdStatus200ResultNoteStatus as Saved,
     GetKuvoGroupChatsIdStatus200ResultTasksItem as Part, GetKuvoGroupChatsIdStatus200Wait as Waiting,
+    GetKuvoGroupChatsIdStatus200WaitingKind as WaitingKind,
     GetKuvoGroupChatsStatus200ComputersItem as Computer,
 };
 pub(super) use kuvo_protocol::routes::types::{
+    GetKuvoGroupChatsIdStatus200Waiting as WaitingFor,
+    GetKuvoGroupChatsIdStatus200WaitingWhy as Why,
     GetKuvoGroupChatsStatus200ComputersItemFreshness as Freshness,
     GetKuvoGroupChatsStatus200GroupChatsItemGroupChat as Link,
 };
@@ -209,12 +213,137 @@ fn status(group_chat: &GroupChat) -> &'static str {
         GroupChatState::Discussing => "Discussing",
         GroupChatState::WaitingForEvidence => "Waiting for a check",
         GroupChatState::Recording => "Writing the result",
-        GroupChatState::Closed => match group_chat.result.as_ref().map(|r| r.end) {
-            Some(EndKind::Decided) => "Decided",
-            Some(EndKind::Stopped) => "Stopped by you",
-            Some(EndKind::Open) => "Still open",
-            _ => "Incomplete",
+        GroupChatState::Resting => match group_chat.rest.as_ref().map(|r| r.reason) {
+            Some(RestReason::Stopped) => "Stopped by you",
+            Some(RestReason::Answered) => "Answered",
+            _ => match group_chat.result().map(|r| r.end) {
+                Some(EndKind::Decided) => "Decided",
+                Some(EndKind::Stopped) => "Stopped by you",
+                Some(EndKind::Open) => "Still open",
+                _ => "Incomplete",
+            },
         },
+    }
+}
+
+/// Said only when something that was expected didn't happen.
+fn rest_words(group_chat: &GroupChat) -> Option<String> {
+    let rest = group_chat.rest.as_ref()?;
+    let name = rest.member.as_ref().and_then(|id| group_chat.member(id)).map_or("The leader", |m| &m.name);
+    let what = match rest.reason {
+        RestReason::NoAnswer if !group_chat.messages.iter().any(|m| m.kind == MessageKind::Question) => {
+            format!("{name} stopped before it asked anyone.")
+        }
+        RestReason::NoAnswer => format!("{name} stopped without a result."),
+        RestReason::Failed => format!("{name} couldn’t go on."),
+        RestReason::Unavailable => format!("{name} is unavailable."),
+        RestReason::Result | RestReason::Answered | RestReason::Stopped | RestReason::Earlier => return None,
+    };
+    Some(format!("{what} A message takes it up again."))
+}
+
+/// Its turn has begun there.
+fn delivered(group_chat: &GroupChat, grant: &Grant) -> bool {
+    group_chat.outbox.iter().any(|d| d.id == grant.key.grant && d.status == DeliveryStatus::Accepted)
+}
+fn limit<'a>(group_chat: &'a GroupChat, grant: &Grant) -> Option<&'a Limit> {
+    group_chat.limited.as_ref().filter(|l| l.grant == grant.key.grant)?.limit.as_ref()
+}
+
+/// Nobody works: whoever has the turn hasn't begun, or stopped at a usage limit, or is still joining.
+fn waits(group_chat: &GroupChat) -> bool {
+    match &group_chat.grant {
+        Some(grant) => !delivered(group_chat, grant) || limit(group_chat, grant).is_some(),
+        None => group_chat.joining().next().is_some(),
+    }
+}
+
+pub(super) const AFTER_ITS_TASK: &str = "it answers after its current task";
+
+/// Who it waits for and why, from what's confirmed. How long it takes says nothing by itself.
+pub(super) fn waiting_for(group_chat: &GroupChat, lookup: impl Fn(&str, Option<&String>) -> Computer, facts: &Facts) -> Option<WaitingFor> {
+    let moment = |at| kuvo_store::time_labels::card_moment(at, facts.now, &facts.zone).map(|t| t.words).unwrap_or_default();
+    let place = |m: &Member| lookup(m.admission.computer.as_deref().unwrap_or(""), m.computer_name.as_ref());
+    let away = |c: &Computer| c.freshness == Freshness::Unavailable;
+    if let Some(grant) = &group_chat.grant {
+        let id = &grant.key.member;
+        let computer = place(group_chat.member(id)?);
+        let limit = limit(group_chat, grant).filter(|l| l.until.is_none_or(|until| until > facts.now));
+        let until = limit.and_then(|l| l.until);
+        let (why, words) = if away(&computer) {
+            (Why::Offline, format!("{} is offline", computer.name))
+        } else if limit.is_some() {
+            (Why::Limit, until.map_or_else(|| "at its usage limit".into(), |at| format!("at its limit until {}", moment(at))))
+        } else if delivered(group_chat, grant) {
+            (Why::NoReply, "no reply yet".into())
+        } else if facts.arrived {
+            (Why::Queued, AFTER_ITS_TASK.into())
+        } else {
+            (Why::Sending, format!("on its way to {}", computer.name))
+        };
+        let leads = *id == group_chat.leader_id();
+        return Some(WaitingFor {
+            id: grant.key.grant.clone(),
+            kind: WaitingKind::Turn,
+            member: pick(id),
+            leads,
+            since: grant.since.into(),
+            since_words: moment(grant.since),
+            why,
+            why_words: words,
+            until: until.map(Into::into),
+            go_on: !leads,
+            leaders: if leads { group_chat.leaders().map(pick).collect() } else { vec![] },
+        });
+    }
+    let (m, since) = group_chat.joining().find_map(|m| Some((m, m.invited_at?)))?;
+    let computer = place(m);
+    let (why, words) = if away(&computer) {
+        (Why::Offline, format!("{} is offline", computer.name))
+    } else {
+        (Why::Sending, "it hasn’t joined yet".into())
+    };
+    Some(WaitingFor {
+        id: m.admission.operation.clone(),
+        kind: WaitingKind::Joining,
+        member: pick(m.admission.member.as_ref()?),
+        leads: false,
+        since: since.into(),
+        since_words: moment(since),
+        why,
+        why_words: words,
+        until: None,
+        go_on: true,
+        leaders: vec![],
+    })
+}
+
+/// What only this computer's service knows of a chat.
+pub struct Facts {
+    pub now: u64,
+    pub zone: jiff::tz::TimeZone,
+    /// The live turn's computer has it.
+    pub arrived: bool,
+}
+
+/// What goes on, in one sentence. Whose turn it is names them.
+fn doing(group_chat: &GroupChat) -> String {
+    let Some(grant) = &group_chat.grant else {
+        return status(group_chat).into();
+    };
+    let member = group_chat.member(&grant.key.member);
+    let name = member.map_or("A member", |m| &m.name);
+    if waits(group_chat) {
+        return match member.and_then(|m| m.computer_name.as_ref()) {
+            Some(computer) => format!("Waiting for {name} on {computer}"),
+            None => format!("Waiting for {name}"),
+        };
+    }
+    match grant.kind {
+        GrantKind::Speak | GrantKind::Mention => format!("{name} is answering…"),
+        GrantKind::Plan => format!("{name} is planning…"),
+        GrantKind::Choose => format!("{name} is choosing the next step…"),
+        GrantKind::Record => format!("{name} is writing the result…"),
     }
 }
 /// A chat's newest message in one plain line, after who said it: "Mira: The build passed." What it
@@ -250,24 +379,25 @@ pub fn summary(group_chat: &GroupChat, host_name: String, now: u64) -> GroupChat
         leader: group_chat.leader.clone(),
         name: group_chat.name.clone(),
         state: group_chat.state,
-        end: group_chat.result.as_ref().map(|r| r.end),
+        end: group_chat.result().map(|r| r.end),
         revision: group_chat.revision.into(),
         activity_at: activity_at.into(),
         activity: last_line(group_chat).unwrap_or_else(|| status(group_chat).into()),
         time_words: when(activity_at, now),
         unread: last.is_some_and(|m| m.sequence > group_chat.viewed_through),
-        attention: group_chat
-            .result
-            .as_ref()
-            .filter(|r| r.fallback)
-            .map(|_| "Partial result".into()),
+        waits_for_you: Some(asks::waiting(group_chat).len().into()),
+        waiting: Some(waits(group_chat)),
+        attention: rest_words(group_chat),
+        status: if group_chat.state == GroupChatState::Resting { String::new() } else { doing(group_chat) },
         freshness: Freshness::Fresh,
         notice: None,
     }
 }
 
-fn result(group_chat: &GroupChat, r: &GroupChatResult) -> Reply<ResultCard> {
-    let tasks = group_chat
+fn result(group_chat: &GroupChat, index: usize, waiting: &[asks::Waits], now: u64) -> Reply<ResultCard> {
+    let recorded = &group_chat.results[index];
+    let r = &recorded.result;
+    let tasks = recorded
         .tasks
         .iter()
         .map(|t| Part {
@@ -277,10 +407,10 @@ fn result(group_chat: &GroupChat, r: &GroupChatResult) -> Reply<ResultCard> {
             depends_on: t.depends_on.clone(),
             status: t.status,
             words: match t.status {
-                TaskStatus::Proposed => "Proposed",
+                TaskStatus::Proposed => "",
                 TaskStatus::Pending => "Waiting to start",
-                TaskStatus::Started => "Started",
-                TaskStatus::Completed => "Completed",
+                TaskStatus::Started => "Working",
+                TaskStatus::Completed => "Done",
                 TaskStatus::Failed => "Failed",
                 TaskStatus::Refused => "Declined",
                 TaskStatus::Cancelled => "Cancelled",
@@ -289,9 +419,12 @@ fn result(group_chat: &GroupChat, r: &GroupChatResult) -> Reply<ResultCard> {
         })
         .collect();
     let note = group_chat.outbox.iter().find_map(|d| {
-        let Effect::Note(item) = &d.effect else {
+        let Effect::Note { item, result } = &d.effect else {
             return None;
         };
+        if *result != r.id {
+            return None;
+        }
         let number = item.number;
         let (status, words) = match d.status {
             DeliveryStatus::Pending => (Saved::Pending, format!("Waiting to save to #{number}")),
@@ -310,16 +443,38 @@ fn result(group_chat: &GroupChat, r: &GroupChatResult) -> Reply<ResultCard> {
             words,
         })
     });
+    let mut open = vec![];
+    for (i, q) in r.open.iter().enumerate() {
+        let waits = waiting.iter().any(|w| matches!(w, asks::Waits::Question(of, n) if of.result.id == r.id && *n == i));
+        let own = recorded.answers.iter().find(|a| a.question == i).and_then(|a| Some((a.text.clone()?, "You".into(), a.at)));
+        let answer = own.or_else(|| {
+            let later = asks::later(group_chat, index, &q.point)?;
+            let text = later.result.decided.iter().find(|d| d.point == q.point)?.text.clone();
+            let leader = group_chat.member(&MemberId::Bot(later.leader.clone()))?.name.clone();
+            Some((text, leader, later.at))
+        });
+        let mut shown = serde_json::json!({
+            "id":format!("open_{i}"),"point":q.point,"question":q.question,"missing":q.missing,"cites":q.cites,
+            "positions":super::result::positions(group_chat, q),
+            "forYou":waits.then_some(true),
+            "answer":answer.map(|(text, by, at)| serde_json::json!({"text":text,"by":by,"at":at,"timeWords":when(at, now)})),
+        });
+        // (What it doesn't have is left out: a client takes no null.)
+        shown.as_object_mut().expect("made here").retain(|_, value| !value.is_null());
+        open.push(shown);
+    }
     Ok(ResultCard {
         id: r.id.clone(),
+        at: recorded.at.into(),
+        leader: recorded.leader.clone(),
+        newer: group_chat.results.get(index + 1).map(|next| next.result.id.clone()),
         end: r.end,
         fallback: r.fallback,
         summary: r.summary.clone(),
         decided: serde_json::from_value(serde_json::to_value(&r.decided)?)?,
-        open: serde_json::from_value(serde_json::to_value(&r.open)?)?,
+        open: serde_json::from_value(open.into())?,
         tasks,
         note,
-        answer_conversation: None,
     })
 }
 
@@ -341,7 +496,7 @@ pub fn page(group_chat: &GroupChat, after: u64) -> (&[Message], bool) {
     (&rest[..count], count < rest.len())
 }
 
-pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<GroupChatDetail> {
+pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts) -> Reply<GroupChatDetail> {
     let computers = computers(reader);
     let lookup = |key: &str, name: Option<&String>| {
         computers
@@ -355,7 +510,7 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
                 notice: Some("Computer unavailable".into()),
             })
     };
-    let now = reader.now() as u64;
+    let now = facts.now;
     let view = reader.view();
     let members = group_chat
         .members
@@ -430,6 +585,7 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
             mentions: (!m.mentions.is_empty()).then(|| m.mentions.iter().map(pick).collect()),
             attachments: (!m.attachments.is_empty()).then(|| m.attachments.clone()),
             result_id: m.result_id.clone(),
+            answers: m.answers.clone(),
         })
         .collect();
     let stage = group_chat
@@ -451,7 +607,9 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
             needed_by: c.wait.needed_by.into(),
             computer: lookup(&c.wait.operation.computer, None),
         });
-    let live = group_chat.state != GroupChatState::Closed;
+    let live = group_chat.state != GroupChatState::Resting;
+    let waiting = asks::waiting(group_chat);
+    let results = (0..group_chat.results.len()).map(|i| result(group_chat, i, &waiting, now)).collect::<Reply<Vec<_>>>()?;
     Ok(GroupChatDetail {
         sequence: group_chat.revision.into(),
         summary: summary(group_chat, computers[0].name.clone(), now),
@@ -471,19 +629,27 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
             }
             .into()
         }),
-        status: if let Some(grant) = &group_chat.grant
-            && let Some(member) = group_chat.member(&grant.key.member)
-        {
-            let name = &member.name;
-            match grant.kind {
-                GrantKind::Speak | GrantKind::Mention => format!("{name} is answering…"),
-                GrantKind::Plan => format!("{name} is planning…"),
-                GrantKind::Choose => format!("{name} is choosing the next step…"),
-                GrantKind::Record => format!("{name} is writing the result…"),
-            }
-        } else {
-            status(group_chat).into()
-        },
+        status: doing(group_chat),
+        rest: group_chat.rest.as_ref().map(|rest| Resting {
+            reason: match rest.reason {
+                RestReason::Result => Reason::Result,
+                RestReason::Answered => Reason::Answered,
+                RestReason::Stopped => Reason::Stopped,
+                RestReason::NoAnswer => Reason::NoAnswer,
+                RestReason::Failed => Reason::Failed,
+                RestReason::Unavailable => Reason::Unavailable,
+                RestReason::Earlier => Reason::Earlier,
+            },
+            at: rest.at.into(),
+            member: rest.member.as_ref().map(pick),
+            words: rest_words(group_chat),
+            leaders: match rest.reason {
+                RestReason::NoAnswer | RestReason::Failed | RestReason::Unavailable => Some(group_chat.leaders().map(pick).collect::<Vec<_>>())
+                    .filter(|l| !l.is_empty()),
+                _ => None,
+            },
+        }),
+        waiting: waiting_for(group_chat, lookup, facts),
         wait,
         page: Some(Page {
             after: after.into(),
@@ -491,7 +657,8 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
             more,
             messages,
         }),
-        result: group_chat.result.as_ref().map(|r| result(group_chat, r)).transpose()?,
+        result: results.last().cloned(),
+        results,
         deliveries: group_chat
             .receipts
             .iter()
@@ -501,17 +668,12 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64) -> Reply<Grou
             })
             .collect(),
         actions: Actions {
-            send: live,
+            send: true,
             stop: live,
             viewed: true,
-            start_work: !live
-                && group_chat
-                    .result
-                    .as_ref()
-                    .is_some_and(|r| !r.fallback && r.end != EndKind::Stopped)
-                && !group_chat.tasks.is_empty()
-                && group_chat.tasks.iter().all(|t| t.status == TaskStatus::Proposed),
         },
+        asks: Some(asks::cards(group_chat)).filter(|a| !a.is_empty())
+            .map(|a| serde_json::from_value(a.into())).transpose()?,
     })
 }
 
@@ -525,11 +687,17 @@ pub fn stale(d: &mut GroupChatDetail, c: &Computer) {
     d.speaker = None;
     d.speaker_prompt = None;
     d.line = None;
+    if let Some(waiting) = &mut d.waiting {
+        waiting.go_on = false;
+        waiting.leaders.clear();
+    }
+    if let Some(rest) = &mut d.rest {
+        rest.leaders = None;
+    }
     d.actions = Actions {
         send: false,
-        stop: d.summary.state != GroupChatState::Closed,
+        stop: d.summary.state != GroupChatState::Resting,
         viewed: false,
-        start_work: false,
     };
 }
 
@@ -643,6 +811,6 @@ pub fn resolve(
         },
         unavailable: reason,
         read_through: 0,
-        answer_by: None,
+        invited_at: None,
     })
 }

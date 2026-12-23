@@ -16,7 +16,7 @@ use gpui::{
 use smallvec::SmallVec;
 
 use super::{InlineBlock, TextField};
-use crate::theme::{ActiveTheme, MONO_FONT, TypeSize, UI_FONT};
+use crate::theme::{ActiveTheme, MONO_FONT, TextRole, TypeSize, UI_FONT};
 
 /// The type a field's text is set in: its size (the body's unless told otherwise) and, where it
 /// has one of its own, its weight.
@@ -68,7 +68,15 @@ pub(super) fn dots(text: &str) -> String {
 }
 
 fn row_height(line: &WrappedLine, body: Pixels) -> Pixels {
-    if line.unwrapped_layout.font_size == TypeSize::Title.size() { TypeSize::Title.line_height() } else { body }
+    let size = line.unwrapped_layout.font_size;
+    if size == TypeSize::Title.size() {
+        TypeSize::Title.line_height()
+    } else if size > TypeSize::Body.size() {
+        // (A heading in Markdown.)
+        body.max(TextRole::ReadingTitle.line_height())
+    } else {
+        body
+    }
 }
 
 impl Drop for Layout {
@@ -334,15 +342,15 @@ fn shape_runs(
     };
     let runs = runs_of(text.len(), marked, color, apart, accent, run);
     let line_height = kind.size.line_height();
-    let shape = |text: &str, size: TypeSize, runs: &[TextRun]| {
-        window.text_system().shape_text(SharedString::from(text.to_string()), size.size(), runs, width, None).unwrap_or_default()
+    let shape = |text: &str, size: Pixels, runs: &[TextRun]| {
+        window.text_system().shape_text(SharedString::from(text.to_string()), size, runs, width, None).unwrap_or_default()
     };
     let lines = if let Some(ink) = kind.ink {
         let mut lines = SmallVec::<[WrappedLine; 1]>::new();
         super::markdown::paragraphs(text, runs, ink, kind.size, |line, size, runs| lines.extend(shape(line, size, runs)));
         lines
     } else {
-        shape(text, kind.size, &runs)
+        shape(text, kind.size.size(), &runs)
     };
     let mut starts = Vec::with_capacity(lines.len());
     let mut tops = Vec::with_capacity(lines.len());
@@ -453,7 +461,7 @@ impl Element for TextElement {
             style.size.height = line_height.into();
             return (window.request_layout(style, [], cx), ());
         };
-        let text = field.content.clone();
+        let text = field.offered().map_or_else(|| field.content.clone(), ToString::to_string);
         let block_sizes = field.blocks().iter().map(|block| (block.range.clone(), block.height.clone())).collect::<Vec<_>>();
         let height_limit = field.height_limit();
         let layout_id = window.request_measured_layout(style, move |known, available, window, _cx| {
@@ -481,6 +489,7 @@ impl Element for TextElement {
             };
             Size { width: width.unwrap_or_default(), height }
         });
+        self.field.update(cx, |field, _| field.laid = Some(layout_id));
         (layout_id, ())
     }
 
@@ -501,7 +510,7 @@ impl Element for TextElement {
             let showing_placeholder = field.content.is_empty() && field.marked.is_none();
             let atoms = if showing_placeholder { Vec::new() } else { field.atoms() };
             let (text, color) = if showing_placeholder {
-                (field.placeholder.to_string(), colors.text_faint)
+                (field.offered().unwrap_or(&field.placeholder).to_string(), colors.text_faint)
             } else {
                 (if field.masked { dots(&field.content) } else { field.shown_text(&atoms) }, if field.disabled { colors.text_faint } else if field.inline && field.error.is_some() { colors.danger } else { colors.text })
             };
@@ -526,7 +535,8 @@ impl Element for TextElement {
                 kind,
                 wrap,
                 origin: bounds.origin,
-                content_height: if showing_placeholder { line_height } else { content_height },
+                // (An offer is as tall as its words; a placeholder is one line.)
+                content_height: if showing_placeholder && field.offered().is_none() { line_height } else { content_height },
                 masked: field.masked,
             };
             let caret_at = if showing_placeholder {
@@ -613,6 +623,8 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let colors = cx.theme().colors.clone();
+        // (Where it was laid out is this frame's only.)
+        self.field.update(cx, |field, _| field.laid = None);
         let focus = self.field.read(cx).focus.clone();
         // A field that isn't focused keeps its selection, greyed, as macOS does.
         let selection_color = if focus.is_focused(window) { colors.selection } else { colors.pressed };

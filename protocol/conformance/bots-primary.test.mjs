@@ -73,6 +73,9 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
   assertCoordinator(instructions(a, bot));
   assert.match(instructions(a, bot), /setup-state\.json/);
   assert.match(bot.jobDetails, /kuvo_help/);
+  const page = await ask("GET", `kuvo/bots/${bot.id}/page?memory=apart`, undefined, headers);
+  assert.equal(page.status, 200, page.text);
+  assert.deepEqual([page.json.jobBy, page.json.jobChanged], ["kuvo", undefined]);
   assert.equal(bot.model, undefined);
   assert.equal((await ask("GET", "kuvo/bots")).json.bots.length, 1);
   assert.equal((await ask("GET", "kuvo/bots")).json.primaryOnboardingDone, false);

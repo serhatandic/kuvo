@@ -394,6 +394,25 @@ fn asked_in(mut notice: Notice, group: Option<&str>, name: Option<&str>) -> Noti
     notice
 }
 
+/// The notice of what a group chat itself asks. It's answered in the chat, where it opens.
+pub(crate) fn group_chat_notice(ask: &crate::group_chats::OpenAsk) -> Notice {
+    let chat = &ask.group_chat;
+    Notice {
+        title: ask.chat.clone(),
+        body: Some(masked(&ask.words)),
+        category: if ask.work { "permission" } else { "question" }.into(),
+        thread: Some(chat.id.to_string()),
+        data: Map::from_iter([
+            ("request".into(), json!(ask.id)),
+            ("requestSession".into(), json!(chat.id)),
+            ("always".into(), json!("0")),
+            ("answerable".into(), json!("0")),
+            ("open".into(), json!(format!("group_chat:{}:{}", chat.id, chat.host))),
+        ]),
+        ..Notice::default()
+    }
+}
+
 impl News<'_> {
     // A subagent's request shows in the session that started it.
     async fn shown(&self, id: &str) -> Option<Value> {

@@ -354,9 +354,9 @@ impl AskCard {
                 };
                 continue;
             }
-            if let Some((bot, faces)) = change.bot.as_deref().zip(self.faces.as_ref()) {
+            if let Some(face) = self.faces.as_ref().and_then(|faces| faces(change.bot.as_deref().unwrap_or(&change.key), px(20.), cx)) {
                 let id = self.named(&format!("proposal-{}", change.key));
-                let row = kuvo_ui::AskRow::new(id, faces(bot, px(20.)), change.title.clone(), change.now.clone().unwrap_or_default());
+                let row = kuvo_ui::AskRow::new(id, face, change.title.clone(), change.now.clone().unwrap_or_default());
                 card = card.row(match change.small.clone() {
                     Some(small) => row.small(small),
                     None => row,

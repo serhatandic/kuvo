@@ -247,6 +247,7 @@ fn working() -> impl IntoElement {
         (Look::Work, says("Waiting for a subagent:", "Look for what still reads the old settings file", true)),
         (Look::You, LineWords::plain("Needs your answer")),
         (Look::Shut, noted(says("Ran", "the tests", false), "no word for 2 min")),
+        (Look::Shut, LineWords { strong: true, ..says("Waiting for Neon", "since 12:58 · no reply yet", false) }),
         // (Its words have gone into its reply.)
         (Look::Rest, LineWords::default()),
     ];
@@ -390,6 +391,7 @@ fn opens(cx: &App) -> impl IntoElement {
             .child(kuvo_ui::Keystrokes::new("⌘⇧M"))
             .child(kuvo_ui::Keystrokes::new("⌘K ⌘S"))
             .child(kuvo_ui::KeyCap::key("Esc"))
+            .child(kuvo_ui::KeyButton::new("key-tab", "Tab", "Use this suggestion"))
             .into_any_element(),
         line()
             .child(label("Steps", cx))

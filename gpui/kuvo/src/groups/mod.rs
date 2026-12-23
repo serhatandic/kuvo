@@ -505,7 +505,7 @@ impl GroupsView {
             (Shown::Edit(id), Some(moves)) if self.group(id).is_some() => {
                 let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Group, id);
                 Some(field_row("group-computer", "Computer", "",
-                    crate::moves::MovesView::settings_picker(moves, "group-computer", self.this_box.clone(), target, None, cx), false, true))
+                    crate::moves::MovesView::settings_picker(moves, "group-computer-popover".into(), crate::model_picker::setting_trigger("group-computer", self.this_box.clone()), self.this_box.clone(), target, None, cx).align_right().into_any_element(), false, true))
             }
             _ => None,
         };
