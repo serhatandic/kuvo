@@ -51,6 +51,9 @@ struct Common {
     /// Each choice as this computer and the setup last agreed.
     #[serde(default)]
     agreed: Map<String, Value>,
+    /// What each is here where the setup has never had one, so a later change is told from it.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    alone: Map<String, Value>,
     /// Each choice made here that the main computer hasn't settled.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sent: BTreeMap<String, Sent>,
@@ -154,6 +157,8 @@ struct Steps {
     take: Map<String, Value>,
     /// The same on both sides now.
     agreed: Map<String, Value>,
+    /// Here alone: the setup has none, or none that came yet.
+    alone: Map<String, Value>,
     /// Replaced on the first day, kept beside.
     before: Map<String, Value>,
     /// Sent, and not taken by a main computer that doesn't know of it.
@@ -167,6 +172,21 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
     for (key, mine) in own {
         let theirs = accepted.fields.get(key);
         let agreed = common.agreed.get(key);
+        // Changed again since it was sent: that goes too, but only once the one before is settled. (Told
+        // apart from it till then, neither the setup's copy without it nor the one with it counts here.)
+        if let Some(sent) = common.sent.get(key).filter(|sent| &sent.value != mine) {
+            let settled = match fate(sent) {
+                Fate::Waiting => false,
+                Fate::Accepted => accepted.sequence > sent.sequence,
+                Fate::Stale | Fate::Declined => true,
+            };
+            if settled && theirs != Some(mine) {
+                steps.tell.insert(key.clone(), mine.clone());
+            }
+            if !settled || theirs != Some(mine) {
+                continue;
+            }
+        }
         if theirs == Some(mine) {
             steps.agreed.insert(key.clone(), mine.clone());
             continue;
@@ -196,10 +216,11 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
             // The setup has never had it: the main computer's choice starts it, and so does one
             // made anywhere after the first day.
             (None, agreed) => {
-                if agreed.is_some_and(|agreed| agreed != mine) || accepted.primary() && !mine.is_null() {
+                let before = agreed.or_else(|| common.alone.get(key));
+                if before.is_some_and(|before| before != mine) || accepted.primary() && !mine.is_null() {
                     steps.tell.insert(key.clone(), mine.clone());
-                } else if agreed.is_none() {
-                    steps.agreed.insert(key.clone(), mine.clone());
+                } else if before.is_none() {
+                    steps.alone.insert(key.clone(), mine.clone());
                 }
             }
             (Some(_), Some(agreed)) if agreed != mine => {
@@ -207,7 +228,7 @@ fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fat
             }
             (Some(theirs), agreed) => {
                 steps.take.insert(key.clone(), theirs.clone());
-                // The first day here: the setup's counts.
+                // The first of the setup's to come here: it counts.
                 if agreed.is_none() && !mine.is_null() && choices::whose(key).is_none() {
                     steps.before.insert(key.clone(), mine.clone());
                 }
@@ -427,6 +448,8 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
             next.before.extend(steps.before.into_iter().map(|(key, _)| key).filter(|key| !next.before.contains(key)).collect::<Vec<_>>());
             next.agreed.extend(steps.agreed);
             next.agreed.extend(taken);
+            next.alone.extend(steps.alone);
+            next.alone.retain(|key, _| !next.agreed.contains_key(key));
             next.sent.extend(sent);
             for key in &steps.held {
                 // (It isn't this computer's to keep: the page shows that computer's again.)
@@ -525,9 +548,14 @@ mod tests {
     fn the_main_computers_choices_start_it_and_only_those_somebody_made() {
         let own = map(json!({ "model": "a", "branchPrefix": null }));
         let made = steps(&own, &setup(true, 0, json!({})), &Common::default(), never);
-        assert_eq!((made.tell, made.agreed), (map(json!({ "model": "a" })), map(json!({ "branchPrefix": null }))));
+        assert_eq!((made.tell, made.alone, made.agreed), (map(json!({ "model": "a" })), map(json!({ "branchPrefix": null })), Map::new()));
         // Another computer's wait until the main computer's are known.
-        assert_eq!(steps(&own, &setup(false, 0, json!({})), &Common::default(), never).tell, Map::new());
+        let waits = steps(&own, &setup(false, 0, json!({})), &Common::default(), never);
+        assert_eq!((waits.tell, waits.alone.clone(), waits.agreed), (Map::new(), own.clone(), Map::new()));
+        // Once they are, what was here is kept beside: it was never the setup's.
+        let alone = Common { setup: "s".into(), alone: waits.alone, ..Default::default() };
+        let came = steps(&own, &setup(false, 3, json!({ "model": "theirs", "branchPrefix": "x/" })), &alone, never);
+        assert_eq!((came.take, came.before), (map(json!({ "model": "theirs", "branchPrefix": "x/" })), map(json!({ "model": "a" }))));
     }
 
     #[test]
@@ -546,7 +574,7 @@ mod tests {
         // Taking a choice back is one too.
         assert_eq!(steps(&map(json!({ "model": null })), &setup(false, 4, json!({ "model": "a" })), &agreed, never).tell, map(json!({ "model": null })));
         // One the setup never had, made on any computer after the first day.
-        assert_eq!(steps(&map(json!({ "model": "b" })), &setup(false, 0, json!({})), &common(json!({ "model": null })), never).tell, map(json!({ "model": "b" })));
+        assert_eq!(steps(&map(json!({ "model": "b" })), &setup(false, 0, json!({})), &Common { setup: "s".into(), alone: map(json!({ "model": null })), ..Default::default() }, never).tell, map(json!({ "model": "b" })));
     }
 
     #[test]
@@ -565,8 +593,23 @@ mod tests {
         // A main computer that can't take it: it stays as it was made here.
         let held = steps(&own, &old(5), &sent(json!("b"), 4), |_| Fate::Declined);
         assert_eq!((held.held, held.take, held.tell), (vec!["model".to_owned()], Map::new(), Map::new()));
-        // Changed again meanwhile: that one goes too.
-        assert_eq!(steps(&map(json!({ "model": "d" })), &old(4), &sent(json!("b"), 4), |_| Fate::Waiting).tell, map(json!({ "model": "d" })));
+    }
+
+    /// (The setup's copy of the first must never come back over the second.)
+    #[test]
+    fn a_choice_changed_again_before_the_first_is_settled_stays_and_goes_after_it() {
+        for (second, first) in [("d", json!({ "model": "a" })), ("d", json!({})), ("a", json!({ "model": "a" }))] {
+            let own = map(json!({ "model": second }));
+            let mut known = sent(json!("b"), 4);
+            if first == json!({}) {
+                known.agreed.clear();
+            }
+            // Not settled, or settled in a copy that hasn't come: nothing happens to it.
+            assert_eq!(steps(&own, &setup(true, 4, first.clone()), &known, |_| Fate::Waiting), Steps::default());
+            assert_eq!(steps(&own, &setup(true, 4, first.clone()), &known, |_| Fate::Accepted), Steps::default());
+            let after = steps(&own, &setup(true, 5, json!({ "model": "b" })), &known, |_| Fate::Accepted);
+            assert_eq!((after.tell, after.take, after.before), (own, Map::new(), Map::new()));
+        }
     }
 
     #[test]

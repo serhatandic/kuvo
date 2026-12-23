@@ -72,6 +72,12 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   assert.equal(seen.status, 200, seen.text);
   assert.equal(await rowOf(lab.ask, "computer", "before"), undefined);
 
+  // Changed twice in a row, the last one counts, on both.
+  for (const value of ["first/", "sam/", "last/", "sam/"]) await choose(lab.ask, "git", "branch-prefix", value);
+  await new Promise(done => setTimeout(done, 3000));
+  await has(lab.ask, "git", "branch-prefix", "sam/", "An earlier change came back over the last one.");
+  await has(studio, "git", "branch-prefix", "sam/", "Studio has an earlier change.");
+
   // From Lab: Studio has it, says who changed it, and Undo there puts it back on both.
   await choose(lab.ask, "git", "branch-prefix", "new/");
   const changed = await has(studio, "git", "branch-prefix", "new/", "Lab's change never came to Studio.");
@@ -120,7 +126,10 @@ test("three computers keep every choice while the main one is away, and agree on
     return ["lab/", "attic/"].includes(all[0]) && all.every(value => value === all[0]) && all[0];
   }, "They never agreed on one.", slow, 200);
   const [lost, was] = agreed === "lab/" ? [attic.ask, "attic/"] : [lab.ask, "lab/"];
-  const said = (await rowOf(lost, "git", "branch-prefix")).said;
+  const { said } = await until(async () => {
+    const row = await rowOf(lost, "git", "branch-prefix");
+    return row.said && row;
+  }, "The one whose choice gave way isn't told.", slow, 200);
   assert.match(said.words, /^(Lab|Attic) changed this /);
   assert.equal(said.undo.value, was, "the other one is a press away");
 
@@ -179,8 +188,9 @@ test("a choice made while the main computer is on an earlier Kuvo counts here, a
   await choose(lab.ask, "git", "branch-prefix", "lab/");
   const waits = await until(async () => {
     const row = await rowOf(lab.ask, "git", "branch-prefix");
-    return row.said && row;
-  }, "Lab never says that its choice waits.", slow);
+    // (Away for a moment, until it's heard running an earlier one.)
+    return row.said && !row.said.words.endsWith("is back.") && row;
+  }, "Lab never says what its choice waits for.", slow);
   assert.equal(waits.value, "lab/");
   assert.equal(waits.said.words, "Your other computers use it once Studio updates.");
   await main.stop();
