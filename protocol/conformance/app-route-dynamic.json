@@ -63,6 +63,7 @@
   "groups.rs:change_group PATCH route(group, \"\")": "kuvo/groups/:id",
   "library.rs:library GET &format!(\"kuvo/library{}\", query.query())": "kuvo/library",
   "library.rs:follow_library GET format!(\"kuvo/setup/library/events{query}\")": "kuvo/setup/library/events",
+  "bot_memory.rs:bot_notes GET &format!(\"kuvo/bots/{}/memory{query}\", paths::segment(bot))": "kuvo/bots/:id/memory",
   "library.rs:hide_library_item POST item.route(\"/hide\")": "kuvo/library/:id/hide",
   "library.rs:library_bytes GET route": "kuvo/library/:id/thumbnail kuvo/library/:id/file",
   "line.rs:run GET path": "kuvo/line",
