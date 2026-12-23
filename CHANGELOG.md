@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On a computer with many sessions, Kuvo no longer reads all of them again and again for Usage Insights. That kept one to two cores busy all day and slowed the whole computer. Each session is now read once after it changes. After this update, many of them are read one more time.
+- Kuvo connects sooner after it starts on a Mac whose disk is busy. It used to wait for macOS to start watching each of its folders, 20 seconds and more at times.
 - The steps of a reply, like “12 steps”, now open right above the line you press, and that line stays where it is. They used to open further up, between the paragraphs, and push the line out of view. A quiet line says what the agent wrote before each run of steps. A long turn shows its latest 20 steps first, with **Show 39 earlier steps** above them. You can open them with the keyboard too.
 - Kuvo makes room by itself. A session’s worktree that nobody used for 14 days is put away, or sooner when your disk is almost full. Your commits, changes, new files and settings files like `.env` are kept, and it all comes back as it was when the session goes on. Only installed packages and build output don’t come back. One that’s in use is never touched.
 - **Storage** in Settings is one page now: how much is free, what Kuvo takes, the worktrees you’re done with and those still in use, old sessions and downloads, each with what it frees. Worktrees moved here from Projects. If one can’t be put away, it says why.
@@ -18,6 +20,15 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A card now shows who asks, with the bot’s face or the agent’s logo, and quotes the agent’s reason if it gave one. If your answer doesn’t get through, the card says why in plain words and offers **Try Again**. While a computer is away, its card says so, and you can answer once it’s back. If something is answered elsewhere while you’re on its card, the card stays until you close it.
 - When a website sends you a code, or needs a step only you can do, the agent’s request now shows as a card in its chat. It used to go unseen in most cases, and the agent waited up to 15 minutes for nothing.
 - In a group chat, everything the bots ask you is one card with “1 of 2” instead of a pile. What a bot is waiting for comes first.
+- What you answer now lands at the end of the chat. Your answer to a question is a message of yours, and **Change** lets you pick another choice later: the old answer stays, and the agent goes on from the new one. Where it was asked keeps a line that shows your answer.
+- A step you were asked about says what you answered, like “You allowed it once”. A project, a limit reset or a Vault request leaves a line, and **Open** starts a session in a project you said yes to.
+- When an agent wants to use something from your Vault and you’re not there, it now waits a minute and then goes on with other work. The card stays until you answer, also after a restart, and your answer wakes the agent. Before, a bot waited up to 15 minutes, and in other chats the card was gone once the agent stopped.
+- If a session your agent started waits on you for a minute, its question also shows in the chat that started it, with where it comes from and a way there.
+- In a group chat, how the work is split is asked on the card over the message box too. **Start** hands it out, and the split stays in the chat with how each part goes.
+- After an answer, the next card takes no click for a moment, so a double click can’t answer both.
+- **Needs You** and the yellow mark are now only for chats where work depends on your answer. A skill or a setting an agent suggests shows in its chat and in the bell, and its notification makes no sound.
+- A suggestion you leave ends after three days with a line in the chat, and **Show Again** brings it back. It doesn’t wake the agent.
+- Deleting a chat or a bot now also takes away the cards it left open.
 - A new skill’s card shows its text with headings and lists, the first lines at first. **Edit Text** lets you change it.
 - An agent’s questions show together on one card instead of one page at a time. A question with one answer to pick is answered with one press. What you picked is kept until you answer, also after a restart.
 
@@ -27,6 +38,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When Cursor turns a model down, the conversation says so and asks you to pick another. It used to be taken for a used-up limit, and waited for a reset that never came.
 - Cursor no longer repeats a finished answer again and again when its connection drops at the end of a turn.
 - Marketplace now has four skills: **Fix a bug at its cause**, **First principles**, **Every interaction** and **Export bots to Kuvo**. The other eight ready-made skills are no longer listed; any you already installed keep working.
+- A bot, or a session that started another one, now always gets that session’s final report. If a session reported while a build or a server it started was still running, everything it said later was lost to the one who started it. Now that comes once nothing is running any more, with all it said since the first report, also when you wrote to the session yourself in between or Kuvo restarted. If the session goes quiet for half an hour with something still running, what it said so far is sent then. A session that failed and went on later reports its result too. Reports also reach a bot or session on another of your computers.
 
 - On a Mac you added to your setup with an earlier beta, agents and their commands could run two to four times slower after a restart, because macOS kept them on its slowest cores. They use all cores again, usually as soon as the Mac has updated, and otherwise the next time Kuvo starts there. An agent that’s already running speeds up the next time it starts.
 - If Kuvo on your Mac stops and doesn’t come back by itself, the app says so and offers **Start Kuvo**. If it can’t start, you’ll see why and can try again.

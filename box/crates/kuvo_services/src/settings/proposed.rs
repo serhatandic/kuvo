@@ -24,10 +24,10 @@ impl Wanted {
             key: self.key(),
             // (A new value's card names the setting beside what it was and would be: only where
             // it is stands above.)
-            title: match (&self.action, self.title.rsplit_once(" › ")) {
+            title: self.asked.clone().unwrap_or_else(|| match (&self.action, self.title.rsplit_once(" › ")) {
                 (None, Some((place, _))) => place.to_owned(),
                 _ => self.title.trim_end_matches('…').to_owned(),
-            },
+            }),
             declined: format!("You left {} as it was.", self.title),
             declined_words: "Not changed".into(),
             quiet: false,
@@ -85,7 +85,8 @@ impl AgentSettings {
         let ctx = self.context(None)?;
         let here = pages::computer_title(&ctx).await;
         let Some(Control { section, row, action, .. }) = self.control(&ctx, &wanted).await? else {
-            return Ok(View { stale: Some(GONE.into()), ..View::default() });
+            let section = Section::parse(&wanted.section).ok();
+            return Ok(View { stale: Some(section.map_or(GONE, gone).into()), ..View::default() });
         };
         let where_ = owner_of(&row).unwrap_or(&here);
         let base = kit::revision(&row, action.as_ref()).as_str().unwrap_or_default().to_owned();
@@ -111,17 +112,21 @@ impl AgentSettings {
                 view.warning = below["confirm"]["body"].as_str().map(str::to_owned);
                 view.destructive = true;
             }
+            view.notice = Some(format!("Change {}?", wanted.title));
             return Ok(view);
         };
         let title = action["title"].as_str().unwrap_or_default().trim_end_matches('…');
         view.destructive = action["style"] == "destructive";
         view.warning = action["confirm"]["body"].as_str().filter(|body| !body.is_empty()).map(str::to_owned);
         match why_not(&action).or_else(|| action["id"].as_str().and_then(|id| kit::why_not_its_menu(&row, id))) {
-            Some(why) => view.stale = Some(not_now(why)),
+            Some(why) => {
+                view.stale = Some(not_now(why));
+                view.line = Some(format!("On {where_}"));
+            }
             None => view.verb = Some(action["confirm"]["button"].as_str().or(action["form"]["submit"].as_str()).unwrap_or(title).into()),
         }
         // (What its page asks says what it's about, and often how many and where.)
-        if let Some(asks) = action["confirm"]["title"].as_str().filter(|asks| !asks.is_empty() && view.stale.is_none()) {
+        if let Some(asks) = what_it_asks(&action).filter(|_| view.stale.is_none()) {
             // (Its own title may have a computer's name in it, which says nothing of where it is.)
             view.asks = Some((asks.to_owned(), format!("On {where_}")));
             let around = asks.replace(row["title"].as_str().filter(|title| !title.is_empty()).unwrap_or("\0"), "");
@@ -185,6 +190,15 @@ impl AgentSettings {
         }
         let line = format!("You said yes to {}.", title.trim_end_matches('…'));
         Ok(Done { told: format!("{line} It's done, or under way where it takes a while: settings_read says how it is now."), words: "Done, or under way.".into(), title: None, open: None, line })
+    }
+}
+
+/// Why a control that's gone from its page can't be used: Storage lists only what there is to clear,
+/// and a page still measuring may not list it yet.
+fn gone(section: Section) -> &'static str {
+    match section {
+        Section::Storage => "Storage doesn’t offer this now. There may be nothing left to clear.",
+        _ => GONE,
     }
 }
 

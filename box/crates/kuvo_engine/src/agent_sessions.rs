@@ -711,6 +711,18 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Keeps a line of Kuvo Code's own in the conversation without a turn for it, so its agent isn't
+    /// woken. Told again under the same `message`, it's kept once. False when it isn't here.
+    fn keep_line<'a>(
+        &'a self,
+        _id: &'a str,
+        _message: &'a str,
+        _text: String,
+        _metadata: Value,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// One of Kuvo Code's marks on a row of the conversation (`metadata.kuvo.<key>`), told to its
     /// clients. False when it has no such row.
     fn mark_row<'a>(
@@ -789,6 +801,12 @@ pub trait AgentSessionSource: Send + Sync {
     /// it (`commands`, `subagents`, `tasks`); none for nothing.
     fn left_running<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Value>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Whether something the conversation left running ended, and its agent is still to go on with
+    /// it in a turn of its own.
+    fn completion_waits(&self, _id: &str) -> bool {
+        false
     }
 
     /// Told as what any conversation left running changes.

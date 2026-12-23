@@ -63,6 +63,9 @@ pub enum Entry {
     /// box names it), standing on their own in the conversation in order with the words and steps
     /// around them.
     Sent { key: String, step: Rc<Step>, part: usize, ends_turn: bool },
+    /// Where the agent asked something, once other things stand between that and your answer: a line
+    /// that shows it.
+    Asked { key: String, line: String, answer: String },
     /// What an agent proposed, as you answered it.
     Proposed { id: String, record: Box<kuvo_box::asks::ProposalRecord> },
     /// How a turn ended, at its end, where its box words it (stopped, or failed): its `line`, in
@@ -277,7 +280,7 @@ impl Entry {
             Entry::Count(count) => &count.key,
             Entry::Message(message) => message.id(),
             Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } | Entry::Proposed { id, .. } => id,
-            Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } => key,
+            Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Asked { key, .. } => key,
         }
     }
 
@@ -366,8 +369,8 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     // One opened again has a later answer: only the last is its record.
     let mut answered: HashMap<String, String> = HashMap::new();
     for message in &conversation.messages {
-        if let Message::User(user) = message && let Some(record) = user.proposal() {
-            answered.insert(record.id, user.id.clone());
+        if let Some(record) = message.proposal() {
+            answered.insert(record.id, message.id().to_owned());
         }
     }
     for message in std::mem::take(&mut conversation.messages) {
@@ -388,10 +391,25 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
                 }
             }
             turn.over = ends(&step);
+            let (id, asked) = (step.id.clone(), step.asked());
             if shows(&step) {
                 agent_rows(Rc::new(step), revision, &mut group, &mut rows, &mut revisions);
             }
+            for asked in asked {
+                group = None;
+                rows.push(Entry::Asked { key: format!("{id}-asked-{}", asked.answer), line: asked.line, answer: asked.answer });
+                revisions.push(revision);
+            }
             continue;
+        }
+        // (Answered right where it was asked: the answer says both.)
+        let near = rows.len().saturating_sub(2);
+        if let Some(at) = rows[near..].iter().position(|row| matches!(row, Entry::Asked { answer, .. } if answer == message.id()))
+            && rows[near + at + 1..].iter().all(|row| matches!(row, Entry::Count(_)))
+        {
+            rows.remove(near + at);
+            revisions.remove(near + at);
+            if turn.start > near + at { turn.start -= 1; }
         }
         // (A turn whose end its agent never said ends where you write again.)
         if turn.over && matches!(&message, Message::User(_)) {
@@ -399,8 +417,14 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             turn.close(false, &mut rows, &mut revisions);
         }
         let row = match &message {
-            Message::User(user) if let Some(record) = user.proposal() => {
-                (answered.get(&record.id) == Some(&user.id)).then(|| Entry::Proposed { id: user.id.clone(), record: Box::new(record) })
+            // (Answered, or left until it ended by itself.)
+            Message::User(_) | Message::Synthetic(_) if let Some(record) = message.proposal() => {
+                (answered.get(&record.id).map(String::as_str) == Some(message.id())).then(|| Entry::Proposed { id: message.id().to_owned(), record: Box::new(record) })
+            }
+            // Your answer is a message of yours, in the words you know it by.
+            Message::User(user) if let Some(answer) = user.your_answer() => {
+                let said = kuvo_box::messages::UserMessage { text: answer.words, read_parts: None, can_edit: false, ..user.clone() };
+                Some(Entry::Message(Box::new(Message::User(said))))
             }
             // Keep cards from other sessions and wake-ups. Notes for the agent stay hidden.
             Message::User(user) if user.is_box_note() && !user.is_letter() => None,
@@ -670,6 +694,8 @@ fn refused(content: &Content) -> Option<&kuvo_box::messages::SendResult> {
 pub(crate) fn step_failed(content: &Content) -> bool {
     match content {
         Content::Tool { sent: Some(sent), .. } => sent.outcome == kuvo_box::messages::SendOutcome::Failed,
+        // (One you didn't allow never ran.)
+        Content::Tool { not_done: Some(_), .. } => false,
         Content::Tool { state, .. } => call_status(state).1,
         _ => false,
     }
@@ -816,6 +842,9 @@ pub fn render(
                 let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
                 from_agents(&user.id, &letters(user), user.time.created, open, toggle, around, &sel, looks, cx)
             }
+            Message::User(user) if let Some(answer) = user.your_answer() => {
+                your_answer(&user.id, &answer, message_body(ix, entry.key(), message, open, toggle, selection, looks, cx), around, cx)
+            }
             // (What its view draws under it: the files sent with yours, while its copy has none.)
             message => div().child(message_body(ix, entry.key(), message, open, toggle, selection, looks, cx)).child(own).into_any_element(),
         },
@@ -853,6 +882,7 @@ pub fn render(
         Entry::TurnEnd { actions, .. } if !actions.is_empty() => own,
         Entry::TurnEnd { line, danger, .. } => turn_end(line, *danger, cx),
         Entry::Limit { id, title, account, detail, words, .. } => limit_row(id, title, account.as_deref(), detail.as_deref(), words.as_deref(), open, toggle, cx),
+        Entry::Asked { key, line, answer } => asked_line(key, line, answer, around),
         // (Open again, it's the card over the composer: its place here is empty.)
         Entry::Proposed { record, .. } if around.records.as_ref().is_some_and(|records| records.open.contains(&record.id)) => {
             let selector = format!("entry-{}", entry.key());
@@ -1941,9 +1971,11 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                 blocks.push(Opened::new(key, thought, looks.list.clone()).into_any_element());
             }
         }
-        Content::Tool { name, state, title, doing, failure, .. } => {
+        Content::Tool { name, state, title, doing, failure, not_done, .. } => {
             let refused = refused(&step.content[n]);
             let (busy, failed) = call_status(state);
+            // (One you didn't allow is over at once, before its agent says so.)
+            let busy = busy && not_done.is_none();
             // (A message refused before anything was sent is no failure: one quiet line, who it
             // was for and the box's words, and nothing to open, never the tool's own reply.)
             let failed = failed && step_failed(&step.content[n]);
@@ -1951,6 +1983,11 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             if let Some(refused) = refused {
                 pres.label = format!("To {} · {}", refused.target, refused.words).into();
                 pres.target = None;
+            }
+            // What you didn't allow never ran: its box's words for that, and nothing to open.
+            if let Some(not_done) = not_done {
+                pres.label = not_done.clone().into();
+                pres.target = pres.target.filter(|_| crate::tool_step::is_engine_tool(name));
             }
             let failure = failure.as_ref().filter(|_| failed);
             // A failed step's row is its box's one short line; all it said shows once it's opened
@@ -1964,7 +2001,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                     command: state.pointer("/input/command").and_then(Value::as_str).map(|command| command.trim().to_owned()),
                     text: failure.error.clone(),
                 }),
-                _ if refused.is_some() => None,
+                _ if refused.is_some() || not_done.is_some() => None,
                 _ => details(name, state),
             };
             let error = match failure {
@@ -1974,15 +2011,23 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             };
             let fold = Fold::Step(step.id.clone(), n);
             // (What it brought back for itself shows once it's opened, and so does why it failed.)
-            let opens = shown.is_some() || error.is_some() || pictures::has_own(name, state);
+            let opens = shown.is_some() || error.is_some() || not_done.is_none() && pictures::has_own(name, state);
             let opened = opens && open.contains(&fold);
             // A file it read or changed opens in its own tab in the side panel, by its name.
             let file = looks.file_actions.preview_file.clone().and_then(|preview| step_file(name, state).map(|path| (path, preview)));
             let target = if file.is_some() { None } else { pres.target.clone() };
             // A Work Queue step's item, as its chip in its row ("Updated [○ #954 Remove slash…]").
-            let item = (failure.is_none()).then(|| crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(&step.content[n]))).flatten()
+            let item = (failure.is_none() && not_done.is_none()).then(|| crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(&step.content[n]))).flatten()
                 .and_then(|number| looks.items.as_ref().and_then(|items| Some((items.row_chip(number, &key, cx)?, number))));
             let mut said = [Some(&pres.label), pres.target.as_ref()].into_iter().flatten().map(|words| words.as_ref()).collect::<Vec<_>>().join(" ");
+            // What you answered when it asked, in the box's words.
+            let you_answered = match &step.content[n] {
+                Content::Tool { you_answered, .. } => you_answered.clone(),
+                _ => None,
+            };
+            if let Some(answer) = &you_answered {
+                said.push_str(&format!(". {answer}"));
+            }
             if failed && failure.is_none() {
                 said.push_str(", failed");
             }
@@ -2009,6 +2054,10 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             };
             if let (Some((path, preview)), Some(named)) = (file, pres.target.clone()) {
                 row = row.trailing(file_link(SharedString::from(format!("tool-file-{key}")), named, path, preview, cx));
+            }
+            if let Some(answer) = you_answered {
+                let selector = format!("tool-answered-{key}");
+                row = row.trailing(div().flex_none().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(answer).into_any_element());
             }
             // One with something to show opens to it.
             if opens {
@@ -3032,6 +3081,38 @@ fn turn_end(line: &str, danger: bool, cx: &App) -> AnyElement {
     div().flex().justify_center().text_ui(TypeSize::Caption).text_color(color).child(line.to_owned()).into_any_element()
 }
 
+/// What you answered, under what you were asked, with the way to change it.
+fn your_answer(id: &str, answer: &kuvo_box::messages::YourAnswer, words: AnyElement, around: &Around, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let change = around.records.as_ref().filter(|_| answer.change.is_some()).map(|records| {
+        let (change, which, selector) = (records.change.clone(), id.to_owned(), format!("answer-change-{id}"));
+        div().debug_selector({ let selector = selector.clone(); move || selector }).child(
+            Button::new(SharedString::from(selector), "Change")
+                .ghost()
+                .size(ButtonSize::Small)
+                .accessible_name(format!("Change your answer to {}", answer.title))
+                .on_click(move |_, window, cx| change(&which, window, cx)),
+        )
+    });
+    let selector = format!("answer-asked-{id}");
+    div().w_full().min_w_0().flex().flex_col().items_end().gap(space::S1)
+        .child(div().debug_selector(move || selector).max_w(gpui::relative(0.8)).text_ui(TypeSize::Caption).text_color(c.text_faint).text_right().child(answer.title.clone()))
+        .child(words)
+        .children(change)
+        .into_any_element()
+}
+
+/// Where something was asked that's answered further down: it shows the answer.
+fn asked_line(key: &str, line: &str, answer: &str, around: &Around) -> AnyElement {
+    let selector = SharedString::from(format!("asked-{key}"));
+    let button = Button::new(selector.clone(), line.to_owned()).ghost().size(ButtonSize::Small).icon(IconName::Question).accessible_name(format!("{line}. Show your answer"));
+    let button = match around.records.as_ref().map(|records| records.reveal.clone()) {
+        Some(reveal) => { let answer = answer.to_owned(); button.on_click(move |_, _, cx| reveal(&answer, cx)) }
+        None => button,
+    };
+    div().debug_selector(move || selector.to_string()).w_full().min_w_0().flex().child(button).into_any_element()
+}
+
 fn quiet_line(words: String, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     div().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element()
@@ -3576,6 +3657,22 @@ mod tests {
         ));
         assert_eq!(keys(&rows), ["u1", "a1", "a2", "a3"]);
         assert_eq!(reply_ends(&rows), [None, Some(2), Some(2), Some(3)]);
+    }
+
+    /// An offer that ended by itself leaves its line where it ended, until it's answered after all.
+    #[test]
+    fn an_offer_nobody_answered_leaves_a_line_until_its_answered() {
+        let record = |words: &str| json!({ "kuvo": { "notice": true, "proposal": { "id": "prp_1", "kind": "skill", "title": "Release checklist", "words": words, "again": "Show Again" } } });
+        let mut messages = json!([
+            { "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Ship it" },
+            step("a1", 2.0, json!([{ "type": "text", "text": "Done." }])),
+            { "type": "synthetic", "id": "s1", "time": { "created": 3 }, "text": "Release checklist: not added, no answer in 3 days.", "metadata": record("Not added: no answer in 3 days") },
+        ]);
+        let (rows, _) = entries(conversation(messages.clone(), false, None));
+        assert_eq!(keys(&rows), ["u1", "a1", "s1"]);
+        assert!(matches!(&rows[2], Entry::Proposed { record, .. } if record.words == "Not added: no answer in 3 days" && record.again.is_some()));
+        messages.as_array_mut().unwrap().push(json!({ "type": "user", "id": "u2", "time": { "created": 4 }, "text": "Added.", "metadata": record("Added.") }));
+        assert_eq!(keys(&entries(conversation(messages, false, None)).0), ["u1", "a1", "u2"]);
     }
 
     #[test]

@@ -2213,6 +2213,15 @@ impl StandIn {
         state.group_changed(group);
     }
 
+    /// Release Captain splits the work in Launch crew's chat, and nobody starts before your yes.
+    /// `asked`: its box says so as an ask (an older one leaves it to the split in the chat).
+    pub fn group_splits(&self, asked: bool) {
+        self.group_says("grp_launch", "bot_release", "Here’s how I’d split the launch:");
+        let mut state = self.state();
+        state.groups.split(asked);
+        state.group_changed("grp_launch");
+    }
+
     /// Its terminals' sockets can't be opened (`Some`: why, as the box's way there says it), or
     /// can again.
     pub fn terminals_not_here(&self, why: Option<&str>) {
@@ -5543,6 +5552,10 @@ impl StandIn {
                 let body = request.body.clone().unwrap_or(Value::Null);
                 if let Some((status, said)) = state.proposal_answered(session, ask, &body) {
                     return answer(status, said);
+                }
+                // (An answer given already, by its message: another choice.)
+                if ask.starts_with("msg_ask_") {
+                    return answer(200, json!({}));
                 }
                 let Some(asks) = state.asks.get_mut(*session) else { return answer(404, json!({ "message": "There's no such conversation here." })) };
                 let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({ "message": "It isn't waiting any more." })) };

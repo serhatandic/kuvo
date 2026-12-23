@@ -226,10 +226,8 @@ impl Inventory {
             }
         }
         let gone = runs.delete_idle(id.to_owned(), updated, sides, self.held().await?, decided).await?;
-        if let (Some(gone), Some(feed)) = (&gone, self.feed()) {
-            for one in gone {
-                feed.emit_from("session.deleted", serde_json::json!({ "sessionID": one }), directories.remove(one).flatten());
-            }
+        for one in gone.iter().flatten() {
+            self.tell_deleted(one, directories.remove(one).flatten(), false);
         }
         Ok(gone)
     }
@@ -260,10 +258,23 @@ impl Inventory {
                 }
             }
         }?;
-        if deleted && let Some(feed) = self.feed() {
-            feed.emit_from("session.deleted", serde_json::json!({ "sessionID": id }), directory);
+        if deleted {
+            self.tell_deleted(id, directory, moved);
         }
         Ok(deleted)
+    }
+
+    /// A conversation is gone from here: told to the clients, and to what follows the
+    /// conversations on this computer (its queue, its asks). One that only moved to another
+    /// computer isn't over, so nothing here ends what it left.
+    fn tell_deleted(&self, id: &str, directory: Option<String>, moved: bool) {
+        let data = serde_json::json!({ "sessionID": id });
+        if !moved && let Some(hub) = self.events.get() {
+            hub.send(AgentEvent { session: id.to_owned(), kind: "session.deleted", data: data.clone(), sequence: None });
+        }
+        if let Some(feed) = self.feed() {
+            feed.emit_from("session.deleted", data, directory);
+        }
     }
 }
 
@@ -1082,6 +1093,29 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn keep_line<'a>(&'a self, id: &'a str, message: &'a str, text: String, metadata: Value) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.taken(id).await?;
+            if self.store.has_message(id, message).await? {
+                return Ok(true);
+            }
+            let at = u64::try_from(kuvo_store::now_ms()).unwrap_or_default();
+            let row = serde_json::json!({ "type": "synthetic", "id": message, "time": { "created": at }, "text": text, "metadata": metadata });
+            if !self.store.write_messages(id, vec![row]).await? {
+                return Ok(false);
+            }
+            if let Some(feed) = self.feed() {
+                let directory = self.store.read(id).await?.and_then(|header| header.directory().map(str::to_owned));
+                feed.emit_from(
+                    "session.synthetic",
+                    serde_json::json!({ "sessionID": id, "text": text, "metadata": metadata }),
+                    directory,
+                );
+            }
+            Ok(true)
+        })
+    }
+
     fn mark_row<'a>(
         &'a self,
         id: &'a str,
@@ -1203,6 +1237,10 @@ impl AgentSessionSource for Inventory {
             let work = self.store.background().left_running(id);
             work.map(serde_json::to_value).transpose().map_err(io::Error::other)
         })
+    }
+
+    fn completion_waits(&self, id: &str) -> bool {
+        self.store.background().completion_waits(id)
     }
 
     fn left_running_changes(&self) -> Option<watch::Receiver<u64>> {

@@ -4,7 +4,7 @@
 use kuvo_os::{
     process::{ProcessIdentity, ProcessState},
     timer_fires::{self, Timer},
-    watch::{Options, WatchHub},
+    watch::{Options, Subscription, WatchHub},
 };
 use kuvo_store::vault_ssh::{self, Registration};
 use std::{
@@ -41,20 +41,38 @@ pub(super) struct Agents {
     marker: PathBuf,
 }
 
+/// How often the registrations are looked at until their folder is watched.
+const UNWATCHED: Duration = Duration::from_millis(100);
+
 impl Agents {
     pub(super) async fn start(resident: Arc<Resident>) -> io::Result<Option<Self>> {
+        let notes = vault_ssh::notes(&resident.broker.home);
+        Self::watching(resident, async move {
+            let watches = WatchHub::default();
+            let changes = watches.subscribe(&notes, Options::default()).await?;
+            Ok((watches, changes))
+        })
+    }
+
+    /// Nothing that starts with this waits for `watch`, which can take macOS many seconds: until
+    /// it's there, the registrations are looked at again and again.
+    fn watching(
+        resident: Arc<Resident>,
+        watch: impl Future<Output = io::Result<(WatchHub, Subscription)>> + Send + 'static,
+    ) -> io::Result<Option<Self>> {
         let home = &resident.broker.home;
         if !vault_ssh::path_supported(home) { return Ok(None); }
         let notes = vault_ssh::notes(home);
         kuvo_store::files::create_private_dirs(&notes)?;
         let sockets = Folder::new(home)?;
-        let watches = WatchHub::default();
-        let mut changes = watches.subscribe(&notes, Options::default()).await?;
         let marker = home.join("run/ssh-agents-ready");
         let process = ProcessIdentity::read(std::process::id())?
             .ok_or_else(|| io::Error::other("Cannot identify the vault resident"))?;
         kuvo_store::files::write_secret(&marker, &serde_json::to_vec(&process)?)?;
+        let unwatched = marker.clone();
         let task = tokio::spawn(async move {
+            tokio::pin!(watch);
+            let mut changes: Option<(WatchHub, Subscription)> = None;
             let mut agents = HashMap::new();
             let mut exits = HashMap::new();
             let activity = Arc::new(Notify::new());
@@ -67,15 +85,29 @@ impl Agents {
                     &resident,
                     &activity,
                 );
+                let retry = match &changes {
+                    Some(_) => retry,
+                    None => Some(Instant::now() + UNWATCHED),
+                };
                 tokio::select! {
                     _ = async { match retry {
                         Some(at) => timer_fires::sleep_until(Timer::VaultSshAgents, at).await,
                         None => std::future::pending().await,
                     } } => {}
-                    event = changes.recv() => if event.is_none() { break; },
+                    watched = &mut watch, if changes.is_none() => match watched {
+                        Ok(watched) => changes = Some(watched),
+                        Err(error) => {
+                            eprintln!("The vault's SSH agents couldn't start: {error}");
+                            let _ = kuvo_store::files::remove_file_synced(&unwatched);
+                            break;
+                        }
+                    },
+                    event = async { match &mut changes {
+                        Some((_, changes)) => changes.recv().await,
+                        None => std::future::pending().await,
+                    } } => if event.is_none() { break; },
                     _ = activity.notified() => {},
                 }
-                let _ = &watches;
             }
         });
         Ok(Some(Self { task, marker }))
@@ -732,6 +764,26 @@ mod tests {
             task.await.unwrap().unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    /// macOS can take many seconds to watch a folder. Whoever asks for the agent meanwhile gets it.
+    #[tokio::test]
+    async fn an_agent_asked_for_before_its_folder_is_watched_is_there() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        kuvo_store::files::create_private_dirs(&home.join("run")).unwrap();
+        let resident = Resident::new_fixture(home, home.into(), home, None);
+        let agents = Agents::watching(resident, std::future::pending()).unwrap().unwrap();
+        // The second comes after the look the agents start with, which had found the first.
+        for id in ["0123456789ab", "ba9876543210"] {
+            let clone = Registration::Clone {
+                id: id.into(),
+                process: ProcessIdentity::read(std::process::id()).unwrap().unwrap(),
+            };
+            let socket = vault_ssh::register(home, &clone).unwrap();
+            assert!(vault_ssh::ready_within(home, &socket, Duration::from_secs(10)).await, "{id}");
+        }
+        drop(agents);
     }
 
     async fn exchange(client: &mut tokio::io::DuplexStream, packet: &[u8]) -> Vec<u8> {

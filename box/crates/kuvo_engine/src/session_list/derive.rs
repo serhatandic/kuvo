@@ -666,6 +666,10 @@ fn decorate(
         crate::start_session::ask_starter(base.get(id)?.row.session.notes())
     };
     for (key, ask) in asks {
+        // An offer shows in its chat and in the bell alone.
+        if ask.offer {
+            continue;
+        }
         // Posted questions stay on the conversation's own stream. Count
         // them as needing attention when the turn ends. Permissions and
         // other blocking requests still take precedence during the turn.

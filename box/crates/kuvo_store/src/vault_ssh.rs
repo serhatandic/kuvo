@@ -191,15 +191,20 @@ pub fn retire_holder(home: &Path, id: &str) {
 /// If the vault resident is ready, wait briefly for it to receive the
 /// registration. No wait when a holder is launched in isolation.
 pub async fn ready(home: &Path, socket: &Path) {
+    ready_within(home, socket, std::time::Duration::from_secs(2)).await;
+}
+
+/// The same, for as long as `limit`: whether the agent listens.
+pub async fn ready_within(home: &Path, socket: &Path, limit: std::time::Duration) -> bool {
     if !files::read(&home.join("run/ssh-agents-ready"))
         .ok()
         .flatten()
         .and_then(|bytes| serde_json::from_slice::<ProcessIdentity>(&bytes).ok())
         .is_some_and(|process| process.state() == kuvo_os::process::ProcessState::Live)
     {
-        return;
+        return false;
     }
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(limit, async {
         loop {
             if listening(socket) {
                 break;
@@ -207,7 +212,8 @@ pub async fn ready(home: &Path, socket: &Path) {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
-    .await;
+    .await
+    .is_ok()
 }
 
 #[cfg(unix)]

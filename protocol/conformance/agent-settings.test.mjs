@@ -123,7 +123,9 @@ test("a change on what's been read before, or one its control wouldn't take, cha
 test("what's never an agent's is refused with where the person does it, in full access too", { timeout: 60000 }, async t => {
   const { box, ask, call } = await lab(t);
   const never = [
-    ["advanced", "logs-folder", "show", /Show Logs/], ["accounts", "account-agents-grok-cli", "signIn", /Only the person signs in/],
+    ["computer", "state", "stop", /Only the person stops Kuvo/], ["computer", "devices", undefined, /in Computers/],
+    ["advanced", "remove-kuvo", "remove-kuvo", /Settings › Advanced › Remove Kuvo/], ["advanced", "logs-folder", "show", /Show Logs/],
+    ["advanced", "cancel-sandbox", "cancel-sandbox", /pay/], ["accounts", "account-agents-grok-cli", "signIn", /Only the person signs in/],
     ["accounts", "account-agents-grok-cli", "addAnother", /Only the person signs in/], ["mcp", "server-notes", "sign-in", /MCP Servers/],
     ["vault", "items", "add", /Settings › Vault/], ["vault", "pause", undefined, /Settings › Vault/],
   ];
@@ -180,15 +182,31 @@ const kept = (box, settings) => write(path.join(box.home, "box", "opencode.json"
 const serversOf = async ask => (await ask("GET", "kuvo/config", undefined, app)).json.mcp?.servers ?? {};
 const cards = async (ask, session) => ((await ask("GET", `kuvo/sessions/${session}/asks`, undefined, app)).json?.asks ?? []).filter(each => each.proposal);
 
-/** Studio, the main computer, and Lab in its setup, each with a conversation in Full Access. */
-async function two(t, before = () => {}, asking = "Lab") {
+test("a deletion with nothing left to delete keeps its question and says what happened", { timeout: 90000 }, async t => {
+  const { ask, page, change } = await lab(t);
+  // (The seeded ones were last used long ago: what Storage offers to delete.)
+  await until(async () => row(await page("storage"), "old-sessions")?.actions?.[0], "The old sessions never counted.", 20000);
+  const asked = await change({ page: "storage", row: "old-sessions", action: "delete", values: { days: "30" } });
+  assert.equal(asked.isError, false, asked.text);
+  const card = await proposal(ask, "ses_full");
+  assert.equal(card.shown.title, "Delete old sessions?");
+  // Pinned ones stay, so nothing is left to delete.
+  for (const id of ["ses_asks", "ses_full"]) assert.equal((await ask("POST", `kuvo/sessions/${id}/pin`, { pinned: true }, app)).status, 200);
+  const now = await until(async () => { const now = await proposal(ask, "ses_full"); return !now.proposal.accept && now; }, "The card still offers it.", 20000);
+  assert.equal(now.shown.title, card.shown.title);
+  assert.equal(now.proposal.note, "Storage doesn’t offer this now. There may be nothing left to clear.");
+  assert.equal((await ask("POST", ...seen("ses_full", now, "reject"))).status, 200);
+});
+
+/** Studio, the main computer, and Lab in its setup, each with a conversation in Full Access: `ses_full` on
+ * the one that asks (Lab unless `asks` says Studio), since a conversation is only ever one computer's. */
+async function two(t, before = () => {}, asks = "Lab") {
   const { computer, leases, relay } = await bench(t, { agents: true });
   const main = await computer("Studio"), lab = await computer("Lab");
-  for (const box of [main, lab]) {
+  for (const [box, name] of [[main, "Studio"], [lab, "Lab"]]) {
     const directory = path.join(box.home, "..", "work");
     fs.mkdirSync(directory, { recursive: true });
-    // (Only the one whose agent asks: no two computers have a conversation of the same id.)
-    box.agents.seed(box === (asking === "Lab" ? lab : main) ? "ses_full" : "ses_theirs", { title: "Full Access", directory, permissions: everything });
+    box.agents.seed(name === asks ? "ses_full" : "ses_other", { title: "Full Access", directory, permissions: everything });
   }
   before({ main, lab });
   let studio = main.start();

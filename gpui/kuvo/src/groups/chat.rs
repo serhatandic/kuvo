@@ -125,7 +125,9 @@ pub struct GroupChatView {
     follow: Option<Rc<Follow<Followed<Chat>>>>,
     follow_task: Option<Task<()>>,
     beside: crate::ask_card::Beside,
-    /// Which of its bots' asks shows.
+    /// What the chat itself asks: its split of the work.
+    split: Entity<AskCard>,
+    /// Which of its own and its bots' asks shows.
     several: crate::ask_card::Several,
     tasks: Vec<Task<()>>,
     _composer: Subscription,
@@ -160,6 +162,7 @@ impl GroupChatView {
                 this.refresh(cx);
             }
         });
+        let split = cx.new(|cx| AskCard::new(client.clone(), id.clone(), None, cx).beside("group-ask-split").of_chat(id.clone()));
         let mut view = GroupChatView {
             client: client.clone(),
             asking: Vec::new(),
@@ -186,6 +189,7 @@ impl GroupChatView {
             follow: None,
             follow_task: None,
             beside: Default::default(),
+            split,
             several: Default::default(),
             tasks: Vec::new(),
             _composer: subscription,
@@ -280,10 +284,22 @@ impl GroupChatView {
         self.asking.iter().filter(|asking| asking.card.read(cx).is_asking()).map(|asking| (asking.bot.clone(), asking.card.clone())).collect()
     }
 
-    /// What its bots ask you, over the composer: one card, with the face and name of whoever asks
+    fn cards(&self) -> Vec<Entity<AskCard>> {
+        self.asking.iter().map(|asking| asking.card.clone()).chain([self.split.clone()]).collect()
+    }
+
+    fn look_of(&self, bot: &str) -> Option<Look> {
+        match self.author(bot) {
+            Author::Member { look, .. } => look,
+            Author::Left { look, .. } => Some(look),
+            Author::Gone => None,
+        }
+    }
+
+    /// What it and its bots ask you, over the composer: one card, with the face and name of whoever asks
     /// and the way to the others.
     fn asks_over(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let cards: Vec<_> = self.asking.iter().map(|asking| asking.card.clone()).collect();
+        let cards = self.cards();
         let view = cx.entity().downgrade();
         let shown = self.several.current(&cards, move |index, cx| {
             view.update(cx, |this, cx| {
@@ -291,7 +307,18 @@ impl GroupChatView {
                 cx.notify();
             }).ok();
         }, cx)?;
-        let bot = self.asking.iter().find(|asking| asking.card == shown)?.bot.clone();
+        let bot = match self.asking.iter().find(|asking| asking.card == shown) {
+            Some(asking) => asking.bot.clone(),
+            None => {
+                let looks: std::collections::HashMap<_, _> = self.chat.messages.iter().flatten().chain(&self.messages).flat_map(|said| &said.tasks).map(|task| task.bot.clone()).map(|bot| {
+                    let look = self.look_of(&bot);
+                    (bot, look)
+                }).collect();
+                shown.update(cx, |card, _| card.set_faces(move |bot, size| face(bot, looks.get(bot).and_then(Option::as_ref), size).into_any_element()));
+                // (Its box says who leads.)
+                self.split.read(cx).shown()?.shown().from?.bot?
+            }
+        };
         let (name, look) = match self.author(&bot) {
             Author::Member { name, look, .. } => (name, look),
             Author::Left { name, look } => (name, Some(look)),
@@ -398,7 +425,7 @@ impl GroupChatView {
     }
 
     /// Reads it again at once (tests and shots; the app follows it).
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.live {
             // (Its follow says what changed in it; the list of chats is read again.)
             cx.emit(ChatEvent::Changed);
@@ -423,6 +450,8 @@ impl GroupChatView {
                     self.messages = messages.clone();
                 }
                 self.chat = chat;
+                let asks = Asks { asks: self.chat.asks.clone(), unreadable: None };
+                self.split.update(cx, |card, cx| card.take(asks, cx));
                 self.composer.update(cx, |composer, cx| composer.set_running(self.chat.discussing, cx));
                 self.show_rows();
                 self.mark_viewed(cx);
@@ -767,7 +796,8 @@ impl GroupChatView {
             .gap(space::S1_5)
             .child(head)
             .child(div().pl(px(INDENT)).child(body))
-            .when(!said.tasks.is_empty(), |d| d.child(div().pl(px(INDENT)).pt(space::S1).child(self.tasks_card(said, view, cx))))
+            // (Asked over the message box, it lands here once it's answered.)
+            .when(!said.tasks.is_empty() && !self.chat.asks_split(&said.id), |d| d.child(div().pl(px(INDENT)).pt(space::S1).child(self.tasks_card(said, view, cx))))
             .into_any_element()
     }
 
@@ -949,7 +979,7 @@ pub fn faces(group: &Group, size: gpui::Pixels, cx: &App) -> AnyElement {
 impl Render for GroupChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_references.refresh(self.rows.iter().rev().flat_map(Row::reference_text).map(std::borrow::Cow::Borrowed), &self.id, &self.client, self.live, self.list.clone(), cx);
-        let cards: Vec<_> = self.asking.iter().map(|asking| asking.card.clone()).collect();
+        let cards = self.cards();
         self.beside.keep(&cards, &self.composer, window, cx);
         let view = cx.entity();
         let body: AnyElement = if !self.read {

@@ -284,6 +284,47 @@ fn listed_at(kept: &Kept, bots: &[Member], state: &State, now: i64) -> Option<Va
     Some(value)
 }
 
+/// Names as a sentence has them: "Mira, Scout and Ben".
+fn joined(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// The latest split of the work that waits for the person's yes, as an ask (`kuvo/sessions/<id>/asks`
+/// has their shape): `split:<its message>`, answered with that message at `kuvo/groups/<id>/start`.
+fn split(kept: &Kept, bots: &[Member]) -> Option<Value> {
+    let group = &kept.record.group;
+    let message = kept.messages.iter().rev().find(|message| message.tasks.is_some())?;
+    let tasks: Vec<_> = message.tasks.iter().flatten().filter(|task| task.state == TaskState::Proposed).collect();
+    if tasks.is_empty() || kept.record.restore_review {
+        return None;
+    }
+    let lead = group.members.first()?;
+    let name = name_of(bots, lead);
+    let (title, line) = ("Start with this split?", format!("{name} leads {}", group.name));
+    let changes: Vec<_> = tasks.iter().map(|task| {
+        let mut part = json!({"key":task.id,"title":name_of(bots, &task.bot),"style":"line","now":task.task,"editable":false,"bot":task.bot});
+        let after: Vec<_> = task.after.iter().flatten().map(|bot| name_of(bots, bot)).collect();
+        if !after.is_empty() {
+            part["small"] = json!(format!("After {}", joined(&after)));
+        }
+        part
+    }).collect();
+    let mut ask = json!({
+        "id":format!("split:{}", message.id),"kind":"other","session":group.id,"title":title,"message":line,"dismiss":false,
+        "proposal":{"kind":"split","version":message.id,"line":line,"accept":"Start","destructive":false,"changes":changes},
+        "shown":{"title":title,"line":line,"about":"split","waits":true,"from":{"name":name,"bot":lead},
+            "note":"To change it, say so below.","yes":"Start"},
+    });
+    if let Some(at) = seconds(&message.time) {
+        ask["shown"]["at"] = json!(at * 1000.0);
+    }
+    Some(ask)
+}
+
 pub fn chat(kept: &Kept, bots: &[Member], state: &State, with_messages: bool) -> Option<Value> {
     chat_at(kept, bots, state, with_messages, kuvo_store::now_ms())
 }
@@ -308,6 +349,9 @@ fn chat_at(
                 .map(|each| message_at(each, true, &state.stopped, &|id| name_of(bots, id), now))
                 .collect(),
         );
+    }
+    if let Some(ask) = split(kept, bots) {
+        value["asks"] = json!([ask]);
     }
     if let Some(speaking) = &state.speaking {
         value["speaking"] = json!(speaking);
@@ -391,6 +435,17 @@ mod tests {
                 .get("messages")
                 .is_none()
         );
+        assert!(shown.get("asks").is_none(), "its work has started");
+        let tasks = json!([{"id":"gt_a","bot":"bot_a","task":"Draft","state":"proposed"},
+            {"id":"gt_b","bot":"bot_b","task":"Check it","state":"proposed","after":["bot_a"]}]);
+        kept.record.group.members = vec!["bot_a".into(), "bot_b".into()];
+        kept.messages[1].tasks = Some(serde_json::from_value(tasks).unwrap());
+        // (Said with every reading: also one that leaves the messages out.)
+        let ask = &chat_at(&kept, &[], &state, false, now).unwrap()["asks"][0];
+        assert_eq!((&ask["id"], &ask["shown"]["title"]), (&json!("split:gm_b"), &json!("Start with this split?")));
+        assert_eq!(ask["shown"]["line"], "A bot leads Chat");
+        assert_eq!((&ask["shown"]["waits"], &ask["shown"]["at"]), (&json!(true), &json!(seconds("2026-10-22T08:01:00Z").unwrap() * 1000.0)));
+        assert_eq!(ask["proposal"]["changes"][1], json!({"key":"gt_b","title":"A bot","style":"line","now":"Check it","editable":false,"bot":"bot_b","small":"After A bot"}));
         kept.record.status = Status::Held;
         assert!(chat_at(&kept, &[], &state, true, now).is_none());
         kept.record.restore_review = true;

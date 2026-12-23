@@ -147,15 +147,7 @@ impl Resident {
     }
 
     /// Why some of what `session` asks of the vault may be missing from its cards: the requests kept
-    /// before this start couldn't be read. Only a bot's are kept, so only for its conversations
-    /// (and one whose owner isn't known for sure).
-    pub async fn asks_unreadable(&self, session: &str) -> Option<String> {
-        let why = self.broker.asks.unreadable()?;
-        let caller = self.broker.reader.caller(session).await;
-        (caller.bot.is_some() || caller.seat).then(|| why.to_owned())
-    }
-
-    /// The same for this computer as a whole, for its bell.
+    /// before this start couldn't be read. Whose they were isn't known, so it's said of each.
     pub fn requests_unreadable(&self) -> Option<String> {
         self.broker.asks.unreadable().map(str::to_owned)
     }
@@ -239,10 +231,22 @@ impl Resident {
                 || question.kind == AskKind::Item && answer.decision == Decision::Once;
             let mut retry = None;
             let mut once_item = None;
+            let to = question.bot_name.clone().or_else(|| question.session_name.clone()).unwrap_or_else(|| "the agent".to_owned());
+            let how_long = if answer.decision == Decision::Always { "from now on" } else { "this once" };
+            let mut given = None;
+            let mut came = match question.kind {
+                AskKind::Use if answer.decision == Decision::No => "Not allowed.".to_owned(),
+                AskKind::Use => format!("Allowed, {how_long}."),
+                AskKind::Item => "Not given.".to_owned(),
+            };
             let response = match question.kind {
                 AskKind::Item => {
-                    let (response, once) = resident.give_item(&caller, answer).await?;
-                    once_item = once;
+                    let added = answer.saved.is_some();
+                    let (response, once, name) = resident.give_item(&caller, answer).await?;
+                    if name.is_some() {
+                        came = if added { format!("You added it to your Vault for {to}, {how_long}.") } else { format!("You gave it to {to}, {how_long}.") };
+                    }
+                    (given, once_item) = (name, once);
                     response.text
                 },
                 AskKind::Use => {
@@ -263,6 +267,7 @@ impl Resident {
             let caveat = if transient || once_item.is_some() {
                 " One-use consent may no longer be available if this computer restarts again or the conversation stays stopped; check it before continuing, and request fresh consent if necessary."
             } else { "" };
+            self.broker.asks.land(&question, given.as_deref(), &came);
             self.broker.asks.finish(&id, format!("Vault request {id} ({}) was answered. {response}{caveat}", plain(&question)), || {
                 if let Some(answer) = retry { self.broker.asks.approve_retry(question, answer); }
                 if let Some(item) = once_item { self.broker.allow_once(&caller, &item); }
@@ -295,6 +300,11 @@ impl Resident {
     /// A completed bot deletion also withdraws its requests and pending replies.
     pub fn withdraw_bot(&self, id: &str) -> Result<(), Error> {
         self.broker.asks.withdraw_bot(id)
+    }
+
+    /// A deleted conversation's own requests go with it.
+    pub fn withdraw_session(&self, session: &str) -> Result<(), Error> {
+        self.broker.asks.withdraw_session(session)
     }
 
     /// A watch snapshot lets consumers compute additions and removals even if
