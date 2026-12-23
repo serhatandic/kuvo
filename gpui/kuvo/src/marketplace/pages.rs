@@ -162,7 +162,9 @@ impl MarketplaceView {
             return out;
         }
         let draft = try_words(&about.title, true);
-        let edit = action("edit");
+        // (One you wrote, first; someone else's, under More, as it becomes your own copy.)
+        let changes = details.changes && self.writes_skills();
+        let yours = action("edit").is_some();
         let try_it = |cx: &mut Context<Self>| {
             let draft = draft.clone();
             Button::new("market-page-try", "Try It").on_click(cx.listener(move |_, _, _, cx| cx.emit(MarketEvent::Draft(draft.clone()))))
@@ -172,8 +174,9 @@ impl MarketplaceView {
         let mut offers_try = false;
         if about.update.is_some() {
             out.push(Button::new("market-page-update-now", "Update").primary().in_place().loading(self.working).on_click(cx.listener(|this, _, window, cx| this.confirm_skill_update(window, cx))).into_any_element());
-        } else if let Some(edit) = edit.clone().filter(|_| !fresh) {
-            out.push(Button::new("market-page-change", "Change…").on_click(cx.listener(move |this, _, window, cx| this.skill_action(&edit, window, cx))).into_any_element());
+        } else if changes && yours && !fresh {
+            let id = item.id.clone();
+            out.push(Button::new("market-page-change", "Change…").in_place().loading(self.working).on_click(cx.listener(move |this, _, window, cx| this.skill_chat(Some(id.clone()), window, cx))).into_any_element());
         } else if !off {
             if fresh {
                 out.push(added("market-page-just-added".into(), "Added".into(), cx));
@@ -197,14 +200,14 @@ impl MarketplaceView {
             );
         }
         let (check, remove) = (action("update-preview"), action("remove"));
-        let change = edit.filter(|_| fresh || about.update.is_some());
+        let change = (changes && (fresh || !yours || about.update.is_some())).then(|| item.id.clone());
         if check.is_some() || remove.is_some() || change.is_some() {
             out.push(self.skill_more(check, change, remove, (!offers_try && !off).then(|| draft.clone()), cx));
         }
         out
     }
 
-    fn skill_more(&self, check: Option<MarketAction>, change: Option<MarketAction>, remove: Option<MarketAction>, draft: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    fn skill_more(&self, check: Option<MarketAction>, change: Option<String>, remove: Option<MarketAction>, draft: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         let trigger = Button::icon_only("market-page-more-open", IconName::More, "More actions").ghost().quiet().icon_size(IconSize::Nav);
         let menu = PopoverMenu::button("market-page-more", trigger, move |_, cx| {
@@ -215,14 +218,18 @@ impl MarketplaceView {
                 })
             };
             let (check, change, remove, draft) = (check.clone(), change.clone(), remove.clone(), draft.clone());
-            let (rest, view) = (draft.is_some() || change.is_some() || check.is_some(), view.clone());
+            let (rest, view, changing) = (draft.is_some() || change.is_some() || check.is_some(), view.clone(), view.clone());
             let entries = [
                 draft.map(|draft| {
                     MenuEntry::new("Try It").icon(IconName::Message).on_select(move |_, cx| {
                         view.update(cx, |_, cx| cx.emit(MarketEvent::Draft(draft.clone()))).ok();
                     })
                 }),
-                change.map(|change| act("Change…", IconName::Pencil, change)),
+                change.map(|id| {
+                    MenuEntry::new("Change…").icon(IconName::Pencil).on_select(move |window, cx| {
+                        changing.update(cx, |this, cx| this.skill_chat(Some(id.clone()), window, cx)).ok();
+                    })
+                }),
                 check.map(|check| act("Check for an Update", IconName::Refresh, check)),
             ];
             let remove = remove.map(|remove| act("Remove…", IconName::Trash, remove).destructive());

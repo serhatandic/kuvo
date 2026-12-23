@@ -605,6 +605,7 @@ impl Workspace {
         .detach();
         cx.subscribe_in(&marketplace, window, |this: &mut Self, _, event: &crate::marketplace::MarketEvent, window, cx| match event {
             crate::marketplace::MarketEvent::Draft(words) => this.draft_session(words, window, cx),
+            crate::marketplace::MarketEvent::Chat { session, draft } => this.open_begun(session, draft, window, cx),
         }).detach();
         let mut area_subscriptions: Vec<Subscription> = areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &Picked, window, cx| this.area_picked(&view, window, cx))).collect();
         // (The rail's offer and the sidebar's card follow what the setup's account holds as it's read.)

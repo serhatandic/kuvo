@@ -1920,9 +1920,9 @@ What a client must know that the routes don't say.
   `{folder}` (an absolute path to a named skill folder in another coding agent's skills on that
   computer). It copies the skill into Kuvo's store, refuses a name clash (409), and never changes
   the origin. The installed copy follows the ordinary Marketplace skill sharing rules.
-  With `marketplace.skills.editor`, the writing computer keeps drafts, checks editor versions, and
-  submits only explicit Save against the read shared revision. Read again with `after` to receive
-  streaming draft snapshots. See [the editor contract](../docs/architecture/skills.md#the-editor-rust-box-marketplaceskillseditor).
+  With `marketplace.skills.chat`, `skill-chat` begins a chat to write a skill in, or to change the
+  one named (`skill`): `draft` goes in its message box, and with `session` that skill already waits
+  there on a card to fix by hand. See [writing one](../docs/architecture/skills.md#writing-or-changing-one-by-hand).
   With `marketplace.look`, any pasted text goes to `look`: with `first` it's answered from the text
   alone, and `kind: "looking"` means asking again without it goes and looks (up to 45 s). An
   offer's `add` goes back to `look/add` as it came. `page` on the list has every row as it's drawn.

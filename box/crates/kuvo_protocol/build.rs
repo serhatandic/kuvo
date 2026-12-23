@@ -39,7 +39,7 @@ mod vault_ssh;
 mod vault_display;
 mod vault_page;
 mod setup_update;
-mod skill_editor;
+mod skill_chat;
 mod skill_import;
 mod stale_lines;
 #[allow(dead_code)] // The generated table uses the borrowed forms in the library.
@@ -361,7 +361,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     vault_display::extend(&mut answers)?;
     vault_page::extend(&mut answers)?;
     setup_update::extend(&mut answers)?;
-    skill_editor::extend(&mut answers)?;
+    skill_chat::extend(&mut answers)?;
     skill_import::extend(&mut answers)?;
     stale_lines::extend(&mut answers)?;
     model_look::extend(&mut answers)?;

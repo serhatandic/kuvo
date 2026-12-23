@@ -28,6 +28,8 @@ impl MarketplaceView {
             "app-command" => self.open_app("local:mini-key:postgres", window, cx),
             state if state.starts_with("app") => self.open_app("notion", window, cx),
             state if state.starts_with("import") => self.open_import(window, cx),
+            "change" => self.open_skill("release", window, cx),
+            "change-theirs" => self.open_skill("pr-checklist", window, cx),
             "wait-row" => self.look_at(crate::stand_in::marketplace::looks::WAIT.into(), window, cx),
             "collections" => self.show_half(Half::Browse, cx),
             "service-key" => self.look_at(crate::stand_in::marketplace::looks::KEYED.into(), window, cx),
@@ -79,6 +81,9 @@ impl MarketplaceView {
             }
             "import-loading" => self.sample_import(None, cx),
             "import-chosen" | "import-added" | "import-partly" => self.sample_import(Some(slug.contains("chosen")), cx),
+            "new-skill" => self.skill_chat(None, window, cx),
+            "change" => self.skill_chat(Some("release".into()), window, cx),
+            "change-theirs" => self.skill_chat(Some("pr-checklist".into()), window, cx),
             "wait-row" => self.show_half(Half::Yours, cx),
             "service-key" | "command-added" => self.main_action(window, cx),
             _ => {}

@@ -1676,16 +1676,6 @@ impl StandIn {
         self.state().marketplace.enable_fails = fails;
     }
 
-    /// Holds a new skill's draft in its editor as `held` says (written, drafting, drafted...).
-    pub fn marketplace_skill_draft(&self, held: marketplace::SkillDraft) {
-        self.state().marketplace.hold_skill_draft(held);
-    }
-
-    /// The agent drafting a new skill writes its next step (`true`: it wrote one).
-    pub fn marketplace_skill_draft_step(&self) -> bool {
-        self.state().marketplace.skill_draft_step()
-    }
-
     /// From now on, Insights answers with `sample` (a month of work, a first week, nothing, or a failure).
     pub fn set_insights(&self, sample: insights::Sample) {
         self.state().areas.insights = Some(sample);
@@ -4819,7 +4809,7 @@ impl StandIn {
         if state.catalog_unavailable && matches!(route, "kuvo/marketplace" | "kuvo/bots/templates") {
             return answer(503, json!({ "message": "The catalog couldn’t be read." }));
         }
-        if route.starts_with("kuvo/marketplace") {
+        if route.starts_with("kuvo/marketplace") && route != "kuvo/marketplace/skill-chat" {
             let asked = |name: &str| query(path, name).map(decoded);
             let body = request.body.clone().unwrap_or(Value::Null);
             let name = state.name();
@@ -5140,7 +5130,7 @@ impl StandIn {
                     "queue", "asks", "groups", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", "projects.remove", kuvo_box::session_actions::REMOVE_REMOTE, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::NEW_FOLDER, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
-                    kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR, kuvo_box::marketplace::SKILL_IMPORT,
+                    kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_CHAT, kuvo_box::marketplace::SKILL_IMPORT,
                     "agents.send-result",
                 ]);
                 if state.marketplace.looks_advertised() { features.push(kuvo_box::marketplace::look::LOOK); }
@@ -5599,6 +5589,11 @@ impl StandIn {
                 state.messages.insert(id.clone(), Vec::new());
                 state.list_changed();
                 answer(200, json!({ "session": id, "title": null, "folder": folder, "project": project }))
+            }
+            ("POST", ["kuvo", "marketplace", "skill-chat"]) => {
+                let body = request.body.clone().unwrap_or(Value::Null);
+                let (status, begun) = state.skill_chat(body["skill"].as_str());
+                answer(status, begun)
             }
             ("POST", ["kuvo", "sessions", session, "stop"]) => {
                 let session = (*session).to_owned();

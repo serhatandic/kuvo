@@ -1990,6 +1990,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-page-import-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-service-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-command-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-new-skill", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-change", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-change-theirs", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-change-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-skill-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-update-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-app-key-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -2035,15 +2039,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-connect-oauth", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-skill-only-here", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-skill-own-version", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-written", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-preview", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-file", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-drafting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-drafted", width: 1280., height: 1240., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-stopped", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-taken", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "market-skill-editor-edit", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Integrations (#5311): only those added, a link and a command being added; and as an older box draws it.
     Screen { slug: "market-add-link", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-add-command", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -6792,7 +6787,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1382);
+    assert_eq!(screens(&[]).count(), 1377);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -7234,20 +7229,6 @@ fn main() -> anyhow::Result<()> {
                         "unanswered" => "unanswered",
                         _ => "checking",
                     }));
-                }
-                {
-                    use kuvo::stand_in::marketplace::SkillDraft;
-                    let held = match screen.slug {
-                        "market-skill-editor-written" | "market-skill-editor-preview" | "market-skill-editor-file" => Some(SkillDraft::Written),
-                        "market-skill-editor-drafting" => Some(SkillDraft::Drafting),
-                        "market-skill-editor-drafted" => Some(SkillDraft::Drafted),
-                        "market-skill-editor-stopped" => Some(SkillDraft::Stopped),
-                        "market-skill-editor-taken" => Some(SkillDraft::Taken),
-                        _ => None,
-                    };
-                    if let Some(held) = held {
-                        stand_in.marketplace_skill_draft(held);
-                    }
                 }
             },
             _ => match screen.slug {

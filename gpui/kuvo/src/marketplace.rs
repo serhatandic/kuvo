@@ -18,7 +18,7 @@ use gpui::{
 use kuvo_box::BoxClient;
 use kuvo_box::marketplace::{
     AddIntegration, AppDetails, Connected, FormField, Market, MarketAction, MarketArea,
-    MarketComputer, MarketForm, MarketItem, MarketQuery, SignIn, SkillDetails, SkillFile, SkillPreview,
+    MarketComputer, MarketForm, MarketItem, MarketQuery, SignIn, SkillChat, SkillDetails, SkillFile, SkillPreview,
 };
 use kuvo_ui::output::{DiffView, parse_patch};
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
@@ -39,33 +39,15 @@ mod places;
 #[cfg(feature = "stand-in")]
 mod samples;
 mod sign_ins;
-mod skill_editor;
 use home::{Home, try_words};
 pub use home::{Half, MarketEvent};
 pub use sign_ins::{RowWords, SheetWords};
-pub use skill_editor::{EditorEvent, SkillEditorView};
 
 #[derive(Clone)]
 enum Logo {
     Reading,
     Ready(Arc<Image>),
     None,
-}
-
-/// What a form the box describes does when it's sent.
-#[derive(Clone, Debug, PartialEq)]
-enum FormFor {
-    Create,
-    Edit { id: String, was: Option<String> },
-}
-
-struct FormSheet {
-    form: MarketForm,
-    fields: Vec<(FormField, Entity<TextField>)>,
-    /// Each choice field's pick.
-    picked: HashMap<String, String>,
-    target: FormFor,
-    saving: Option<Task<()>>,
 }
 
 struct AppSheet {
@@ -184,7 +166,6 @@ struct AddWords {
 enum Sheet {
     Add(AddSheet),
     App(AppSheet),
-    Form(FormSheet),
     Skill(SkillSheet),
     Update(UpdateSheet),
     Deleted,
@@ -260,11 +241,6 @@ pub struct MarketplaceView {
     page_scroll: gpui::ScrollHandle,
     /// Whether this app's reads wait for the box (not in tests and shots).
     live: bool,
-    /// New Skill or Edit, on its own page in place of the list (a box with
-    /// `marketplace.skills.editor`); the sidebar stays.
-    editor: Option<(Entity<SkillEditorView>, [gpui::Subscription; 2])>,
-    /// Its title as the window last had it.
-    editor_title: Option<(String, String)>,
     /// Import from the other coding agents installed on this computer (`skill-import`).
     import: Option<import_page::Import>,
     /// The deleted skill being brought back.
@@ -314,8 +290,6 @@ impl MarketplaceView {
             confirming: None,
             confirm_focus: cx.focus_handle(),
             live,
-            editor: None,
-            editor_title: None,
             import: None,
             restoring: None,
             stale: HashMap::new(),
@@ -364,11 +338,8 @@ impl MarketplaceView {
         }
     }
 
-    /// The window's title (a skill's page: its name, beside the box's word for where it's from).
-    pub fn title(&self, cx: &App) -> (SharedString, Option<SharedString>) {
-        if let Some((title, beside)) = self.editor.as_ref().and_then(|(editor, _)| editor.read(cx).title(cx)) {
-            return (title.into(), Some(beside.into()));
-        }
+    /// The window's title.
+    pub fn title(&self) -> (SharedString, Option<SharedString>) {
         let named = |details: Option<String>, id: &str| details.or_else(|| self.page()?.row(id).map(|row| row.title.clone())).unwrap_or_else(|| id.to_owned());
         let page = match &self.sheet {
             _ if self.import.is_some() => Some("From Your Other Agents".to_owned()),
@@ -383,49 +354,30 @@ impl MarketplaceView {
         }
     }
 
-    /// The skill page open, if one is.
-    pub fn skill_editor(&self) -> Option<&Entity<SkillEditorView>> {
-        self.editor.as_ref().map(|(editor, _)| editor)
+    /// Whether skills are written and changed in a chat.
+    fn writes_skills(&self) -> bool {
+        self.client.advertises(kuvo_box::marketplace::SKILL_CHAT)
     }
 
-    /// Whether skills are written on a page of their own.
-    fn writes_skills_on_a_page(&self) -> bool {
-        self.client.advertises(kuvo_box::marketplace::SKILL_EDITOR)
-    }
-
-    /// New Skill (`skill` none) or Edit, on its own page.
-    pub fn open_skill_editor(&mut self, skill: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_sheet(cx);
-        self.leave_skill_editor(cx);
-        let editor = cx.new(|cx| SkillEditorView::new(self.client.clone(), skill, window, cx));
-        let events = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
-            this.editor = None;
-            this.editor_title = None;
-            if *event == EditorEvent::Saved || this.visible {
-                this.read_now(cx);
-            }
-            cx.notify();
-        });
-        // (The window's title follows its name as it's typed.)
-        let titled = cx.observe(&editor, |this, editor, cx| {
-            let title = editor.read(cx).title(cx);
-            if title != this.editor_title {
-                this.editor_title = title;
-                cx.notify();
-            }
-        });
-        self.editor = Some((editor, [events, titled]));
-        self.editor_title = None;
-        cx.notify();
-    }
-
-    /// Leaves a skill's page for the list (what's written stays held by the box).
-    fn leave_skill_editor(&mut self, cx: &mut Context<Self>) {
-        if let Some((editor, _)) = self.editor.take() {
-            editor.update(cx, |editor, cx| editor.leave(cx));
-            self.editor_title = None;
-            cx.notify();
+    /// New Skill, or Change… on `skill`: the box begins its chat, and the window opens it.
+    fn skill_chat(&mut self, skill: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
         }
+        self.sheet_problem = None;
+        self.run(
+            move |client| client.skill_chat(skill.as_deref()),
+            |this, begun, _, cx| match begun {
+                Ok(SkillChat { draft, session: Some(session) }) => cx.emit(MarketEvent::Chat { session, draft }),
+                Ok(SkillChat { draft, .. }) => cx.emit(MarketEvent::Draft(draft)),
+                Err(error) => {
+                    let said = Some(kuvo_box::accounts::said(&error));
+                    if this.sheet.is_some() { this.sheet_problem = said } else { this.problem = said }
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     /// The main computer didn't answer: the page's line says so, with Try Again.
@@ -460,7 +412,6 @@ impl MarketplaceView {
     /// sign-in: its row is shown and marked, with its actions, and nothing is ticked.
     /// A sign-in under way for that computer goes on; one the open sheet had for another is canceled.
     pub fn open_integration(&mut self, id: &str, computer: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_skill_editor(cx);
         if self.still_on(id, computer) && matches!(&self.sheet, Some(Sheet::App(sheet)) if sheet.sign_in.is_some()) {
             self.reread_app(cx);
             return;
@@ -471,7 +422,6 @@ impl MarketplaceView {
 
     /// A skill's page, from outside the Marketplace.
     pub fn open_skill_page(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_skill_editor(cx);
         self.close_sheet(cx);
         self.open_skill(id, window, cx);
     }
@@ -603,7 +553,6 @@ impl MarketplaceView {
         });
         // Discard the callback with its form, even if the request has already gone out.
         match &mut self.sheet {
-            Some(Sheet::Form(sheet)) => sheet.saving = Some(reply),
             Some(Sheet::Add(sheet)) => sheet.saving = Some(reply),
             _ => reply.detach(),
         }
@@ -662,14 +611,6 @@ impl MarketplaceView {
 
     fn fields_of(&self, form: &MarketForm, cx: &mut Context<Self>) -> Vec<(FormField, Entity<TextField>)> {
         form.fields.iter().filter(|field| field.choices.is_empty()).map(|field| (field.clone(), self.field(field, cx))).collect()
-    }
-
-    fn open_form(&mut self, form: MarketForm, target: FormFor, window: &mut Window, cx: &mut Context<Self>) {
-        let fields = self.fields_of(&form, cx);
-        let picked = form.fields.iter().filter_map(|field| field.choices.first().map(|choice| (field.id.clone(), choice.id.clone()))).collect();
-        let first = fields.first().map(|(_, field)| field.clone());
-        self.open_sheet(Sheet::Form(FormSheet { form, fields, picked, target, saving: None }));
-        self.focus_sheet(first, window, cx);
     }
 
     /// Opens a page (or an older computer's form) in place of the one that's open, at its top.
@@ -1492,25 +1433,8 @@ impl MarketplaceView {
                     cx,
                 );
             }
-            "edit" if self.writes_skills_on_a_page() => self.open_skill_editor(Some(id), window, cx),
-            "edit" => {
-                if let Some(form) = action.form.clone() {
-                    self.open_form(form, FormFor::Edit { id, was: revision }, window, cx);
-                }
-            }
             "update-preview" => self.check_for_update(id, window, cx),
             _ => {}
-        }
-    }
-
-    /// An older computer's form was taken.
-    fn after_form(&mut self, done: kuvo_box::Result<serde_json::Value>, cx: &mut Context<Self>) {
-        match done {
-            Ok(_) => {
-                self.close_sheet(cx);
-                self.read_now(cx);
-            }
-            Err(error) => self.sheet_problem = Some(kuvo_box::accounts::said(&error)),
         }
     }
 
@@ -1548,72 +1472,6 @@ impl MarketplaceView {
         );
         // (The switch has moved already: nothing on the page is waited on for it.)
         self.working = busy;
-    }
-
-    /// Older computers edit a skill in a sheet. Adopt changes only in untouched
-    /// fields and wait for another Save before replacing a concurrent edit.
-    fn refresh_edit(&mut self, revision: String, form: MarketForm, cx: &mut Context<Self>) {
-        let Some(Sheet::Form(sheet)) = &mut self.sheet else { return };
-        let FormFor::Edit { was, .. } = &mut sheet.target else { return };
-        let (mut changed, mut kept) = (Vec::new(), Vec::new());
-        for (opened, text) in &mut sheet.fields {
-            let Some(now) = form.fields.iter().find(|f| f.id == opened.id) else { continue };
-            if opened.value != now.value {
-                changed.push(now.title.clone());
-                if text.read(cx).text() == opened.value.as_deref().unwrap_or_default() {
-                    text.update(cx, |text, cx| text.set_text(now.value.clone().unwrap_or_default(), cx));
-                } else {
-                    kept.push(now.title.clone());
-                }
-                *opened = now.clone();
-            }
-        }
-        *was = Some(revision);
-        sheet.form = form;
-        self.sheet_problem = crate::settings::form::changed_words(&changed, &kept, true, true);
-    }
-
-    fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Sheet::Form(sheet)) = &self.sheet else { return };
-        let mut values = serde_json::Map::new();
-        for (field, text) in &sheet.fields {
-            values.insert(field.id.clone(), serde_json::Value::String(text.read(cx).text().to_owned()));
-        }
-        for (id, picked) in &sheet.picked {
-            values.insert(id.clone(), serde_json::Value::String(picked.clone()));
-        }
-        let text = |id: &str| values.get(id).and_then(|value| value.as_str()).unwrap_or_default().to_owned();
-        match sheet.target.clone() {
-            FormFor::Create => {
-                let (name, description, instructions) = (text("name"), text("description"), text("instructions"));
-                self.run(move |client| client.create_skill(&name, &description, &instructions), |this, done, _, cx| this.after_form(done, cx), window, cx);
-            }
-            FormFor::Edit { id, was } => {
-                let (description, instructions) = (text("description"), text("instructions"));
-                self.run(
-                    move |client| match client.edit_skill(&id, &description, &instructions, was.as_deref()) {
-                        Err(error) if error.status() == Some(409) => {
-                            let details = client.marketplace_skill(&id)?;
-                            let edit = details.item.actions.into_iter().find(|a| a.id == "edit" && a.enabled);
-                            match (details.revision, edit.and_then(|a| a.form)) {
-                                (Some(revision), Some(form)) if Some(&revision) != was.as_ref() => Ok(Some((revision, form))),
-                                _ => Err(error),
-                            }
-                        }
-                        result => result.map(|_| None),
-                    },
-                    |this, done, _, cx| match done {
-                        Ok(None) => {
-                            this.close_sheet(cx);
-                            this.read_now(cx);
-                        }
-                        Ok(Some((revision, form))) => this.refresh_edit(revision, form, cx),
-                        Err(error) => this.sheet_problem = Some(kuvo_box::accounts::said(&error)),
-                    },
-                    window, cx,
-                );
-            }
-        }
     }
 
     // ---- The page ----
@@ -1654,65 +1512,6 @@ impl MarketplaceView {
     fn input(&self, key: String, field: &Entity<TextField>, mono: bool, _cx: &mut Context<Self>) -> AnyElement {
         let input = kuvo_ui::TextInput::new(field).selector(key);
         if mono { input.mono() } else { input }.into_any_element()
-    }
-
-    fn form_field(&self, field: &FormField, text: &Entity<TextField>, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::S1)
-            .child(self.label(field.title.clone(), cx))
-            .child(self.input(format!("market-field-{}", field.id), text, field.mono, cx))
-            .children(field.line.clone().map(|line| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line)))
-            .into_any_element()
-    }
-
-    fn form_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(Sheet::Form(sheet)) = &self.sheet else { return None };
-        let mut body = Vec::new();
-        for field in &sheet.form.fields {
-            if field.choices.is_empty() {
-                if let Some((_, text)) = sheet.fields.iter().find(|(each, _)| each.id == field.id) {
-                    body.push(self.form_field(field, text, cx));
-                }
-                continue;
-            }
-            let picked = sheet.picked.get(&field.id).cloned();
-            let choices: Vec<kuvo_ui::Segment> = field
-                .choices
-                .iter()
-                .map(|choice| {
-                    let on = picked.as_deref() == Some(choice.id.as_str());
-                    let (field_id, choice_id) = (field.id.clone(), choice.id.clone());
-                    kuvo_ui::Segment::new(choice.title.clone())
-                        .id(format!("market-choice-{}", choice.id))
-                        .selected(on)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(Sheet::Form(sheet)) = &mut this.sheet {
-                                sheet.picked.insert(field_id.clone(), choice_id.clone());
-                                cx.notify();
-                            }
-                        }))
-                })
-                .collect();
-            body.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(self.label(field.title.clone(), cx))
-                    .child(kuvo_ui::Segmented::new(format!("market-choices-{}", field.id)).wraps().segments(choices))
-                    .into_any_element(),
-            );
-        }
-        let (title, submit) = (sheet.form.title.clone(), sheet.form.submit.clone());
-        let width = if sheet.fields.iter().any(|(field, _)| field.mono) { 640. } else { 520. };
-        let buttons = vec![
-            self.cancel(cx),
-            Button::new("market-sheet-submit", submit).primary().loading(self.working).disabled(self.working).on_click(cx.listener(|this, _, window, cx| this.submit_form(window, cx))).into_any_element(),
-        ];
-        Some(self.frame("market-form-sheet", width, title, body, buttons, cx))
     }
 
     fn pair_rows(&self, pairs: &[(Entity<TextField>, Entity<TextField>)], cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1819,7 +1618,6 @@ impl MarketplaceView {
         }
         let card = match &self.sheet {
             Some(Sheet::Add(_)) if !self.looks() => self.add_sheet(cx),
-            Some(Sheet::Form(_)) => self.form_sheet(cx),
             _ => None,
         }?;
         Some(crate::settings::page::sheet(card, crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_sheet(cx)), cx))
@@ -1862,17 +1660,6 @@ impl MarketplaceView {
             "market-connect-oauth" => self.open_app("linear", window, cx),
             "market-skill-only-here" => self.open_skill("frontend-design", window, cx),
             "market-skill-own-version" => self.open_skill("write-changelog", window, cx),
-            slug if slug.starts_with("market-skill-editor") => {
-                let skill = (slug == "market-skill-editor-edit").then(|| "release".to_owned());
-                self.open_skill_editor(skill, window, cx);
-                if let Some(editor) = self.skill_editor().cloned() {
-                    match slug {
-                        "market-skill-editor-preview" => editor.update(cx, |editor, cx| editor.show("SKILL.md", true, cx)),
-                        "market-skill-editor-file" => editor.update(cx, |editor, cx| editor.show("scripts/check-version.sh", false, cx)),
-                        _ => {}
-                    }
-                }
-            }
             _ => {
                 if let Some(text) = crate::stand_in::marketplace::looks::typed(slug) {
                     self.look_at(text.to_owned(), window, cx);
@@ -1936,9 +1723,6 @@ impl MarketplaceView {
 impl Render for MarketplaceView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
-        if let Some((editor, _)) = &self.editor {
-            return div().debug_selector(|| "marketplace".into()).relative().size_full().min_w_0().bg(c.surface).child(editor.clone());
-        }
         let opened = self.open_page(cx);
         let over = opened.is_some();
         let (page, foot) = opened.unwrap_or_else(|| self.home_view(cx));

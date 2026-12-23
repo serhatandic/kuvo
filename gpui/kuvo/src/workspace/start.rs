@@ -348,6 +348,18 @@ impl Workspace {
         });
     }
 
+    /// A chat the box began, with `words` typed and the cursor after them. Nothing is sent.
+    pub fn open_begun(&mut self, session: &str, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.started.insert(session.to_owned(), None);
+        let composer = self.composer_on(session, self.client.clone(), None, window, cx);
+        let field = composer.read(cx).field().clone();
+        // (Begun before and not sent: what's typed there stays.)
+        if field.read(cx).text().trim().is_empty() {
+            field.update(cx, |field, cx| field.set_text(words.to_owned(), cx));
+        }
+        self.open_session_now(session, window, cx);
+    }
+
     /// Marks `shown` as the composer on screen, and every other as not.
     pub(super) fn show_composer(&mut self, shown: Option<&Entity<Composer>>, cx: &mut Context<Self>) {
         let all: Vec<Entity<Composer>> = self.composers.values().map(|(composer, _)| composer.clone()).chain([self.landing.clone()]).collect();

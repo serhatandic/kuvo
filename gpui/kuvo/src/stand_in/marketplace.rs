@@ -12,11 +12,9 @@ use serde_json::{Value, json};
 use super::bots::Bots;
 
 mod about;
-mod editor;
 mod fleet;
 pub(crate) mod import;
 pub mod looks;
-pub use editor::{DRAFT_BODY, DRAFT_NAME, DRAFT_WHEN, Held as SkillDraft};
 pub use fleet::{Layout, Script};
 
 /// The catalog the box ships (`catalog/index.json`), logos and all.
@@ -67,8 +65,6 @@ pub struct Market {
     pub list_state: Option<&'static str>,
     /// Each computer's sign-in (a box with `marketplace.remote-sign-in`), once made.
     fleet: Option<fleet::Fleet>,
-    /// Skills held in their editor (a box with `marketplace.skills.editor`).
-    editor: editor::Editor,
     /// Installed skills with a newer version known, by id: what its details carry as `available`.
     pub updates: HashMap<String, Value>,
     /// Import from other agents: whether the scan fails, or finds nothing.
@@ -108,7 +104,6 @@ impl Default for Market {
             enable_fails: false,
             list_state: None,
             fleet: None,
-            editor: editor::Editor::default(),
             updates: HashMap::new(),
             import_fails: false,
             import_empty: false,
@@ -781,10 +776,21 @@ impl Market {
             }
         };
         if !self.older {
+            shown["changes"] = json!(mine.is_some());
             shown["about"] = about::skill(&shown);
             about::update(&mut shown);
         }
         Some(shown)
+    }
+
+    /// A skill added here, as the card it's changed on starts out: its title, when it's used, its
+    /// instructions, and whose it is, if someone else's.
+    pub(super) fn skill_written(&self, id: &str) -> Option<(String, String, String, Option<String>)> {
+        let skill = self.skills.iter().find(|each| each["id"] == json!(id))?;
+        let text = skill["files"][0]["data"].as_str().and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()).and_then(|bytes| String::from_utf8(bytes).ok())?;
+        let said = |key: &str| skill[key].as_str().unwrap_or_default().to_owned();
+        let from = skill["source"]["repository"].as_str().and_then(|repository| repository.split('/').next()).map(str::to_owned);
+        Some((said("title"), said("summary"), text.splitn(3, "---").nth(2).unwrap_or_default().trim().to_owned(), from))
     }
 
     fn preview(&mut self, body: &Value) -> (u16, Value) {
@@ -1125,15 +1131,6 @@ impl Market {
                 made["bot"]["paused"] = json!(paused);
                 json_answer(201, made)
             }
-            ("GET", ["skill-editor"]) => {
-                let (status, value) = self.editor_read(query("skill").as_deref());
-                json_answer(status, value)
-            }
-            ("POST", ["skill-editor"]) => {
-                let (status, value) = self.editor_act(body, name);
-                json_answer(status, value)
-            }
-            ("GET", ["skill-name"]) => json_answer(200, self.skill_name(&query("name").unwrap_or_default(), query("skill").as_deref(), name)),
             ("GET", ["skill-import"]) => {
                 if self.import_fails {
                     json_answer(500, json!({ "message": "Kuvo couldn’t read the skills folders on this computer. Try again." }))

@@ -933,11 +933,6 @@ pub async fn run(
     resident_marketplace.service.give_proposals(&proposals);
     if let Some(native) = browser_tools.as_ref() {
         native.set_marketplace(&resident_marketplace.service);
-        if let Some(agents) = engine.agent_source() {
-            let editor = resident_marketplace.service.editor.clone();
-            editor.set_agents(agents);
-            native.set_skill_editor(editor);
-        }
     }
     proposals.attach_engine(engine.clone());
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
@@ -1536,7 +1531,7 @@ pub async fn run(
     if let Some(browser_tools) = browser_tools {
         browser_tools.attach(&dispatcher);
     }
-    // Its routes, bots, Marketplace and skill editor are known: Kuvo's own tools answer from now on.
+    // Its routes, bots and Marketplace are known: Kuvo's own tools answer from now on.
     tools.started();
     stamp("Connecting the routes to the peers");
     kuvo_keeper::note_startup(home, generation, "Connecting the routes to the peers");
@@ -1752,7 +1747,6 @@ pub async fn run(
     browser_downloads.abort();
     let _ = browser_downloads.await;
     browser_install.stop().await;
-    resident_marketplace.service.editor.stop_all();
     if let Some(agents) = agent_shutdown {
         match tokio::time::timeout(
             std::time::Duration::from_secs(2),

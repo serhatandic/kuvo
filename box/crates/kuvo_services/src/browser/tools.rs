@@ -57,7 +57,6 @@ pub struct ToolServer {
     group_chats_enabled: OnceLock<bool>,
     dispatcher: OnceLock<WeakDispatcher>,
     browser: OnceLock<super::manager::Browser>,
-    skill_editor: OnceLock<Arc<crate::marketplace::routes::skill_editor::Editor>>,
     marketplace: OnceLock<std::sync::Weak<crate::marketplace::routes::MarketplaceService>>,
     bots: OnceLock<Arc<dyn BotSessions>>,
     approval: OnceLock<Arc<dyn ToolApproval>>,
@@ -94,7 +93,6 @@ impl ToolServer {
             group_chats_enabled: OnceLock::new(),
             dispatcher: OnceLock::new(),
             browser: OnceLock::new(),
-            skill_editor: OnceLock::new(),
             marketplace: OnceLock::new(),
             bots: OnceLock::new(),
             approval: OnceLock::new(),
@@ -103,9 +101,6 @@ impl ToolServer {
             version,
             client,
         })
-    }
-    pub fn set_skill_editor(&self, editor: Arc<crate::marketplace::routes::skill_editor::Editor>) {
-        let _ = self.skill_editor.set(editor);
     }
     pub fn set_browser(&self, browser: super::manager::Browser) {
         let _ = self.browser.set(browser);
@@ -279,7 +274,6 @@ impl ToolServer {
         }
         tools.extend(vault);
         tools.extend(queue);
-        if self.skill_editor.get().is_some() { tools.push(crate::marketplace::routes::skill_editor::Editor::tool_definition()); }
         (tools, note)
     }
 
@@ -474,7 +468,7 @@ impl ToolServer {
     ) -> Value {
         let through;
         let via = params["name"] == own_tools::CALL;
-        let params = if via && !self.exclusive(session) {
+        let params = if via {
             through = match self.through(session, params, cancel.clone()).await {
                 Ok(inner) => inner,
                 Err(why) => return text(why, true),
@@ -484,20 +478,8 @@ impl ToolServer {
             params
         };
         let name = params["name"].as_str().unwrap_or_default();
-        if name == own_tools::FIND && !self.exclusive(session) {
+        if name == own_tools::FIND {
             return self.find(session, &params["arguments"], cancel).await;
-        }
-        if name == "skill_draft" {
-            return match self.skill_editor.get() {
-                Some(editor) => match editor.tool(session, session_bound, &params["arguments"]).await {
-                    Ok(()) => text("Updated the unsaved skill draft.", false),
-                    Err(why) => text(why, true),
-                },
-                None => text("There’s no active skill draft here.", true),
-            };
-        }
-        if self.skill_editor.get().is_some_and(|editor| editor.has_run(session)) {
-            return text("This turn only writes the unsaved skill through skill_draft.", true);
         }
         if own_tools::GROUP_CHAT_TOOLS.contains(&name) && !self.offers_group_chats(cancel.clone()).await {
             return text(format!("Kuvo has no tool named {name} for this conversation."), true);
@@ -788,10 +770,6 @@ pub(super) fn text(words: impl Into<String>, error: bool) -> Value {
     json!({"content":[{"type":"text","text":words.into()}],"isError":error})
 }
 impl NativeTools for ToolServer {
-    fn exclusive(&self, session: Option<&str>) -> bool {
-        self.skill_editor.get().is_some_and(|editor| editor.has_run(session))
-    }
-
     fn offers_bot_tools<'a>(&'a self, session: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(self.bot(Some(session)))
     }
@@ -813,7 +791,7 @@ impl NativeTools for ToolServer {
             let params = &message["params"];
             let result = match message["method"].as_str().unwrap_or_default() {
                 "initialize" => {
-                    let note = if self.exclusive(session) { "Write the unsaved skill with skill_draft.".into() } else { self.tool_list(session, cancel).await.1 };
+                    let note = self.tool_list(session, cancel).await.1;
                     let wanted = params["protocolVersion"].as_str().unwrap_or_default();
                     let version = if ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
                         .contains(&wanted)
@@ -825,7 +803,6 @@ impl NativeTools for ToolServer {
                     json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":kuvo_store::own_tools::SERVER,"title":"Kuvo","version":self.version},"instructions":note})
                 }
                 "ping" => json!({}),
-                "tools/list" if self.exclusive(session) => json!({"tools":[crate::marketplace::routes::skill_editor::Editor::tool_definition()]}),
                 "tools/list" => json!({"tools":self.listed(session, cancel).await}),
                 "tools/call" => {
                     self.call(session, session_bound, params, cancel, progress)

@@ -56,8 +56,10 @@ pub(super) mod duplicates;
 #[path = "fleet_tests.rs"]
 mod fleet_tests;
 
-#[path = "skill_editor.rs"]
-pub mod skill_editor;
+#[path = "own_skills.rs"]
+mod own_skills;
+#[path = "skill_chat.rs"]
+mod skill_chat;
 #[path = "skill_proposals.rs"]
 pub mod skill_proposals;
 #[path = "skill_import.rs"]
@@ -172,7 +174,6 @@ pub struct MarketplaceService {
     same_at: Mutex<HashMap<String, (String, String)>>,
     /// Where the daily check tells about new skill updates, once the box is wired.
     skill_updates_teller: std::sync::OnceLock<SkillUpdatesTeller>,
-    pub editor: Arc<skill_editor::Editor>,
     fleet_flows: fleet::FleetFlows,
     /// This computer's bots, for Add Agent: given once its box has them.
     agent_bots: std::sync::OnceLock<Arc<dyn AgentBots>>,
@@ -199,7 +200,7 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), same_at: Default::default(), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), proposals: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), same_at: Default::default(), skill_updates_teller: std::sync::OnceLock::new(), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), proposals: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
             list: Default::default(), waits: super::waits::Waits::new(home),
         }
     }
@@ -817,7 +818,7 @@ impl MarketplaceService {
                 if !valid_installed_skill(&skill) { return Err(no(422,"This old skill cannot be shared.")); }
                 if let Some(old) = state.skills.iter_mut().find(|s| s.name == skill.name) {
                     if link_again(old, &skill) { return Ok(state); }
-                    if skill_editor::package_digest(&old.files) == skill_editor::package_digest(&skill.files) && old.source == skill.source {
+                    if own_skills::package_digest(&old.files) == own_skills::package_digest(&skill.files) && old.source == skill.source {
                         return Err((200,json!({"installed":true})));
                     }
                     return Err(no(409,"Different skills use the same name. Neither copy was changed."));
@@ -1307,9 +1308,9 @@ impl MarketplaceService {
         let mut different = None;
         if self.files_on_this_box(id) && owned_skill_path(&self.home,&self.skills.skills_dir,&self.skills.skills_dir.join(id))
             && self.read_state().is_ok_and(|state| !state.skills.iter().any(|s| s.name == id) && removal_for(&state, id).is_none())
-            && let skill_editor::Adoption::Different(on) = self.adopt_legacy(id).await
+            && let own_skills::Adoption::Different(on) = self.adopt_legacy(id).await
         {
-            different = Some(skill_editor::different_words(id, &on));
+            different = Some(own_skills::different_words(id, &on));
         }
         let state = match self.read_state() { Ok(s) => s, Err(e) => return e };
         // A shared one this computer has its own, different, version of.
@@ -1340,6 +1341,8 @@ impl MarketplaceService {
             card["category"] = json!(listed.as_ref().map_or(YOUR_SKILLS, |l| l.category.as_str()));
             card["files"] = json!(skill_md_first(&info.files));
             card["actions"] = Value::Array(actions);
+            // (Anyone's: changed, it becomes the person's own copy.)
+            if skill.is_some() && self.can_change(id) { card["changes"] = json!(true); }
             if let Some(words) = &different { card["status"] = json!({"words": words, "tone": "quiet"}); }
             if let Some(sk) = skill {
                 if let Some(update) = self.skill_update(sk, listed.as_ref()) {
@@ -1370,6 +1373,7 @@ impl MarketplaceService {
                 "files": [skill_md_file(&f.text)],
             });
             if let Some(src) = source { out["source"] = src; }
+            if own && self.can_change(id) { out["changes"] = json!(true); }
             if own { out["detail"] = json!(format!("Only on {}", self.computer_name)); }
             if let Some(words) = different { out["status"] = json!({"words": words, "tone": "quiet"}); }
             return (200, out);
@@ -1886,15 +1890,17 @@ macro_rules! reg {
 }
 
 pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
-    reg!(routes, svc, get_kuvo_marketplace_skill_editor::Spec, |s, q, _b| s.editor_read(q.get("skill").map(String::as_str), q.get("after").map(String::as_str)).await);
-    reg!(routes, svc, post_kuvo_marketplace_skill_editor::Spec, |s, _q, b| s.editor_action(&b).await);
-    reg!(routes, svc, get_kuvo_marketplace_skill_name::Spec, |s, q, _b| s.check_skill_name(q.get("name").map(String::as_str).unwrap_or(""), q.get("skill").map(String::as_str)).await);
     reg!(routes, svc, get_kuvo_marketplace_skill_import::Spec, |s, _q, _b| s.skill_import_scan().await);
     reg!(routes, svc, post_kuvo_marketplace_skill_import::Spec, |s, _q, b| s.skill_import_apply(&b).await);
     reg!(routes, svc, get_kuvo_marketplace::Spec, |s, q, _b| s.catalog_view(&q).await);
     reg!(routes, svc, post_kuvo_marketplace_refresh::Spec, |s, _q, _b| match s.catalog.refresh().await {
         Ok(refreshed) => (200, json!({ "refreshed": refreshed })),
         Err(_) => (200, json!({ "refreshed": false, "message": "The catalog couldn’t be refreshed. Showing the last available copy." })),
+    });
+    let chats = svc.clone();
+    routes.register::<post_kuvo_marketplace_skill_chat::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let service = chats.clone();
+        async move { reply(service.skill_chat(&call.dispatcher(), &call.request, &parse_body(&call.request.body)).await) }
     });
     let looks = svc.clone();
     routes.register::<post_kuvo_marketplace_look::Spec, _, _>(Access::DesktopOrPaired, move |call| {

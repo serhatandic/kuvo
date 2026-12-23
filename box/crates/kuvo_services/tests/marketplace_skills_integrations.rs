@@ -916,33 +916,6 @@ async fn an_unowned_archive_stage_is_not_deleted_or_used() {
     mp.stop().await;
 }
 
-
-// The generated route shapes are the client's contract, including omitted
-// unknown fields. Everything goes through the resident Marketplace dispatcher.
-#[tokio::test]
-async fn skill_editor_contract_keeps_a_new_draft_and_reads_the_saved_package() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (disp,mp,skills,_vault) = make_marketplace_box(tmp.path()).await;
-    let route = "kuvo/marketplace/skill-editor";
-    let (status, empty) = dispatch_json(&disp,Method::GET,route,None).await;
-    assert_eq!(status,200);
-    assert!(empty.get("revision").is_none() && empty.get("draftAgent").is_none());
-    let (_, check) = dispatch_json(&disp,Method::GET,"kuvo/marketplace/skill-name?name=contract-skill",None).await;
-    assert_eq!(check["available"],true);
-    let (status, draft) = dispatch_json(&disp,Method::POST,route,Some(json!({"action":"update","version":empty["version"],"name":"contract-skill","description":"Contract","instructions":"Instructions."}))).await;
-    assert_eq!(status,200);
-    assert_eq!(draft["held"],true);
-    let (status,saved) = dispatch_json(&disp,Method::POST,route,Some(json!({"action":"save","version":draft["version"]}))).await;
-    assert_eq!(status,200);
-    assert_eq!(saved["held"],false);
-    let (status,read) = dispatch_json(&disp,Method::GET,"kuvo/marketplace/skill-editor?skill=contract-skill",None).await;
-    assert_eq!(status,200);
-    assert_eq!(read["revision"],saved["revision"]);
-    assert_eq!(read["instructions"],"Instructions.\n");
-    skills.stop();
-    mp.stop().await;
-}
-
 #[tokio::test]
 #[cfg(unix)]
 async fn skill_removal_scope_matches_the_installation() {

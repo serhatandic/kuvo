@@ -31,6 +31,8 @@ impl Half {
 pub enum MarketEvent {
     /// A new session with these words typed, the cursor after them. Nothing is sent.
     Draft(String),
+    /// A chat the box began, opened with these words in its message box.
+    Chat { session: String, draft: String },
 }
 
 impl EventEmitter<MarketEvent> for MarketplaceView {}
@@ -161,7 +163,6 @@ impl MarketplaceView {
 
     /// Opens a half, from its top and with nothing in the field.
     pub fn show_half(&mut self, half: Half, cx: &mut Context<Self>) {
-        self.leave_skill_editor(cx);
         self.dismiss_import(cx);
         self.close_sheet(cx);
         self.clear_field(cx);
@@ -474,7 +475,7 @@ impl MarketplaceView {
         let (looks, imports) = (self.looks(), self.client.advertises(kuvo_box::marketplace::SKILL_IMPORT));
         // COMPAT(2027-03-22): a computer whose Kuvo can't look at links adds a service from its form.
         let by_form = !looks && self.add_action().is_some_and(|action| action.enabled);
-        let writes = self.writes_skills_on_a_page() || self.create_form().is_some();
+        let writes = self.writes_skills();
         let view = cx.entity().downgrade();
         PopoverMenu::button("market-add-menu", button, move |_, cx| {
             let does = |act: fn(&mut Self, &mut Window, &mut Context<Self>)| {
@@ -504,17 +505,8 @@ impl MarketplaceView {
         .into_any_element()
     }
 
-    /// COMPAT(2027-03-22): how a computer whose Kuvo has no page for writing skills takes a new one.
-    fn create_form(&self) -> Option<MarketForm> {
-        self.area("skills")?.actions.iter().find(|action| action.id == "create" && action.enabled)?.form.clone()
-    }
-
     fn new_skill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.writes_skills_on_a_page() {
-            self.open_skill_editor(None, window, cx);
-        } else if let Some(form) = self.create_form() {
-            self.open_form(form, FormFor::Create, window, cx);
-        }
+        self.skill_chat(None, window, cx);
     }
 
     /// Folder or ZIP…: what's in it shows under the field, as a link's would.

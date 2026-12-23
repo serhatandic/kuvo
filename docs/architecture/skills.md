@@ -11,7 +11,7 @@ its own skills independently.
 
 ## Sharing installed skills
 
-A skill, from GitHub, a folder or the editor, can have 2,000 regular files and 20 MiB
+A skill, from GitHub, a folder or a card, can have 2,000 regular files and 20 MiB
 decoded in all, matching delivery to agents. The folder scanner reads up to 1 MiB
 of `SKILL.md`. The remote catalog keeps its 100 files and 64 KiB limit.
 Versions before 0.8.0 take 160 files and 3 MiB from GitHub and refuse a whole list
@@ -157,8 +157,8 @@ survives a restart, doesn't expire and doesn't hold up the agent. The agent hear
 message in the same conversation.
 
 Only the person's answer to the card saves (`POST kuvo/sessions/:id/asks/:ask`). That route refuses
-agents, whatever their approval mode. The save goes through the skill editor's own path, so name
-checks, sharing and older skills behave the same. Changing someone else's skill makes it the
+agents, whatever their approval mode. The card is the only way
+to write one in the app too (below). Changing someone else's skill makes it the
 person's own copy, and its updates stop.
 
 The card is drawn from how the skill is now, never from how it was when proposed. Its `version`
@@ -231,77 +231,29 @@ reads a bounded regular-file package and installs a copy into the shared
 library, refuses a name clash, and leaves the original alone. A GitHub skill's preview and its install use the same exact commit, even if the default branch moves between them. A catalog refresh that fails validation keeps the last good catalog; the cache is replaced only after the new one parses. The existing
 preview/install flow also supports explicit import of folders or GitHub packages.
 
-## The editor (Rust box, `marketplace.skills.editor`)
+## Writing or changing one by hand
 
-The client addresses the computer selected for writing/drafting, using the
-ordinary paired route transport. These routes have generated Rust contracts:
+`POST kuvo/marketplace/skill-chat` (feature `marketplace.skills.chat`) is behind New Skill and
+Change…. Both go through a chat, so there is one way to write a skill and one card that saves it.
 
-- `GET kuvo/marketplace/skill-editor?skill=release-checklist` reads the
-  full editable package. Omit `skill` for the new-skill slot. Fields are
-  `name`, `description`, `instructions` (no front matter), and `files`
-  (relative paths, sizes, and `text` for editable text only). `SKILL.md`'s
-  text and size refer to the instructions body; binary entries omit text.
-  A held draft is returned rather than reloading the saved skill.
-- `revision` is the saved whole package revision, absent for a new skill.
-  `version` identifies the editor snapshot and changes on every held edit.
-  `held`, `ready`, `canUndo`, `draftState`, optional `draftAgent`,
-  `model`, `runId`, and `draftWords` describe editor state. `ready` checks
-  the required local fields; the separate name check gives setup-wide
-  availability. `words` contains the page's labels and help, and `limits`
-  supplies file/byte limits.
-- `GET kuvo/marketplace/skill-name?name=release-checklist` returns `valid`,
-  `available`, `words`, `takenOn` (computer names), and `unchecked`
-  (computer names which could not answer). For a name unchanged on an
-  existing shared skill, pass its original `skill` ID. A computer that is
-  away or cannot answer never silently counts as available. Names must work
-  on every computer: lowercase letters, digits and hyphens, at most 64
-  characters, not reserved platform names.
-- `POST kuvo/marketplace/skill-editor` takes `action`, the read
-  `version`, and the original `skill` ID if editing. Every successful
-  action answers with a fresh editor snapshot.
-  - `update`: any of `name`, `description`, `instructions`.
-  - `add-file`: relative `path`, optional `text` or base64 `data` for
-    import (empty text if neither). `edit-file`: `path`, `text`.
-    `rename-file`: `path`, `to`. `delete-file`: `path`. These
-    affect only the held draft. Binary entries can be renamed/deleted but
-    not edited as text. The package limit is 2,000 files including SKILL.md,
-    20 MiB decoded in all. Paths must stay in the skill, be portable and
-    distinct, and cannot replace SKILL.md with a supporting file.
-  - `save`: optional latest `name`, `description`, `instructions`;
-    saves the entire held package in one revision-checked shared mutation.
-    The box writes YAML itself, preserving untouched header entries. A
-    conflicting saved revision is refused (409) and does not discard the
-    held draft. Creating is the same action with no original ID/revision.
-    After Save, read the editor by the returned name, including after a rename.
-  - `discard`: drop held work and read the saved skill again (or an empty
-    new-skill slot). No file in the installed skill is changed.
-  - `draft`: `request` (natural-language description or change request),
-    `model` (`providerID`, `id`, optional `variant`) and optional `agent`
-    (matching agent kind). The selected computer runs that model. A
-    follow-up can reuse the saved selection and starts from the current
-    editor text, not from the original skill. The box keeps the pre-turn
-    text and creates a hidden temporary agent session in its own scratch
-    folder. Only the dedicated `skill_draft` MCP tool can update the held
-    draft with the current turn's capability. Tool calls replace selected
-    fields; a supplied `files` list replaces text attachments while
-    retaining binary ones. The agent receives no installed-skill write
-    route as part of drafting. It is told to make several tool calls, not
-    to save or install anything.
-  - `stop` revokes the current capability and interrupts the session;
-    `undo` restores the pre-turn snapshot. Both can use the current
-    `runId` instead of a stream-advanced `version` while drafting.
-    A stale run ID cannot stop a later turn. The draft, including updates
-    before Stop, stays until Save or explicit discard.
+- Without `skill` it answers only `draft`, the request begun ("Write a skill for "). The app opens
+  a new session with that typed.
+- With `skill` it starts a chat of its own, puts the skill in it as it is now on the card agents
+  propose on, and answers that chat's `session` with a `draft` that names the skill. No agent is
+  started. The person fixes a word on the card and saves, or finishes the sentence and an agent
+  proposes the change. The card is quiet: the chat isn't waiting on anyone, and it goes away by
+  itself after three days. Pressed again meanwhile, the same chat opens.
+- Saved by hand, the chat keeps the line and no agent is told.
+- A skill's details say `changes` when this works for it. Someone else's works too: saved, it
+  becomes the person's own copy and gets no more updates, which its card says first.
 
-While `draftState` is `drafting`, read again with `after=<version>`:
-the box waits for a changed snapshot (or up to eight seconds). Reissue
-with the new version to receive live changes. The draft state settles
-to `drafted` or `stopped`. Restarting the resident keeps the draft bytes
-and revokes the interrupted turn. Agent sessions are hidden from Sessions,
-search and turn notices; the editor retires its own temporary sessions
-after completion/Stop or recovery. On providers sharing an MCP credential,
-the fresh per-turn capability is required as well. This is not a claim
-that vendor agents are an isolation boundary.
+Names are checked on every computer when the card is saved. A computer that is away or doesn't
+answer never counts as free. A name has lowercase letters, digits and hyphens, at most 64
+characters, and isn't one a platform reserves.
+
+What the editor before this held unsaved (`box/marketplace/skill-drafts-v1`) is handed over once: a
+new skill's text is in the first new chat's `draft`, a changed skill's is on its card. The file is
+then renamed to `*.json.handed`.
 
 ## Earlier local skills
 
@@ -347,4 +299,4 @@ brought back exactly the same bytes.
 Older client routes remain available for compatibility while old clients
 use them. The Marketplace's old form PATCH now writes only shared packages
 through the existing shared peer mutation for older main computers; it no longer edits local
-folders in place. New clients use the editor routes above.
+folders in place. New clients use a chat, as above.
