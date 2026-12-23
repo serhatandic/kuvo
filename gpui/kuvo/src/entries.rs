@@ -411,10 +411,14 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             revisions.remove(near + at);
             if turn.start > near + at { turn.start -= 1; }
         }
-        // (A turn whose end its agent never said ends where you write again.)
-        if turn.over && matches!(&message, Message::User(_)) {
+        // A message someone wrote ends the turn before it, the agent done or not: what it does from
+        // here on answers that. (So does a note, where the agent had said it was done.)
+        if let Message::User(user) = &message
+            && (turn.over || message.proposal().is_none() && (!user.is_box_note() || user.is_letter() || user.your_answer().is_some()))
+        {
             group = None;
-            turn.close(false, &mut rows, &mut revisions);
+            let went_on = !turn.over;
+            turn.close(went_on, &mut rows, &mut revisions);
         }
         let row = match &message {
             // (Answered, or left until it ended by itself.)
@@ -494,7 +498,8 @@ struct Turn {
 
 impl Turn {
     /// Ends the turn at the rows so far: how many steps it took, after what it said last. One that
-    /// ended on a step that failed keeps that step in the chat, unless its end `says_why`.
+    /// ended on a step that failed keeps that step in the chat, unless its end `says_why`, or it
+    /// went on after it.
     fn close(&mut self, says_why: bool, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>) {
         let (steps, turn) = self.settle(rows);
         if !says_why && let Some(Entry::Steps { items, ended_on, .. }) = rows[self.start..].last_mut() {
@@ -3170,6 +3175,31 @@ mod tests {
             Entry::Count(count) => Some((count.key.as_str(), count.steps)),
             _ => None,
         }).collect()
+    }
+
+    // What an agent did before a message it read meanwhile is one turn, and what it does after it
+    // the next: whoever wrote it, and whether or not the agent said it was done. A note nobody
+    // sees splits nothing.
+    #[test]
+    fn a_message_read_while_the_agent_works_begins_the_next_turn() {
+        let done = |id: &str, at: f64| step(id, at, json!([tool_part(&format!("t-{id}"), "shell", "completed", json!({ "command": "ls" }))]));
+        let said = |metadata: Value| json!({ "type": "user", "id": "m2", "time": { "created": 400 }, "text": "And the tests?", "metadata": metadata });
+        let letter = json!({ "kuvo": { "parts": { "words": "And the tests?", "mail": { "name": "Mira", "session": "ses_mira" } } } });
+        for (metadata, splits) in [(json!({}), true), (letter, true), (json!({ "kuvo": { "note": true } }), false)] {
+            for running in [true, false] {
+                let (rows, _) = entries(conversation(json!([
+                    { "type": "user", "id": "m1", "time": { "created": 100 }, "text": "Build it" },
+                    done("a", 200.0), done("b", 300.0), said(metadata.clone()), done("c", 500.0),
+                ]), running, None));
+                let wanted: Vec<(&str, Option<usize>)> = match (splits, running) {
+                    (true, true) => vec![("count-a", Some(2))],
+                    (true, false) => vec![("count-a", Some(2)), ("count-c", Some(1))],
+                    (false, true) => vec![],
+                    (false, false) => vec![("count-a", Some(3))],
+                };
+                assert_eq!(counted(&rows), wanted, "{metadata} {running}");
+            }
+        }
     }
 
     #[test]
