@@ -976,8 +976,8 @@ impl Proposals {
             // (Its kind isn't there yet as Kuvo starts.)
             let left = match self.kind(&record.kind) {
                 Some(kind) => kind.go_on(&record.payload).await,
-                None => (age < TELL_FOR).then(|| record.payload.clone()),
-            };
+                None => Some(record.payload.clone()),
+            }.filter(|_| age < TELL_FOR);
             let _writing = self.0.writing.lock().expect("proposals");
             // (Gone with its conversation meanwhile.)
             if !self.kept().iter().any(|now| now.id == record.id) { continue; }

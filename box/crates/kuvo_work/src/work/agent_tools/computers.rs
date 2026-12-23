@@ -523,14 +523,15 @@ impl ProposalKind for Moves {
                     None => format!("It isn't known whether {what} moved to {to}: its computer didn't say. Look where it is (list_agents) and tell the user."),
                 });
             }
-            // (One that can't be told now is told the next time.)
-            match work.tell_lead(payload["asker"].as_str().unwrap_or_default(), payload["failed"].as_str().unwrap_or_default()).await {
-                Ok(()) => None,
-                Err(error) => {
-                    eprintln!("A conversation couldn't be told that a move failed: {error}");
-                    Some(payload)
-                }
-            }
+            // (One that can't be told now is told the next time. One that lives elsewhere by now isn't:
+            // the person sees there that nothing moved.)
+            let asker = payload["asker"].as_str().unwrap_or_default();
+            if work.tell_lead(asker, payload["failed"].as_str().unwrap_or_default()).await.is_ok() { return None; }
+            let gone = match work.list.engine().bot_engine() {
+                Some(engine) => matches!(engine.session_here(asker).await, Ok(None)),
+                None => false,
+            };
+            (!gone).then_some(payload)
         })
     }
 }
