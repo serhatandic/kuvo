@@ -13,6 +13,7 @@ use kuvo_peers::{
     directory::{AgentKind, Member},
 };
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{
     Caller, Said,
@@ -515,7 +516,10 @@ impl Work {
     fn leave_letter_checked(&self, letter: Value) -> Result<String, LetterSaveError> {
         let mut bytes = [0u8; 16];
         let _ = getrandom::fill(&mut bytes);
-        let id = format!("ltr_{}", kuvo_wire::keys::encode(&bytes));
+        self.leave_letter_as(format!("ltr_{}", kuvo_wire::keys::encode(&bytes)), letter)
+    }
+
+    fn leave_letter_as(&self, id: String, letter: Value) -> Result<String, LetterSaveError> {
         let folder = self.home.join("run/outbox/sending");
         kuvo_store::files::create_private_dirs(&folder).map_err(LetterSaveError::Before)?;
         let mut letter = letter;
@@ -524,6 +528,32 @@ impl Work {
         kuvo_store::files::write_secret(&folder.join(format!("{id}.json")), &bytes)
             .map_err(LetterSaveError::Uncertain)?;
         Ok(id)
+    }
+
+    /// News of its sessions here, for a conversation on another of your computers: `text`, shown
+    /// there as `line`, left as a note under an id `message` gives, so the same news left again is
+    /// the same note. None where no computer is known to have the conversation.
+    pub(in crate::work) fn news_elsewhere(
+        &self,
+        starter: &str,
+        message: &str,
+        text: &str,
+        line: &str,
+        steer: bool,
+    ) -> Option<std::io::Result<()>> {
+        let peer = self.box_of(starter, &self.peers.view())?;
+        let id = Sha256::digest(message.as_bytes());
+        let letter = json!({
+            "to": starter, "peer": kuvo_wire::keys::encode(&peer.key), "wait": false, "text": text,
+            "note": {
+                "from": kuvo_engine::SESSION_NEWS_FROM, "line": line, "words": line,
+                "delivery": if steer { "steer" } else { "queue" },
+            }
+        });
+        let left = self.leave_letter_as(format!("ltr_{}", kuvo_wire::keys::encode(&id[..16])), letter);
+        Some(left.map(drop).map_err(|error| match error {
+            LetterSaveError::Before(error) | LetterSaveError::Uncertain(error) => error,
+        }))
     }
 
     /// A message can arrive before the receiving computer checks the account.

@@ -432,7 +432,7 @@ impl Watcher {
             (None, Some(engine)) => engine.message_id().ok(),
             (None, None) => None,
         };
-        // Not the engine's (a conversation the coding agents run, which they tell, or gone), or not
+        // Not here (on another computer that isn't known, or gone), or not
         // to be reached now (the engine starting again, or moving to or from another computer):
         // kept, as long as a note would be, and tried again a little later each time.
         let place = match &engine {
@@ -489,6 +489,7 @@ impl Watcher {
         let rest_asks = rest.iter().any(is_ask);
         let whole = [lines.clone(), rest.clone()].concat();
         let mut posted = false;
+        let elsewhere = matches!(place, Some(None));
         let sent = match (engine, id, place.flatten()) {
             (Some(engine), Some(id), Some(_)) if !archived => {
                 posted = true;
@@ -548,6 +549,21 @@ impl Watcher {
                     }
                 }
                 told.map(drop).map_err(|_| Some(id))
+            }
+            // On another of your computers: by mail, which keeps it until it's there.
+            (Some(_), Some(id), None) if elsewhere => {
+                let line = wake_line_shown(&lines);
+                match self.work().news_elsewhere(starter, &id, &wake_text(&lines), &line, asks) {
+                    Some(Ok(())) => {
+                        let asked = lines.iter().filter_map(|line| waiting.ask_lines.get(line).cloned());
+                        self.kept().discard_ask_news(asked).await;
+                        Ok(())
+                    }
+                    left => {
+                        posted = left.is_some();
+                        Err(Some(id))
+                    }
+                }
             }
             (_, id, _) => Err(id),
         };
