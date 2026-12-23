@@ -41,6 +41,7 @@ const SHOTS: &[Shot] = &[
     shot("agents-updating"),
     shot("agents-failed"),
     shot("agents-before"),
+    shot("agents-own"),
     shot("changed-elsewhere"),
     shot("app-ready"),
     shot("app-back"),
@@ -129,6 +130,12 @@ fn stands(state: &str) -> Updates {
             let mut failed = codex("0.179.0");
             failed["metadata"]["programUpdate"] = json!({ "state": "failed", "reason": "The download stopped: devbox is offline", "at": 1 });
             computers[1].agents = vec![failed];
+        }
+        // (They update by themselves, but this one is the person's to update.)
+        "agents-own" => {
+            let mut own = agent("antigravity", "Antigravity", "1.0.9", Some("1.1.0"));
+            own["actions"] = json!([]);
+            computers[0].agents = vec![own, codex("0.179.0")];
         }
         "agents-before" => {
             chosen.agents = AgentUpdates::Asks;

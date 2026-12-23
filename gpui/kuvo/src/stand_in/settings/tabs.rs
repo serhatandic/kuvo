@@ -19,8 +19,6 @@ pub struct Gate(Mutex<Held>);
 #[derive(Default)]
 struct Held {
     held: bool,
-    /// Installing an agent for its sign-in never ends.
-    installs: bool,
     legacy: Option<String>,
     waiting: Vec<(Request, async_channel::Sender<Result<Response>>)>,
 }
@@ -65,11 +63,6 @@ impl StandIn {
         }
     }
 
-    /// An agent being installed for its sign-in goes on being installed.
-    pub fn hold_installs(&self) {
-        self.inner.gate.0.lock().unwrap().installs = true;
-    }
-
     /// The tabs asked for and held back now, each as often as it was asked for.
     pub fn settings_tabs_held(&self) -> Vec<String> {
         let gate = self.inner.gate.0.lock().unwrap();
@@ -80,7 +73,7 @@ impl StandIn {
     pub(crate) fn tab_later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
         let mut gate = self.inner.gate.0.lock().unwrap();
         let route = request.route();
-        if !(gate.held && route.starts_with("kuvo/settings/tabs/") || gate.installs && route.starts_with("kuvo/settings/every-account/add-account/")) {
+        if !gate.held || !route.starts_with("kuvo/settings/tabs/") {
             return None;
         }
         let (waits, later) = async_channel::bounded(1);

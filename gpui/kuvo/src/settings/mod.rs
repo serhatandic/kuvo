@@ -2792,6 +2792,13 @@ impl SettingsView {
 
     // MARK: Changes
 
+    /// `row` drawn as while a press of it is under way (pictures: there every press is answered at once).
+    #[cfg(feature = "stand-in")]
+    pub fn draw_busy(&mut self, row: &str, words: &str, cx: &mut Context<Self>) {
+        self.set_busy(&described::key(row), words);
+        self.rebuild(cx);
+    }
+
     fn set_busy(&mut self, key: &str, words: &str) {
         self.busy.retain(|(busy, _)| busy != key);
         self.busy.push((key.to_owned(), words.to_owned()));
