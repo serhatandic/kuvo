@@ -28,6 +28,12 @@ impl Names {
         })
     }
 
+    /// One of the person's that says the same and doesn't say where it's from: adding the offer links
+    /// it, so it isn't a second one.
+    fn links(&self, offer: &Offer) -> bool {
+        self.skills.iter().any(|s| s.name == offer.name && lost_its_source(s) && offer.text.as_deref() == Some(skill_text(s).as_str()))
+    }
+
     fn free(&self, name: &str, also: &HashSet<String>) -> String {
         (2u32..).map(|n| {
             let end = format!("-{n}");
@@ -146,7 +152,7 @@ impl MarketplaceService {
         for (key, value) in [("note", &offer.note), ("refused", &offer.refused), ("text", &offer.text)] { if let Some(value) = value { card[key] = json!(value); } }
         if let Some(had) = names.installed(offer) {
             card["installed"] = json!(had.name);
-        } else if names.taken.contains(&offer.name) {
+        } else if names.taken.contains(&offer.name) && !names.links(offer) {
             let free = names.free(&offer.name, given);
             card["as"] = json!(free);
             card["clash"] = json!(format!("You have one with this name. This one is added as “{}”.", crate::skills::look::plain_title(&free)));
@@ -211,9 +217,14 @@ impl MarketplaceService {
             let title = crate::skills::look::plain_title(&name);
             let (status, answer) = match skill {
                 Err(e) => (e.status, json!({ "message": e.message })),
-                Ok(skill) if self.read_state().is_ok_and(|s| s.skills.iter().any(|had| had.name == name && had.files == skill.files)) => (200, json!({})),
+                Ok(skill) if self.read_state().is_ok_and(|s| s.skills.iter().any(|had| had.name == name && had.files == skill.files && (skill.source.is_none() || !lost_its_source(had)))) => (200, json!({})),
                 Ok(_) if self.files_on_this_box(&name) => (409, json!({ "message": "You already have a skill with this name." })),
-                Ok(skill) => self.save("save-skill", json!({ "skill": skill, "rejectTaken": true }), &[]).await,
+                Ok(skill) => {
+                    // (One the person removed is theirs to add again. Without `rejectTaken` a name
+                    // taken meanwhile is still refused: this says it replaces nothing.)
+                    let removed = self.read_state().is_ok_and(|s| removal_for(&s, &name).is_some());
+                    self.save("save-skill", json!({ "skill": skill, "rejectTaken": !removed }), &[]).await
+                }
             };
             if status == 200 {
                 added.push(json!({ "id": name, "title": title }));

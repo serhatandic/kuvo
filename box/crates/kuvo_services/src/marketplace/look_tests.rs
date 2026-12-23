@@ -76,6 +76,40 @@ async fn several_skills_are_added_together_and_then_known_as_had() {
     assert_eq!((same["added"][0]["id"].as_str(), bench.installed().len()), (Some("notes"), 2));
 }
 
+/// One that was removed can be added from its link again, under its own name.
+#[tokio::test]
+async fn a_removed_skill_is_added_again_from_its_link() {
+    let bench = bench(kit()).await;
+    let link = "https://github.com/acme/kit/tree/main/skills/recap";
+    let add = json!({ "skills": [{ "add": bench.look(link).await["skill"]["add"] }] });
+    assert_eq!(bench.post("look/add", add.clone()).await["failed"], json!([]));
+    bench.ask(Method::DELETE, "kuvo/marketplace/skills/recap".into(), json!({ "was": skill_revision(&bench.service.installations.read().unwrap().skills[0]) })).await;
+    assert!(bench.installed().is_empty());
+    let again = bench.look(link).await;
+    assert_eq!((&again["skill"]["installed"], &again["skill"]["as"]), (&Value::Null, &Value::Null), "{again}");
+    let added = bench.post("look/add", add).await;
+    assert_eq!((&added["failed"], bench.installed()), (&json!([]), vec!["recap".to_owned()]));
+}
+
+/// A skill that lost where it's from isn't offered as a second one, and adding it links it again.
+#[tokio::test]
+async fn a_skill_that_lost_where_its_from_is_linked_again_by_its_link() {
+    let bench = bench(kit()).await;
+    let link = "https://github.com/acme/kit/tree/main/skills/notes";
+    let add = json!({ "skills": [{ "add": bench.look(link).await["skill"]["add"] }] });
+    bench.post("look/add", add.clone()).await;
+    let whole = bench.service.installations.read().unwrap().skills[0].clone();
+    let saved = bench.service.installations.save(|mut state| {
+        (state.skills[0].origin, state.skills[0].source) = ("folder".into(), None);
+        Ok(state)
+    }).await;
+    assert!(matches!(saved, SaveOutcome::Saved { .. }));
+    let again = bench.look(link).await;
+    assert_eq!((&again["skill"]["installed"], &again["skill"]["as"]), (&Value::Null, &Value::Null), "{again}");
+    assert_eq!(bench.post("look/add", add).await["failed"], json!([]));
+    assert_eq!(bench.service.installations.read().unwrap().skills, [whole]);
+}
+
 fn rows<'a>(page: &'a Value, half: &str, section: &str) -> Vec<&'a Value> {
     page[half].as_array().unwrap().iter().find(|s| s["id"] == section).unwrap()["rows"].as_array().unwrap().iter().collect()
 }

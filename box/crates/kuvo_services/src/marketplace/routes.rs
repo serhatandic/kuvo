@@ -155,6 +155,9 @@ pub struct MarketplaceService {
     previews: Mutex<HashMap<String, PreviewEntry>>,
     /// Newer versions found by the once-a-day check of skills from GitHub, by skill name.
     skill_updates: Mutex<HashMap<String, AvailableUpdate>>,
+    /// The newest commit looked at that left a skill as it is, by skill name, and the skill it was
+    /// looked at for: its files aren't fetched again for that one.
+    same_at: Mutex<HashMap<String, (String, String)>>,
     /// Where the daily check tells about new skill updates, once the box is wired.
     skill_updates_teller: std::sync::OnceLock<SkillUpdatesTeller>,
     pub editor: Arc<skill_editor::Editor>,
@@ -182,7 +185,7 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), proposals: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), same_at: Default::default(), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), proposals: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
             list: Default::default(),
         }
     }
@@ -409,13 +412,16 @@ impl MarketplaceService {
                 Ok(commit) => commit,
                 Err(_) => { remember(&mut next); continue; }
             };
-            if commit == src.commit { continue; }
+            let looked = (skill_revision(skill), commit.clone());
+            if commit == src.commit || self.same_at.lock().is_ok_and(|same| same.get(&skill.name) == Some(&looked)) { continue; }
             // (It may be here under a name of its own.)
             match self.skill_library.github_skill(&given, false).await.and_then(|p| look::renamed(p, Some(&skill.name))) {
                 Ok(offered) => {
                     if skill_revision(&offered) != skill_revision(skill) {
                         let version = offered.source.as_ref().map(|source| source.commit.clone()).unwrap_or_default();
                         next.insert(skill.name.clone(), AvailableUpdate { version, skill: offered });
+                    } else if let Ok(mut same) = self.same_at.lock() {
+                        same.insert(skill.name.clone(), looked);
                     }
                 }
                 Err(_) => remember(&mut next),
@@ -796,7 +802,8 @@ impl MarketplaceService {
             "adopt-skill" => {
                 let skill: InstalledSkill = serde_json::from_value(body["skill"].clone()).map_err(|_| no(400,"Invalid old skill."))?;
                 if !valid_installed_skill(&skill) { return Err(no(422,"This old skill cannot be shared.")); }
-                if let Some(old) = state.skills.iter().find(|s| s.name == skill.name) {
+                if let Some(old) = state.skills.iter_mut().find(|s| s.name == skill.name) {
+                    if link_again(old, &skill) { return Ok(state); }
                     if skill_editor::package_digest(&old.files) == skill_editor::package_digest(&skill.files) && old.source == skill.source {
                         return Err((200,json!({"installed":true})));
                     }
@@ -824,6 +831,7 @@ impl MarketplaceService {
             "save-skill" => {
                 let skill: InstalledSkill = serde_json::from_value(body.get("skill").cloned().unwrap_or(Value::Null)).map_err(|_| no(404, MISSING))?;
                 if !valid_installed_skill(&skill) { return Err(no(422, "The skill’s files are invalid or too large.")); }
+                if state.skills.iter_mut().find(|s| s.name == skill.name).is_some_and(|old| link_again(old, &skill)) { return Ok(state); }
                 let old = state.skills.iter().find(|s| s.name == skill.name);
                 if body["rejectTaken"] == true && (old.is_some()
                     || removal_for(&state, &skill.name).is_some()
@@ -1510,6 +1518,19 @@ fn pair_refusal((st, v): (u16, Value)) -> Refusal { Refusal::json(StatusCode::fr
 
 // Keep restore keys across updates. Computers that missed the removal
 // still need the key to save their edits and show conflicts in Recently Deleted.
+/// A skill that lost where it's from (an older version handed it on without) gets it back from
+/// `skill`, the same files that still say so. Whether it did.
+fn link_again(old: &mut InstalledSkill, skill: &InstalledSkill) -> bool {
+    let lost = lost_its_source(old) && skill.source.is_some() && old.files == skill.files;
+    if lost { *old = skill.clone(); }
+    lost
+}
+
+/// Kept as a folder's skill: one of the person's, or one from GitHub that lost where it's from.
+pub(super) fn lost_its_source(skill: &InstalledSkill) -> bool {
+    skill.origin == "folder" && skill.source.is_none()
+}
+
 fn install_skill(state: &mut Installations, skill: InstalledSkill) {
     if let Some(rems) = &mut state.removed_skills {
         rems.retain(|r| r.name != skill.name || r.restored == Some(true));

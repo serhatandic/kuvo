@@ -388,6 +388,29 @@ async fn an_unchanged_sha_isnt_marked_and_downloads_no_files() {
     assert!(!row_update(&page, "pr-checklist"), "{page}");
 }
 
+/// Where a skill is from isn't part of a larger one's revision, so a commit that leaves it alone is
+/// no update of it. The commit is remembered: the next check doesn't fetch 200 files again.
+#[tokio::test]
+async fn a_commit_that_leaves_a_larger_skill_alone_is_fetched_once() {
+    let github = GitHub::with(&skill_md("Same version.")).await;
+    let large = "x".repeat(4 * 1024 * 1024);
+    github.advance(&"1".repeat(40), &skill_md("Same version."), Some(&large));
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    github.advance(&"2".repeat(40), &skill_md("Same version."), Some(&large));
+    b.service.check_skill_updates().await;
+    github.clear_asked();
+    b.service.check_skill_updates().await;
+    let asked = github.asked();
+    assert!(asked.iter().any(|path| path.ends_with("/commits/main")), "{asked:?}");
+    assert!(asked.iter().all(|path| !path.contains("/pr-checklist/")), "{asked:?}");
+    // The next one that changes it is an update.
+    github.advance(&"3".repeat(40), &skill_md("Newer."), Some(&large));
+    b.service.check_skill_updates().await;
+    let (_, page) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
+    assert!(row_update(&page, "pr-checklist"));
+}
+
 #[test]
 fn a_missing_check_time_waits_a_short_while_and_a_recent_one_waits_a_day() {
     let now = 1_800_000_000;

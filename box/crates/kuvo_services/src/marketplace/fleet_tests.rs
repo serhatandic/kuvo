@@ -2875,6 +2875,34 @@ async fn a_github_skill_over_the_earlier_limits_keeps_its_source_on_every_comput
     desk_relay.stop().await;
 }
 
+/// An older version that handed a larger skill on left out where it's from. A computer that still
+/// knows puts that back, and so does adding it from its link again; its files stay as they are.
+#[tokio::test]
+async fn a_larger_skill_that_lost_where_its_from_gets_it_back() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, _, network) = paired_setups(root.path()).await;
+    let (studio, _, relay) = computer(root.path(), "Studio", network, reqwest::Client::new(), Some(main.handle())).await;
+    let whole = many_files("large");
+    let mut lost = whole.clone();
+    (lost.origin, lost.source) = ("folder".into(), None);
+    let kept = || studio.installations.read().unwrap().skills == [whole.clone()];
+
+    assert_eq!(studio.save("adopt-skill", json!({"skill": lost}), &[]).await.0, 200);
+    assert!(!kept());
+    assert_eq!(studio.save("adopt-skill", json!({"skill": whole}), &[]).await.0, 200);
+    assert!(kept(), "given back by a computer that knows it");
+    // The one without it, given after: nothing is lost.
+    studio.save("adopt-skill", json!({"skill": lost}), &[]).await;
+    assert!(kept());
+
+    let was = json!(skill_revision(&whole));
+    assert_eq!(ask_at(&studio, http::Method::DELETE, "kuvo/marketplace/skills/large", Some(json!({"was": was}))).await.0, 200);
+    assert_eq!(studio.save("save-skill", json!({"skill": lost}), &[]).await.0, 200);
+    assert_eq!(studio.save("save-skill", json!({"skill": whole, "rejectTaken": true}), &[]).await.0, 200);
+    assert!(kept(), "added from its link again");
+    relay.stop().await;
+}
+
 async fn install_notes(svc: &MarketplaceService) -> InstalledSkill {
     let skill = one_file("kept-notes");
     let saved = svc.installations.save(|mut state| {
