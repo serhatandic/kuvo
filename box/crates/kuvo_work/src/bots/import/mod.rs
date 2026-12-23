@@ -2,7 +2,7 @@
 mod read;
 mod reminders;
 mod run;
-mod words;
+pub(super) mod words;
 use super::{
     Bots,
     here::BotHere,

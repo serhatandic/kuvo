@@ -73,7 +73,7 @@ Kuvo takes `App::lock` while it changes which version opens, so a setup or a rem
 The tray's menu ends with Quit Kuvo, on Linux too (`box_at_work/tray.rs`). It asks first where something on this computer would stop: a session at work, work in the background, or a wake-up that's due later. Then:
 
 1. The app closes as its close button closes it.
-2. Kuvo stops as Stop Kuvo on this Mac does (`kuvo_keeper::pause`, the same as `kuvo/box/stop`): `run/paused` says so, and the keeper stops the agents and the rest, and goes itself.
+2. Kuvo stops as `kuvo/box/stop` stops it (`kuvo_keeper::pause`): `run/paused` says so, and the keeper stops the agents and the rest, and goes itself.
 3. The rescue job and the sign-in task's minute rounds see the mark and leave Kuvo stopped.
 
 It's over when the app is opened (its installer's `status` says `new` for a computer that was quit, and `new` starts what's there), and at the next sign-in. Windows runs one task for a sign-in and for each minute after it, so there the mark names the sign-in it was made in. On Linux cron's `@reboot` starts it.

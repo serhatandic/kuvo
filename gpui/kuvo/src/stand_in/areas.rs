@@ -22,6 +22,9 @@ pub struct Areas {
     pub cloud: Option<super::cloud::Cloud>,
     /// The setup's one update, as the box says it with your computers (`setupUpdate`).
     pub setup_update: Option<Value>,
+    /// Messages this computer keeps for one that's away, and whether that one is asleep.
+    pub messages_waiting: usize,
+    pub asleep: bool,
     pub usage: UsageSample,
     pub first_ring: Option<String>,
     /// What Insights answers, where a test or shot chose.
@@ -147,19 +150,16 @@ pub struct Areas {
 pub struct Roles {
     pub primary: String,
     pub epoch: u64,
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// A box from before the relay lease names a standby in `kuvo/setup`, by key.
-    pub older_standby: Option<String>,
 }
 
 /// What a box answering leadership, renaming and removal adds to its `features`.
-const MANAGES: [&str; 4] = ["setup", "setup.handover", "setup.shared-saves", "computers.removal"];
+const MANAGES: [&str; 3] = ["setup", "setup.shared-saves", "computers.removal"];
 
 /// Your setup and what changes who leads it, and removing a computer from it, as a box answers
-/// them (`kuvo/setup`, `…/handover`, `kuvo/computers/<key>/unlink…`): its answer, and
+/// them (`kuvo/setup`, `kuvo/computers/<key>/unlink…`): its answer, and
 /// whether the list of computers changed. None where the stand-in isn't in a setup (removing
 /// answers in any).
-pub fn setup(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Option<((u16, Value), bool)> {
+pub fn setup(areas: &mut Areas, method: &str, route: &str) -> Option<((u16, Value), bool)> {
     let led = areas.roles.clone();
     let keys: Vec<Value> = listed(areas).into_iter().collect();
     match (method, route) {
@@ -167,25 +167,8 @@ pub fn setup(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
             let roles = led?;
             let computers: Vec<Value> = keys.iter().map(|computer| json!({ "key": computer["key"], "name": computer["name"], "kind": computer["kind"], "role": if computer["key"] == json!(roles.primary) { "primary" } else { "member" }, "app": computer["kind"] == json!("mac") })).collect();
             let primary = keys.iter().find(|computer| computer["key"] == json!(roles.primary)).map(|computer| json!({ "key": computer["key"], "name": computer["name"], "kind": computer["kind"] }));
-            let mut view = json!({ "setup": "setup_stand_in", "epoch": roles.epoch, "primary": primary, "you": { "key": "key_stand_in", "role": if roles.primary == "key_stand_in" { "primary" } else { "member" } }, "computers": computers, "startsFromOthers": { "value": null, "default": "off" }, "heldBy": [], "welcomed": true });
-            if let Some(standby) = &roles.older_standby {
-                view["standby"] = json!(standby);
-            }
+            let view = json!({ "setup": "setup_stand_in", "epoch": roles.epoch, "primary": primary, "you": { "key": "key_stand_in", "role": if roles.primary == "key_stand_in" { "primary" } else { "member" } }, "computers": computers, "startsFromOthers": { "value": null, "default": "off" }, "heldBy": [], "welcomed": true });
             Some(((200, view), false))
-        }
-        ("POST", "kuvo/setup/handover") => {
-            let roles = led?;
-            let Some(key) = body["primary"].as_str() else { return Some(((400, json!({ "message": "Choose a computer by its key." })), false)) };
-            if body["epoch"] != json!(roles.epoch) {
-                return Some(((409, json!({ "message": "The main computer changed. Refresh your setup and try again." })), false));
-            }
-            if let Some(refused) = areas.manage_refused.clone() {
-                return Some(((503, json!({ "message": refused })), false));
-            }
-            let roles = areas.roles.as_mut()?;
-            roles.primary = key.to_owned();
-            roles.epoch += 1;
-            Some(((200, json!({ "primary": roles.primary, "epoch": roles.epoch })), true))
         }
         ("POST", _) => {
             let rest = route.strip_prefix("kuvo/computers/")?;
@@ -353,15 +336,9 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
     let answer = match route {
         "kuvo/computers" => {
             let mut list = json!({ "computers": said_more(listed(areas), areas, now) });
-            list["mainComputer"] = json!(areas.roles.as_ref().map_or("key_stand_in", |roles| roles.primary.as_str()));
             if let Some(update) = &areas.setup_update {
                 list["setupUpdate"] = update.clone();
             }
-            // (The offer, where nothing's rented and work waits on a computer that's away.)
-            let computers = list["computers"].as_array().cloned().unwrap_or_default();
-            let rented = computers.iter().any(|computer| computer.get("sandbox").is_some());
-            let waits = computers.iter().any(|computer| computer["reach"] == json!("away") && computer["atWork"].as_array().is_some_and(|work| !work.is_empty()));
-            list["offerSandbox"] = json!(areas.cloud.is_some() && !rented && waits);
             if let Some(summary) = &areas.fleet {
                 list["fleetUpdate"] = summary.clone();
             }
@@ -755,10 +732,10 @@ fn listed(areas: &Areas) -> Vec<Value> {
                 for action in computer["actions"].as_array_mut().into_iter().flatten() {
                     if action["id"] == json!("remove") && action.get("removal").is_some() {
                         action["removal"] = json!({ "choices": ["unlink"], "away": {
-                            "title": format!("Remove Kuvo from {name}"),
-                            "line": format!("{name} is offline, so Kuvo can’t be removed from it now. It can leave your setup now: your computers stop trusting it at once, and its files stay as they are."),
-                            "note": format!("Once {name} is back online, remove Kuvo from it here to delete its files."),
-                            "button": format!("Unlink {name} Now"),
+                            "title": format!("Remove {name}?"),
+                            "line": "Your other computers stop trusting it at once. Its files stay as they are.",
+                            "note": "Not while it can’t be reached. Once it’s back, remove Kuvo on it to delete them.",
+                            "button": "Remove",
                         } });
                     }
                 }
@@ -1869,6 +1846,30 @@ pub fn stale(areas: &Areas, more: Vec<Value>, now: f64, query: &dyn Fn(&str) -> 
                 line["writes"] = json!(true);
             }
         }
+        // (How its own page says it.)
+        if away {
+            let heard = computer["lastSeen"].as_f64().or(since);
+            let since_when = heard.map(|at| format!(" since {}", when(at))).unwrap_or_default();
+            let was = match (since, heard) {
+                _ if seen == "never" => String::new(),
+                (Some(shown), Some(heard)) if heard - shown > 600_000. => {
+                    let said = when(shown);
+                    format!(" This is how it was {}.", if said.starts_with("yesterday") { said } else if said.starts_with(|first: char| first.is_ascii_digit()) { format!("at {said}") } else { format!("on {said}") })
+                }
+                (None, None) => " This is how it was last.".into(),
+                _ => " This is how it was then.".into(),
+            };
+            let words = match areas.messages_waiting {
+                0 => "Kuvo keeps trying.".to_owned(),
+                1 => "Kuvo keeps trying, and 1 message waits for it.".to_owned(),
+                waiting => format!("Kuvo keeps trying, and {waiting} messages wait for it."),
+            };
+            line["away"] = if areas.asleep {
+                json!({ "line": format!("Asleep{since_when}.{was}") })
+            } else {
+                json!({ "line": format!("Not answering{since_when}.{was}"), "check": { "title": format!("Check that {name} is on and online"), "words": words, "retry": "Try Now" } })
+            };
+        }
         if line["state"] != json!("updating") {
             line["retry"] = json!("Try Again");
             line["retrying"] = json!("Refreshing…");
@@ -1919,14 +1920,14 @@ pub fn removal_sheet(name: &str, main: Option<&str>, dirty: bool, mac: bool) -> 
     let trash = if mac { " Kuvo Code.app is still in Applications: drag it to the Trash to finish." } else { "" };
     let mut sheet = json!({
         "computer": name,
-        "title": format!("Remove Kuvo from {name}"),
+        "title": if mac { "Remove Kuvo from this Mac?".to_owned() } else { format!("Remove {name}?") },
         "line": "Your project folders and your own coding agents are never touched.",
         "choices": [
-            { "id": "keep", "title": "Remove Kuvo, Keep Data", "line": format!("Unlinks it from your setup, removes its startup entries and the sign-ins Kuvo keeps for itself, and keeps {home} for a reinstall.") },
-            { "id": "all", "title": "Remove Kuvo & All Data", "line": format!("Unlinks it, then erases {home} with its sessions, bots, settings, vault and the worktrees Kuvo made, and Kuvo’s other files beside it{}.", if mac { ", the app’s caches, logs and preferences among them" } else { "" }), "size": "1.4 GB" },
+            { "id": "keep", "title": "Keep what Kuvo has there", "line": format!("Its sessions, bots and settings stay in {home}: add it again later and they’re back. What goes is its startup entries and the sign-ins Kuvo keeps for itself.") },
+            { "id": "all", "title": "Delete it too", "line": format!("Its sessions, bots, settings, Vault, sign-ins and the worktrees Kuvo made go for good, with Kuvo’s other files{}.", if mac { ", the app’s caches, logs and preferences among them" } else { "" }), "size": "1.4 GB" },
         ],
         "uncommitted": [],
-        "button": format!("Remove Kuvo from {name}"),
+        "button": "Remove",
         "done": if mac { json!({
             "keep": { "title": format!("Kuvo was removed from {name}"), "line": format!("Kuvo’s folder stays at {home}, with your sessions and settings, for a reinstall.{trash}") },
             "all": { "title": format!("Kuvo was removed from {name}"), "line": format!("Everything Kuvo kept on this Mac is gone.{trash}") },

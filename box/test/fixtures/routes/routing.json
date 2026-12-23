@@ -44,8 +44,8 @@
         { "send": "GET kuvo/skill-library?from=phone", "expect": { "status": 200, "json": { "repositories": "<array>" } } },
         { "send": "GET kuvo/integrations?from=phone", "expect": { "status": 200, "json": { "integrations": "<array>" } } },
         { "send": "GET kuvo/worktrees?from=phone", "expect": { "status": 200, "json": { "worktrees": [] } } },
-        { "send": "PATCH kuvo/bots/bot_ada?from=phone", "body": { "name": "Ada Lovelace" }, "expect": { "status": 200, "json": { "bot": { "name": "Ada Lovelace" } } } },
-        { "send": "POST kuvo/wakes/ses_ada/pause?from=phone", "body": { "paused": true }, "expect": { "status": 200, "json": { "paused": true } } }
+        { "send": "PATCH kuvo/bots/bot_ada?from=phone", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Ada Lovelace" }, "expect": { "status": 200, "json": { "bot": { "name": "Ada Lovelace" } } } },
+        { "send": "POST kuvo/wakes/ses_ada/pause?from=phone", "headers": { "x-kuvo-from": "app" }, "body": { "paused": true }, "expect": { "status": 200, "json": { "paused": true } } }
       ]
     },
     {
@@ -56,7 +56,7 @@
         { "given": { "wake": { "session": "ses_plan", "in": 3600, "note": "Check the build", "letters": "Wk1" } } },
         { "send": "get kuvo/bots", "expect": { "status": 200, "json": { "bots": [ { "id": "bot_ada" } ] } } },
         { "send": "Get kuvo/info", "expect": { "status": 200, "json": { "chats": "{{chats}}" } } },
-        { "send": "patch kuvo/bots/bot_ada", "body": { "name": "Ada Lovelace" }, "expect": { "status": 200, "json": { "bot": { "name": "Ada Lovelace" } } } },
+        { "send": "patch kuvo/bots/bot_ada", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Ada Lovelace" }, "expect": { "status": 200, "json": { "bot": { "name": "Ada Lovelace" } } } },
         { "send": "post kuvo/personalities", "body": { "name": "Owl", "description": "Quiet" }, "expect": { "status": 200, "json": { "name": "Owl" } }, "save": { "owl": "id" } },
         { "send": "delete kuvo/personalities/{{owl}}", "expect": { "status": 200, "json": {} } },
         { "send": "put kuvo/keys/KUVO_KEY_TODOIST_TODOIST_API_KEY", "body": { "value": "tok" }, "expect": { "status": 200, "json": {} } },

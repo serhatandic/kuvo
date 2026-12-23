@@ -1351,3 +1351,614 @@ fn a_live_call_does_not_reread_completed_turns_but_a_late_call_still_repairs_one
         2
     );
 }
+
+/// A computer with more conversations than any number the reader could hold in mind, each with a
+/// real transcript, as its writer leaves them. Counted: the transcripts opened.
+#[cfg(test)]
+mod transcripts_opened {
+    use super::*;
+    use kuvo_agents::session_store::SessionStore;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    const MANY: usize = 1024;
+
+    struct Computer {
+        temp: tempfile::TempDir,
+        service: Service,
+        now: i64,
+    }
+
+    fn service(home: &Path) -> Service {
+        Service::new(home.into(), "Studio".into(), "".into(), "fixture")
+    }
+
+    fn id(n: usize) -> String {
+        format!("ses_fixture{n:04}")
+    }
+
+    fn step(id: &str, at: i64) -> Value {
+        json!({
+            "type": "assistant", "id": id, "time": {"created": at, "completed": at},
+            "model": {"providerID": "anthropic", "id": "claude-sonnet-4-5"},
+            "tokens": {"input": 100, "output": 20, "cache": {"read": 0, "write": 0}}, "content": [],
+        })
+    }
+
+    impl Computer {
+        async fn new() -> Self {
+            Self::with(MANY).await
+        }
+        /// `many` conversations of one counted step each.
+        async fn with(many: usize) -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let now = kuvo_store::now_ms();
+            let this = Self { service: service(temp.path()), temp, now };
+            this.header(&id(0));
+            this.write(&id(0), vec![step("msg_first", now - 60_000)]).await;
+            for n in 1..many {
+                this.header(&id(n));
+                std::fs::copy(this.transcript(&id(0)), this.transcript(&id(n))).unwrap();
+            }
+            this
+        }
+        fn folder(&self, id: &str) -> PathBuf {
+            self.temp.path().join("agents/sessions").join(id)
+        }
+        fn transcript(&self, id: &str) -> PathBuf {
+            self.folder(id).join("messages-v1.sqlite")
+        }
+        fn header(&self, id: &str) {
+            std::fs::create_dir_all(self.folder(id)).unwrap();
+            let header = json!({"id": id, "title": "Fixture", "time": {"created": self.now, "updated": self.now}});
+            std::fs::write(self.folder(id).join("session.json"), header.to_string()).unwrap();
+        }
+        async fn write(&self, id: &str, rows: Vec<Value>) {
+            let store = SessionStore::new(self.temp.path().join("agents/sessions"));
+            assert!(store.write_messages(id, rows).await.unwrap());
+        }
+        /// As a writer's last checkpoint does: written again, with nothing new in it.
+        fn tidy(&self, id: &str) {
+            let file = std::fs::File::options().write(true).open(self.transcript(id)).unwrap();
+            let at = file.metadata().unwrap().modified().unwrap();
+            file.set_modified(at + std::time::Duration::from_secs(1)).unwrap();
+        }
+        /// A look at everything, or at `changed` alone: how many transcripts it opened.
+        fn look(&self, changed: Option<&BTreeSet<String>>) -> usize {
+            let before = self.service.transcripts_opened.load(Relaxed);
+            let mut db = self.service.open().unwrap();
+            self.service.scan_changed(&mut db, self.now, changed, false).unwrap();
+            self.service.transcripts_opened.load(Relaxed) - before
+        }
+        fn restart(&mut self) {
+            self.service = service(self.temp.path());
+        }
+        fn calls(&self, id: &str) -> usize {
+            let db = self.service.open().unwrap();
+            db.query_row("SELECT COUNT(*) FROM event WHERE session=?", [id], |row| row.get(0)).unwrap()
+        }
+        fn remembered(&self, id: &str) -> bool {
+            let db = self.service.open().unwrap();
+            get(&db, &format!("scan/rust-transcript-v1/{id}")).unwrap().is_some()
+        }
+    }
+
+    #[tokio::test]
+    async fn each_conversation_is_opened_once_for_each_change_however_many_there_are() {
+        let mut computer = Computer::new().await;
+        assert_eq!(computer.look(None), MANY, "each is read once");
+        assert_eq!(computer.look(None), 0, "reading them changed nothing");
+        for n in 0..MANY {
+            computer.tidy(&id(n));
+        }
+        assert_eq!(computer.look(None), MANY);
+        assert_eq!(computer.look(None), 0, "a second look at everything");
+        assert_eq!(computer.look(None), 0, "a third look at everything");
+
+        computer.write(&id(700), vec![step("msg_second", computer.now - 1000)]).await;
+        assert_eq!(computer.look(None), 1, "one conversation changed");
+        assert_eq!(computer.calls(&id(700)), 2);
+        assert_eq!(computer.look(None), 0);
+
+        computer.restart();
+        assert_eq!(computer.look(None), 0, "a restart remembers");
+    }
+
+    #[tokio::test]
+    async fn what_was_learned_from_single_changes_outlives_a_restart() {
+        let mut computer = Computer::new().await;
+        computer.look(None);
+        for part in 0..4 {
+            let changed = (part * 150..(part + 1) * 150).map(id).collect::<BTreeSet<_>>();
+            changed.iter().for_each(|id| computer.tidy(id));
+            assert_eq!(computer.look(Some(&changed)), 150);
+        }
+        // (The next conversation with something to count writes what the others taught.)
+        computer.write(&id(900), vec![step("msg_second", computer.now - 1000)]).await;
+        assert_eq!(computer.look(Some(&BTreeSet::from([id(900)]))), 1);
+        computer.restart();
+        assert_eq!(computer.look(None), 0);
+    }
+
+    #[tokio::test]
+    async fn restored_and_imported_conversations_are_read_and_removed_ones_forgotten() {
+        let mut computer = Computer::new().await;
+        computer.look(None);
+        // A backup restored while Kuvo was stopped: the transcript as it was, one step behind.
+        let backup = computer.temp.path().join("backup.sqlite");
+        std::fs::copy(computer.transcript(&id(5)), &backup).unwrap();
+        computer.write(&id(5), vec![step("msg_later", computer.now - 1000)]).await;
+        assert_eq!(computer.look(None), 1);
+        assert_eq!(computer.calls(&id(5)), 2);
+        std::fs::remove_dir_all(computer.folder(&id(5))).unwrap();
+        computer.header(&id(5));
+        std::fs::copy(&backup, computer.transcript(&id(5))).unwrap();
+        computer.restart();
+        assert_eq!(computer.look(None), 1, "the restored conversation is read");
+        computer.write(&id(5), vec![step("msg_after", computer.now - 500)]).await;
+        assert_eq!(computer.look(None), 1);
+        assert_eq!(computer.calls(&id(5)), 3, "what's said after the restore counts");
+
+        // One brought from another computer, with a history of its own.
+        computer.header("ses_brought");
+        computer.write("ses_brought", vec![step("msg_there", computer.now - 2000)]).await;
+        assert_eq!(computer.look(None), 1);
+        assert_eq!(computer.calls("ses_brought"), 1);
+
+        // Gone, told by the watch or found missing.
+        for (gone, told) in [("ses_brought", true), ("ses_fixture0009", false)] {
+            assert!(computer.remembered(gone));
+            std::fs::remove_dir_all(computer.folder(gone)).unwrap();
+            let changed = told.then(|| BTreeSet::from([gone.to_owned()]));
+            assert_eq!(computer.look(changed.as_ref()), 0);
+            assert!(!computer.remembered(gone));
+        }
+        assert_eq!(computer.look(None), 0);
+    }
+
+    #[tokio::test]
+    async fn a_saved_record_that_cant_be_read_is_read_again() {
+        let computer = Computer::with(3).await;
+        computer.look(None);
+        let db = computer.service.open().unwrap();
+        db.execute("UPDATE state SET body='{\"stamp\":' WHERE key='scan/rust-transcript-v1/ses_fixture0001'", [])
+            .unwrap();
+        assert_eq!(computer.look(None), 1, "that conversation, and the others go on");
+        assert_eq!(computer.look(None), 0);
+        assert_eq!(computer.calls(&id(1)), 1);
+    }
+
+    /// A transcript held open by its writer, which has written a step to its files that SQLite
+    /// doesn't show readers yet: its shared memory is as before the step until `show`.
+    #[cfg(unix)]
+    struct Writing {
+        _writer: Connection,
+        memory: PathBuf,
+        shown: Vec<u8>,
+    }
+
+    #[cfg(unix)]
+    impl Writing {
+        /// The start of the shared memory: how much of the WAL readers see, said twice.
+        const SEEN: usize = 136;
+
+        fn begin(computer: &Computer, id: &str) -> Self {
+            let writer = Connection::open(computer.transcript(id)).unwrap();
+            writer.execute_batch("PRAGMA wal_autocheckpoint=0; UPDATE message SET artifacts=NULL").unwrap();
+            let memory = computer.folder(id).join("messages-v1.sqlite-shm");
+            let before = std::fs::read(&memory).unwrap()[..Self::SEEN].to_vec();
+            let body = step("msg_second", computer.now - 1000).to_string();
+            writer
+                .execute(
+                    "INSERT INTO message(position,id,body,insight) SELECT MAX(position)+1,'msg_second',?1,?1 FROM message",
+                    [body],
+                )
+                .unwrap();
+            let shown = std::fs::read(&memory).unwrap()[..Self::SEEN].to_vec();
+            assert_ne!(before, shown);
+            let this = Self { _writer: writer, memory, shown };
+            this.put(&before);
+            this
+        }
+        fn put(&self, seen: &[u8]) {
+            use std::os::unix::fs::FileExt;
+            let memory = std::fs::File::options().write(true).open(&self.memory).unwrap();
+            memory.write_all_at(seen, 0).unwrap();
+        }
+        fn show(&self) {
+            self.put(&self.shown);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_step_being_saved_as_its_conversation_is_read_is_counted() {
+        let computer = Computer::with(2).await;
+        computer.look(None);
+        let writing = Writing::begin(&computer, &id(1));
+        let (notices, taken) = tokio::sync::mpsc::unbounded_channel();
+        let follower = tokio::spawn(computer.service.clone().fold_notices(taken));
+        let opened = || computer.service.transcripts_opened.load(Relaxed);
+        let before = opened();
+        let until = async |done: &dyn Fn() -> bool, what: &str| {
+            let end = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !done() {
+                assert!(tokio::time::Instant::now() < end, "{what}");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        // The writer's one notice comes while the step is still to be shown, and nothing after it.
+        let path = PathBuf::from(id(1)).join("messages-v1.sqlite-wal");
+        notices.send(kuvo_os::watch::Notice::Changed { paths: vec![path] }).unwrap();
+        until(&|| !computer.service.unsettled.lock().unwrap().is_empty() && opened() == before + 1, "the look at the change").await;
+        assert_eq!(computer.calls(&id(1)), 1);
+        writing.show();
+        until(&|| computer.calls(&id(1)) == 2, "the step was never counted").await;
+        until(&|| computer.service.unsettled.lock().unwrap().is_empty(), "it's looked at again and again").await;
+        assert_eq!(opened(), before + 2, "one more look");
+        assert_eq!(computer.look(None), 0);
+        follower.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_dated_ahead_of_the_clock_settles_after_one_more_look() {
+        let mut computer = Computer::with(2).await;
+        computer.look(None);
+        let writing = Writing::begin(&computer, &id(1));
+        writing.show();
+        let wal = std::fs::File::options().write(true).open(computer.folder(&id(1)).join("messages-v1.sqlite-wal")).unwrap();
+        wal.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600)).unwrap();
+        assert_eq!(computer.look(None), 1);
+        assert_eq!(computer.look(None), 0, "not yet");
+        computer.now += 2000;
+        assert_eq!(computer.look(None), 1, "one more look");
+        for _ in 0..3 {
+            computer.now += 2000;
+            assert_eq!(computer.look(None), 0);
+        }
+        computer.restart();
+        assert_eq!(computer.look(None), 0);
+    }
+}
+
+/// The coding agents' own logs, more of them than were once kept in mind, each written on without
+/// anything to count: read once for that, also after a restart.
+#[tokio::test]
+async fn logs_written_on_without_usage_are_read_once() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let logs = home.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(&home, "Fixture".into(), false, None)
+        .await
+        .unwrap()
+        .start(None)
+        .unwrap();
+    let limits = super::super::limits::Service::new(
+        home.clone(),
+        super::super::settings::Service::new(home.clone(), setup.handle()),
+        Default::default(),
+        "Fixture".into(),
+        "fixture".into(),
+    );
+    let root = native_index::Root::fixture(
+        logs.clone(),
+        super::super::native_logs::Kind::Claude,
+        "claude-code",
+    );
+    let at = Timestamp::now();
+    let paths = (0..600).map(|n| logs.join(format!("thread-{n:03}.jsonl"))).collect::<Vec<_>>();
+    for (n, path) in paths.iter().enumerate() {
+        let usage = json!({"timestamp":at.to_string(),"sessionId":format!("thread-{n}"),"message":{"id":format!("call-{n}"),"model":"claude-opus-4-6","usage":{"input_tokens":10,"output_tokens":5}}});
+        std::fs::write(path, format!("{usage}\n")).unwrap();
+    }
+    let service = Service::new(home.clone(), "Fixture".into(), "fixture".into(), "fixture");
+    let scan = |service: &Service| {
+        service.fold_native(native_index::Change::Scan(root.clone()), &limits).unwrap();
+    };
+    service.fold_native(native_index::Change::Roster(vec![root.clone()]), &limits).unwrap();
+    scan(&service);
+    for path in &paths {
+        let mut log = std::fs::File::options().append(true).open(path).unwrap();
+        writeln!(log, "{}", json!({"text":"progress"})).unwrap();
+    }
+    scan(&service);
+    for service in [service, Service::new(home.clone(), "Fixture".into(), "fixture".into(), "fixture")] {
+        service.fold_native_files(&root, paths.clone(), &limits, at.as_millisecond() + 1).unwrap();
+        assert_eq!(service.native_observations.lock().unwrap().len(), 0, "a log was read again");
+    }
+}
+
+/// A new price list prices again only the usage of the models it has another price for.
+#[cfg(test)]
+mod new_price_lists {
+    use super::*;
+    use crate::usage::{cursor_history_store, engine_codex_history, engine_index, history, native_logs};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    const MINUTE: i64 = 60_000;
+
+    struct Computer {
+        home: tempfile::TempDir,
+        service: Service,
+        now: i64,
+        lists: std::cell::Cell<u32>,
+    }
+
+    impl Computer {
+        /// Three models' usage in each of the four histories, `first` and `second` with a price.
+        fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let this = Self {
+                service: Self::service(home.path()),
+                home,
+                now: kuvo_store::now_ms(),
+                lists: Default::default(),
+            };
+            for list in ["models_dev", "supplement"] {
+                this.write(list, &json!({"models":{},"pricing":{},"alias_rules":[],"updated_at":"2099-01-01"}));
+            }
+            this.list(&[("first", 1.0), ("second", 2.0)]);
+            for model in ["first", "second", "third"] {
+                this.uses(model);
+            }
+            this.look();
+            this
+        }
+        fn service(home: &std::path::Path) -> Service {
+            Service::new(home.into(), "Studio".into(), "own".into(), "fixture")
+        }
+        fn restart(&mut self) {
+            self.service = Self::service(self.home.path());
+        }
+        fn write(&self, name: &str, body: &Value) {
+            let folder = self.home.path().join("agents/usage/pricing");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(format!("{name}.json")), body.to_string()).unwrap();
+        }
+        /// A new list, with these models' prices and one nobody here uses.
+        fn list(&self, prices: &[(&str, f64)]) {
+            self.lists.set(self.lists.get() + 1);
+            let mut models = serde_json::Map::new();
+            for (model, price) in prices {
+                models.insert(model.to_string(), json!({"i":price,"o":price * 5.0,"cw":price,"cr":price / 10.0}));
+            }
+            models.insert("unused".repeat(self.lists.get() as usize), json!({"i":9,"o":9,"cw":9,"cr":9}));
+            self.write("litellm", &json!({"models":models}));
+        }
+        /// Two uses of a model in each history, at the prices of now.
+        fn uses(&self, model: &str) {
+            let pricing = self.service.pricing().unwrap();
+            let mut db = self.service.open().unwrap();
+            let mut seq = integer(&db);
+            for n in 1..=2i64 {
+                let at = self.now - n * MINUTE;
+                // One names its models itself.
+                let mut body = json!({"key":format!("{model}-{n}"),"at":at,"session":"ses_1","call":format!("{model}-{n}"),"computer":"own","provider":"grok","model":model,"attributed":true,"tokens":{"input":100*n,"output":50,"cacheRead":500,"cacheWrite5m":2,"cacheWrite1h":0}});
+                if n == 2 {
+                    body["provider"] = json!("codex");
+                    body["model"] = json!("shown");
+                    body["pricingModels"] = json!([model]);
+                }
+                let cost = estimate_body(&body, &pricing, self.now);
+                save_event(&db, &mut seq, self.now, body, cost, Some(150), Some(652), Some(100), Some(500), Some(2), Some(50)).unwrap();
+                let (kind, name) = if n == 1 { (native_logs::Kind::Claude, "claude") } else { (native_logs::Kind::Codex, "codex") };
+                let counts = json!({"input":100*n,"output":50,"cacheRead":500,"cacheWrite5m":2,"cacheWrite1h":0,"reasoning":0,"total":652,"fast":false,"ultrafast":false});
+                let call = json!({"at":at,"session":null,"model":model,"pricing_model":null,"counts":counts,"billed":null,"call":null,"message":null,"request":null,"sidechain":false,"has_speed":false});
+                db.execute(
+                    "INSERT INTO native_call VALUES(?1,?2,0,?3,?3,0,?1||?2,NULL,0,652,0,NULL,?4,?5,1)",
+                    params![model, n, name, at, call.to_string()],
+                )
+                .unwrap();
+                let call = serde_json::from_value(call).unwrap();
+                history::put(&db, model, n as u64, 0, &call, kind, &pricing, None).unwrap();
+                engine_codex_history::observe(&db, "engine", &engine_index::Record {
+                    session: "ses_2".into(),
+                    call: format!("{model}-{n}"),
+                    role: "assistant".into(),
+                    created: at,
+                    completed: Some(at),
+                    provider: Some("openai".into()),
+                    model: Some(model.into()),
+                    agent: None,
+                    usage: Some(json!({"input":100*n,"output":50,"reasoning":0,"cache":{"read":500,"write":2}})),
+                    skills: None,
+                    source: None,
+                    origin: None,
+                    observed_account: None,
+                    cost: None,
+                    version: 1,
+                    codex_history: true,
+                }, &pricing).unwrap();
+            }
+            set(&db, "sequence", &json!(seq)).unwrap();
+            let day = cursor_history_store::Day {
+                start: self.now.div_euclid(DAY) * DAY,
+                complete: true,
+                uses: (1..=2)
+                    .map(|n| cursor_history_store::Use {
+                        slot: self.now.div_euclid(DAY) * DAY + n * 900_000,
+                        model: model.into(),
+                        counts: native_logs::Counts { input: 100, output: 50, ..Default::default() },
+                    })
+                    .collect(),
+            };
+            cursor_history_store::save_day(&mut db, model, day, &pricing, self.now).unwrap();
+        }
+        /// How much usage a look at the lists prices again.
+        fn look(&self) -> usize {
+            let before = self.service.priced_again.load(Relaxed);
+            let mut db = self.service.open().unwrap();
+            self.service.price_index(&mut db, self.now).unwrap();
+            self.service.priced_again.load(Relaxed) - before
+        }
+        /// Every price kept, by model.
+        fn prices(&self) -> BTreeMap<String, Vec<Option<f64>>> {
+            let db = self.service.open().unwrap();
+            let mut query = db.prepare(
+                "SELECT 'event '||key,cost FROM event UNION ALL SELECT 'call '||source||position,cost FROM native_price
+                 UNION ALL SELECT 'engine '||call,cost FROM engine_codex_call UNION ALL SELECT 'cursor '||model||slot,cost FROM cursor_use ORDER BY 1",
+            ).unwrap();
+            let mut prices = BTreeMap::<String, Vec<Option<f64>>>::new();
+            for row in query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?))).unwrap() {
+                let (row, cost) = row.unwrap();
+                let model = ["first", "second", "third", "fourth"].into_iter().find(|model| row.contains(model)).unwrap();
+                prices.entry(model.into()).or_default().push(cost);
+            }
+            prices
+        }
+        /// The same as pricing everything by the lists of now.
+        fn is_right(&self) {
+            let kept = self.prices();
+            let db = self.service.open().unwrap();
+            db.execute("DELETE FROM state WHERE key LIKE '%price-v1'", []).unwrap();
+            assert_eq!(self.look(), 8 * kept.len(), "everything");
+            assert_eq!(kept, self.prices());
+        }
+        /// As a release that priced everything for each list left it.
+        fn left_by_an_older_release(&self) {
+            self.service.pricing().unwrap();
+            let stamp = self.service.prices.lock().unwrap().as_ref().unwrap().stamp;
+            let catalog = hash(&json!(["usage-pricing-v1", stamp]));
+            let db = self.service.open().unwrap();
+            set(&db, "native-price-v1", &json!(hash(&json!([catalog, null])))).unwrap();
+            set(&db, "rust-insight-price-v1", &json!(catalog)).unwrap();
+        }
+    }
+    const DAY: i64 = 86_400_000;
+    fn integer(db: &Connection) -> u64 {
+        get(db, "sequence").unwrap().and_then(|v| v.as_u64()).unwrap_or(0)
+    }
+
+    #[test]
+    fn a_list_without_another_price_for_a_model_used_here_prices_nothing_again() {
+        let mut computer = Computer::new();
+        let prices = computer.prices();
+        assert!(prices["first"].iter().chain(&prices["second"]).all(Option::is_some));
+        assert_eq!(prices["third"], [None; 8]);
+        for _ in 0..3 {
+            computer.list(&[("first", 1.0), ("second", 2.0)]);
+            assert_eq!(computer.look(), 0);
+        }
+        computer.restart();
+        computer.list(&[("first", 1.0), ("second", 2.0)]);
+        assert_eq!(computer.look(), 0, "nor after a restart");
+        assert_eq!(computer.prices(), prices);
+        computer.is_right();
+    }
+
+    #[test]
+    fn another_price_prices_only_that_models_usage_again() {
+        let computer = Computer::new();
+        let before = computer.prices();
+        for (prices, changed) in [
+            (&[("first", 1.0), ("second", 3.0)][..], "second"),
+            // One that had no price gets one, and loses it.
+            (&[("first", 1.0), ("second", 3.0), ("third", 4.0)], "third"),
+            (&[("first", 1.0), ("second", 3.0)], "third"),
+            (&[("second", 3.0)], "first"),
+        ] {
+            let was = computer.prices();
+            computer.list(prices);
+            assert_eq!(computer.look(), 8, "{changed}");
+            let is = computer.prices();
+            for model in ["first", "second", "third"] {
+                assert_eq!(was[model] != is[model], model == changed, "{model} as {changed} changed");
+            }
+            assert_eq!(computer.look(), 0);
+        }
+        assert_eq!(computer.prices()["first"], [None; 8]);
+        assert_ne!(computer.prices()["second"], before["second"]);
+        computer.is_right();
+    }
+
+    #[test]
+    fn a_model_first_used_after_the_last_list_is_priced_by_the_next() {
+        let computer = Computer::new();
+        computer.list(&[("first", 1.0), ("second", 2.0), ("fourth", 4.0)]);
+        assert_eq!(computer.look(), 0);
+        computer.uses("fourth");
+        let prices = computer.prices();
+        assert!(prices["fourth"].iter().all(Option::is_some));
+        computer.list(&[("first", 1.0), ("second", 2.0), ("fourth", 5.0)]);
+        assert_eq!(computer.look(), 8);
+        assert_ne!(computer.prices()["fourth"], prices["fourth"]);
+        computer.list(&[("first", 1.0), ("second", 2.0), ("fourth", 5.0)]);
+        assert_eq!(computer.look(), 0);
+        computer.is_right();
+    }
+
+    #[test]
+    fn an_update_keeps_the_prices_of_the_older_release_and_a_rollback_is_put_right() {
+        let mut computer = Computer::new();
+        // The first start after the update, with the lists it last priced everything by.
+        computer.left_by_an_older_release();
+        computer.service.open().unwrap().execute_batch("DROP TABLE usage_priced;").unwrap();
+        computer.restart();
+        assert_eq!(computer.look(), 0);
+        computer.list(&[("first", 1.0), ("second", 3.0)]);
+        assert_eq!(computer.look(), 8);
+        // A rollback: the older release prices everything by a list this one never saw.
+        computer.list(&[("first", 7.0), ("second", 7.0)]);
+        computer.left_by_an_older_release();
+        computer.service.open().unwrap().execute_batch(
+            "UPDATE event SET cost=7; UPDATE native_price SET cost=7; UPDATE engine_codex_call SET cost=7; UPDATE cursor_use SET cost=7;",
+        ).unwrap();
+        // By the time it's this one again, the prices are what they were before.
+        computer.list(&[("first", 1.0), ("second", 3.0)]);
+        computer.restart();
+        assert_eq!(computer.look(), 24);
+        assert_eq!(computer.prices()["third"], [None; 8]);
+        computer.is_right();
+    }
+
+    #[test]
+    fn a_fallback_prices_only_codex_calls_without_a_price_of_their_own() {
+        let computer = Computer::new();
+        let pricing = computer.service.pricing().unwrap();
+        let fallback = pricing.fallback_choices("codex").remove(0);
+        let mut db = computer.service.open().unwrap();
+        let before = computer.prices();
+        let tx = db.transaction().unwrap();
+        // (One of the two calls of the model without a price is Codex's.)
+        assert_eq!(history::reprice(&tx, &pricing, Some(&fallback), computer.now).unwrap(), 1);
+        assert_eq!(history::reprice(&tx, &pricing, Some(&fallback), computer.now).unwrap(), 0);
+        tx.commit().unwrap();
+        let after = computer.prices();
+        assert_eq!((&after["first"], &after["second"]), (&before["first"], &before["second"]));
+        assert_eq!(after["third"].iter().flatten().count(), 1);
+        assert_eq!(history::reprice(&db, &pricing, None, computer.now).unwrap(), 1);
+        assert_eq!(computer.prices(), before);
+    }
+
+    /// Usage that waited its turn while a new list was held against the rest.
+    #[test]
+    fn usage_written_as_a_list_comes_is_priced_by_that_list() {
+        use crate::usage::insight_mail::{Mail, Scope};
+        let computer = Computer::new();
+        computer.service.peer_roster(Scope {
+            setup: Some("setup".into()),
+            own: Some("own".into()),
+            peers: BTreeMap::from([("lab".into(), "Lab".into())]),
+            connected: BTreeSet::from(["lab".into()]),
+            ..Default::default()
+        }).unwrap();
+        let mut record = more_coverage::record(computer.now - MINUTE, "ses_3", "first-3", "lab", true);
+        record.model = Some("first".into());
+        let key = record.key.clone();
+        let page = Mail::Page { after: 0, next: 1, more: false, epoch: "epoch".into(), reset: false, scanned: Some(computer.now), issues: vec![], records: vec![record] };
+        let gate = computer.service.gate.lock().unwrap();
+        let service = computer.service.clone();
+        let taking = std::thread::spawn(move || service.take_page("lab", page).unwrap());
+        // (Time to come as far as it can without the gate. Too little would only miss a fault.)
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        computer.list(&[("first", 6.0), ("second", 2.0)]);
+        assert_eq!(computer.look(), 8);
+        drop(gate);
+        taking.join().unwrap().unwrap();
+        let cost = |db: &Connection| db.query_row("SELECT cost FROM event WHERE key=?", [&key], |r| r.get::<_, f64>(0)).unwrap();
+        let expected = (100.0 * 6.0 + 50.0 * 30.0 + 2.0 * 6.0 + 500.0 * 0.6) / 1e6;
+        assert!((cost(&computer.service.open().unwrap()) - expected).abs() < 1e-12);
+    }
+}

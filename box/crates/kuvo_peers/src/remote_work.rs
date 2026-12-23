@@ -115,7 +115,7 @@ impl WorkHandle {
         // A session started on a rented computer on standby wakes it, and goes once it answers:
         // never before, so it's never started twice. (One that doesn't wake in time is said to
         // be away, with nothing sent.)
-        let rentals = self.rentals.as_ref().filter(|r| request.tool == calls::Tool::StartSession && r.is_rental(&key));
+        let rentals = self.rentals.as_ref().filter(|r| matches!(request.tool, calls::Tool::StartSession | calls::Tool::Bots) && r.is_rental(&key));
         let feature = request.tool.feature();
         if let Some(rentals) = rentals && rentals.sleeping_rental(&key) {
             rentals.wake_and_wait(key, &[feature], crate::ownership::WakeStatus::WORK_WAITS).await;

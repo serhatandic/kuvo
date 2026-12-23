@@ -331,8 +331,8 @@ pub struct Workspace {
     box_state: BoxState,
     listing: Listing,
     /// The conversation open in Sessions as last told read on its computer, and up to which
-    /// turn end, if any (`tell_read`).
-    read_told: Option<(Option<String>, String, Option<f64>)>,
+    /// turn end (`tell_read`).
+    read_told: Option<(Option<String>, String, f64)>,
     lists: Lists,
     open: Open,
     landing: Entity<Composer>,
@@ -366,6 +366,9 @@ pub struct Workspace {
     /// elsewhere: marked in the sidebar until opened.
     unsent: HashSet<String>,
     collapsed: HashSet<String>,
+    /// Sessions whose sub-sessions show under them, as `collapsed` remembers the projects folded:
+    /// each with whether "Show all" was pressed.
+    unfolded: HashMap<String, bool>,
     /// COMPAT(2027-03-11): Chats had no page in the first releases.
     all_chats: bool,
     /// "Needs You" lists every session waiting on you, past its first few ("N more").
@@ -652,6 +655,8 @@ impl Workspace {
                 }
                 Go::BotItem(id) => this.open_queue_reference(id, window, cx),
                 Go::BotChat { bot, session, draft } => this.open_bot_chat(bot, session, draft.as_deref(), window, cx),
+                Go::AskBot { bot, session, text } => this.ask_bot(bot, session, text, window, cx),
+                Go::Started { started, text } => this.open_started(started, text, window, cx),
                 Go::BotRehomed => {
                     if this.area == Area::Bots {
                         this.area_picked(&view, window, cx);
@@ -678,8 +683,8 @@ impl Workspace {
                 Go::AddAt(address) => cx.emit(Switch::ShowComputer { key: String::new(), add_at: Some(address.clone().unwrap_or_default()) }),
                 // System Settings opened from Settings › This Mac: a permission added by hand
                 // gets the tile beside it, as from the heads-up.
-                Go::Opened(address) => {
-                    this.permissions.update(cx, |permissions, cx| permissions.opened(address, cx));
+                Go::Opened(what) => {
+                    this.permissions.update(cx, |permissions, cx| permissions.opened(what, cx));
                 }
                 Go::Setting(place) => this.show_setting(place, window, cx),
                 Go::Computers(key) => this.show_in_computers(key, window, cx),
@@ -775,6 +780,7 @@ impl Workspace {
             _runs_on_follow: None,
             unsent: HashSet::new(),
             collapsed: HashSet::new(),
+            unfolded: HashMap::new(),
             all_chats: false,
             all_needs: false,
             pages: HashMap::new(),

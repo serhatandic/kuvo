@@ -33,6 +33,8 @@ impl ActivityCard {
         live.sort_by_key(|row| row.standing());
         let ended: Vec<_> = bars.recent_rows.iter().filter(found).collect();
         let shown = ended.len().min(self.shown_most);
+        let (total, cut) = bars.ended();
+        let (older, more) = (bars.older_shown(), bars.is_more_older());
         let entry = |row: &SessionRow| {
             let how = match row.state {
                 WorkState::Failed => Some("failed"),
@@ -45,13 +47,27 @@ impl ActivityCard {
         list.when(bars.recent_rows.len() > LIST_FIRST, |d| {
             d.child(div().px(ROW_SIDE).pb(space::S1).child(kuvo_ui::SearchField::new("activity-search", &self.search).filled().dense()))
         })
-        .when(live.is_empty() && ended.is_empty(), |d| {
-            d.child(kuvo_ui::Empty::new("activity-sessions-none", if all == 0 { "No sessions." } else { "No matching sessions." }).dense())
+        .when(live.is_empty() && ended.is_empty() && !more, |d| {
+            let none = if all == 0 { "No sessions." } else if cut { "No match in the latest 60." } else { "No matching sessions." };
+            d.child(kuvo_ui::Empty::new("activity-sessions-none", none).dense())
         })
         .children(live.iter().map(|row| entry(row)))
         .when(!live.is_empty() && !ended.is_empty(), |d| d.child(rule("activity-sessions-divider")))
-        .children(ended.iter().take(shown).map(|row| entry(row)))
-        .when(ended.len() > shown, |d| d.child(self.older(format!("{shown} of {} finished", ended.len()), false, cx)))
+        .children(self.ended_rows.rows(&self.scroll, shown, |at| entry(ended[at]).into_any_element()))
+        .when(ended.len() > shown || more, |d| {
+            let searching = !query.is_empty();
+            // (How many match isn't known until the box has gone through them all.)
+            let words = match (searching, more) {
+                (true, true) if older.reading => "Searching older sessions…".to_owned(),
+                (true, true) => format!("{shown} found so far"),
+                (true, false) => format!("{shown} of {} found", ended.len()),
+                (false, _) => format!("{shown} of {total}{} finished", if cut { "+" } else { "" }),
+            };
+            let failed = (older.failed && ended.len() <= shown).then_some(if searching { "Couldn’t search older sessions" } else { "Couldn’t load older sessions" });
+            d.child(crate::older::foot("activity", words, older.reading, failed, cx.listener(|this, _, _, cx| this.show_older(cx)), cx))
+        })
+        // COMPAT(2027-03-22): an older box lists only its latest. Goes with the app's other old-box fallbacks.
+        .when(cut && query.is_empty() && ended.len() <= shown, |d| d.child(note("The latest 60. Older ones show once Kuvo there is updated.", cx)))
     }
 
     /// What its agent left running, each opening what it prints in the side panel.
@@ -194,11 +210,7 @@ impl ActivityCard {
 
     /// A list's foot where it's cut short: how much of it shows, and Show Older.
     fn older(&self, words: String, busy: bool, cx: &Context<Self>) -> gpui::Div {
-        div().flex_none().h(px(32.)).pl(ROW_SIDE).flex().items_center().justify_between().gap(space::S2)
-            .text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_muted)
-            .child(div().min_w_0().truncate().debug_selector({ let words = words.clone(); move || format!("activity-shown-{words}") }).child(words))
-            .child(Button::new("activity-show-older", "Show Older").ghost().quiet().size(ButtonSize::Small).label_size(TypeSize::Caption).loading(busy)
-                .on_click(cx.listener(|this, _, _, cx| this.show_older(cx))))
+        crate::older::foot("activity", words, busy, None, cx.listener(|this, _, _, cx| this.show_older(cx)), cx)
     }
 }
 

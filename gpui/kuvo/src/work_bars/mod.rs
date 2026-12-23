@@ -15,7 +15,7 @@ use gpui::{
 };
 use kuvo_box::areas::Look;
 use kuvo_box::artifacts::{Artifact, Outputs, Version};
-use kuvo_box::background::{Activity, ActivitySession, Background};
+use kuvo_box::background::{Activity, ActivitySession, Background, FINISHED_FIRST, PAGES};
 use kuvo_box::bots::{WorkSession, WorkState};
 use kuvo_box::follow::Followed;
 use kuvo_box::session_context::{ContextSize, SessionContext, Summarize, short_tokens};
@@ -34,6 +34,7 @@ use kuvo_ui::{
 
 use crate::activity_sections::{Section, Sections};
 use crate::dots::Dot;
+use crate::older::Older;
 use held::Standing;
 
 mod card;
@@ -79,6 +80,10 @@ pub struct WorkBars {
     /// as rows.
     active_rows: Rc<[SessionRow]>,
     recent_rows: Rc<[SessionRow]>,
+    /// Those that ended before the ones its feed lists, as far as they've been read.
+    older: Older<WorkSession>,
+    /// What its list is searched for (lowercase), and what its box found of it past those read.
+    sought: Option<(String, Older<WorkSession>)>,
     /// The client of this computer's box, which keeps the card's sections.
     nearest: BoxClient,
     /// Its Activity column is on screen.
@@ -114,6 +119,9 @@ pub struct WorkBars {
     tasks: Vec<Task<()>>,
 }
 
+/// How long a search of its sessions waits for the next key before its box is asked.
+const SEEK_WAITS: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// How near the summarize point (of it) the strip turns to a warning.
 const NEAR_SUMMARY: f64 = 0.9;
 
@@ -134,6 +142,8 @@ impl WorkBars {
             background_known: false,
             active_rows: Rc::from([]),
             recent_rows: Rc::from([]),
+            older: Older::default(),
+            sought: None,
             nearest,
             shown: false,
             toggle: None,
@@ -291,6 +301,7 @@ impl WorkBars {
         self.background_known = true;
         self.background_failed = false;
         if self.background != background {
+            self.older.heard(&self.background.finished, &background.finished);
             self.background = background;
             self.rebuild_sessions();
         }
@@ -354,16 +365,101 @@ impl WorkBars {
 
     /// Its rows, as its feed lists them: the sessions at work and those last seen at work on a
     /// computer that can't be reached now (not its subagents: they're counted apart), and its
-    /// bot's that ended.
+    /// bot's that ended, the older ones read after them.
     fn rebuild_sessions(&mut self) {
         let activity = self.activity();
         let active: Vec<SessionRow> = activity.into_iter().flat_map(|activity| &activity.sessions)
             .filter(|row| !row.subagent).map(SessionRow::from_activity)
             .chain(activity.into_iter().flat_map(|activity| &activity.last_seen_sessions).filter(|seen| !seen.row.subagent).map(|seen| SessionRow::away(&seen.row)))
             .collect();
-        let recent: Vec<SessionRow> = self.background.finished.iter().map(SessionRow::from_work).collect();
+        // (An older one may be at work again since.)
+        let at_work: HashSet<&str> = active.iter().map(|row| row.id.as_str()).collect();
+        let mut recent: Vec<SessionRow> = self.older.after(&self.background.finished).filter(|row| !at_work.contains(row.session.as_str())).map(SessionRow::from_work).collect();
+        if let Some((_, sought)) = &self.sought {
+            let listed: HashSet<String> = recent.iter().map(|row| row.id.clone()).collect();
+            recent.extend(sought.after(&[]).filter(|row| !listed.contains(&row.session) && !at_work.contains(row.session.as_str())).map(SessionRow::from_work));
+        }
         self.active_rows = active.into();
         self.recent_rows = recent.into();
+    }
+
+    /// How many of its sessions ended, and whether its box may leave some out of that (one from
+    /// before the rest could be read says only of its latest).
+    fn ended(&self) -> (usize, bool) {
+        (self.background.ended(self.now()), self.background.finished.len() >= FINISHED_FIRST && !self.client.advertises(PAGES))
+    }
+
+    /// What reads the rest of those its list shows: a search's, or all of them.
+    fn older_shown(&self) -> &Older<WorkSession> {
+        self.sought.as_ref().map_or(&self.older, |(_, sought)| sought)
+    }
+
+    /// Whether there are ended sessions its list shows none of yet.
+    fn is_more_older(&self) -> bool {
+        self.client.advertises(PAGES) && self.older.is_more(self.ended().0, self.background.finished.len()) && self.sought.as_ref().is_none_or(|(_, sought)| sought.is_more(1, 0))
+    }
+
+    /// Its list opens: what's older is read anew, and nothing is searched for.
+    fn start_older(&mut self, cx: &mut Context<Self>) {
+        self.older.start_over();
+        self.sought = None;
+        self.rebuild_sessions();
+        cx.notify();
+    }
+
+    /// Looks for `words` in its sessions' titles: those read are looked through where they are,
+    /// the rest on its box. False where they're what it's looking for already.
+    fn seek(&mut self, words: String, cx: &mut Context<Self>) -> bool {
+        if self.sought.as_ref().map_or("", |(sought, _)| sought) == words {
+            return false;
+        }
+        // (What an earlier search asked for is left when it comes.)
+        self.sought = None;
+        if !words.is_empty() && self.is_more_older() {
+            let mut sought = Older::default();
+            let (read, _) = sought.begin(&[]);
+            self.sought = Some((words.clone(), sought));
+            let wait = if self.live { SEEK_WAITS } else { std::time::Duration::ZERO };
+            self.tasks.retain(|task| !task.is_ready());
+            self.tasks.push(cx.spawn(async move |this, cx| {
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                }
+                this.update(cx, |this, cx| {
+                    if this.sought.as_ref().is_some_and(|(sought, older)| *sought == words && older.is_latest(read)) {
+                        this.read_older(cx);
+                    }
+                }).ok();
+            }));
+        }
+        self.rebuild_sessions();
+        cx.notify();
+        true
+    }
+
+    /// Reads the next of the ended sessions its list shows.
+    fn read_older(&mut self, cx: &mut Context<Self>) {
+        let last = self.older.last(&self.background.finished);
+        let (words, (read, before)) = match &mut self.sought {
+            Some((words, sought)) => {
+                let (read, before) = sought.begin(&[]);
+                // (A search goes on from what's read already.)
+                (Some(words.clone()), (read, before.or(last)))
+            }
+            None => (None, self.older.begin(&self.background.finished)),
+        };
+        let (client, session, find) = (self.client.clone(), self.session.clone(), words.clone());
+        self.spawn(cx, move || client.finished_sessions(&session, before.as_ref(), find.as_deref()), move |this, page, cx| {
+            let page = page.ok().map(|page| (page.finished, page.more));
+            match (&mut this.sought, words) {
+                (Some((sought, older)), Some(words)) if *sought == words => older.take(read, page),
+                (_, None) => this.older.take(read, page),
+                _ => return,
+            }
+            this.rebuild_sessions();
+            cx.notify();
+        });
+        cx.notify();
     }
 
     /// Opens `session`'s conversation (on its computer), once what's under way here has ended

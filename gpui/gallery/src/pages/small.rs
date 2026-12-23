@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
     ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, EndKept, IconName, IconSize, Meter, PathLine, ScrollFade,
-    QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, TypeSize, UnderlineTabs, Worker, WorkingLine,
-    bot::{Manner, MarkKind, Motion, Shape, State, paint_bot, seed_of},
+    LineWords, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, Worker, WorkingLine,
+    bot::{Look, Manner, Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, check_mark, count_badge, spinner},
     theme::{radius, space},
@@ -224,29 +226,41 @@ fn face_in(state: State, id: &'static str, color: &'static str, shape: &'static 
     canvas(|_, _, _| (), move |bounds, _, window, cx| paint_bot(bounds, shape, color, &pose, &cx.theme().colors.art.bot, window)).size(size)
 }
 
-/// The one line under a conversation while its agent works: a bot's body, or its provider's logo,
-/// as each mark; and the count a finished turn leaves in its place.
+/// The one line under a conversation while its agent works, in every state: a bot's face, or its
+/// provider's logo with the turn's steps; and the count a finished turn leaves in its place.
 fn working() -> impl IntoElement {
     let bot = || Worker::Bot { shape: Shape::Round, color: "violet".into() };
-    let marks = [
-        (MarkKind::Think, "Reasoning"),
-        (MarkKind::Look, "Reading"),
-        (MarkKind::Make, "Running a command"),
-        (MarkKind::Other, "Working with a subagent"),
-        (MarkKind::You, "Waiting on you"),
-        (MarkKind::Unknown, "No word from the agent for 2 min"),
+    let says = |verb: &'static str, object: &'static str, running| LineWords { verb: verb.into(), object: object.into(), running, ..LineWords::default() };
+    let long = |words: LineWords, timed: &'static str, seconds| LineWords {
+        timed: std::time::Instant::now().checked_sub(Duration::from_secs(seconds)).map(|since| Timed { words: timed.into(), since, from: Duration::from_secs(10) }),
+        ..words
+    };
+    let noted = |words: LineWords, note: &'static str| LineWords { note: Some(note.into()), ..words };
+    let states = [
+        (Look::Start, says("Starting", "", false)),
+        (Look::Think, says("Thinking", "", false)),
+        (Look::Work, says("Running", "the tests", true)),
+        (Look::Work, long(says("Running", "the tests", true), "{}", 80)),
+        (Look::Work, says("Ran", "the tests", false)),
+        (Look::Think, long(says("Ran", "the tests", false), "thinking {}", 24)),
+        (Look::Work, noted(says("Ran", "the tests", false), "failed")),
+        (Look::Work, says("Waiting for a subagent:", "Look for what still reads the old settings file", true)),
+        (Look::You, LineWords::plain("Needs your answer")),
+        (Look::Shut, noted(says("Ran", "the tests", false), "no word for 2 min")),
+        // (Its words have gone into its reply.)
+        (Look::Rest, LineWords::default()),
     ];
-    let lines = |who: &'static str, worker: Worker| {
-        div().w(px(320.)).flex().flex_col().gap(space::S1).children(marks.into_iter().enumerate().map(move |(n, (mark, words))| {
-            WorkingLine::new((who, n), worker.clone(), mark, words).steps(Some(StepCount::new(("steps-of", n), Some(n + 1), false)))
+    let lines = |who: &'static str, worker: Worker, counts: bool| {
+        div().w(px(320.)).flex().flex_col().gap(space::S1).children(states.clone().into_iter().enumerate().map(move |(n, (look, words))| {
+            WorkingLine::new((who, n), worker.clone(), look, words).steps(counts.then(|| StepCount::new(("steps-of", n), Some(n + 1), false)))
         }))
     };
     div()
         .flex()
         .gap(space::S8)
         .items_start()
-        .child(lines("bot-at-work", bot()))
-        .child(lines("agent-at-work", Worker::Agent("anthropic".into())))
+        .child(lines("bot-at-work", bot(), false))
+        .child(lines("agent-at-work", Worker::Agent("anthropic".into()), true))
         .child(div().flex().flex_col().gap(space::S1).child(StepCount::new("steps-folded", Some(8), false)).child(StepCount::new("steps-open", Some(8), true)).child(StepCount::new("steps-thought", Some(0), false).saying("Thought")))
 }
 
@@ -337,6 +351,7 @@ fn meters(cx: &App) -> impl IntoElement {
             .child(Disclosure::new(false).vertical())
             .child(Disclosure::new(true).vertical())
             .child(Disclosure::new(false).opens_up())
+            .child(Disclosure::new(true).above())
             .child(Disclosure::new(true).color(c.warning_text))
             .into_any_element(),
         line()

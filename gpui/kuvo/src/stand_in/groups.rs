@@ -91,7 +91,8 @@ impl Groups {
             discussing: true,
             paused: false,
             unread: true,
-            activity: vec![json!({ "kind": "tool", "call": { "type": "tool", "id": "st_l6", "name": "read", "state": { "status": "running", "input": { "filePath": "/Users/sam/Projects/website/CHANGELOG.md" } } } })],
+            activity: vec![json!({ "kind": "tool", "call": { "type": "tool", "id": "st_l6", "name": "read", "line": "Reading CHANGELOG.md", "state": { "status": "running", "input": { "filePath": "/Users/sam/Projects/website/CHANGELOG.md" } } },
+                "said": { "phase": "running", "mark": "look", "title": "Reading CHANGELOG.md", "order": 3, "line": { "step": "st_l6", "verb": "Reading", "object": "CHANGELOG.md", "running": true, "look": "work", "nods": 2 } } })],
             busy: false,
             stopped: Vec::new(),
             asking: false,
@@ -365,6 +366,37 @@ impl Groups {
         }
     }
 
+    /// The last words in Launch crew's chat come with who does what.
+    pub(super) fn split(&mut self, asked: bool) {
+        let Some(message) = self.chats.iter_mut().find(|chat| chat.id == "grp_launch").and_then(|chat| chat.messages.last_mut()) else { return };
+        let parts = [("tk_l1", "bot_release", "Release Captain", "Builds the release and checks it", ""),
+            ("tk_l2", "bot_mira", "Mira", "Writes the post and the email", ""),
+            ("tk_l3", "bot_docs", "Docs Keeper", "Updates the setup guide", "Release Captain")];
+        message["kind"] = json!("wrapUp");
+        message["tasks"] = parts.iter().map(|(id, bot, _, task, after)| {
+            let after: &[&str] = if after.is_empty() { &[] } else { &["bot_release"] };
+            json!({ "id": id, "bot": bot, "task": task, "state": "proposed", "title": "Not started", "after": after })
+        }).collect();
+        if asked {
+            let changes: Vec<Value> = parts.iter().map(|(id, bot, name, task, after)| {
+                let mut part = json!({ "key": id, "title": name, "style": "line", "now": task, "editable": false, "bot": bot });
+                if !after.is_empty() { part["small"] = json!(format!("After {after}")); }
+                part
+            }).collect();
+            let (title, line, id) = ("Start with this split?", "Release Captain leads Launch crew", message["id"].clone());
+            message["ask"] = json!({ "id": format!("split:{}", id.as_str().unwrap_or_default()), "kind": "other", "session": "grp_launch", "title": title, "message": line, "dismiss": false,
+                "proposal": { "kind": "split", "version": id, "line": line, "accept": "Start", "destructive": false, "changes": changes },
+                "shown": { "title": title, "line": line, "about": "split", "waits": true, "at": 1.0, "from": { "name": "Release Captain", "bot": "bot_release" },
+                    "note": "To change it, say so below.", "yes": "Start" } });
+        }
+    }
+
+    /// What the bot speaking in `group` does now, as its own conversation's `line` says it.
+    pub fn does(&mut self, group: &str, line: &Value) {
+        let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) else { return };
+        chat.activity = vec![json!({ "kind": "thinking", "text": "What changed since the last release?", "said": { "phase": "did", "mark": "think", "title": "", "order": 4, "line": line } })];
+    }
+
     /// Makes `bot` say `text` in `group` now (ms), and ends its turn.
     pub fn say(&mut self, group: &str, bot: &str, text: &str, now: f64) {
         let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) else { return };
@@ -416,6 +448,7 @@ fn listed(chat: &Chat, bots: &[Value]) -> Value {
             None => (last["kind"] == json!("message")).then_some("You"),
         };
         last["line"] = json!(name.map_or(said.clone(), |name| format!("{name}: {said}")));
+        last.as_object_mut().map(|last| last.remove("ask"));
         listed["last"] = last;
     }
     listed
@@ -423,7 +456,18 @@ fn listed(chat: &Chat, bots: &[Value]) -> Value {
 
 /// One chat as `kuvo/groups/<id>` says it.
 fn said(chat: &Chat) -> Value {
+    let mut asks = Vec::new();
     let mut said = json!({ "messages": chat.messages, "discussing": chat.discussing, "paused": chat.paused });
+    // (What `split` kept beside the work: said while it waits for the yes.)
+    for message in said["messages"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).collect::<Vec<_>>() {
+        let Some(ask) = message.remove("ask") else { continue };
+        if message["tasks"].as_array().is_some_and(|tasks| tasks.iter().any(|task| task["state"] == json!("proposed"))) {
+            asks.push(ask);
+        }
+    }
+    if !asks.is_empty() {
+        said["asks"] = json!(asks);
+    }
     if !chat.stopped.is_empty() {
         said["stopped"] = json!(chat.stopped);
     }

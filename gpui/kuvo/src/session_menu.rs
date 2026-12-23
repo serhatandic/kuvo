@@ -735,9 +735,10 @@ impl ConfirmDeletePopover {
         }
         let session = self.session.clone();
         let client = self.client.clone();
+        let named = self.confirm.named.clone();
         let return_to = self.return_to.clone();
         if !self.live {
-            match client.delete_session(&session) {
+            match client.delete_session(&session, named.as_deref()) {
                 Ok(()) => {
                     self.workspace
                         .update(cx, |workspace, cx| workspace.finish_delete(&session, return_to, window, cx))
@@ -762,7 +763,7 @@ impl ConfirmDeletePopover {
             let delete_id = session.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { client.delete_session(&delete_id) })
+                .spawn(async move { client.delete_session(&delete_id, named.as_deref()) })
                 .await;
             match result {
                 Ok(()) => {

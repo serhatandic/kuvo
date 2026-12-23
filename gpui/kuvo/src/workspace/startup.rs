@@ -62,6 +62,15 @@ impl Workspace {
         }
     }
 
+    /// Reads the bots at once, as their follow hands them over whichever area is open (shots and
+    /// tests, against a stand-in).
+    #[cfg(feature = "stand-in")]
+    pub fn read_bots_at_once(&mut self, cx: &mut Context<Self>) {
+        if let Some(bots) = self.area_view(Area::Bots).cloned() {
+            bots.update(cx, |bots, cx| bots.read_list(cx));
+        }
+    }
+
     /// Reads the conversation open again at once, into the same view (shots: one that's changed).
     #[cfg(feature = "stand-in")]
     pub fn read_open_at_once(&mut self, session: &str, cx: &mut Context<Self>) {

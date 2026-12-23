@@ -52,8 +52,8 @@ pub const SECTIONS: [Described; 20] = [
         title: "Conversations",
         group: "Agents & Tools",
         icon: "message",
-        line: "When supported agents summarize long conversations on this computer.",
-        keywords: &["context", "tokens", "compact", "summarize"],
+        line: "When supported agents summarize long conversations on this computer, and whether they suggest bots.",
+        keywords: &["context", "tokens", "compact", "summarize", "suggest", "bots"],
         tab: Some("agents"),
     },
     Described {
@@ -62,7 +62,7 @@ pub const SECTIONS: [Described; 20] = [
         group: "Agents & Tools",
         icon: "shield",
         line: "The mode new sessions start in and what agents may do without asking.",
-        keywords: &["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "allow", "don't allow", "also allowed", "other computers", "rules"],
+        keywords: &["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "allow", "don't allow", "also allowed", "rules"],
         tab: Some("permissions"),
     },
     Described {
@@ -79,8 +79,8 @@ pub const SECTIONS: [Described; 20] = [
         title: "This Computer",
         group: "System",
         icon: "computer",
-        line: "Whether Kuvo runs here, its version and updates, and what may connect.",
-        keywords: &["running", "restart", "version", "update", "devices", "connect", "sleep", "awake", "login items", "kuvo helper", "screen recording", "accessibility", "macos"],
+        line: "What needs you here, how much is free, whether it stays awake while agents work, and its version.",
+        keywords: &["restart", "remove", "uninstall", "rename", "version", "update", "sleep", "awake", "battery", "other computers", "start work", "kuvo helper", "screen recording", "accessibility", "full disk access", "macos"],
         tab: Some("overview"),
     },
     Described {
@@ -94,11 +94,11 @@ pub const SECTIONS: [Described; 20] = [
     },
     Described {
         id: "worktrees",
-        title: "Worktrees",
+        title: "New Projects",
         group: "Projects",
         icon: "folder",
-        line: "Where new projects and worktrees go, and sessions’ own copies of a project.",
-        keywords: &["projects", "folders", "branches", "remove"],
+        line: "Where projects your bots make go.",
+        keywords: &["projects", "folder"],
         tab: Some("projects"),
     },
     Described {
@@ -106,8 +106,8 @@ pub const SECTIONS: [Described; 20] = [
         title: "Storage",
         group: "System",
         icon: "drive",
-        line: "How much Kuvo keeps on this computer, its outputs’ older versions, and what to clean up.",
-        keywords: &["outputs", "copies", "older versions", "budget", "disk", "clear", "space", "size", "folder", "worktrees", "archived"],
+        line: "How much is free on this computer, what can go to make room, and where new worktrees go.",
+        keywords: &["disk", "space", "free", "full", "size", "clear", "clean up", "make room", "worktrees", "worktree folder", "branches", "merged", "put away", "remove", "unused", "old sessions", "archived", "delete", "older versions", "outputs", "copies", "downloads", "folder"],
         tab: Some("storage"),
     },
     Described {
@@ -169,8 +169,8 @@ pub const SECTIONS: [Described; 20] = [
         title: "Advanced",
         group: "System",
         icon: "sliders",
-        line: "This computer's logs, diagnostics to copy, and Reset to Defaults.",
-        keywords: &["advanced", "logs", "diagnostics", "reset", "defaults", "troubleshoot"],
+        line: "This computer's logs, and diagnostics to copy.",
+        keywords: &["advanced", "logs", "diagnostics", "troubleshoot"],
         tab: Some("advanced"),
     },
     Described {

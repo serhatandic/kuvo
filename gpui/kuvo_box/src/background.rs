@@ -15,6 +15,27 @@ use crate::paths;
 use crate::transport::Request;
 use crate::{BoxClient, Follow};
 
+/// The older rows of Activity's lists are read a page at a time.
+pub const PAGES: &str = "work.finished.pages";
+/// How many ended sessions a box lists at once; one without [`PAGES`] says of no others.
+pub const FINISHED_FIRST: usize = 60;
+
+/// The last row held of a list that's read on from it: its time (ms) and its session.
+pub type Before = (u64, String);
+
+/// `before` as a box reads it.
+pub(crate) fn before(before: Option<&Before>) -> String {
+    before.map(|(at, session)| format!("before={at}.{}", paths::query_value(session))).unwrap_or_default()
+}
+
+/// More of a bot's sessions that ended, the latest started first.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FinishedPage {
+    pub finished: Vec<WorkSession>,
+    /// There are others after these.
+    pub more: bool,
+}
+
 /// A command a conversation left running.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Command {
@@ -148,6 +169,12 @@ impl Background {
         })
     }
 
+    /// How many of its bot's sessions ended, those `finished` leaves out too.
+    pub fn ended(&self, now: f64) -> usize {
+        let rows = self.activity.iter().flat_map(|activity| activity.sessions.iter().chain(activity.last_seen_sessions.iter().map(|seen| &seen.row)));
+        self.sessions_line(now).count.saturating_sub(rows.filter(|row| !row.subagent).count()).max(self.finished.len())
+    }
+
     /// Its commands on one line, as its box says it.
     pub fn commands_line(&self, now: f64) -> SectionLine {
         // COMPAT(2027-03-11): an older box says no line: worded here by the box's own rule. Goes with the app's other old-box fallbacks.
@@ -216,6 +243,13 @@ impl BoxClient {
     pub fn follow_session_background(&self, session: &str) -> Follow<Followed<Background>> {
         let route = format!("kuvo/work/background/{}", paths::segment(session));
         follow_lines(self, format!("{route}/events"))
+    }
+
+    /// The next of `session`'s bot's ended sessions after `last`, only those with `find` in their
+    /// titles where it's given ([`PAGES`]).
+    pub fn finished_sessions(&self, session: &str, last: Option<&Before>, find: Option<&str>) -> Result<FinishedPage> {
+        let find = find.map(|find| format!("&find={}", paths::query_value(find))).unwrap_or_default();
+        self.get(&format!("kuvo/work/background/{}/finished?{}{find}", paths::segment(session), before(last)))
     }
 
     /// Stops a command it left running: its agent hears that it ended, with what it printed.
@@ -309,6 +343,7 @@ mod tests {
         feed["commands"][0]["title"] = json!("Follow the merge log");
         let sent: Background = serde_json::from_value(feed).unwrap();
         assert_eq!(words(sent.sessions_line(0.)), ("As its box says".into(), 9));
+        assert_eq!((older.ended(0.), sent.ended(0.)), (2, 6), "all but the three listed as not ended");
         assert_eq!(words(sent.commands_line(0.)), (String::new(), 0));
         assert_eq!(sent.commands[0].title(), "Follow the merge log");
     }

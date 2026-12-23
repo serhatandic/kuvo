@@ -127,6 +127,9 @@ pub struct BotActivity {
     pub session: String,
     #[serde(default, rename = "lastReply", skip_serializing_if = "Option::is_none")]
     pub last_reply: Option<String>,
+    /// How its first work goes, where an agent proposed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<FirstWork>,
     /// The name of a bot here, for the menu announcements (not sent with its activity).
     #[serde(default, skip_serializing)]
     pub name: Option<String>,
@@ -150,6 +153,17 @@ pub struct BotActivity {
     pub primary_setup: Option<String>,
     #[serde(default, rename = "primaryOnboardingDone", skip_serializing)]
     pub primary_onboarding_done: Option<bool>,
+}
+
+/// How the first work of a bot an agent proposed goes, for the card it was created on.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct FirstWork {
+    /// `working`, `done` or `stopped`; a word this version doesn't know is only passed on.
+    pub state: String,
+    pub words: String,
+    /// The start of what it said once it was through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -1155,6 +1169,7 @@ impl View {
             peers.projects.extend(remote_projects.iter().map(|(key, facts)| (key.clone(), facts.clone())));
             projects.extend(remote_projects);
         }
+        let leads = sub_sessions::Leads::tell(&mut sessions);
         let mut needs_you: Vec<_> = needs.into_values().collect();
         needs_you.sort_by(|a, b| {
             let at = |id: &str| {
@@ -1203,7 +1218,7 @@ impl View {
             pending_computers: Some(pending_computers),
             pull_reasons: (!pull_reasons.is_empty()).then_some(pull_reasons),
         };
-        Some(merged::Made { line, peers, local_archived })
+        Some(merged::Made { line, peers, leads, local_archived })
     }
 
     pub fn waiting_counts(
@@ -1540,6 +1555,67 @@ pub fn page(
     shown: usize,
     step: u32,
 ) -> routes::get_kuvo_sessions_page::Status200 {
+    page_beside(sessions, project, shown, step, &sub_sessions::Under::default())
+}
+
+/// A page of a list as `list_under` makes it.
+pub(crate) fn page_under(view: &View, now: Millis, project: &str, shown: usize, step: u32) -> Option<routes::get_kuvo_sessions_page::Status200> {
+    let made = view.sidebar_made(now)?;
+    let under = made.leads.under(&made.line.sessions);
+    let mut page = page_beside(&made.line.sessions, project, shown, step, &under);
+    if let Nullable::Value(more) = &mut page.more {
+        more.cursor = under_cursor(&more.cursor);
+    }
+    Some(page)
+}
+
+/// The cursor of a list with the sessions another started under it: "Show more" asks for that list.
+fn under_cursor(cursor: &str) -> String {
+    format!("u{}", cursor.trim_start_matches(['s', 'm']))
+}
+
+/// The projects' lists and Chats for a client that draws what a session started under it
+/// (`started=under`): such a row is only there, not beside it too (`sub_sessions::Under`). Pinned
+/// is as it was.
+fn list_under(
+    leads: &sub_sessions::Leads,
+    sessions: &BTreeMap<String, Facts>,
+    projects: &mut BTreeMap<String, ProjectFacts>,
+    chats: &mut Option<CutList>,
+) {
+    let under = leads.under(sessions);
+    let rows = || under.rows.iter().filter_map(|id| sessions.get(*id));
+    let fewer: BTreeSet<&str> = rows().filter(|facts| facts.kind == Kind::Project).filter_map(|facts| facts.project.as_deref()).collect();
+    for (key, facts) in projects {
+        if fewer.contains(key.as_str()) {
+            let page = page_beside(sessions, key, FIRST_SHOWN, 0, &under);
+            facts.shown = Some(page.sessions);
+            facts.total = Some(page.total);
+            facts.more = match page.more {
+                Nullable::Value(more) => Some(more),
+                Nullable::Null(_) => None,
+            };
+        }
+        if let Some(more) = &mut facts.more {
+            more.cursor = under_cursor(&more.cursor);
+        }
+    }
+    if rows().any(|facts| facts.kind == Kind::Chat) {
+        *chats = Some(cut_list(sessions.iter().filter(|(id, facts)| in_chats(facts) && !under.rows.contains(id.as_str())), FIRST_SHOWN));
+    }
+    if let Some(more) = chats.as_mut().and_then(|chats| chats.more.as_mut()) {
+        more.cursor = under_cursor(&more.cursor);
+    }
+}
+
+/// A page of a list without the rows that are only `under` another.
+fn page_beside(
+    sessions: &BTreeMap<String, Facts>,
+    project: &str,
+    shown: usize,
+    step: u32,
+    under: &sub_sessions::Under,
+) -> routes::get_kuvo_sessions_page::Status200 {
     // (A project's key is a whole path: never one of these.)
     let holds: Option<fn(&Facts) -> bool> = match project {
         "chats" => Some(in_chats),
@@ -1547,7 +1623,8 @@ pub fn page(
         _ => None,
     };
     if let Some(holds) = holds {
-        let list = cut_list(sessions.iter().filter(|(_, facts)| holds(facts)), shown);
+        let beside = |id: &str| project == "pinned" || !under.rows.contains(id);
+        let list = cut_list(sessions.iter().filter(|(id, facts)| holds(facts) && beside(id)), shown);
         return routes::get_kuvo_sessions_page::Status200 {
             project: project.into(),
             sessions: list.shown,
@@ -1557,15 +1634,18 @@ pub fn page(
     }
     let mut rows: Vec<_> = sessions
         .iter()
-        .filter(|(_, facts)| {
+        .filter(|(id, facts)| {
             facts.kind == Kind::Project
                 && facts.archived != Some(true)
                 && facts.project.as_deref() == Some(project)
+                && !under.rows.contains(id.as_str())
         })
         .collect();
+    // (One with a row under it at work or waiting on you is up with those that are.)
+    let rank = |id: &String, facts: &Facts| rank(facts).min(if under.busy.contains(id.as_str()) { 1 } else { 2 });
     rows.sort_by(|(id, a), (other, b)| {
-        rank(a)
-            .cmp(&rank(b))
+        rank(id, a)
+            .cmp(&rank(other, b))
             .then(newest(&a.updated, &b.updated))
             .then(id.cmp(other))
     });
@@ -1648,6 +1728,9 @@ fn peer_projects(
 
 mod merged;
 pub use merged::{MergedList, Next};
+
+mod sub_sessions;
+pub use sub_sessions::FEATURE as SUB_SESSIONS_FEATURE;
 
 #[cfg(test)]
 mod tests {

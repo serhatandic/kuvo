@@ -26,7 +26,7 @@ use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, Tone, TypeSize, Worker,
-    bot::{MarkKind, Shape},
+    bot::{Look, Shape},
     chat_list::{ChatListState, chat_list},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu},
     selection::{self, SelectionState},
@@ -122,10 +122,10 @@ pub struct OpenVault;
 
 impl gpui::EventEmitter<OpenVault> for ConversationView {}
 
-/// A skill's page, from the record of the card that made it.
-pub struct OpenSkill(pub String);
+/// What the record of an answered card made.
+pub struct OpenMade(pub crate::proposal::Opens);
 
-impl gpui::EventEmitter<OpenSkill> for ConversationView {}
+impl gpui::EventEmitter<OpenMade> for ConversationView {}
 
 pub struct ConversationView {
     session: String,
@@ -212,10 +212,13 @@ pub struct ConversationView {
     /// The proposal turned down that's being opened again, and why one couldn't be.
     reopening: Option<String>,
     reopen_failed: Rc<HashMap<String, String>>,
+    /// What its agents did at once that can be taken back, as its box says it.
+    undos: Rc<HashMap<String, kuvo_box::asks::TakesBack>>,
+    made_bots: Rc<HashMap<String, Option<kuvo_box::bots::First>>>,
     /// Why what it asks couldn't be read (what was shown stays meanwhile).
     asks_failed: Option<String>,
     /// Whether the card had the composer's place (and the keyboard with it) last it was drawn.
-    card_took_keys: bool,
+    beside: crate::ask_card::Beside,
     /// The whole conversation's, so the card can tell the keyboard is somewhere in it.
     focus: FocusHandle,
     /// What's selected in its messages, and the keyboard for it (⌘C, ⌘A) once you select there.
@@ -313,8 +316,7 @@ pub fn bind_keys(cx: &mut App) {
 
 impl Focusable for ConversationView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        let asks = self.asks.read(cx);
-        if asks.is_asking() && !asks.leaves_composer() { asks.focus_handle(cx) } else { self.composer.focus_handle(cx) }
+        self.composer.focus_handle(cx)
     }
 }
 
@@ -404,8 +406,10 @@ impl ConversationView {
             queue_drag_motion: 0,
             reopening: None,
             reopen_failed: Rc::default(),
+            undos: Rc::default(),
+            made_bots: Rc::default(),
             asks_failed: None,
-            card_took_keys: false,
+            beside: Default::default(),
             focus: cx.focus_handle(),
             selection: SelectionState::new(),
             search: None,
@@ -697,6 +701,17 @@ impl ConversationView {
         }
     }
 
+    /// The bots that are listed now, with how the first work of those agents made goes: what the
+    /// cards they were created on say.
+    pub(crate) fn set_made_bots(&mut self, bots: HashMap<String, Option<kuvo_box::bots::First>>, cx: &mut Context<Self>) {
+        if *self.made_bots == bots { return; }
+        self.made_bots = Rc::new(bots);
+        for (ix, entry) in self.entries.iter().enumerate() {
+            if matches!(entry, Entry::Proposed { .. } | Entry::Changed { .. }) { self.list.changed(ix); }
+        }
+        cx.notify();
+    }
+
     /// The computer it runs on, by its key, where that isn't the window's own.
     pub(crate) fn computer(&self) -> Option<&str> {
         self.edit_computer.as_deref()
@@ -711,16 +726,16 @@ impl ConversationView {
 
     /// What its working line says instead of what its turn was last heard doing: nobody can say
     /// now, or its box (one from before the line) says only that it works.
-    pub fn working_instead(&self, cx: &App) -> Option<(MarkKind, SharedString)> {
+    pub fn working_instead(&self, cx: &App) -> Option<(Look, SharedString)> {
         let Some(Entry::Working(live)) = self.entries.last() else { return None };
         if let Some(away) = &self.away {
-            return Some((MarkKind::Unknown, format!("{} is offline", away.computer.name).into()));
+            return Some((Look::Shut, format!("{} is offline", away.computer.name).into()));
         }
         if self.checking {
             let words = self.computer_name.as_ref().map_or_else(|| "Checking…".into(), |name| format!("Checking with {name}"));
-            return Some((MarkKind::Unknown, words.into()));
+            return Some((Look::Shut, words.into()));
         }
-        (!live.told && self.asks.read(cx).waits_for_answer()).then(|| (MarkKind::You, "Waiting on you".into()))
+        (!live.told && self.asks.read(cx).waits_for_answer()).then(|| (Look::You, "Needs your answer".into()))
     }
 
     /// Its working line drawn again.
@@ -1624,44 +1639,40 @@ impl ConversationView {
         }));
     }
 
-    /// The keyboard follows the card: an ask that takes the composer's place takes the keyboard from
-    /// it as it comes (from the composer, or anywhere in the conversation), and gives it back to the
-    /// composer as it goes; the card's keys still wait a moment before they answer.
-    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let card = self.asks.read(cx);
-        let taking = card.is_asking() && !card.leaves_composer();
-        if taking == self.card_took_keys {
-            return;
-        }
-        self.card_took_keys = taking;
-        // Coming, it takes the keyboard from anywhere in the conversation (or from nowhere); going,
-        // it gives it back to the composer if it had it.
-        let (has, to) = if taking {
-            // (The composer asked for by name too: before the conversation's first drawing, its focus
-            // doesn't know what's inside it yet.)
-            let composer = self.composer.focus_handle(cx).is_focused(window);
-            (composer || self.focus.contains_focused(window, cx) || window.focused(cx).is_none(), self.asks.focus_handle(cx))
-        } else {
-            (self.asks.read(cx).focus_handle_any(cx).contains_focused(window, cx), self.composer.focus_handle(cx))
-        };
-        if has {
-            window.focus(&to, cx);
-        }
-    }
-
     pub fn asks(&self) -> &Entity<AskCard> {
         &self.asks
     }
 
-    /// What the box says it waits on you for: a card in the composer's place while anything does,
-    /// with the keyboard on it as it comes.
+    /// Whose asks these are, and whether their computer can take an answer.
+    fn wire_asks(&mut self, cx: &mut Context<Self>) {
+        let away = self.away.as_ref().filter(|away| !away.standby && self.wake.is_none()).map(|away| {
+            let name = &away.computer.name;
+            let why = match away.last_seen.filter(|_| !away.updating) {
+                _ if away.updating => format!("{name} is updating."),
+                Some(seen) => format!("{name} hasn’t answered since {}.", crate::time::when(seen, self.now())),
+                None => format!("{name} isn’t answering."),
+            };
+            format!("{why} You can answer once it’s back.")
+        });
+        let name = self.away.as_ref().map(|away| away.computer.name.clone()).or_else(|| self.computer_name.clone());
+        let (id, look) = (self.session.clone(), self.bot.clone());
+        let bars = self.bars.clone();
+        self.asks.update(cx, |card, cx| {
+            card.opens(move |session, window, cx| bars.update(cx, |bars, cx| bars.open(session, None, window, cx)));
+            card.on_computer(name, away, cx);
+            card.set_asker(look.map(|look| crate::ask_card::Asker { name: None, face: Rc::new(move |size| crate::areas::bot_face(&id, &look, size)) }));
+        });
+    }
+
+    /// What the box says it waits on you for: a card over the composer while anything does.
     pub fn take_asks(&mut self, asks: Asks, cx: &mut Context<Self>) {
         // (Some couldn't be read: said over the composer, with those that could still there.)
         self.asks_failed = asks.unreadable.clone();
+        self.undos = Rc::new(asks.undos.iter().map(|undo| (undo.id.clone(), undo.clone())).collect());
         self.asks.update(cx, |card, cx| card.take(asks, cx));
         // What came of a proposal gives its place to its card while that's open again.
         for (ix, entry) in self.entries.iter().enumerate() {
-            if matches!(entry, Entry::Proposed { .. }) { self.list.changed(ix); }
+            if matches!(entry, Entry::Proposed { .. } | Entry::Changed { .. }) { self.list.changed(ix); }
         }
         self.bars.update(cx, |bars, cx| bars.asks_changed(cx));
         // The step it waits on shows while it does: the newest steps drawn again.
@@ -1674,6 +1685,21 @@ impl ConversationView {
 
     /// A proposal turned down, open again: its card comes with what's asked.
     fn propose_again(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.answer_record(id, kuvo_box::asks::Answer::again(), cx);
+    }
+
+    /// Takes back what an agent did at once: its line then says how it is again.
+    fn take_back(&mut self, id: &str, restore: bool, cx: &mut Context<Self>) {
+        use kuvo_box::asks::Answer;
+        self.answer_record(id, if restore { Answer::Again { answer: "restore" } } else { Answer::undo() }, cx);
+    }
+
+    /// Puts what an agent offered on a card, over the message box.
+    fn see_offer(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.answer_record(id, kuvo_box::asks::Answer::show(), cx);
+    }
+
+    fn answer_record(&mut self, id: &str, answer: kuvo_box::asks::Answer, cx: &mut Context<Self>) {
         if self.reopening.is_some() {
             return;
         }
@@ -1684,11 +1710,13 @@ impl ConversationView {
         self.tasks.retain(|task| !task.is_ready());
         self.tasks.push(cx.spawn(async move |this, cx| {
             let (session, asked) = (session, id.clone());
-            let result = cx.background_executor().spawn(async move { client.answer_ask(&session, &asked, &kuvo_box::asks::Answer::again()) }).await;
+            let result = cx.background_executor().spawn(async move { client.answer_ask(&session, &asked, &answer) }).await;
             this.update(cx, |this, cx| {
                 this.reopening = None;
-                if let Err(error) = result {
-                    Rc::make_mut(&mut this.reopen_failed).insert(id.clone(), error.to_string());
+                match result {
+                    Err(error) => { Rc::make_mut(&mut this.reopen_failed).insert(id.clone(), error.to_string()); }
+                    // (Its box says so too, a moment later: no second press meanwhile.)
+                    Ok(_) => { Rc::make_mut(&mut this.undos).remove(&id); }
                 }
                 this.record_changed(&id);
                 cx.notify();
@@ -1697,8 +1725,22 @@ impl ConversationView {
         cx.notify();
     }
 
+    /// Your answer in message `id`, asked again over the message box with what you picked.
+    pub fn change_answer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let question = self.entries.iter().find_map(|entry| match entry {
+            Entry::Message(message) if message.id() == id => match &**message {
+                Message::User(user) => user.your_answer()?.change,
+                _ => None,
+            },
+            _ => None,
+        });
+        let Some(question) = question else { return };
+        self.asks.update(cx, |card, cx| card.change(*question, window, cx));
+        cx.notify();
+    }
+
     fn record_changed(&mut self, id: &str) {
-        if let Some(ix) = self.entries.iter().position(|entry| matches!(entry, Entry::Proposed { record, .. } if record.id == id)) {
+        if let Some(ix) = self.entries.iter().position(|entry| matches!(entry, Entry::Proposed { record, .. } | Entry::Changed { record, .. } if record.id == id)) {
             self.list.changed(ix);
         }
     }
@@ -1743,6 +1785,13 @@ impl ConversationView {
         }));
     }
 
+    /// Reads it again at once from `nearest`, as its follow would (for tests and pictures).
+    #[cfg(feature = "stand-in")]
+    pub fn read_again_now(&mut self, nearest: &BoxClient, cx: &mut Context<Self>) {
+        let Ok(read) = read_now(nearest, &self.session) else { return };
+        self.take(ConversationUpdate::Conversation(read), cx);
+    }
+
     /// Shows what `updates` say from now on, as a follow of it would (for tests).
     #[cfg(feature = "stand-in")]
     pub fn follow_from(&mut self, updates: async_channel::Receiver<ConversationUpdate>, cx: &mut Context<Self>) {
@@ -1771,6 +1820,10 @@ impl ConversationView {
                 // way back (another page came), so a run streaming meanwhile doesn't ask again.
                 if self.earlier != conversation.earlier {
                     self.earlier_failed = None;
+                }
+                // (Its computer is back: what couldn't be read meanwhile is read by itself.)
+                if returned && self.earlier_failed.take().is_some() {
+                    self.asked_earlier.take();
                 }
                 let (running, turn, place) = (conversation.running, conversation.turn.clone(), conversation.place);
                 let told = conversation.messages.len();
@@ -1885,9 +1938,7 @@ impl ConversationView {
             }
             ConversationUpdate::EarlierFailed(error) => {
                 self.earlier_failed = Some(error.to_string());
-                if let Some(ix) = self.entries.iter().position(|entry| matches!(entry, Entry::Earlier)) {
-                    self.list.changed(ix);
-                }
+                self.start_changed();
             }
         }
         cx.notify();
@@ -1955,10 +2006,17 @@ impl ConversationView {
     }
 
     fn show_rows(&mut self, new: Vec<Entry>, revisions: Vec<u64>) {
+        let lines = self.open_lines();
         // (An earlier page brought the start of a turn whose steps are open: known by that now.)
-        for entry in &new {
-            if let Entry::Steps { key, turn, .. } = entry && key != turn && self.open.contains(&Fold::Turn(key.clone())) {
-                self.open.insert(Fold::Turn(turn.clone()));
+        for (was, did) in self.entries.iter().filter_map(Entry::line).filter(|(was, _)| self.open.contains(&Fold::Turn((*was).to_owned()))).map(|(was, did)| (was.to_owned(), did.clone())).collect::<Vec<_>>() {
+            let Some((step, n)) = did.get(0) else { continue };
+            let turn = new.iter().filter_map(Entry::line).find(|(_, did)| did.position(&step.id, n).is_some()).map(|(turn, _)| turn.to_owned());
+            if let Some(turn) = turn.filter(|turn| *turn != was) {
+                for fold in [Fold::Turn, Fold::Earlier] {
+                    if self.open.remove(&fold(was.clone())) {
+                        self.open.insert(fold(turn.clone()));
+                    }
+                }
             }
         }
         // Its line goes with nothing in its place (a turn that took no step): its room closes.
@@ -1982,6 +2040,46 @@ impl ConversationView {
                 || matches!(old[before], Entry::Working(_) | Entry::Count(_) | Entry::Outgoing { .. }) && old[before] != self.entries[after]
                 || old[before].layout() != self.entries[after].layout()
         });
+        self.keep_lines(lines);
+    }
+
+    /// The lines with their steps open in what's laid out, away from the latest (where the list
+    /// keeps to its end by itself).
+    fn open_lines(&self) -> Vec<OpenLine> {
+        self.entries.iter().enumerate().filter_map(|(ix, entry)| {
+            let (turn, did) = entry.line()?;
+            if !self.open.contains(&Fold::Turn(turn.to_owned())) {
+                return None;
+            }
+            let place = self.list.place(ix)?;
+            let step = |at: usize| did.get(at).map(|(step, n)| (step.id.clone(), n));
+            Some(OpenLine { key: entry.key().to_owned(), first: step(0), shown: step(did.first_shown(turn, &self.open)), count: did.len(), place })
+        }).collect()
+    }
+
+    /// As a turn's opened steps change, its line in view stays where it is: steps join next to it,
+    /// earlier ones as they're read go on top, and the working line gives its place to the count.
+    /// Further up among the steps the reader's place is theirs, and none of them goes.
+    fn keep_lines(&mut self, lines: Vec<OpenLine>) {
+        // (Under the line, its row has the gap to the next one.)
+        let height = self.list.shown_height();
+        for line in lines.into_iter().filter(|line| line.place.start < height) {
+            let Some((ix, entry)) = self.entries.iter().enumerate().find(|(_, entry)| entry.line().is_some_and(|(_, did)| match &line.first {
+                Some((step, n)) => did.position(step, *n).is_some(),
+                None => entry.key() == line.key,
+            })) else { continue };
+            let Some((_, did)) = entry.line() else { continue };
+            let first = did.get(0).map(|(step, n)| (step.id.as_str(), n));
+            let grew_before = first != line.first.as_ref().map(|(step, n)| (step.as_str(), *n));
+            let joined = did.len() != line.count;
+            if grew_before || entry.key() != line.key || joined && line.place.end - space::S5 <= height + px(1.) {
+                self.list.hold_at(ix, line.place.end);
+                return;
+            }
+            if joined && let Some((step, n)) = line.shown {
+                self.open.insert(Fold::From(step, n));
+            }
+        }
     }
 
     /// The pictures a row shows: a message of yours carried, a step brought to show you or wrote
@@ -2022,17 +2120,30 @@ impl ConversationView {
                     _ => Vec::new(),
                 })
                 .collect(),
-            Entry::Steps { items, .. } => items
+            // (What an opened step brought back for itself is where the step is: among those its
+            // turn's line opens, or in the chat, the one its turn ended on.)
+            Entry::Steps { items, turn, ended_on, .. } => items
                 .iter()
-                .flat_map(|(step, n)| match &step.content[*n] {
+                .enumerate()
+                .flat_map(|(at, (step, n))| match &step.content[*n] {
                     Content::Tool { name, state, .. } => {
-                        let at = format!("{}:{n}", step.id);
-                        let mut all = kuvo_box::pictures::of_step(&at, name, state);
-                        if open.contains(&Fold::Step(step.id.clone(), *n)) {
-                            all.extend(kuvo_box::pictures::of_step_own(&at, name, state));
+                        let id = format!("{}:{n}", step.id);
+                        let mut all = kuvo_box::pictures::of_step(&id, name, state);
+                        if *ended_on == Some(at) && !open.contains(&Fold::Turn(turn.clone())) && open.contains(&Fold::Step(step.id.clone(), *n)) {
+                            all.extend(kuvo_box::pictures::of_step_own(&id, name, state));
                         }
                         all
                     }
+                    _ => Vec::new(),
+                })
+                .collect(),
+            Entry::Count(_) | Entry::Working(_) => entry
+                .line()
+                .filter(|(turn, _)| open.contains(&Fold::Turn((*turn).to_owned())))
+                .into_iter()
+                .flat_map(|(_, did)| did.iter())
+                .flat_map(|(step, n)| match &step.content[n] {
+                    Content::Tool { name, state, .. } if open.contains(&Fold::Step(step.id.clone(), n)) => kuvo_box::pictures::of_step_own(&format!("{}:{n}", step.id), name, state),
                     _ => Vec::new(),
                 })
                 .collect(),
@@ -2049,16 +2160,18 @@ impl ConversationView {
     fn find_pictures(&mut self) {
         let mut found = HashMap::new();
         for (entry, revision) in self.entries.iter().zip(&self.revisions) {
-            if !matches!(entry, Entry::Message(_) | Entry::Words { .. } | Entry::Steps { .. } | Entry::Outgoing { .. }) {
+            if !matches!(entry, Entry::Message(_) | Entry::Words { .. } | Entry::Steps { .. } | Entry::Count(_) | Entry::Working(_) | Entry::Outgoing { .. }) {
                 continue;
             }
             let key = entry.key().to_owned();
             // (Which of its steps are opened, as a step opened shows what it brought back.)
             let opened: Vec<(String, usize)> = self.open.iter().filter_map(|fold| match fold {
                 Fold::Step(step, n) if entry.holds(fold) => Some((step.clone(), *n)),
+                Fold::Turn(turn) if entry.holds(fold) => Some((turn.clone(), usize::MAX)),
                 _ => None,
             }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-            let kept = self.row_pictures.remove(&key).filter(|(was, folds, _)| was == revision && *folds == opened);
+            // (Every turn's working line is known by the same key.)
+            let kept = self.row_pictures.remove(&key).filter(|(was, folds, _)| was == revision && *folds == opened && !matches!(entry, Entry::Working(_)));
             let row = kept.unwrap_or_else(|| (*revision, opened, Self::pictures_of(entry, &self.open, &self.sent_pictures)));
             found.insert(key, row);
         }
@@ -2428,8 +2541,24 @@ impl ConversationView {
 
     /// Opens or closes a thinking block or a tool step, or folds an output again.
     pub fn toggle(&mut self, fold: Fold, cx: &mut Context<Self>) {
+        // What was pressed stays where it is: a turn's steps open above its line, anything else
+        // under itself (and goes up just as far as that needs to show).
+        let line = self.entries.iter().position(|entry| entry.line().is_some() && entry.holds(&fold));
+        match (&fold, line) {
+            (Fold::Turn(_) | Fold::Earlier(_), Some(line)) => self.list.hold(line),
+            (Fold::Step(step, n) | Fold::Thinking(step, n) | Fold::Whole(step, n, _), _) if !self.open.contains(&fold) => self.list.open_under(format!("{step}:{n}")),
+            (Fold::Step(..) | Fold::Thinking(..) | Fold::Whole(..), _) => self.list.hold_above(),
+            _ => {}
+        }
         if !self.open.remove(&fold) {
             self.open.insert(fold.clone());
+        } else if let (Fold::Turn(turn), Some((_, did))) = (&fold, line.and_then(|line| self.entries[line].line())) {
+            // (Opened again, it's to the latest of them.)
+            self.open.retain(|fold| match fold {
+                Fold::Earlier(earlier) => earlier != turn,
+                Fold::From(step, n) => did.position(step, *n).is_none(),
+                _ => true,
+            });
         }
         self.fold_changed(&fold);
         // (A step opened shows what it brought back for itself.)
@@ -2438,7 +2567,7 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// The rows `fold` is in, drawn again: a turn's steps are in as many as they're between words.
+    /// The rows `fold` is in, drawn again: a turn's line, and what of its steps stands in the chat.
     fn fold_changed(&self, fold: &Fold) {
         for (ix, _) in self.entries.iter().enumerate().filter(|(_, entry)| entry.holds(fold)) {
             self.list.changed(ix);
@@ -2448,15 +2577,15 @@ impl ConversationView {
     /// Opens step `n` of `step` (a tool step, to what it printed or changed), and its turn's steps.
     pub fn open_step(&mut self, step: &str, n: usize, cx: &mut Context<Self>) {
         let fold = Fold::Step(step.to_owned(), n);
-        if let Some(ix) = self.entries.iter().position(|entry| entry.holds(&fold)) {
-            if let Entry::Steps { turn, .. } = &self.entries[ix] {
-                let turn = Fold::Turn(turn.clone());
-                self.open.insert(turn.clone());
-                self.fold_changed(&turn);
-            } else {
-                self.list.changed(ix);
+        let line = self.entries.iter().find_map(|entry| entry.line().and_then(|(turn, did)| Some((turn.to_owned(), did.position(step, n)?, did.first_shown(turn, &self.open)))));
+        if let Some((turn, at, first)) = line {
+            self.open.insert(Fold::Turn(turn.clone()));
+            if at < first {
+                self.open.insert(Fold::Earlier(turn.clone()));
             }
+            self.fold_changed(&Fold::Turn(turn));
         }
+        self.fold_changed(&fold);
         self.open.insert(fold);
         self.find_pictures();
         self.read_pictures(cx);
@@ -2469,10 +2598,18 @@ impl ConversationView {
         if let Some(follow) = &self.follow {
             follow.load_earlier();
         }
-        if let Some(ix) = self.entries.iter().position(|entry| matches!(entry, Entry::Earlier)) {
-            self.list.changed(ix);
-        }
+        self.start_changed();
         cx.notify();
+    }
+
+    /// The rows that say how the page before is coming, drawn again: the way back to it, and a
+    /// turn's opened steps that begin there.
+    fn start_changed(&self) {
+        for (ix, entry) in self.entries.iter().enumerate() {
+            if matches!(entry, Entry::Earlier) || entry.line().is_some_and(|(turn, did)| did.wants_start(turn, &self.open)) {
+                self.list.changed(ix);
+            }
+        }
     }
 
     /// The files of yours whose box's copy came without them, until a copy with its own comes
@@ -2549,6 +2686,16 @@ impl ConversationView {
         self.ask_earlier();
         kuvo_ui::LoadingLabel::new("earlier", "Loading earlier messages…").compact().into_any_element()
     }
+}
+
+/// A turn's line with its steps open, before its conversation changes: its row and where that is in
+/// the view, the first of its steps, the first of them that shows, and how many it has.
+struct OpenLine {
+    key: String,
+    first: Option<(String, usize)>,
+    shown: Option<(String, usize)>,
+    count: usize,
+    place: std::ops::Range<gpui::Pixels>,
 }
 
 impl ConversationView {
@@ -2823,7 +2970,8 @@ impl ConversationView {
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_references.refresh(self.entries.iter().rev().flat_map(Entry::reference_text), &self.session, &self.client, self.live, self.list.clone(), cx);
-        self.keep_focus(window, cx);
+        self.wire_asks(cx);
+        self.beside.keep(std::slice::from_ref(&self.asks), &self.composer, window, cx);
         self.give_back_keys(window, cx);
         let find = self.find_bar(cx);
         let view = cx.entity();
@@ -2838,8 +2986,7 @@ impl Render for ConversationView {
             // (Its computer away, and no copy of it kept here yet.)
             kuvo_ui::CouldntLoad::new("conversation-away", format!("Waiting for {}", away.computer.name)).then("Its messages show here once it answers.").quiet().into_any_element()
         } else if self.entries.is_empty() {
-            let asking = self.asks.read(cx).is_asking() && !self.asks.read(cx).leaves_composer();
-            kuvo_ui::Empty::new("conversation-empty", "Nothing Here Yet").then(if asking { "" } else { "Write below to start." }).quiet().into_any_element()
+            kuvo_ui::Empty::new("conversation-empty", "Nothing Here Yet").then("Write below to start.").quiet().into_any_element()
         } else {
             let list_view = view.clone();
             let opener = view.clone();
@@ -2851,6 +2998,8 @@ impl Render for ConversationView {
                 reader.update(cx, |this, cx| this.read_picture_again(key, cx));
             });
             let file_opener = view.clone();
+            let reached = self.list.clone();
+            let reach: kuvo_ui::chat_list::OnReach = Rc::new(move |bounds, _| reached.show(bounds));
             let open_file: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)> = std::rc::Rc::new(move |id: &str, _: &mut Window, cx: &mut App| {
                 file_opener.update(cx, |this, cx| this.open_shown_file(id, cx));
             });
@@ -2917,7 +3066,7 @@ impl Render for ConversationView {
                     parties: true,
                     worker: this.worker(cx),
                     instead: this.working_instead(cx),
-                    waiting: this.asks.read(cx).waits_for_answer() && this.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) == Some(ix),
+                    waiting: this.asks.read(cx).waits_for_answer() && (matches!(entry, Entry::Working(_)) || this.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) == Some(ix)),
                     asks: this.waiting_asks.clone(),
                     records: Some(crate::proposal::Records {
                         open: Rc::new(this.asks.read(cx).open_proposals()),
@@ -2927,16 +3076,55 @@ impl Render for ConversationView {
                             let view = list_view.downgrade();
                             move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.propose_again(id, cx)).ok(); }
                         }),
+                        undos: this.undos.clone(),
+                        undo: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, restore, cx: &mut App| { view.update(cx, |this, cx| this.take_back(id, restore, cx)).ok(); }
+                        }),
+                        see: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.see_offer(id, cx)).ok(); }
+                        }),
                         show: Rc::new({
                             let view = list_view.downgrade();
                             move |what: &str, _: &mut Window, cx: &mut App| {
-                                let Some(name) = crate::proposal::opens(what).map(str::to_owned) else { return };
-                                view.update(cx, |_, cx| cx.emit(OpenSkill(name))).ok();
+                                let Some(made) = crate::proposal::opens(what) else { return };
+                                view.update(cx, |_, cx| cx.emit(OpenMade(made))).ok();
                             }
                         }),
+                        change: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, window: &mut Window, cx: &mut App| { view.update(cx, |this, cx| this.change_answer(id, window, cx)).ok(); }
+                        }),
+                        bots: this.made_bots.clone(),
+                        reveal: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.reveal_message(id, cx)).ok(); }
+                        }),
                     }),
+                    start: match (&this.away, &this.earlier_failed) {
+                        (Some(away), _) => {
+                            let name = &away.computer.name;
+                            entries::Start::Away(if away.standby {
+                                format!("{name} is on standby. Earlier steps show once it’s awake.")
+                            } else if away.updating {
+                                format!("{name} is updating. Earlier steps show once it’s back.")
+                            } else {
+                                format!("{name} is offline. Earlier steps show once it’s back.")
+                            }.into())
+                        }
+                        (None, Some(why)) => {
+                            let view = list_view.downgrade();
+                            entries::Start::Failed(why.clone().into(), Rc::new(move |cx: &mut App| { view.update(cx, |this, cx| this.try_earlier_again(cx)).ok(); }))
+                        }
+                        (None, None) => entries::Start::Loading,
+                    },
                     now: this.now(),
                 };
+                // (Asked once for each way back, as the steps before it are looked at.)
+                if entry.line().is_some_and(|(turn, did)| did.wants_start(turn, &this.open)) {
+                    this.ask_earlier();
+                }
                 let shown = this.row_pictures.get(entry.key()).map(|(_, _, pictures)| pictures.as_slice()).unwrap_or(&[]);
                 let files: Vec<crate::shown_files::ViewModel> = this
                     .row_shown_files
@@ -2963,7 +3151,7 @@ impl Render for ConversationView {
                     retry: retry_file.clone(),
                     show_changes: this.show_changes.clone(),
                 };
-                let looks = Looks { read: &this.pictures, reads: true, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone(), previews: Some(this.composer.read(cx).previews().read(cx)), kept: &kept };
+                let looks = Looks { read: &this.pictures, reads: true, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone(), previews: Some(this.composer.read(cx).previews().read(cx)), kept: &kept, reach: Some(reach.clone()), list: Some(this.list.clone()) };
                 let reply = ends.get(ix).copied().flatten();
                 let ends_reply = reply == Some(ix);
                 // Yours being edited: the card in its place, with nothing under it.
@@ -3146,9 +3334,9 @@ impl ConversationView {
 
     /// The composer over the transcript's foot, and what's over it (`dock`): the conversation's
     /// notices with its composer's in the one slot (what's wrong with it, asks that couldn't be
-    /// read, the queue's, what couldn't go), then what it waits on you for, then the queue. What
-    /// it waits on you for (an ask this app answers), or a subagent that takes no messages, takes
-    /// the box's place; the row stays under it.
+    /// read, the queue's, what couldn't go), then the queue, then what it waits on you for, right
+    /// over the message box. A subagent that takes no messages has why in its place; the row stays
+    /// under it.
     fn dock(&mut self, banner: Option<(String, Tone)>, gone: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut notices: Vec<kuvo_ui::Said> = Vec::new();
         // What's wrong with it, said once; it goes as soon as it's read again.
@@ -3184,27 +3372,18 @@ impl ConversationView {
             // (No composer: the notices alone, on the row's line.)
             crate::composer::row_saying(Vec::new(), notices, Vec::new(), None).into_any_element()
         } else {
-            let card = self.asks.read(cx);
-            let (asking, beside) = (card.is_asking(), card.leaves_composer());
-            // Questions and Vault item requests sit above the usable composer.
-            if asking && beside {
-                over.push(div().min_h_0().flex().flex_col().pb(space::S2).child(self.asks.clone()).into_any_element());
-            }
             over.extend(self.queue_view(cx));
             over.extend(self.import_reminder_view(cx));
             // Chief, before any coding agent is signed in: what to sign in to, in the composer's
             // place; once one is, a few starters over it until you've written.
             let chief_sign_in = self.chief.as_ref().and_then(|chief| Some(crate::chief::sign_in(chief.guide.sign_in.as_ref()?, &chief.on_act, cx)));
             // (Before any agent is signed in there's no model to say: the row says its notices alone.)
-            let bare_row = chief_sign_in.is_some() && !(asking && !beside) && self.refuses.is_none();
+            let bare_row = chief_sign_in.is_some() && self.refuses.is_none();
             if chief_sign_in.is_none() && let Some(chief) = &self.chief && !chief.guide.starters.is_empty() && !self.has_written(cx) {
                 over.push(crate::chief::starters(&chief.guide.starters, &chief.on_act));
             }
-            let in_place = if asking && !beside {
-                Some(self.asks.clone().into_any_element())
-            } else {
-                self.refuses.clone().map(|refuses| self.refused_bar(&refuses)).or(chief_sign_in)
-            };
+            let in_place = self.refuses.clone().map(|refuses| self.refused_bar(&refuses)).or(chief_sign_in);
+            over.extend(crate::ask_card::over(&self.asks, cx));
             match in_place {
                 Some(in_place) => {
                     // (Full Access picked in the model card is asked over what's in its place.)

@@ -125,7 +125,7 @@ fn a_request_from_the_night_stays_in_the_bell_through_seen_a_click_and_clear_all
     click(cx, "notice-open-ntc_night");
     told(&notifier, cx);
     assert_eq!(listed(&notifier, cx), ["ntc_night", "ntc_limit"]);
-    assert!(shown(cx, "group-ask-bot_mira-ask-card"));
+    to_bot(cx, "bot_mira");
     // Clear All: the limit's notice goes; the request stays.
     if !shown(cx, "notifications-card") {
         click(cx, "notifications");
@@ -202,6 +202,16 @@ fn chat(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, id: &str) -> 
     groups.read_with(cx, |groups, _| groups.chat(id).cloned()).expect("its conversation")
 }
 
+/// Pages the chat's one card to what `bot` asks.
+fn to_bot(cx: &mut VisualTestContext, bot: &str) {
+    for card in ["bot_release", "bot_mira"] {
+        if card != bot && shown(cx, &format!("group-ask-{card}-ask-card")) {
+            click(cx, &format!("group-ask-{card}-ask-after"));
+        }
+    }
+    assert!(shown(cx, &format!("group-ask-{bot}-ask-card")), "{bot}'s ask");
+}
+
 /// What `session` asked in Launch crew's turn.
 fn of_launch(mut ask: Value, session: &str) -> Value {
     ask["group"] = json!("grp_launch");
@@ -221,23 +231,68 @@ fn launch_crew_still_asking(stand_in: &StandIn) -> StandIn {
     devbox
 }
 
-/// The turns that asked are over; both cards are in the chat, each told apart by its bot, and each
-/// answer goes to the computer its bot is on.
+/// The turns that asked are over; what both asked is in the chat as one card, never a pile: the one
+/// a bot stands still for first, though the other is older. Each answer goes to the computer its
+/// bot is on.
 #[gpui::test]
 fn two_bots_cards_stay_after_their_turns_and_each_is_answered_on_its_own_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = launch_crew_still_asking(&stand_in);
     let (workspace, cx) = open(cx, stand_in.clone());
     chat(&workspace, cx, "grp_launch");
-    assert!(shown(cx, "group-ask-bot_mira-ask-card"), "Mira's card, from Devbox");
-    assert!(shown(cx, "group-ask-bot_release-ask-card"), "Release Captain's card, from here");
-    // Mira's answer goes to Devbox, Release Captain's stays here.
+    assert!(shown(cx, "group-ask-bot_release-ask-card"), "Release Captain waits: its card, from here");
+    assert!(shown(cx, "group-ask-bot_release-ask-pager") && !shown(cx, "group-ask-bot_mira-ask-card"), "1 of 2");
+    // Mira's answer goes to Devbox, Release Captain's stays here, and shows again meanwhile.
+    to_bot(cx, "bot_mira");
     click(cx, "group-ask-bot_mira-ask-choice-once-itm_redis");
     assert_eq!(devbox.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").len(), 1);
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").is_empty());
+    assert!(!shown(cx, "group-ask-bot_release-ask-pager"), "the only one now");
+    // (The second of two quick presses was Mira's.)
+    click(cx, "group-ask-bot_release-ask-choice-reject");
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").is_empty());
+    cx.executor().advance_clock(kuvo::ask_card::SETTLES);
     click(cx, "group-ask-bot_release-ask-choice-reject");
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").len(), 1);
     assert!(devbox.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").is_empty());
+}
+
+/// Who does what is asked where everything is, over the message box, each part with its bot's face.
+/// Started, it lands in the chat as it goes.
+#[gpui::test]
+fn a_split_is_asked_over_the_message_box_and_lands_in_the_chat(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_release", vec![of_launch(kuvo::stand_in::redis_permission(), "ses_release")]);
+    stand_in.group_splits(true);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let chat = chat(&workspace, cx, "grp_launch");
+    let started = || stand_in.seen_at("POST", "kuvo/groups/grp_launch/start").into_iter().map(|seen| seen.body.unwrap()).collect::<Vec<_>>();
+    if !shown(cx, "group-ask-split-ask-card") {
+        click(cx, "group-ask-bot_release-ask-after");
+    }
+    assert!(shown(cx, "group-ask-split-ask-card") && shown(cx, "group-ask-split-ask-pager"), "one card with what its bots ask");
+    for part in ["tk_l1", "tk_l2", "tk_l3"] {
+        assert!(shown(cx, &format!("group-ask-split-proposal-{part}")));
+    }
+    assert!(!shown(cx, "tasks") && !shown(cx, "group-ask-split-proposal-reject"));
+    click(cx, "group-ask-split-proposal-accept");
+    let message = chat.read_with(cx, |chat, _| chat.chat().messages.iter().flatten().rev().find(|said| !said.tasks.is_empty()).unwrap().id.clone());
+    assert_eq!(started(), vec![json!({ "message": message })]);
+    chat.update(cx, |chat, cx| chat.refresh(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "group-ask-split-ask-card") && shown(cx, "tasks") && !shown(cx, "start-work"));
+}
+
+/// A chat on an older computer says no ask: its split asks where it stands.
+#[gpui::test]
+fn a_split_from_an_older_computer_asks_in_the_chat(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.group_splits(false);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    chat(&workspace, cx, "grp_launch");
+    assert!(shown(cx, "tasks") && !shown(cx, "group-ask-split-ask-card"));
+    click(cx, "start-work");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/groups/grp_launch/start").len(), 1);
 }
 
 /// Older group lists give only the computer name. The bot list still names its key.
@@ -256,39 +311,33 @@ fn a_group_member_with_only_a_computer_name_is_answered_there(cx: &mut TestAppCo
     let view = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).groups().unwrap().clone());
     view.update(cx, |view, cx| view.set_listed(groups, bots.bots, &bots.elsewhere, cx));
     cx.run_until_parked();
+    to_bot(cx, "bot_mira");
     click(cx, "group-ask-bot_mira-ask-choice-once-itm_redis");
     assert_eq!(devbox.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").len(), 1);
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").is_empty());
 }
 
-/// In a chat the keyboard is the message box's: a card beside it shows no numbers, and a digit
-/// typed goes into the message. Clicked, the card has the keyboard: its numbers show, and answer.
+/// In a chat the keyboard is the message box's: what's typed goes into the message and folds the
+/// cards. Opened again, a card has the keyboard, and Return gives the answer its box marks.
 #[gpui::test]
-fn a_cards_numbers_show_and_answer_only_once_its_clicked(cx: &mut TestAppContext) {
+fn a_chats_cards_leave_the_message_box_the_keyboard_until_one_is_opened(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     launch_crew_still_asking(&stand_in);
     let (workspace, cx) = open(cx, stand_in.clone());
     let chat = chat(&workspace, cx, "grp_launch");
-    cx.executor().advance_clock(kuvo::ask_card::QUIET);
-    cx.run_until_parked();
+    let typed = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, cx| chat.composer().read(cx).field().read(cx).text().to_owned());
+    let answers = || stand_in.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").into_iter().map(|seen| seen.body.unwrap_or(Value::Null)).collect::<Vec<_>>();
     assert!(shown(cx, "group-ask-bot_release-ask-choice-once"));
-    assert!(!shown(cx, "group-ask-bot_release-ask-choice-once-key"), "no number while the keyboard is the message box's");
     cx.simulate_input("1");
-    let typed = chat.read_with(cx, |chat, cx| chat.composer().read(cx).field().read(cx).text().to_owned());
-    assert_eq!(typed, "1", "the digit is the message's");
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").is_empty(), "nothing answered");
-    // Clicked (on its title, not an answer): its numbers show, and "1" answers Allow Once.
-    let card = bounds(cx, "group-ask-bot_release-ask-card").expect("the card");
-    cx.simulate_click(gpui::point(card.right() - px(40.), card.top() + px(4.)), Modifiers::default());
     cx.run_until_parked();
-    assert!(shown(cx, "group-ask-bot_release-ask-choice-once-key"), "its numbers once it has the keyboard");
-    assert!(!shown(cx, "group-ask-bot_mira-ask-choice-once-itm_redis-key"));
+    assert_eq!(typed(cx), "1", "the digit is the message's");
+    assert!(shown(cx, "group-ask-bot_release-ask-stack") && !shown(cx, "group-ask-bot_mira-ask-stack"), "one line for both");
+    assert!(!shown(cx, "group-ask-bot_release-ask-card"));
+    click(cx, "group-ask-bot_release-ask-stack");
+    assert!(!shown(cx, "group-ask-bot_mira-ask-card"));
     cx.executor().advance_clock(kuvo::ask_card::QUIET);
-    cx.simulate_keystrokes("1");
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let answers: Vec<Value> = stand_in.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").into_iter().map(|seen| seen.body.unwrap_or(Value::Null)).collect();
-    assert_eq!(answers.len(), 1);
-    assert_eq!(answers[0]["answer"], json!("once"));
-    let typed = chat.read_with(cx, |chat, cx| chat.composer().read(cx).field().read(cx).text().to_owned());
-    assert_eq!(typed, "1", "the message is as it was");
+    assert_eq!(answers(), vec![json!({ "answer": "once" })]);
+    assert_eq!(typed(cx), "1", "the message is as it was");
 }

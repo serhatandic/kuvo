@@ -69,6 +69,7 @@ impl Service {
         let now = kuvo_store::now_ms();
         let mut affected;
         let mut changed = false;
+        let whole = matches!(change, native_index::Change::Scan(_));
         match change {
             native_index::Change::Roster(roots) => {
                 let _gate = self.hold();
@@ -127,6 +128,13 @@ impl Service {
                 changed = dirty;
             }
         }
+        if whole || changed {
+            let _gate = self.hold();
+            native_index::keep_observations(
+                &mut self.open()?,
+                &mut self.native_observations.lock().expect("native usage observations"),
+            )?;
+        }
         changed |= self.reconcile_native(affected, now)?;
         if changed {
             self.changed_index();
@@ -143,15 +151,18 @@ impl Service {
         let mut affected = BTreeSet::new();
         let mut db = self.open()?;
         let mut dirty = false;
-        let (pricing, fallback, _) = {
+        // (Also with no file to read: the usage history is priced by the lists of now.)
+        {
             let _gate = self.hold();
-            self.price_index(&mut db, now)?
-        };
+            self.price_index(&mut db, now)?;
+        }
         let mut failed = false;
         for path in files {
             let _gate = self.hold();
             // (The index may have moved to its new path since it was opened, #5574.)
             self.current(&mut db)?;
+            // (For each file: a list that came since the last one has priced the rest already.)
+            let (pricing, fallback, _) = self.price_index(&mut db, now)?;
             let before = db.total_changes();
             let mut observations = self
                 .native_observations

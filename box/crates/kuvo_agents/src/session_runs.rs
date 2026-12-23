@@ -287,6 +287,8 @@ const MISSES: u32 = 3;
 struct Live {
     // Retain the rental's shared lock across preparation, retries and the running turn.
     _rental: Option<Arc<std::fs::File>>,
+    /// Its folder isn't put away while it runs.
+    _inside: Option<Arc<kuvo_store::folders::Inside>>,
     turn: RunningTurn,
     id: String,
     directory: PathBuf,
@@ -446,6 +448,7 @@ pub struct SessionRuns {
     said_before: u64,
     turn_ends: crate::sequence::NotedEnds,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
+    folders: Arc<std::sync::OnceLock<kuvo_store::folders::Folders>>,
 }
 
 impl SessionRuns {
@@ -581,10 +584,12 @@ impl SessionRuns {
         });
         let restoring = Arc::new(watch::channel(update::expected_asks(&update, &store)).0);
         let line_gate = Arc::new(std::sync::OnceLock::new());
+        let folders = Arc::new(std::sync::OnceLock::new());
         let service = Service {
             computer,
             limits,
             line_gate: line_gate.clone(),
+            folders: folders.clone(),
             idle_close: idle_close(),
             restoring: restoring.clone(),
             agents: agents.clone(),
@@ -616,12 +621,19 @@ impl SessionRuns {
             said_before,
             turn_ends,
             line_gate,
+            folders,
         }
     }
 
     /// The box's word on what a line may start by itself, attached once the box has its queues.
     pub fn use_line_gate(&self, gate: LineGate) {
         let _ = self.line_gate.set(gate);
+    }
+
+    /// Who works in which folder here: a turn enters its own before it starts, which brings back a
+    /// worktree that was put away, and keeps it until it ends.
+    pub fn use_folders(&self, folders: kuvo_store::folders::Folders) {
+        let _ = self.folders.set(folders);
     }
 
     /// The box's answer to a line that asked: its next message goes (`goes`), or waits. False if
@@ -909,15 +921,27 @@ impl SessionRuns {
         // with its original question and author, even after the lead's audit list rolls over.
         if matches!(answer, Answer::Dismissed { .. }) {
             metadata["kuvo"]["note"] = "askDismissed".into();
+            // (One with a reason was put away by its agent or a lead, not skipped by the person.)
+            if lead.is_none() && matches!(answer, Answer::Dismissed { reason: None }) {
+                let fields: Vec<_> = ask.fields.iter().map(|field| serde_json::json!({"question": field.asks(&ask.title)})).collect();
+                metadata["kuvo"]["questionSkipped"] = serde_json::json!({
+                    "turn": key.turn, "id": key.id, "call": ask.tool_call_id, "fields": fields,
+                });
+            }
         } else if let Answer::Submitted(values) = &answer {
             let fields: Vec<_> = ask.fields.iter().filter_map(|field| {
                 let value = values.get(&field.key)?;
-                let title = field.description.as_deref().or(field.title.as_deref()).unwrap_or(&ask.title);
-                Some(serde_json::json!({"question": title, "answer": field.answer_text(Some(value))}))
+                Some(serde_json::json!({"question": field.asks(&ask.title), "answer": field.answer_text(Some(value))}))
             }).collect();
             metadata["kuvo"]["questionAnswer"] = serde_json::json!({
                 "turn": key.turn, "id": key.id, "call": ask.tool_call_id, "by": lead, "fields": fields,
             });
+            // A question with one choice can be changed from the chat, so its choices stay with it.
+            if let ([field], None) = (ask.fields.as_slice(), lead)
+                && let Some(choice) = field.one_choice(values.get(&field.key))
+            {
+                metadata["kuvo"]["questionAnswer"]["choice"] = choice;
+            }
         }
         if self
             .asks
@@ -979,6 +1003,49 @@ impl SessionRuns {
             eprintln!("Kuvo could not mark a queued answer: {error}");
         }
         sent
+    }
+
+    /// The person picks another choice for a question they answered: a new message, which wakes the
+    /// agent as the first answer did. The old one stays.
+    pub async fn change_answer(&self, session: &str, message: &str, values: &serde_json::Map<String, Value>) -> io::Result<()> {
+        let was = self.store.changeable(session, message).await?;
+        let refused = |words: &str| io::Error::new(ErrorKind::InvalidInput, words);
+        let value = was.choice["key"].as_str()
+            .and_then(|key| values.get(key)?.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| refused("Pick one of the choices."))?;
+        if was.choice["picked"] == value {
+            return Ok(());
+        }
+        let label = was.choice["options"].as_array().into_iter().flatten()
+            .find(|option| option["value"] == value)
+            .and_then(|option| option["label"].as_str());
+        let answer = match label {
+            Some(label) => label,
+            None if was.choice["custom"] == true => value,
+            None => return Err(refused("Pick one of the choices.")),
+        };
+        // (The same change sent twice is the same message.)
+        let id = {
+            use sha2::Digest;
+            format!("msg_ask_{}", hex::encode(sha2::Sha256::digest(format!("{message}\n{value}"))))
+        };
+        let mut choice = was.choice.clone();
+        choice["picked"] = value.into();
+        let text = format!(
+            "[Decision changed] The user changed their answer to a question of yours.\n\n{}\n{answer}\n\nTheir answer before: {}",
+            was.question, was.answer,
+        );
+        let mut input = Input::new(id, text, vec![], Delivery::Steer);
+        input.metadata = serde_json::json!({"kuvo": {"note": "askAnswer", "questionAnswer": {
+            "changes": message, "by": null, "choice": choice,
+            "fields": [{"question": was.question, "answer": answer}],
+        }}}).as_object().cloned();
+        // (It goes the way the first answer went, into the turn under way or as a new one.)
+        input.card_answer = Some(crate::session::CardAnswer::Submitted);
+        input.send_now = true;
+        self.prompt(session.to_owned(), input, None).await.map(|_| ())
     }
 
     pub async fn reply_permission(
@@ -1180,14 +1247,15 @@ impl SessionRuns {
             reply,
         })
         .await
+        .map(drop)
     }
 
     /// Shared queue delivery: native steering, or selection after the current turn.
-    pub async fn advance_line(&self, session: String, id: String, now: bool) -> io::Result<()> {
+    pub async fn advance_line(&self, session: String, id: String, now: bool) -> io::Result<bool> {
         self.advance_line_retry(session, id, now, now).await
     }
 
-    pub async fn advance_line_retry(&self, session: String, id: String, now: bool, retry: bool) -> io::Result<()> {
+    pub async fn advance_line_retry(&self, session: String, id: String, now: bool, retry: bool) -> io::Result<bool> {
         self.line(|reply| line::Request::SetDelivery {
             session,
             id,
@@ -1298,13 +1366,14 @@ impl SessionRuns {
         &self,
         session: &str,
         model: Value,
+        said: Option<String>,
         agents: &ResidentAgents,
     ) -> io::Result<Option<Option<Value>>> {
         let connected = model["providerID"]
             .as_str()
             .and_then(Provider::of_model)
             .is_some_and(|provider| agents.roster().find(&provider).is_some());
-        self.store.select_model(session, model, connected).await
+        self.store.select_model(session, model, said, connected).await
     }
 
     pub async fn select_agent(
@@ -1560,6 +1629,7 @@ struct Service {
     idle_close: Duration,
     limits: Arc<dyn crate::PlanLimits>,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
+    folders: Arc<std::sync::OnceLock<kuvo_store::folders::Folders>>,
     agents: ResidentAgents,
     store: SessionStore,
     asks: LiveAsks,
@@ -1914,6 +1984,17 @@ impl Service {
         self.park(state, &session, Command::Stopped { session: session.clone() });
         state.conversation(&session).stopped_ahead = true;
         let _ = reply.send(Ok(self.interrupt(state, &session, false).await));
+    }
+
+    /// In the session's folder, to put files back in it: its worktree comes back first where it was
+    /// put away, and stays until this is dropped.
+    async fn inside(&self, session: &str) -> io::Result<Option<kuvo_store::folders::Inside>> {
+        let Some(folders) = self.folders.get() else { return Ok(None) };
+        let header = self.store.read(session).await?;
+        match header.as_ref().and_then(|header| header.directory()) {
+            Some(directory) => folders.enter(std::path::Path::new(directory)).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     /// `session` and its side chats retired together, if `sides` are all it has, none of them is
@@ -2272,21 +2353,22 @@ impl Service {
                     )));
                 } else {
                     conversation.doing = Doing::Files;
-                    let store = self.store.clone();
+                    let service = self.clone();
                     state.files.spawn(async move {
                         let operation = if message.is_some() {
                             FileOperation::Staged
                         } else {
                             FileOperation::Cleared
                         };
-                        let result = if let Some(message) = message {
-                            store.stage_revert(&session, &message).await
-                        } else {
-                            store
-                                .clear_revert(&session)
-                                .await
-                                .map(|_| serde_json::json!({}))
-                        };
+                        let result = async {
+                            let _inside = service.inside(&session).await?;
+                            if let Some(message) = message {
+                                service.store.stage_revert(&session, &message).await
+                            } else {
+                                service.store.clear_revert(&session).await.map(|_| serde_json::json!({}))
+                            }
+                        }
+                        .await;
                         (session, operation, result, reply)
                     });
                 }
@@ -2432,6 +2514,7 @@ impl Service {
                         for entry in service.agents.roster().all() {
                             entry.agent.close_thread(&session).await?;
                         }
+                        let _inside = service.inside(&session).await?;
                         service
                             .store
                             .edit_resend(
@@ -3141,7 +3224,7 @@ impl Service {
     async fn begin(
         &self,
         session: &str,
-        input: TurnInput,
+        mut input: TurnInput,
         mut policy: Policy,
         remembered: watch::Sender<Vec<Allowance>>,
         note: Option<crate::inbox::RowDetails>,
@@ -3184,11 +3267,24 @@ impl Service {
             input.kind,
             TurnKind::Recover { .. } | TurnKind::AgentStarted
         );
+        let (inside, not_back) = match self.folders.get() {
+            Some(folders) => match folders.enter(&directory).await {
+                Ok(inside) => (Some(Arc::new(inside)), None),
+                Err(error) => (None, Some(error.to_string())),
+            },
+            None => (None, None),
+        };
+        if fresh && inside.is_some() {
+            // (Its worktree can have come back just now, with something to say about it.)
+            input.instructions = line::with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
+        }
         let folder_here = tokio::fs::metadata(&directory)
             .await
             .is_ok_and(|found| found.is_dir());
         let turned_away = if !fresh {
             None
+        } else if let Some(why) = not_back {
+            Some(("folder", ErrorKind::NotFound, why))
         } else if !folder_here {
             Some((
                 "folder",
@@ -3421,6 +3517,7 @@ impl Service {
         );
         Ok(Live {
             _rental: rental,
+            _inside: inside,
             turn,
             id,
             directory,

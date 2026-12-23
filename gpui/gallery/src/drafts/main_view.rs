@@ -263,7 +263,7 @@ fn ask_card(cx: &App) -> AnyElement {
         )
         .child(answer("1", "Allow Once", true))
         .child(answer("2", "Always Allow in This Project", false))
-        .child(answer("3", "Tell It What to Do Instead…", false))
+        .child(answer("3", "Something Else…", false))
         .into_any_element()
 }
 

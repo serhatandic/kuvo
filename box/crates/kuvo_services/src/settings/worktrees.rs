@@ -1,48 +1,34 @@
-//! Worktree and project settings are projections of the owner routes.
+//! Where new worktrees and new projects go: projections of the owner routes.
 use super::pages::said;
 use super::*;
-use kuvo_protocol::settings_pages::worktrees;
+use kuvo_protocol::settings_pages::{storage, worktrees};
 use std::path::{Path, PathBuf};
-const TITLE: &str = "Worktrees";
 
-async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
-    let (config, work, listed) = tokio::join!(
-        ctx.ask(Method::GET, "kuvo/config", None),
-        ctx.ask(Method::GET, "kuvo/work/settings", None),
-        ctx.settings.checks.list(&ctx.settings.home, &ctx.settings.engine, ctx.whole_tab)
-    );
-    let (config, work, (listed, records)) = (config?, work?, listed?);
-    for name in ["box/work.json", "box/projects.json"] {
-        if let Some(problem) =
-            crate::config::read_settings_file(&ctx.settings.home.join(name)).problem()
-        {
-            return Err(refused(StatusCode::CONFLICT, problem));
-        }
+fn readable(ctx: &Context, files: &[&str]) -> Result<(), Refusal> {
+    match files.iter().find_map(|name| crate::config::read_settings_file(&ctx.settings.home.join(name)).problem().map(|words| words.to_string())) {
+        Some(problem) => Err(refused(StatusCode::CONFLICT, problem)),
+        None => Ok(()),
     }
-    let chosen = config["worktree"].get("directory");
-    let query = chosen
-        .and_then(Value::as_str)
-        .map(|s| {
-            format!(
-                "?directory={}",
-                percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC)
-            )
-        })
-        .unwrap_or_default();
-    let where_ = ctx
-        .ask(Method::GET, &format!("kuvo/worktrees/where{query}"), None)
-        .await?;
-    let default = where_["default"].as_str().unwrap_or_default();
-    Ok(stamped(worktrees::page(&worktrees::Read {
-        config: &config,
-        work: &work,
-        places: &where_,
-        listed: &listed,
-        records: &records,
-        default_shown: crate::config::shown_root(Path::new(default)),
-        expand: &expand,
-    })))
 }
+
+/// Where new worktrees go, for Storage's page.
+pub async fn place(ctx: &Context) -> Result<storage::Place, Refusal> {
+    let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
+    readable(ctx, &["box/projects.json"])?;
+    let chosen = config["worktree"].get("directory");
+    let folder = chosen.and_then(Value::as_str).unwrap_or_default();
+    let query = if folder.is_empty() { String::new() } else { format!("?directory={}", percent_encoding::utf8_percent_encode(folder, percent_encoding::NON_ALPHANUMERIC)) };
+    let places = ctx.ask(Method::GET, &format!("kuvo/worktrees/where{query}"), None).await?;
+    let shown = if folder.is_empty() { places["default"].as_str().unwrap_or_default().to_owned() } else { expand(folder) };
+    let text = config.get("worktree").is_none_or(Value::is_object) && chosen.is_none_or(Value::is_string);
+    Ok(storage::Place {
+        chosen: folder.to_owned(),
+        shown: crate::config::shown_root(Path::new(&shown)),
+        why: (!text).then(|| "This folder is set in the settings file as something other than text. Change it there.".to_owned()),
+        problem: storage::place_problem(&places),
+    })
+}
+
 fn expand(path: &str) -> String {
     if path == "~" || path.starts_with("~/") {
         use kuvo_os::platform::{Account, Environment, Platform};
@@ -57,28 +43,36 @@ fn expand(path: &str) -> String {
     }
     path.into()
 }
+async fn projects(ctx: &Context) -> Result<Value, Refusal> {
+    let work = ctx.ask(Method::GET, "kuvo/work/settings", None).await?;
+    readable(ctx, &["box/work.json"])?;
+    Ok(stamped(worktrees::page(&work)))
+}
+
 pub async fn read(ctx: &Context) -> Value {
-    match read_inner(ctx).await {
-        Ok(p) => p,
-        Err(e) => unread(
-            "worktrees",
-            TITLE,
-            said(e, "This computer's settings couldn't be read.").await,
-        ),
+    match projects(ctx).await {
+        Ok(page) => page,
+        Err(refusal) => unread("worktrees", worktrees::TITLE, said(refusal, "This computer's settings couldn't be read.").await),
     }
 }
+
 pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
-    let text = value.as_str().unwrap_or_default().trim();
-    if at["id"] == "projects-folder" {
-        ctx.ask(Method::PATCH,"kuvo/work/settings",Some(json!({"projectsFolder":if text.is_empty(){Value::Null}else{json!(text)},"was":{"projectsFolder":at["value"].as_str().filter(|s|!s.is_empty())}}))).await?;
-        return Ok(());
-    }
-    if at["id"] != "worktrees-folder" {
+    if at["id"] != "projects-folder" {
         return Err(bad("That isn't something to change."));
     }
+    let text = value.as_str().unwrap_or_default().trim();
+    let folder = if text.is_empty() { Value::Null } else { json!(text) };
+    let was = at["value"].as_str().filter(|was| !was.is_empty());
+    ctx.ask(Method::PATCH, "kuvo/work/settings", Some(json!({"projectsFolder": folder, "was": {"projectsFolder": was}}))).await?;
+    Ok(())
+}
+
+/// Has new worktrees go in another folder.
+pub async fn change_place(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
+    let text = value.as_str().unwrap_or_default().trim();
     let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
     if config["worktree"]["directory"].as_str().unwrap_or_default() != at["value"] {
-        return Err(stale(read(ctx).await));
+        return Err(stale(super::storage::read(ctx).await));
     }
     let folder = if text.is_empty() {
         Value::Null
@@ -102,31 +96,5 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
         json!(normal)
     };
     ctx.ask(Method::PATCH,"kuvo/config",Some(json!({"changes":[{"path":["worktree","directory"],"value":folder,"was":config["worktree"]["directory"]}]}))).await?;
-    Ok(())
-}
-pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
-    if at["id"] == "unused-worktrees" && action["id"] == "remove-unused" {
-        // (As read: one changed since is left as it is.)
-        for tree in at["value"].as_array().into_iter().flatten() {
-            match ctx.ask(Method::POST, "kuvo/worktrees/remove", Some(json!({"path": tree["path"], "was": tree["was"]}))).await {
-                Ok(_) => {}
-                Err(refusal) if refusal.status() == StatusCode::CONFLICT => {}
-                Err(refusal) => return Err(refusal),
-            }
-        }
-        return Ok(());
-    }
-    if action["id"] != "remove" {
-        return Err(no_action());
-    }
-    // A row ID is a route segment, not a path. Keep the canonical path guard
-    // unchanged and carry the checkout's full native path in the opaque ID.
-    let path = at["id"].as_str().and_then(worktrees::tree_path).ok_or_else(no_action)?;
-    ctx.ask(
-        Method::POST,
-        "kuvo/worktrees/remove",
-        Some(json!({"path":path,"was":at["value"]})),
-    )
-    .await?;
     Ok(())
 }

@@ -80,7 +80,7 @@ impl Operation {
                 }
                 return Ok(Some(answer["value"].clone()));
             }
-            let mut kept = kept_answer(store, &store.kept().map_err(storage_refusal)?, &self.id)?;
+            let mut kept = kept_answer(store, &store.shared_items().map_err(storage_refusal)?, &self.id)?;
             if kept.is_none() {
                 // The main may have completed a member's call just before it
                 // lost its connection. Its receipt comes back in the read copy.
@@ -122,12 +122,12 @@ impl Operation {
     }
 }
 
-pub(in crate::queue::items) fn kept_answer(store: &Store, items: &[Item], operation: &str) -> Result<Option<Value>, Refusal> {
+pub(in crate::queue::items) fn kept_answer(store: &Store, items: &[Arc<Item>], operation: &str) -> Result<Option<Value>, Refusal> {
     Ok(kept(store, items, operation)?.map(|(answer, _)| answer))
 }
 
 /// What a call already made said, and the item it was made on.
-pub(in crate::queue::items) fn kept(store: &Store, items: &[Item], operation: &str) -> Result<Option<(Value, String)>, Refusal> {
+pub(in crate::queue::items) fn kept(store: &Store, items: &[Arc<Item>], operation: &str) -> Result<Option<(Value, String)>, Refusal> {
     for item in items {
         if let Some(answer) = item.saved.get("toolReplies").and_then(|replies| replies.get(operation)) {
             let folder = if item.on_main {

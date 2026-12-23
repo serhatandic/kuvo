@@ -28,7 +28,6 @@ mod upkeep;
 mod pictures;
 
 use super::{
-    budget::budget_confirmation,
     diff::{from_patch, unified},
     index::ArtifactIndex,
     kinds::{Kind, basename, is_binary, is_text, kind_of, strip_folder_prefix, type_of},
@@ -307,9 +306,6 @@ impl ArtifactStore {
         self.history().map_or_else(Default::default, |inner| inner.lock().unwrap().timeline(scope, limit, before, project))
     }
     pub fn storage(&self) -> Result<StorageInfo, StoreError> { Ok(self.inner()?.lock().unwrap().storage()?) }
-    pub fn set_budget(&self, bytes: u64, confirmed: bool) -> Result<Option<String>, StoreError> {
-        self.inner()?.lock().unwrap().set_budget(bytes, confirmed)
-    }
     pub(crate) fn clear_older(&self, before: Option<&str>) -> Result<usize, StoreError> { Ok(self.inner()?.lock().unwrap().clear_older(before)?) }
 
     pub fn resolve_files(&self) {

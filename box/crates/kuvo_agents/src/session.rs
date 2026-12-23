@@ -892,6 +892,21 @@ pub struct Field {
 }
 
 impl Field {
+    /// What it asks, `title` where it says nothing itself.
+    pub(crate) fn asks<'a>(&'a self, title: &'a str) -> &'a str {
+        self.description.as_deref().or(self.title.as_deref()).unwrap_or(title)
+    }
+
+    /// What a question with one choice offered, with the one picked, as an app shows it again.
+    pub(crate) fn one_choice(&self, picked: Option<&Value>) -> Option<Value> {
+        let FieldKind::String { options, custom, format: None } = &self.kind else { return None };
+        let picked = picked?.as_str().filter(|_| !options.is_empty())?;
+        let options: Vec<_> = options.iter().map(|option| serde_json::json!({
+            "value": option.value, "label": option.label, "description": option.description,
+        })).collect();
+        Some(serde_json::json!({"key": self.key, "options": options, "custom": custom, "picked": picked}))
+    }
+
     /// Native option IDs can be opaque. The agent needs the choice the user saw.
     pub(crate) fn answer_text(&self, value: Option<&Value>) -> String {
         let options = match &self.kind {

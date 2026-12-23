@@ -29,6 +29,7 @@ mod contract;
 pub mod first_run;
 pub mod permissions;
 pub mod proposals;
+mod shown;
 pub mod pulls;
 pub mod git;
 pub mod groups;
@@ -142,6 +143,8 @@ struct State {
     setup_projects_unrecorded: bool,
     older: bool,
     move_scenario: Option<moves::Scenario>,
+    /// It's from before worktrees were put away (Storage has other rows).
+    before_room: bool,
     /// What its `kuvo/info` leaves out of what this app draws (a box behind on those features).
     lacks: Vec<String>,
     running_release: Option<Value>,
@@ -166,6 +169,8 @@ struct State {
     down: bool,
     /// Its process is gone: nothing answers, and this computer says it isn't running.
     stopped: bool,
+    /// It runs and gives no answer (`set_hung`).
+    hung: bool,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
@@ -235,6 +240,8 @@ struct State {
     codex: bool,
     /// Grok Build is signed in: its models are offered too.
     grok_build: bool,
+    /// Antigravity's models are offered, each named with its agent.
+    antigravity: bool,
     /// A model with a long name is offered too (a tight composer's chip).
     long_name: bool,
     /// The speed picked for each provider (`kuvo/models/speed`; null: Standard).
@@ -250,6 +257,8 @@ struct State {
     asks: HashMap<String, Vec<Value>>,
     /// The answered proposals' cards, for Show Again; and how the next answer to one is turned down.
     proposals_kept: HashMap<String, Value>,
+    /// What agents did at once and can be taken back, by conversation (`undos` beside its asks).
+    undos: HashMap<String, Vec<Value>>,
     proposal_refused: Option<(u16, String, Option<String>)>,
     /// Each conversation's queue, in the order the box shows it (`kuvo/sessions/<id>/queue`).
     queues: HashMap<String, Vec<Value>>,
@@ -587,6 +596,7 @@ impl StandIn {
             listing["sessions"][id] = facts;
         }
         say_unread(&mut listing);
+        if self.state().says_subs() { say_subs(&mut listing); }
         if !self.state().older_lists {
             say_shown(&mut listing, 'm');
         }
@@ -622,15 +632,14 @@ impl StandIn {
         self.state().settings.activity_card = chosen.iter().map(|(id, on)| ((*id).to_owned(), *on)).collect();
     }
 
-    /// It's a rented sandbox's box: its Advanced tab offers Cancel Sandbox, as the box does.
-    pub fn rented_sandbox(&self) {
-        self.state().settings.rented = true;
-    }
-
-
     /// The activity card's sections as its box keeps them now, by id (those chosen).
     pub fn activity_card(&self) -> std::collections::BTreeMap<String, bool> {
         self.state().settings.activity_card.clone()
+    }
+
+    /// It's from before worktrees were put away.
+    pub fn before_room(&self) {
+        self.state().before_room = true;
     }
 
     /// A section added to its settings (`kuvo/settings`), with its page.
@@ -753,6 +762,7 @@ impl StandIn {
 
     /// Leaves these out of what its `kuvo/info` says it has: a box behind on them, used as it is.
     pub fn set_lacks(&self, lacks: &[&str]) {
+        self.state().work_bars.counts_listed = lacks.contains(&kuvo_box::background::PAGES);
         self.state().lacks = lacks.iter().map(|name| (*name).to_owned()).collect();
     }
 
@@ -829,6 +839,11 @@ impl StandIn {
         self.state().job_edits_unanswered = unanswered;
     }
 
+    /// Its process runs and gives no answer from now on, or answers again.
+    pub fn set_hung(&self, hung: bool) {
+        self.state().hung = hung;
+    }
+
     /// Its server's process ends, or runs again.
     pub fn set_stopped(&self, stopped: bool) {
         self.state().stopped = stopped;
@@ -837,6 +852,16 @@ impl StandIn {
     /// It stops answering (asleep, off, offline), or answers again.
     pub fn set_down(&self, down: bool) {
         self.state().down = down;
+    }
+
+    /// It keeps `count` messages for each computer that's away.
+    pub fn messages_wait(&self, count: usize) {
+        self.state().areas.messages_waiting = count;
+    }
+
+    /// Its computers that are away said they were going to sleep.
+    pub fn away_asleep(&self, asleep: bool) {
+        self.state().areas.asleep = asleep;
     }
 
     /// It lists your computer `key` as away (not heard from for a while), or as it was.
@@ -1269,17 +1294,10 @@ impl StandIn {
 
     /// It's the main computer of a setup with every computer it lists.
     pub fn setup_roles(&self) {
-        self.state().areas.roles = Some(areas::Roles { primary: "key_stand_in".into(), epoch: 3, older_standby: None });
+        self.state().areas.roles = Some(areas::Roles { primary: "key_stand_in".into(), epoch: 3 });
     }
 
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// Its `kuvo/setup` names `key` its standby, as a box from before the relay lease does.
-    pub fn names_a_standby(&self, key: &str) {
-        if let Some(roles) = self.state().areas.roles.as_mut() {
-            roles.older_standby = Some(key.to_owned());
-        }
-    }
-
     /// A machine still joining, listed beside its computers: `state` `starting`, `waiting` or
     /// `trying`, why (`busy` or `failed`), in the box's words.
     pub fn machine_joining(&self, name: &str, state: &str, reason: &str) {
@@ -1789,6 +1807,11 @@ impl StandIn {
         self.state().bots.unsealed = !sayable;
     }
 
+    /// Who New Bot's sentence goes to, as its box says it (none: a box from before).
+    pub fn describe_bots(&self, said: Option<Value>) {
+        self.state().bots.describe = said;
+    }
+
     /// Chief, made as a fresh setup makes it, first among its bots: its greeting there, with
     /// (`signed_in`) or without a coding agent signed in.
     pub fn with_chief(&self, signed_in: bool) {
@@ -2149,6 +2172,8 @@ impl StandIn {
         detail["members"][1]["person"]["provider"] = "codex".into();
         detail["speaker"] = json!({"session":"ses_neon"});
         detail["status"] = "Neon is answering…".into();
+        detail["line"] = json!({ "phase": "did", "mark": "think", "title": "Read search.rs", "order": 4,
+            "line": { "step": "st_n2", "verb": "Read", "object": "search.rs", "running": false, "look": "think", "nods": 2, "timed": "thinking {}", "from": 10_000, "elapsed": 24_000 } });
         detail["actions"] = json!({"send":true,"stop":true,"viewed":false,"startWork":false});
         detail["page"] = json!({"after":0,"through":3,"more":false,"messages":[
             {"sequence":1,"at":123,"timeWords":"10:14","kind":"user","text":"What should people be able to find without Wi-Fi?"},
@@ -2177,6 +2202,13 @@ impl StandIn {
         state.group_changed(group);
     }
 
+    /// What the bot speaking in `group` does now, as its own conversation's `line` says it.
+    pub fn group_line(&self, group: &str, line: &Value) {
+        let mut state = self.state();
+        state.groups.does(group, line);
+        state.group_changed(group);
+    }
+
     /// A quiet line in `group` (an ask answered), as followers hear it.
     pub fn group_note(&self, group: &str, text: &str) {
         let mut state = self.state();
@@ -2198,6 +2230,15 @@ impl StandIn {
         let now = state.made.unwrap_or_else(now_ms) + 60_000.0;
         state.groups.say(group, bot, text, now);
         state.group_changed(group);
+    }
+
+    /// Release Captain splits the work in Launch crew's chat, and nobody starts before your yes.
+    /// `asked`: its box says so as an ask (an older one leaves it to the split in the chat).
+    pub fn group_splits(&self, asked: bool) {
+        self.group_says("grp_launch", "bot_release", "Here’s how I’d split the launch:");
+        let mut state = self.state();
+        state.groups.split(asked);
+        state.group_changed("grp_launch");
     }
 
     /// Its terminals' sockets can't be opened (`Some`: why, as the box's way there says it), or
@@ -2494,6 +2535,11 @@ impl StandIn {
         self.state().summary_replies.insert((session.to_owned(), value.to_owned()), reply);
     }
 
+    /// Older rows of Activity's lists can't be read, or can again.
+    pub fn older_rows_fail(&self, fail: bool) {
+        self.state().work_bars.pages_fail = fail;
+    }
+
     /// `session`'s subagents that are done, newest first (as `kuvo/work/subagents/<session>` lists
     /// them under `done`).
     pub fn set_subagents_done(&self, session: &str, done: Vec<Value>) {
@@ -2615,6 +2661,28 @@ impl StandIn {
         self.state().files.insert(path.to_owned(), bytes);
     }
 
+    /// `id`, a sub-session of `lead` in its folder: a subagent, but for what `facts` says
+    /// (a side chat's `kind` and `sideOf`; a started session's `kind`, `project` and `line`).
+    pub fn add_sub_session(&self, lead: &str, id: &str, title: &str, at: f64, facts: Value) {
+        let mut state = self.state();
+        let mut row = json!({ "kind": "subagent", "directory": state.sessions[lead]["directory"], "title": title, "created": at, "updated": at });
+        if facts["kind"].is_null() {
+            row["parent"] = json!(lead);
+        }
+        row.as_object_mut().unwrap().extend(facts.as_object().cloned().unwrap_or_default());
+        state.sessions.insert(id.to_owned(), row);
+        let model = state.models.get(lead).cloned().unwrap_or(json!({ "providerID": "anthropic", "id": "claude-opus-5-5", "variant": "high" }));
+        state.models.insert(id.to_owned(), model);
+        state.list_changed();
+    }
+
+    /// A project of yours at `folder`, as the box lists each that has a session.
+    pub fn add_project(&self, folder: &str, name: &str) {
+        let mut state = self.state();
+        state.projects.insert(folder.to_owned(), json!({ "name": name }));
+        state.list_changed();
+    }
+
     /// `session` is a coding agent's subagent of `parent`, whose approval it runs with.
     /// It's listed on `parent`'s facts (`subagents`), as the box lists them.
     pub fn subagent_of(&self, session: &str, parent: &str) {
@@ -2731,6 +2799,12 @@ impl StandIn {
         self.state().grok_build = true;
     }
 
+    /// Antigravity's models are offered from now on (`antigravity`), each named with its agent, as
+    /// it names them.
+    pub fn offers_antigravity(&self) {
+        self.state().antigravity = true;
+    }
+
     /// A model with a long name and efforts is offered from now on (`openrouter/long-preview`).
     pub fn offers_a_long_name(&self) {
         self.state().long_name = true;
@@ -2755,6 +2829,11 @@ impl StandIn {
 
     /// What `session` waits on you for, from now on (as the box words each ask).
     pub fn set_asks(&self, session: &str, asks: Vec<Value>) {
+        self.set_asks_before_shown(session, asks.into_iter().enumerate().map(|(at, ask)| shown::complete(session, at, ask)).collect());
+    }
+
+    /// The same from a computer whose Kuvo doesn't send `shown` yet.
+    pub fn set_asks_before_shown(&self, session: &str, asks: Vec<Value>) {
         let mut state = self.state();
         state.asks.insert(session.to_owned(), asks);
         state.told(session, Followed::Asks);
@@ -3104,7 +3183,7 @@ impl StandIn {
         state.messages.insert("ses_limits".into(), limits(now));
         state.messages.insert("ses_lighthouse".into(), long_history(now));
         state.messages.insert("ses_recipes".into(), recipes(now));
-        state.asks.insert("ses_cms".into(), vec![cms_question()]);
+        state.asks.insert("ses_cms".into(), vec![shown::complete("ses_cms", 0, cms_question())]);
         state.queues.insert("ses_signup".into(), signup_queue());
         // Dark mode is worked on in a worktree of the website, on a branch of its own.
         if let Some(facts) = state.sessions.get_mut("ses_dark") {
@@ -3121,13 +3200,13 @@ impl StandIn {
 /// A permission waiting in the rate limits' conversation: to install Redis's client.
 pub fn redis_permission() -> Value {
     json!({
-        "id": "per_redis", "kind": "permission", "keys": { "return": "once", "escape": "instead" }, "session": "ses_limits", "title": "Allow running this command?",
+        "id": "per_redis", "kind": "permission", "keys": { "return": "once", "escape": "instead" }, "session": "ses_limits", "title": "Run this command?",
         "message": null, "command": "npm install ioredis@5 --save", "files": [], "resources": ["npm install ioredis@5 --save"],
         "choices": [
             { "answer": "once", "title": "Allow Once", "named": null, "placeholder": null, "help": null, "spoken": null },
             { "answer": "always", "title": "Always Allow", "named": "npm install", "placeholder": null, "help": null, "spoken": null },
             { "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": null, "spoken": null },
-            { "answer": "instead", "title": "Tell It What to Do Instead…", "named": null, "placeholder": "Tell it what to do instead…", "help": null, "spoken": null }
+            { "answer": "instead", "title": "Something Else…", "named": null, "placeholder": "Tell it what to do instead…", "help": null, "spoken": null }
         ]
     })
 }
@@ -3155,7 +3234,7 @@ pub fn project_ask(picks: bool) -> Value {
 /// grant, which a client makes sure is you first.
 pub fn vault_ask() -> Value {
     json!({
-        "id": "q_redis", "kind": "vault", "posted": true, "suggestedItem": "itm_redis", "suggestedTitle": "Let Scout use Staging Redis?", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs the staging Redis password",
+        "id": "q_redis", "kind": "vault", "posted": true, "suggestedItem": "itm_redis", "suggestedTitle": "Let Scout use Staging Redis?", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "shown": { "from": { "name": "Scout", "provider": "claude-code", "bot": "bot_scout" } }, "title": "Scout needs the staging Redis password",
         "message": "To run the load test against staging.", "site": "redis.staging.example.com", "note": null,
         "choices": [
             { "answer": "once", "title": "Give", "named": "Staging Redis", "placeholder": null, "help": "Gives it “Staging Redis” this once", "spoken": "Give Staging Redis, this once", "item": "itm_redis" },
@@ -3179,15 +3258,15 @@ pub fn vault_ask_for_key(has_key: bool) -> Value {
     };
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
     let mut card = json!({
-        "id": "q_openai", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "title": "Scout needs an OpenAI API key",
+        "id": "q_openai", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "item", "shown": { "from": { "name": "Scout", "provider": "claude-code", "bot": "bot_scout" } }, "title": "Scout needs an OpenAI API key",
         "message": "To run the embeddings check before the load test.", "site": null, "note": note, "choices": choices
     });
     card["addApiKey"] = json!({
         "name": if has_key { "OPENAI_API_KEY (2)" } else { "OPENAI_API_KEY" },
-        "title": "Let Scout use an OpenAI API key once?",
+        "title": "Add an OpenAI API key for Scout?",
         "placeholder": "Paste API key", "saveAs": "Save in Vault as", "rename": "Rename", "done": "Done",
-        "onlyHere": false, "storage": "Kuvo will keep this item on all your computers.",
-        "save": "Save and Allow Once", "saveFailed": "Check Vault before trying again.",
+        "onlyHere": false, "storage": "Goes into your Vault, never into the chat.",
+        "save": "Add and Allow", "saveFailed": "Check Vault before trying again.",
         "answerFailed": "The item is saved. Check the request in Vault."
     });
     card
@@ -3203,6 +3282,7 @@ pub fn vault_run_ask(long: bool, asks: bool) -> Value {
     } else {
         request.to_owned()
     };
+    let asks_title = if asks { "Let Scout use “OPENAI_API_KEY” and “GCP service account” for this command?" } else { "Let Scout use “OPENAI_API_KEY” for this command?" };
     let (title, once, always) = if asks {
         ("Scout wants to run a command with “OPENAI_API_KEY” and “GCP service account”", "Runs this command with “OPENAI_API_KEY” and “GCP service account”, this once", true)
     } else {
@@ -3214,7 +3294,7 @@ pub fn vault_run_ask(long: bool, asks: bool) -> Value {
     }
     choices.push(json!({ "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without it", "spoken": null }));
     json!({
-        "id": "q_run", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "use", "title": title,
+        "id": "q_run", "kind": "vault", "keys": { "escape": "reject" }, "session": "ses_limits", "need": "use", "shown": { "from": { "name": "Scout", "provider": "claude-code", "bot": "bot_scout" }, "title": asks_title }, "title": title,
         "message": "To seed the staging search index before the load test.", "site": null, "note": null,
         "command": command, "choices": choices
     })
@@ -3368,13 +3448,77 @@ fn shown_of(cursor: &str) -> Option<(usize, u32)> {
 /// Chats or Pinned (`list`) of a list's sessions as the box cuts it: pinned first, then the newest,
 /// "Show more" adding all the rest. `from` begins its cursor: `s` a box's own list, `m` the setup's.
 fn cut_list(sessions: &Value, list: &str, shown: usize, from: char) -> Value {
+    cut_beside(sessions, list, shown, from, &Under::new())
+}
+
+/// The rows a list has only under the session that started them, each with that one.
+type Under = BTreeMap<String, String>;
+
+/// Which those are, as the box says them: both in one project's list or in Chats, neither archived
+/// nor pinned itself, and one step in at most.
+fn under(sessions: &Value) -> Under {
+    let beside = |id: &str| {
+        let facts = &sessions[id];
+        let over = facts["line"].as_array()?.last()?.as_str()?;
+        let its = &sessions[over];
+        let together = facts["kind"] == its["kind"] && (facts["kind"] == "chat" || (facts["kind"] == "project" && facts["project"] == its["project"]));
+        let listed = |facts: &Value| facts["archived"] != true && facts["away"] != true;
+        (together && facts["pinned"] != true && listed(facts) && listed(its)).then(|| over.to_owned())
+    };
+    sessions.as_object().into_iter().flatten().filter_map(|(id, _)| {
+        let over = beside(id)?;
+        let steps = std::iter::successors(Some(over.clone()), |id| beside(id)).take(101).count();
+        (steps % 2 == 1 && steps < 101).then(|| (id.clone(), over))
+    }).collect()
+}
+
+/// A project's list as far as `shown`, as the box pages it: pinned, then at work or waiting on
+/// you, then newest; "Show more" adding 10, then twice as many each time. `from` begins its cursor.
+fn project_page<'a>(sessions: impl Iterator<Item = (&'a String, &'a Value)>, project: &str, shown: usize, step: u32, from: char, under: &Under) -> Value {
+    let all: Vec<(&String, &Value)> = sessions.filter(|(_, facts)| facts["kind"] == "project" && facts["archived"] != true && facts["project"] == project).collect();
+    let busy = |facts: &Value| facts["running"] == true || facts["asked"].is_number();
+    let rank = |id: &String, facts: &Value| {
+        let under_it = || all.iter().any(|(sub, facts)| under.get(*sub) == Some(id) && busy(facts));
+        if facts["pinned"] == true { 0 } else if busy(facts) || under_it() { 1 } else { 2 }
+    };
+    let updated = |facts: &Value| facts["updated"].as_f64().unwrap_or(0.);
+    let mut rows: Vec<(u8, &String, &Value)> = all.iter().filter(|(id, _)| !under.contains_key(*id)).map(|(id, facts)| (rank(id, facts), *id, *facts)).collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| updated(b.2).total_cmp(&updated(a.2))).then_with(|| a.1.cmp(b.1)));
+    let ids: Vec<&String> = rows.iter().take(shown).map(|(_, id, _)| *id).collect();
+    let count = (rows.len() - ids.len()).min(10 * 2usize.pow(step));
+    let more = (count > 0).then(|| json!({ "cursor": format!("{from}{}.{}", shown + count, step + 1), "count": count }));
+    json!({ "project": project, "sessions": ids, "total": rows.len(), "more": more })
+}
+
+/// The list for an app that draws what a session started under it (`started=under`): each
+/// project's list and Chats without those rows.
+fn list_under(listing: &mut Value) {
+    let sessions = listing["sessions"].clone();
+    let under = under(&sessions);
+    for (key, project) in listing["projects"].as_object_mut().into_iter().flatten() {
+        let page = project_page(sessions.as_object().into_iter().flatten(), key, 6, 0, 'u', &under);
+        project["shown"] = page["sessions"].clone();
+        project["total"] = page["total"].clone();
+        if page["more"].is_null() {
+            project.as_object_mut().unwrap().remove("more");
+        } else {
+            project["more"] = page["more"].clone();
+        }
+    }
+    if !listing["chats"].is_null() {
+        listing["chats"] = cut_beside(&sessions, "chats", 6, 'u', &under);
+    }
+}
+
+fn cut_beside(sessions: &Value, list: &str, shown: usize, from: char, under: &Under) -> Value {
     let pinned = |facts: &Value| facts["pinned"] == json!(true);
     let updated = |facts: &Value| facts["updated"].as_f64().unwrap_or(0.);
     let holds = |facts: &Value| match list {
         "chats" => facts["kind"] == "chat",
         _ => pinned(facts) && matches!(facts["kind"].as_str(), Some("project" | "chat")),
     };
-    let mut rows: Vec<(&String, &Value)> = sessions.as_object().into_iter().flatten().filter(|(_, facts)| facts["archived"] != json!(true) && holds(facts)).collect();
+    let beside = |id: &String| list != "chats" || !under.contains_key(id);
+    let mut rows: Vec<(&String, &Value)> = sessions.as_object().into_iter().flatten().filter(|(id, facts)| facts["archived"] != json!(true) && holds(facts) && beside(id)).collect();
     rows.sort_by(|a, b| pinned(b.1).cmp(&pinned(a.1)).then_with(|| updated(b.1).total_cmp(&updated(a.1))).then_with(|| a.0.cmp(b.0)));
     let ids: Vec<&String> = rows.iter().take(shown).map(|(id, _)| *id).collect();
     let mut said = json!({ "shown": ids, "total": rows.len() });
@@ -3387,18 +3531,48 @@ fn cut_list(sessions: &Value, list: &str, shown: usize, from: char) -> Value {
     said
 }
 
+/// Each session's sub-sessions, as the box says them: its subagents, its side chats and what it
+/// started, those waiting on you first, then at work, then the newest.
+fn say_subs(listing: &mut Value) {
+    let Some(rows) = listing["sessions"].as_object_mut() else { return };
+    let mut under: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (id, facts) in rows.iter() {
+        let named = |key: &str| facts[key].as_str().map(str::to_owned);
+        let lead = named("parent").or_else(|| named("sideOf")).or_else(|| facts["line"].as_array()?.last()?.as_str().map(str::to_owned));
+        if let Some(lead) = lead.filter(|_| facts["archived"] != true && facts["away"] != true) {
+            under.entry(lead).or_default().push(id.clone());
+        }
+        for sub in facts["subagents"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            under.entry(id.clone()).or_default().push(sub.to_owned());
+        }
+    }
+    for (lead, mut subs) in under {
+        subs.retain(|sub| rows.contains_key(sub));
+        subs.sort_by_key(|sub| {
+            let facts = &rows[sub];
+            let rank = if facts["asked"].is_number() { 0 } else if facts["running"] == true { 1 } else { 2 };
+            (rank, std::cmp::Reverse(facts["created"].as_f64().unwrap_or(0.) as u64), sub.clone())
+        });
+        subs.dedup();
+        if let Some(facts) = rows.get_mut(&lead).filter(|facts| !subs.is_empty() && matches!(facts["kind"].as_str(), Some("project" | "chat"))) {
+            facts["subSessions"] = json!(subs);
+        }
+    }
+}
+
 fn say_unread(listing: &mut Value) {
-    let targets: Vec<_> = listing["sessions"].as_object().into_iter().flatten()
-        .filter(|(_, facts)| matches!(facts["kind"].as_str(), Some("project" | "chat"))
-            && facts["archived"] != true && facts["away"] != true && facts["on"]["away"] != true
-            && facts["unread"].is_number())
-        .map(|(id, facts)| {
-            let mut target = json!({"session":id,"root":id,"unread":facts["unread"]});
-            if let Some(project) = facts["project"].as_str() {
-                target["project"] = json!(project);
-            }
-            target
-        }).collect();
+    let rows = listing["sessions"].as_object().cloned().unwrap_or_default();
+    let listed = |facts: &Value| facts["archived"] != true && facts["away"] != true && facts["on"]["away"] != true;
+    let targets: Vec<_> = rows.iter().filter(|(_, facts)| listed(facts) && facts["unread"].is_number()).filter_map(|(id, facts)| {
+        // (A subagent's is found under the session it works for.)
+        let root = if facts["kind"] == "subagent" { facts["parent"].as_str()? } else { id.as_str() };
+        let over = rows.get(root).filter(|facts| listed(facts) && matches!(facts["kind"].as_str(), Some("project" | "chat")))?;
+        let mut target = json!({"session":id,"root":root,"unread":facts["unread"]});
+        if let Some(project) = over["project"].as_str() {
+            target["project"] = json!(project);
+        }
+        Some(target)
+    }).collect();
     listing["unreadSessions"] = json!(targets);
 }
 
@@ -3424,20 +3598,9 @@ fn say_shown(listing: &mut Value, from: char) {
 }
 
 impl State {
-    /// A project's list as far as `shown`, as the box pages it: pinned, then at work or waiting on
-    /// you, then newest; "Show more" adding 10, then twice as many each time.
+    /// A project's list as far as `shown` (`project_page`).
     fn page(&self, project: &str, shown: usize, step: u32) -> Value {
-        let mut rows: Vec<(&String, &Value)> = self
-            .sessions
-            .iter()
-            .filter(|(_, facts)| facts["kind"] == json!("project") && facts["archived"] != json!(true) && facts["project"] == json!(project))
-            .collect();
-        let rank = |facts: &Value| if facts["pinned"] == json!(true) { 0 } else if facts["running"] == json!(true) || facts["asked"].is_number() { 1 } else { 2 };
-        rows.sort_by(|a, b| rank(a.1).cmp(&rank(b.1)).then_with(|| b.1["updated"].as_f64().unwrap_or(0.).partial_cmp(&a.1["updated"].as_f64().unwrap_or(0.)).unwrap_or(std::cmp::Ordering::Equal)).then_with(|| a.0.cmp(b.0)));
-        let ids: Vec<&String> = rows.iter().take(shown).map(|(id, _)| *id).collect();
-        let count = (rows.len() - ids.len()).min(10 * 2usize.pow(step));
-        let more = (count > 0).then(|| json!({ "cursor": format!("s{}.{}", shown + count, step + 1), "count": count }));
-        json!({ "project": project, "sessions": ids, "total": rows.len(), "more": more })
+        project_page(self.sessions.iter(), project, shown, step, 's', &Under::new())
     }
 
     /// The session list, as a box says it: each project with its sums, and "Needs you".
@@ -3488,10 +3651,16 @@ impl State {
         }
         let mut said = json!({ "at": self.at.to_string(), "full": full, "sessions": listed_sessions, "projects": projects, "projectOrder": order, "startProject": order.first(), "needsYou": self.needs_you(), "archivedGroups": groups });
         say_unread(&mut said);
+        if self.says_subs() { say_subs(&mut said); }
         if !self.older_lists {
             say_shown(&mut said, 's');
         }
         said
+    }
+
+    /// Whether it lists each session's sub-sessions: an older box (`set_lacks`) doesn't.
+    fn says_subs(&self) -> bool {
+        !self.lacks.iter().any(|name| name == kuvo_box::sessions::SUB_SESSIONS)
     }
 
     /// The computer's name, as its `kuvo/info` says it.
@@ -3668,7 +3837,9 @@ impl State {
                 }
             }
         }
-        json!({ "asks": asks })
+        let mut said = json!({ "asks": asks });
+        if let Some(undos) = self.undos.get(session).filter(|undos| !undos.is_empty()) { said["undos"] = json!(undos); }
+        said
     }
 
     /// A conversation's asks, queue, or wake-ups, as its follower reads them.
@@ -4209,7 +4380,7 @@ impl StandIn {
             // Your setup, where the stand-in is in one with others.
             if (method, route) == ("GET", "kuvo/setup")
                 && !state.first_run.setup_fails
-                && let Some(((status, value), _)) = areas::setup(&mut state.areas, method, route, &body)
+                && let Some(((status, value), _)) = areas::setup(&mut state.areas, method, route)
             {
                 return answer(status, value);
             }
@@ -4455,7 +4626,7 @@ impl StandIn {
         let code_now = state.made.unwrap_or_else(now_ms);
         let added = areas::adding(&mut state.areas, method, route, &request.body.clone().unwrap_or(Value::Null), code_now);
         let body = request.body.clone().unwrap_or(Value::Null);
-        let setup = areas::setup(&mut state.areas, method, route, &body);
+        let setup = areas::setup(&mut state.areas, method, route);
         let account = state.areas.cloud.as_mut().and_then(|cloud| cloud.answer(method, route, &body));
         if let Some(((status, value), changed)) = setup.or(added).or(account).or_else(|| areas::manage(&mut state.areas, method, route, &body)) {
             // Those following your computers hear the list as it is now.
@@ -4633,6 +4804,15 @@ impl StandIn {
         if let ("GET", ["kuvo", "work", "background", session]) = (method, segments.as_slice()) {
             return answer(200, state.background_of(session));
         }
+        if let ("GET", ["kuvo", "work", "background", session, "finished"]) = (method, segments.as_slice()) {
+            if state.work_bars.pages_fail { return answer(503, json!({ "message": "Not now." })); }
+            let now = state.made.unwrap_or_else(now_ms);
+            let mut all = state.bots.conversation_work(session, now).unwrap_or_default().1;
+            let find = query(path, "find").map(decoded).unwrap_or_default();
+            all.retain(|row| row["title"].as_str().unwrap_or_default().to_lowercase().contains(&find));
+            let (finished, more) = work_bars::page(&all, "started", query(path, "before").map(decoded).as_deref(), kuvo_box::background::FINISHED_FIRST);
+            return answer(200, json!({ "finished": finished, "more": more }));
+        }
         let bars = {
             let state = &mut *state;
             state.work_bars.answer(method, route, &body, folder.as_deref(), &mut state.settings.approval)
@@ -4711,6 +4891,7 @@ impl StandIn {
                     kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_EDITOR, kuvo_box::marketplace::SKILL_IMPORT,
                     "agents.send-result",
                 ]);
+                if !state.before_room { features.push("settings.room"); }
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL]);
                 }
@@ -4729,6 +4910,8 @@ impl StandIn {
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 features.push("sessions.unread");
+                features.push(kuvo_box::sessions::SUB_SESSIONS);
+                features.push(kuvo_box::background::PAGES);
                 features.push(kuvo_box::notices::RETAINED);
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
@@ -4905,8 +5088,11 @@ impl StandIn {
                 answer(200, said)
             }
             ("GET", ["kuvo", "setup", "sessions", "list", "events"]) if state.setup_lists => {
+                let under = query(path, "started") == Some("under") && state.says_subs();
                 drop(state);
-                answer(200, self.merged_sessions())
+                let mut listing = self.merged_sessions();
+                if under { list_under(&mut listing); }
+                answer(200, listing)
             }
             ("GET", ["kuvo", "setup", "sessions", "events"]) if state.setup_lists => {
                 drop(state);
@@ -4921,6 +5107,17 @@ impl StandIn {
             ("GET", ["kuvo", "sessions", "page"]) => {
                 let project = query(path, "project").map(decoded).unwrap_or_default();
                 let cursor = query(path, "cursor").map(decoded);
+                // (A list with what a session started under it.)
+                if let Some((shown, step)) = cursor.as_deref().filter(|cursor| cursor.starts_with('u')).and_then(|cursor| shown_of(&cursor.replacen('u', "s", 1))) {
+                    drop(state);
+                    let sessions = self.merged_sessions()["sessions"].take();
+                    let under = under(&sessions);
+                    if project == "chats" {
+                        let list = cut_beside(&sessions, "chats", shown, 'u', &under);
+                        return answer(200, json!({ "project": project, "sessions": list["shown"], "total": list["total"], "more": list["more"] }));
+                    }
+                    return answer(200, project_page(sessions.as_object().into_iter().flatten(), &project, shown, step, 'u', &under));
+                }
                 // (Chats and Pinned: of this box's list, or the setup's, as the cursor says.)
                 if matches!(project.as_str(), "chats" | "pinned") {
                     let cursor = cursor.unwrap_or_default();
@@ -5024,6 +5221,10 @@ impl StandIn {
                 if state.grok_build && !state.agents_unknown {
                     listed.extend(grok_build_models().into_iter().map(|model| with("agents", model)));
                 }
+                if state.antigravity && !state.agents_unknown {
+                    listed.extend([("gemini-3-pro", "Gemini 3 Pro"), ("gemini-3-flash", "Gemini 3 Flash"), ("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5")]
+                        .map(|(id, name)| with("agents", (json!({ "providerID": "antigravity", "id": id, "name": format!("{name} (Antigravity)") }), vec!["low", "high"]))));
+                }
                 let accounts = claude_accounts(&state.claude_accounts);
                 if !state.agents_unknown {
                     listed.extend(accounts.iter().flat_map(|(provider, _)| CLAUDE_MODELS.iter().map(move |(id, name)| (json!({ "providerID": provider, "id": id, "name": name }), vec!["low", "medium", "high"]))).map(|model| with("agents", model)));
@@ -5058,6 +5259,9 @@ impl StandIn {
                     }
                     if state.grok_build {
                         providers.push(json!({ "id": "cursor", "name": "Grok Build" }));
+                    }
+                    if state.antigravity {
+                        providers.push(json!({ "id": "antigravity", "name": "Antigravity" }));
                     }
                     said["providers"] = json!(providers);
                 }
@@ -5513,6 +5717,10 @@ impl StandIn {
                 if let Some((status, said)) = state.proposal_answered(session, ask, &body) {
                     return answer(status, said);
                 }
+                // (An answer given already, by its message: another choice.)
+                if ask.starts_with("msg_ask_") {
+                    return answer(200, json!({}));
+                }
                 let Some(asks) = state.asks.get_mut(*session) else { return answer(404, json!({ "message": "There's no such conversation here." })) };
                 let Some(at) = asks.iter().position(|each| each["id"] == json!(ask)) else { return answer(404, json!({ "message": "It isn't waiting any more." })) };
                 asks.remove(at);
@@ -5959,6 +6167,14 @@ impl SocketOut for Viewer {
 impl Transport for StandIn {
     fn runs(&self) -> bool {
         !self.state().stopped
+    }
+
+    fn answers(&self) -> bool {
+        !self.state().hung
+    }
+
+    fn later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
+        self.tab_later(request)
     }
 
     fn send(&self, request: &Request) -> Result<Response> {

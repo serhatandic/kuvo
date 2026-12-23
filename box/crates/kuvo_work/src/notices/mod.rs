@@ -4,7 +4,7 @@
 //! decides what's news, how it's said and whether it belongs in the bell.
 
 pub mod failures;
-pub mod mask;
+pub use kuvo_engine::mask;
 pub mod news;
 pub mod notify;
 pub mod words;
@@ -38,6 +38,12 @@ pub struct Notice {
 }
 
 impl Notice {
+    /// Shown, but nothing waits for it.
+    pub(crate) fn without_sound(mut self) -> Self {
+        self.data.insert("quiet".to_owned(), "1".into());
+        self
+    }
+
     fn mark_destination(&mut self) {
         if kuvo_protocol::notices::system_only(&self.category) {
             self.data.insert("bell".into(), Value::String("0".into()));

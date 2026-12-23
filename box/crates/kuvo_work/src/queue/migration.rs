@@ -88,6 +88,7 @@ fn migrate_once(root: &Path, starting: bool) -> Result<(), Error> {
     if current(root)? {
         return Ok(());
     }
+    let _said = root.parent().map(kuvo_store::moving::Moving::begins);
     let _labels = StaleLock::acquire(
         &root.join(".labels.lock"),
         STALE,
@@ -104,13 +105,6 @@ fn migrate_once(root: &Path, starting: bool) -> Result<(), Error> {
 pub(super) fn split(root: &Path) -> Result<bool, Error> {
     Ok(store::read(&root.join("model.json"), MODEL)?
         .is_some_and(|fields| fields.get("model").and_then(Value::as_u64) == Some(3)))
-}
-
-pub(super) fn items_ready(root: &Path) -> Result<bool, Error> {
-    Ok(store::read(&root.join("model.json"), MODEL)?.is_some_and(|fields| {
-        fields.get("model").and_then(Value::as_u64) == Some(3)
-            && fields.get("itemFilesReady").and_then(Value::as_bool) == Some(true)
-    }))
 }
 
 /// Caller holds the writer lock and has replayed any old copy journal.
@@ -364,7 +358,7 @@ fn migrate_locked(root: &Path) -> Result<(), Error> {
         }
         if changed && split {
             let owner = file.file_stem().and_then(|name| name.to_str()).expect("owner file name");
-            super::storage::save_owner(&file, owner, fields, true)?;
+            super::storage::save_owner(&file, owner, fields)?;
         } else if changed {
             store::write(&file, QUEUE, fields)?;
         }

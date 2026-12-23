@@ -517,6 +517,11 @@ impl Background {
         self.read(|state| state.tasks.get(session).is_some_and(|tasks| !tasks.routed.is_empty()))
     }
 
+    /// Whether a task that ended is still to reach the conversation, in a turn of its agent's own.
+    pub fn completion_waits(&self, session: &str) -> bool {
+        self.completion_pending(session) || self.completion_routed(session)
+    }
+
     pub fn set_tasks(&self, session: &str, tasks: Vec<Helper>) {
         self.set_tasks_with_completions(session, tasks, Vec::new(), Vec::new());
     }

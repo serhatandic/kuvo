@@ -163,6 +163,17 @@ pub(super) async fn preview(
     let mut body = format!(
         "Its sessions are archived. The folder {folder} on {computer} and its files stay on disk."
     );
+    if can.is_ok() {
+        // (A put-away worktree's changes are in the project's Git data, so they go with it.)
+        let inside = Path::new(folder).canonicalize().unwrap_or_else(|_| folder.into());
+        let of = |project: &Path| project.canonicalize().is_ok_and(|project| project.starts_with(&inside));
+        let kept = super::worktrees::look::unsaved(home, of).await?.len();
+        if kept > 0 {
+            let whose = if kept == 1 { "a worktree".to_owned() } else { format!("{kept} worktrees") };
+            let body = choice["body"].as_str().unwrap_or_default();
+            choice["body"] = json!(format!("{body} So are changes kept for {whose} that Kuvo put away."));
+        }
+    }
     if let Err(message) = can {
         choice["can"] = json!(false);
         choice["message"] = json!(message);

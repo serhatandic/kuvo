@@ -120,6 +120,10 @@ pub enum Go {
     SearchBotsAndSessions,
     /// A bot's own conversation, with `draft` in its composer where the box gave one.
     BotChat { bot: String, session: String, draft: Option<String> },
+    /// A bot's own conversation, with this sent in it.
+    AskBot { bot: String, session: String, text: String },
+    /// A session just started, with this to send as its first message.
+    Started { started: Box<kuvo_box::models::Started>, text: String },
     /// The selected bot now appears under its new computer.
     BotRehomed,
     /// One of the box's sessions.
@@ -130,7 +134,7 @@ pub enum Go {
     ReadComputers,
     /// A place in Computers: Plans (`plans`), or a computer's page (`computer:<key>`).
     Computers(String),
-    /// A row in Settings opened this address (it's open already).
+    /// A row in Settings opened this: an address, or a permission's list in System Settings (open already).
     Opened(String),
     /// The box that lists your computers did something: its list read again.
     ReadList,
@@ -253,7 +257,7 @@ impl AreaView {
             })
         });
         let shows = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &crate::settings::ShowInComputers, cx| cx.emit(Go::Computers(asked.0.clone()))));
-        let opens = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, opened: &Opened, cx| cx.emit(Go::Opened(opened.address.clone()))));
+        let opens = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, opened: &Opened, cx| cx.emit(Go::Opened(opened.what.clone()))));
         let integrations = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &crate::settings::OpenIntegration, cx| cx.emit(Go::Integration(asked.id.clone(), asked.computer.clone()))));
         let changes = settings.as_ref().map(|settings| cx.observe(settings, |_, _, cx| cx.notify()));
         let page = (area == Area::Bots).then(|| cx.new(|cx| BotsView::new(client.clone(), live, cx)));
@@ -265,6 +269,9 @@ impl AreaView {
                         BotsEvent::AddItem(id) => cx.emit(Go::AddBotItem(id.clone())),
                         BotsEvent::Item(id) => cx.emit(Go::BotItem(id.clone())),
                         BotsEvent::Chat { bot, session, draft } => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: draft.clone() }),
+                        BotsEvent::AskChief { bot, session, text } => cx.emit(Go::AskBot { bot: bot.clone(), session: session.clone(), text: text.clone() }),
+                        BotsEvent::Started { started, text } => cx.emit(Go::Started { started: started.clone(), text: text.clone() }),
+                        BotsEvent::Accounts => cx.emit(Go::Setting(crate::settings::box_key("", "accounts"))),
                         BotsEvent::Session(session) => cx.emit(Go::Session(session.clone())),
                         BotsEvent::Select(Some(key)) => this.pick(key.clone(), cx),
                         BotsEvent::Select(None) => {
@@ -724,11 +731,10 @@ impl AreaView {
         }
     }
 
-    /// What the box said with your computers: the setup's one update, its main computer, and
-    /// whether the quiet sandbox offer applies.
-    pub fn set_said(&mut self, update: Option<kuvo_box::areas::SetupUpdate>, main: Option<String>, offer: bool, cx: &mut Context<Self>) {
+    /// What the box said with your computers: the setup's one update.
+    pub fn set_said(&mut self, update: Option<kuvo_box::areas::SetupUpdate>, cx: &mut Context<Self>) {
         if let Some(page) = &self.computers_page {
-            page.update(cx, |page, cx| page.set_said(update, main, offer, cx));
+            page.update(cx, |page, cx| page.set_said(update, cx));
         }
     }
 

@@ -307,6 +307,16 @@ impl<'a> ListedRow<'a> {
         self.0.work.as_ref()
     }
 
+    /// Its own turn runs; none in a list an earlier Kuvo kept.
+    pub fn turn(&self) -> Option<bool> {
+        self.0.turn
+    }
+
+    /// When it was first seen at work (ms).
+    pub fn work_since(&self) -> Option<u64> {
+        self.0.work_since
+    }
+
     /// The provider or coding agent its model is from, where it has one.
     pub fn provider(&self) -> Option<&'a str> {
         self.0.provider.as_deref()
@@ -2536,11 +2546,18 @@ fn provider_of(model: &Value) -> Option<String> {
     crate::session_provider::model_provider(model)
 }
 
-fn unfollowed(session: &Session, kind: Kind) -> bool {
+/// Whether a conversation is another agent's: one it started. It belongs to that agent: opening
+/// or reading it changes nothing, and it draws you only where it needs you (`derive`: its asks)
+/// or a turn of it answered you (`news_at`).
+fn another_agents(session: &Session, kind: Kind) -> bool {
     matches!(kind, Kind::Project | Kind::Chat)
         && session.notes().and_then(|notes| notes.get("startedBy"))
             .and_then(Value::as_str).is_some_and(|starter| !starter.is_empty())
-        && session.extra.get("userFollows") != Some(&Value::Bool(true))
+}
+
+/// Where the last turn of a conversation that's news to you ended: unread until you've read it.
+fn news_at(session: &Session, kind: Kind) -> Option<u64> {
+    if another_agents(session, kind) { session.time.replied } else { session.time.idle }
 }
 
 /// `turn`: its own turn runs; `left_running`: what it left running that goes on (it's at work).
@@ -2675,12 +2692,8 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     }
     // Decide before publishing the row, including on restart. A pending request for
     // the user is added with the other ask facts in derive.
-    if !unfollowed(session, kind) && let Some(idle) = session
-        .time
-        .idle
-        .filter(|idle| *idle > session.time.viewed.unwrap_or_default())
-    {
-        set("unread", json!(idle));
+    if let Some(at) = news_at(session, kind).filter(|at| *at > session.time.viewed.unwrap_or_default()) {
+        set("unread", json!(at));
     }
     facts
 }
@@ -2875,7 +2888,7 @@ fn sides_answer(snapshot: &Arc<Snapshot>, main: &str) -> Value {
 pub(crate) fn register(
     list: LocalSessions,
     routes: &mut Registry,
-    merged_page: impl Fn(&str, usize, u32) -> Option<page::Status200> + Send + Sync + 'static,
+    merged_page: impl Fn(&str, usize, u32, bool) -> Option<page::Status200> + Send + Sync + 'static,
 ) {
     let local = list.clone();
     routes.register::<sides::Spec, _, _>(Access::Any, move |call| {
@@ -2962,10 +2975,12 @@ pub(crate) fn register(
                 })?;
             let cut = CutList::named(&project);
             let cursor = crate::query(&call.request.path, "cursor").filter(|value| !value.is_empty());
-            // (Chats and Pinned are in the setup's list too, by the same key: its cursor says so.)
-            let setup = cut.is_some() && cursor.as_deref().is_some_and(|cursor| cursor.starts_with('m'));
+            // (Chats and Pinned are in the setup's list too, by the same key: its cursor says so. So
+            // does one of a list with the sessions another started under it, `started=under`.)
+            let under = cursor.as_deref().is_some_and(|cursor| cursor.starts_with('u'));
+            let setup = under || (cut.is_some() && cursor.as_deref().is_some_and(|cursor| cursor.starts_with('m')));
             let (shown, step) = cursor
-                .map_or(Some((FIRST_SHOWN, 0)), |cursor| parse_cursor(&cursor, if setup { 'm' } else { 's' }))
+                .map_or(Some((FIRST_SHOWN, 0)), |cursor| parse_cursor(&cursor, if under { 'u' } else if setup { 'm' } else { 's' }))
                 .ok_or_else(|| {
                     Refusal::new(StatusCode::BAD_REQUEST, "That cursor isn't one this box gave. Read the list again.")
                 })?;
@@ -2985,7 +3000,7 @@ pub(crate) fn register(
             }
             // Page keys only select facts from the local or merged inventory.
             if peer_project.is_some() || setup {
-                return merged_page(&project, shown, step)
+                return merged_page(&project, shown, step, under)
                     .map(RouteReply::json::<200>)
                     .ok_or_else(|| {
                         Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The session list isn’t ready.")

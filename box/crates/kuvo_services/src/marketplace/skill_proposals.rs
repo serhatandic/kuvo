@@ -3,9 +3,8 @@
 //! older skills go as they do there. Someone else's skill, changed, becomes the person's own copy.
 use super::skill_editor::{Content, file_text, package, split_document};
 use super::*;
-use crate::proposals::{Answer, Change, Done, Draft, Later, ProposalKind, Style, View, refused_text};
+use crate::proposals::{Answer, changed, Change, Done, Draft, Later, ProposalKind, Style, View, refused_text};
 use crate::skills::{names::skill_name, store::pack_file};
-use kuvo_agents::file_change::file_change;
 use kuvo_server::Refusal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -262,22 +261,6 @@ fn field(key: &str, title: &str, style: Style, now: &str) -> Change {
     Change { key: key.into(), title: title.into(), style, now: Some(now.into()), editable: true, ..Change::default() }
 }
 
-/// `field`, as the lines that differ from `was`; as it is, for under Edit Text, where none do.
-fn changed(mut field: Change, was: Option<&str>) -> Change {
-    let now = field.now.as_deref();
-    if was.map(str::trim_end) == now.map(str::trim_end) {
-        field.same = true;
-        return field;
-    }
-    let diff = file_change("text", was, now);
-    field.style = Style::Diff;
-    field.patch = diff["patch"].as_str().map(str::to_owned);
-    field.additions = diff["additions"].as_u64();
-    field.deletions = diff["deletions"].as_u64();
-    field.was = was.map(str::to_owned);
-    field
-}
-
 /// The card's fields: all of a new skill's, or, for a change, what differs from how it is now.
 fn fields(content: &Content, current: Option<&Current>, payload: &Payload) -> Vec<Change> {
     let mut name = field("name", "Name", Style::Title, &plain(&content.name));
@@ -317,6 +300,8 @@ impl ProposalKind for SkillProposals {
                 let content = proposed(&payload, None, &BTreeMap::new()).map_err(message)?;
                 return Ok(View {
                     line: Some("New skill".into()),
+                    notice: Some(format!("Add the skill {}?", plain(&content.name))),
+                    note: Some("Every agent on your computers can use it.".into()),
                     verb: Some("Add Skill".into()),
                     changes: fields(&content, None, &payload),
                     ..View::default()
@@ -325,6 +310,7 @@ impl ProposalKind for SkillProposals {
             let Some(current) = self.0.skill_now(skill).map_err(message)? else {
                 return Ok(View {
                     line: Some("What changes".into()),
+                    notice: Some(format!("Change the skill {}?", plain(skill))),
                     stale: Some("This skill has been removed since, so there's nothing to change.".into()),
                     base: "gone".into(),
                     ..View::default()
@@ -336,6 +322,7 @@ impl ProposalKind for SkillProposals {
             let done = !by_hand && same(&content, &current.content);
             Ok(View {
                 line: Some(if by_hand { "Your skill" } else { "What changes" }.into()),
+                notice: Some(format!("Change the skill {}?", plain(skill))),
                 verb: (!done).then(|| "Save".to_owned()),
                 by_hand,
                 only_changes: !by_hand,
@@ -400,7 +387,10 @@ impl ProposalKind for SkillProposals {
                 line,
                 words: format!("{did}. {USED}"),
                 title: Some(plain(name)),
+                look: None,
                 open: Some(format!("skill:{name}")),
+                brief: None,
+                rows: Vec::new(),
                 told: format!("{did} the skill {name}. Every agent on the user's computers can use it from its next message.{fixed}"),
             })
         })

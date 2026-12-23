@@ -214,6 +214,8 @@ impl Cards {
                 items: None,
                 previews: None,
                 kept: &[],
+                reach: None,
+                list: None,
             };
             let failed = matches!(self.read.get(&key), Some(Read::Failed { .. }));
             let file = file.clone();

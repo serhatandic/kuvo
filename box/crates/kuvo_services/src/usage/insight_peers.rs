@@ -462,8 +462,8 @@ impl Service {
             return Ok(None);
         }
         let now = kuvo_store::now_ms();
-        let pricing = self.pricing()?;
         let _gate = self.hold();
+        let pricing = self.pricing()?;
         let mut db = self.open()?;
         let tx = db.transaction()?;
         let expected = Self::peer_cursor_from(&tx, sender, &scope)?;

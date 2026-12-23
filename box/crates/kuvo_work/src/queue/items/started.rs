@@ -71,9 +71,7 @@ impl Writer {
                 json!({"at":now,"by":who,"kind":"moved","from":item.status,"to":"in-progress"}),
             );
         }
-        for book in docs.into_values() {
-            book.save(&self.store)?;
-        }
+        Document::save_all(&self.store, docs.into_values())?;
         compaction.finish(self, now).map_err(hand_error)?;
         migration::forget_started(&self.store.root)
     }

@@ -63,6 +63,10 @@ reading comes from see [agent accounts](agent-accounts.md).
   reads on demand and at known deadlines, never polling every signed-in computer. Insights keeps
   its index current from file-watch events with saved per-file checkpoints, and reads serve the
   index; never add a timed history walk or a separate Insights process.
+- **A file is opened once for each change.** What a look at a transcript or log taught is kept for
+  every one there is, also when it had nothing to count: in memory until the next look at everything,
+  or the next that writes anyway, then on disk, and it goes with its file. Never cap it by a number:
+  a look at everything goes in order, so a cap makes each one read again what the last forgot.
 - **Insights sums** use plain IEEE-754 addition in the earlier box's order, not SQLite's
   compensated `SUM`, so both boxes' answers match exactly. Summaries still loading are never
   cached or saved as complete.

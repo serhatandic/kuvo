@@ -10,7 +10,9 @@
 // interrupted, it stops what it started and removes its folders; killed outright, what it started
 // goes with it all the same (adapter.mjs `tied`), and only its folder under /tmp stays.
 //
-// KUVO_BOX_BIN: the box both run. KUVO_TEST_CHROME_BUILD (optional): a Chrome for Testing build, as
+// KUVO_BOX_BIN: the box both run; KUVO_TEST_BOX_A or KUVO_TEST_BOX_B (optional): another for that
+// one (an earlier release's, to see the two work together). `relay.carried` answers what `on` has
+// sent over the relay so far, `{frames, bytes}`. KUVO_TEST_CHROME_BUILD (optional): a Chrome for Testing build, as
 // a box keeps one (its `chromium-version` beside it), given to B as its browser, read only.
 // KUVO_TEST_ANALYTICS_URL (optional): a test's own capture server on this computer, where both
 // send their anonymous usage (in batches every 100 ms).
@@ -19,7 +21,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { relayAddress, readJSON, until } from "./adapter.mjs";
+import { boxBinary, relayAddress, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { standInCodex } from "./codex.mjs";
 
@@ -52,9 +54,10 @@ try {
   const capture = process.env.KUVO_TEST_ANALYTICS_URL;
   const shell = { SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1",
     ...(capture ? { KUVO_TEST_ANALYTICS_URL: capture, KUVO_TEST_ANALYTICS_BATCH_MS: "100" } : {}) };
-  const a = await computer("A", undefined, () => shell);
+  const [boxA, boxB] = [process.env.KUVO_TEST_BOX_A, process.env.KUVO_TEST_BOX_B].map(file => file ? boxBinary(file) : undefined);
+  const a = await computer("A", boxA, () => shell);
   const search = process.env.KUVO_TEST_BROWSER_SEARCH;
-  const b = await computer("B", undefined, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600", ...(search ? { KUVO_SEARCH: search } : {}) } : {}) }));
+  const b = await computer("B", boxB, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600", ...(search ? { KUVO_SEARCH: search } : {}) } : {}) }));
   for (const { env, agents } of [a, b]) {
     env.KUVO_CODEX_ROOT = agents.root;
     // Codex, signed out, whose browser sign-in returns to a page of its own on that computer.
@@ -115,7 +118,9 @@ try {
       assert.ok(computers[on], `There's no computer ${on}.`);
       if (object === "relay") {
         // Only B's mail to A. The app on A can still reach B over its own paired connection.
-        if (method === "pause") {
+        if (method === "carried") {
+          result = relay.carried(address(computers[on]));
+        } else if (method === "pause") {
           resume = relay.intercept(address(b), address(a), packet => { held.push(packet); return true; });
         } else {
           assert.equal(method, "resume");

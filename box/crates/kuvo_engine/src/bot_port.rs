@@ -10,7 +10,7 @@ use crate::{Engine, NoteEdits, lifetime::Demand, wake_port::Unreachable};
 
 /// The coding agents' conversations here, for bots and the work they do.
 pub struct BotEngine {
-    engine: Engine,
+    pub(crate) engine: Engine,
 }
 
 impl Engine {
@@ -43,13 +43,16 @@ impl BotEngine {
 
     /// A conversation's record, as clients read it; why not where it isn't here.
     pub async fn session_data(&self, session: &str) -> Result<Value, Unreachable> {
+        let gone = || Unreachable("That conversation isn't here.".into());
+        self.session_here(session).await?.ok_or_else(gone)
+    }
+
+    /// As `session_data`, none where the conversation isn't here: one that couldn't be read may be.
+    pub async fn session_here(&self, session: &str) -> Result<Option<Value>, Unreachable> {
         let theirs = self.engine.agent_session(session).await.map_err(|_| {
             Unreachable("The coding agents on this computer aren't answering.".into())
         });
-        match theirs? {
-            Some((_, header)) => Ok(Value::Object(header)),
-            None => Err(Unreachable("That conversation isn't here.".into())),
-        }
+        Ok(theirs?.map(|(_, header)| Value::Object(header)))
     }
 
     /// The coding agents' conversations here, and whether each is in a turn; none where they
@@ -228,6 +231,12 @@ impl BotEngine {
         source.left_running(session).await.ok().flatten()
     }
 
+    /// Whether something the conversation left running ended, and its agent is still to go on with
+    /// it in a turn of its own.
+    pub fn completion_waits(&self, session: &str) -> bool {
+        self.engine.agent_sessions.get().is_some_and(|source| source.completion_waits(session))
+    }
+
     /// Told as what any of their conversations left running changes.
     pub fn left_running_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         self.engine.agent_sessions.get()?.left_running_changes()
@@ -242,6 +251,11 @@ impl BotEngine {
     pub async fn limit_stop(&self, session: &str) -> Option<String> {
         let queue = self.engine.queues.get(session).await.ok()?;
         queue.limit_line(&self.engine.home)
+    }
+
+    /// Whether the conversation stopped at a usage limit and may go on by itself once it's over.
+    pub async fn waits_at_limit(&self, session: &str) -> bool {
+        self.engine.queues.get(session).await.is_ok_and(|queue| queue.waits_at_limit())
     }
 
     /// Whether the coding agents have the conversation.
@@ -337,7 +351,7 @@ impl BotEngine {
     }
 
     /// The coding agents, where `session` is one of their conversations.
-    async fn theirs(&self, session: &str) -> Option<std::sync::Arc<dyn crate::AgentSessionSource>> {
+    pub(crate) async fn theirs(&self, session: &str) -> Option<std::sync::Arc<dyn crate::AgentSessionSource>> {
         Some(self.engine.agent_session(session).await.ok()??.0)
     }
 
@@ -410,7 +424,7 @@ impl BotEngine {
         let Some(source) = self.theirs(session).await else {
             return false;
         };
-        let chosen = source.select_model(session, model.clone());
+        let chosen = source.select_model(session, model.clone(), None);
         chosen.await.unwrap_or(false)
     }
 

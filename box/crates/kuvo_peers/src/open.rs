@@ -24,7 +24,7 @@ const PAGE: u32 = 100;
 const MOST: u32 = 500;
 /// A page's answer read whole at most this big (a page of tool output carried from another
 /// computer: as its messages route carries it).
-const MOST_PAGE: usize = 64 * 1024 * 1024;
+const MOST_PAGE: usize = kuvo_wire::page::MOST;
 /// What a running turn's row says, where nothing more particular is under way (a summary has
 /// its own `workingTitle`, on its row).
 pub const WORKING: &str = "Working…";
@@ -46,9 +46,8 @@ pub(crate) async fn open(
         .min(MOST);
     let newest = format!("limit={limit}&order=desc");
     let location = {
-        let view = reader.view();
         let computer = query_value(query, "computer");
-        match crate::routes::location(&view, &reader.run, session, false, reader.now(), computer.as_deref()) {
+        match crate::routes::location(reader, session, false, computer.as_deref()).await {
             Ok(found) => serde_json::to_value(&found).unwrap_or_default(),
             Err(refusal) => return refusal.reply(),
         }
@@ -161,10 +160,17 @@ pub(crate) async fn open(
     if !answer["data"].is_array() {
         answer["data"] = json!([]);
     }
-    answer["parts"] = parts(&dispatcher, &answer["data"]).await;
     // What its row says while a turn runs, in the box's words (#5615), where its computer doesn't
     // say what it's doing (`activity`: an older one).
     answer["workingTitle"] = WORKING.into();
+    // Read again by someone who has its page: only what changed since.
+    if let Some(since) = query_value(query, "since")
+        && let Ok(mut given) = follows.given().lock()
+    {
+        given.answer(&mut answer, session, &since);
+    }
+    // (Of the messages it gives whole: whoever has the others was told theirs with them.)
+    answer["parts"] = parts(&dispatcher, &answer["data"]).await;
     Reply::json(StatusCode::OK, answer)
 }
 
@@ -197,12 +203,16 @@ pub(crate) async fn whole(reply: Reply) -> Result<Value, Reply> {
     let read = http_body_util::Limited::new(reply.body, MOST_PAGE)
         .collect()
         .await;
-    let Ok(bytes) = read else {
-        return Err(unreadable(if status == StatusCode::OK {
-            "The conversation’s newest page is too long to open at once."
-        } else {
-            "The conversation’s computer isn’t answering."
-        }));
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            // (Any other is one cut off on its way.)
+            return Err(unreadable(if error.is::<http_body_util::LengthLimitError>() {
+                "The conversation’s newest page is too long to open at once."
+            } else {
+                "The conversation’s computer isn’t answering."
+            }));
+        }
     };
     let said = serde_json::from_slice::<Value>(&bytes.to_bytes()).ok();
     if status == StatusCode::OK {
@@ -222,7 +232,7 @@ pub(crate) async fn whole(reply: Reply) -> Result<Value, Reply> {
 }
 
 /// A page's whole answer: `{data, cursor?}`, or, as an engine from before answers, its rows alone.
-async fn whole_page(reply: Reply) -> Result<Value, Reply> {
+pub(crate) async fn whole_page(reply: Reply) -> Result<Value, Reply> {
     match whole(reply).await? {
         Value::Array(rows) => Ok(json!({ "data": rows })),
         page if page.is_object() => Ok(page),

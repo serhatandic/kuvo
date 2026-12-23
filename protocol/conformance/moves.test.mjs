@@ -3016,7 +3016,7 @@ for (const reverse of [false, true]) {
     await moveRetired(source, id, () => srcProcess.log() + "\n" + destProcess.log(), 45000);
     assert.deepEqual(agentSessionIds(source), [], "The retired original was not removed\n" + srcProcess.log());
     assert.deepEqual(readJSON(path.join(destination.home, `run/waiting/${waiting}.json`)), { ...queued, formatVersion: 1 });
-    assert.equal(readJSON(path.join(destination.home, "run/queues.json"))[job].userPaused, true);
+    assert.equal(readJSON(path.join(destination.home, "run/queues.json"))[job].heldBy, "person");
     assert.deepEqual(readJSON(path.join(destination.home, noteFile)), {
       ...notes, move: `${id}:${decision.generation}:${decision.hash}`,
     });

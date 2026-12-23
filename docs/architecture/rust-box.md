@@ -273,7 +273,7 @@ FSEvents stream, one Windows registry) and one polling fallback for unsupported 
 ancestor covers its descendants; releasing it rearms children subscribed on their own before a rescan is
 reported. Root changes and native errors invalidate registrations so a retry watches the new folder. On
 Linux a completed in-place write arrives as an access notification: keep that close-write event, ignore
-plain reads and opens. A rescan must not invalidate unrelated inventory. Never open an inotify instance
+plain reads and opens. SQLite's `-shm` is never told either: opening a database to read it writes that file. A rescan must not invalidate unrelated inventory. Never open an inotify instance
 per subscription: WSL hit the 128-per-user limit. Index revisions use the retained-change stamp (Unix
 inode change time; Windows directory write time plus identity), never a Windows change time that
 startup ACL changes bump.

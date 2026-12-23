@@ -138,6 +138,16 @@ const LITELLM: &str = include_str!("../../../../resources/usage/pricing/pricing_
 const MODELS: &str = include_str!("../../../../resources/usage/pricing/pricing_models_dev_snapshot.json");
 const SUPPLEMENT: &str = include_str!("../../../../resources/usage/pricing/pricing_supplement.json");
 
+/// Which lists this release comes with.
+pub(super) fn shipped() -> &'static str {
+    static SHIPPED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use sha2::Digest;
+        let lists = [LITELLM, MODELS, SUPPLEMENT];
+        hex::encode(lists.iter().fold(sha2::Sha256::new(), |all, list| all.chain_update(list)).finalize())
+    });
+    &SHIPPED
+}
+
 fn cached<T: serde::de::DeserializeOwned>(folder: Option<&Path>, name: &str) -> Option<T> {
     serde_json::from_slice(&std::fs::read(folder?.join(name)).ok()?).ok()
 }

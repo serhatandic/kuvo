@@ -447,20 +447,8 @@ impl Work {
                 );
             }
         };
-        match self.list.change(&bot.id, json!({ "job": job })).await {
-            Err((status, message)) => refused(if message.is_empty() {
-                format!("Couldn't keep it ({status}).")
-            } else {
-                message
-            }),
-            Ok(answer) => match answer["bot"]["job"].as_str() {
-                None => refused(
-                    "Kuvo on this computer returned an unreadable job response. Check the job before trying again.",
-                ),
-                Some("") => said("Kept: you have no job now."),
-                Some(kept) => said(format!("Kept. Kuvo Code shows \"{kept}\" under your name.")),
-            },
-        }
+        let change = Map::from_iter([("bot".into(), json!(bot.id)), ("job".into(), job)]);
+        self.bot_change_tool(caller, &change).await
     }
 }
 

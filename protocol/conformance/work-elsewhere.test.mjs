@@ -347,6 +347,38 @@ test("a lead on another computer starts a session here as if it lived here, then
   await until(() => lab.agents.sent("session/cancel").length === 2, "Stop All never reached Lab.", 30000, 250);
 });
 
+test("a lead on another computer hears each report of its session here: with its build running, and once more as it ends", { timeout: 180000, skip }, async t => {
+  const work = { startedBy: "ses_lead", line: ["ses_lead"], wake: ["asks", "finished"], depth: 1 };
+  const { studio, lab, tool } = await joined(t, ({ lab, studioKey }) => {
+    lab.agents.seed("ses_build", { title: "Build", directory: path.join(lab.home, "..", "app"), metadata: { kuvo: work } });
+    write(path.join(lab.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key: studioKey, at: Date.now() } }));
+  });
+  let last;
+  await until(async () => {
+    last = await tool("list_sessions", { all: true });
+    return /On Lab/.test(last.text);
+  }, () => `The lead never listed its sessions on Lab: ${JSON.stringify(last)}`, 60000, 500);
+  // (Its agent goes on by itself as its build ends.)
+  const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
+  const tasks = (...tasks) => ({ ext: ["_x.ai/session/update", { update: { sessionUpdate: "background_tasks", tasks } }] });
+  lab.agents.script("Build it on Lab", [
+    tasks({ task_id: "bg1", status: "running", command: "cargo build", started_at: new Date().toISOString() }), words("Building on Lab."),
+    { own: { until: "lab-built", steps: [tasks(), words("Built on Lab."), { ext: ["_x.ai/session/prompt_complete", { promptId: "task-completed-1", stopReason: "end_turn" }] }] } },
+  ]);
+  const sent = await tool("send_message", { to: "ses_build", text: "Build it on Lab" });
+  assert.equal(sent.isError, false, sent.text);
+  const news = () => studio.agents.prompts().flatMap(text => text.split(/\n\n(?=\[Session )/))
+    .filter(text => text.includes("[Session finished]") && text.includes("(address ses_build)"));
+  const why = () => `Studio's lead heard: ${JSON.stringify(studio.agents.prompts()).slice(-1500)}\nLab:\n${runFiles(lab.home)}`;
+  const first = await until(() => news()[0], why, 60000, 250);
+  assert.match(first, /:\nBuilding on Lab\.\n\(Still running: 1 background task\./);
+  lab.agents.go("lab-built");
+  const final = await until(() => news()[1], why, 60000, 250);
+  assert.match(final, /:\nBuilt on Lab\.$/);
+  await new Promise(resolve => setTimeout(resolve, 8000));
+  assert.equal(news().length, 2, why());
+});
+
 test("a stop given while the computer its session is on is away is kept, done once it's back, and its lead hears how it went", { timeout: 300000, skip }, async t => {
   const { studio, lab, labCall, tool, relay } = await joined(t, ({ lab, studioKey }) => {
     const work = { startedBy: "ses_lead", line: ["ses_lead"], depth: 1 };

@@ -323,6 +323,7 @@ enum Turn {
     Side,
     Vertical,
     Up,
+    Above,
 }
 
 impl Disclosure {
@@ -361,6 +362,12 @@ impl Disclosure {
         self.turn = Turn::Up;
         self
     }
+
+    /// › while closed, ⌃ while open: a line whose list opens right above it.
+    pub fn above(mut self) -> Self {
+        self.turn = Turn::Above;
+        self
+    }
 }
 
 impl RenderOnce for Disclosure {
@@ -368,9 +375,9 @@ impl RenderOnce for Disclosure {
         let c = &cx.theme().colors;
         let icon = match (self.turn, self.open) {
             (Turn::Side, true) | (Turn::Up, true) => IconName::ChevronDown,
-            (Turn::Side, false) => IconName::ChevronRight,
+            (Turn::Side | Turn::Above, false) => IconName::ChevronRight,
             (Turn::Vertical, false) => IconName::ChevronDown,
-            (Turn::Vertical, true) | (Turn::Up, false) => IconName::ChevronUp,
+            (Turn::Vertical | Turn::Above, true) | (Turn::Up, false) => IconName::ChevronUp,
         };
         let color = match self.color {
             Tint::Faint => c.text_faint,

@@ -468,9 +468,26 @@ fn affected(db: &Connection, source: &str) -> Result<BTreeSet<String>> {
     let rows = query.query_map([source], |r| r.get::<_, String>(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
-/// Latest no-op file observations, bound to their durable checkpoint. A
+/// Latest no-op file observations not written yet, bound to their durable checkpoint. A
 /// restart may revisit text, but must never skip uncommitted usage.
 pub(super) type Observations = BTreeMap<String, (String, String)>;
+/// Write what was observed, where the checkpoint it extends is still the kept one.
+pub(super) fn keep_observations(db: &mut Connection, observations: &mut Observations) -> Result<()> {
+    if observations.is_empty() {
+        return Ok(());
+    }
+    let tx = db.transaction()?;
+    {
+        let mut update =
+            tx.prepare("UPDATE native_file SET cursor=?1 WHERE source=?2 AND cursor=?3")?;
+        for (source, (durable, latest)) in observations.iter() {
+            update.execute(params![latest, source, durable])?;
+        }
+    }
+    tx.commit()?;
+    observations.clear();
+    Ok(())
+}
 pub(super) fn fold_file(
     db: &mut Connection,
     home: &Path,
@@ -707,9 +724,6 @@ pub(super) fn fold_file(
             tx.commit()?;
             observations.remove(&source);
             return Ok(reordered);
-        }
-        if observations.len() >= 512 && !observations.contains_key(&source) {
-            observations.pop_first();
         }
         observations.insert(source, (durable.clone(), cursor_body));
         return Ok(reordered);

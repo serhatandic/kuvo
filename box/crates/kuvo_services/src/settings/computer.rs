@@ -2,47 +2,52 @@
 use super::pages::computer_title;
 use super::*;
 use kuvo_agents::program_updates::notices::agents_update_themselves;
-use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer, Devices};
+use kuvo_protocol::settings_pages::computer::{self, AtScreen, Computer};
 use kuvo_store::files;
 use crate::mac_permissions::{self, Screen};
 
 pub async fn read(ctx: &Context) -> Value {
-    let (title, info, working, update, setup, work, permissions) = tokio::join!(
+    let accounts = async {
+        // (Only what's known already: nothing is started to ask it, and the page doesn't wait for it.)
+        let read = ctx.ask(Method::GET, "kuvo/accounts/catalog?layout=rows&passive=1", None);
+        tokio::time::timeout(Duration::from_millis(1500), read).await.ok()?.ok()
+    };
+    let (title, info, update, setup, work, permissions, approval, accounts) = tokio::join!(
         computer_title(ctx),
         ctx.ask(Method::GET, "kuvo/info", None),
-        tokio::time::timeout(Duration::from_secs(1), ctx.ask(Method::GET, "kuvo/box/at-work", None)),
         ctx.ask(Method::GET, "kuvo/update", None),
         ctx.ask(Method::GET, "kuvo/setup", None),
         ctx.ask(Method::GET, "kuvo/work/settings", None),
-        ctx.ask(Method::GET, "kuvo/box/permissions", None)
+        ctx.ask(Method::GET, "kuvo/box/permissions", None),
+        ctx.ask(Method::GET, "kuvo/approval", None),
+        accounts
     );
     let info = info.unwrap_or_default();
-    let mac = info["kind"] == "mac";
-    let devices = match info["kind"].as_str() {
-        Some("mac") => Devices::Mac(mac_devices(&ctx.settings.home)),
-        Some("machine") => Devices::Added,
-        _ => Devices::Unread,
-    };
     let (update, work, permissions) = (update.unwrap_or_default(), work.ok(), permissions.ok());
-    let here = from_here(ctx);
     // (Asked from elsewhere, a pane opens on this Mac's own screen: whose it is says if it can.)
-    let asks_screen = !here && permissions.as_ref().is_some_and(|permissions| permissions["applies"] == true);
+    let asks_screen = !from_here(ctx) && permissions.as_ref().is_some_and(|permissions| permissions["applies"] == true);
     let screen = if asks_screen { ctx.settings.screen.at_screen() } else { None };
+    let disk = super::storage::disk(ctx);
+    // (What there is to win is worth looking at every worktree only where it's needed.)
+    let done_with = if !ctx.searching && disk.as_ref().is_some_and(|disk| disk.almost_full) { super::storage::done_with(ctx).await } else { None };
+    // (Not known whether there are others: it's kept here either way, and shown.)
+    let alone = setup.as_ref().is_ok_and(|setup| setup["computers"].as_array().is_none_or(|computers| computers.len() < 2));
+    let others = (!alone).then(|| approval.ok().and_then(|approval| approval["otherComputers"].as_bool()).ok_or(()));
     stamped(computer::page(&Computer {
         title: &title,
         name: info["name"].as_str().unwrap_or("this computer"),
-        mac,
-        here,
-        running: info["engineState"].as_str().map(|state| state != "stopped"),
-        working: working.ok().and_then(Result::ok).and_then(|at| at["working"].as_u64()).map(|n| n != 0),
+        here: from_here(ctx),
         update: &update,
         main: setup.is_ok_and(|setup| setup["you"]["role"] != "member"),
-        devices,
         agents_update: agents_update_themselves(&ctx.settings.home),
+        disk,
+        done_with,
         work: work.as_ref(),
+        others,
         permissions: permissions.as_ref(),
         screen,
         opened: &opened_now(&ctx.settings.opened, asks_screen.then_some(screen)),
+        idle: accounts.as_ref().and_then(computer::no_agent),
     }))
 }
 
@@ -64,8 +69,8 @@ fn opened_now(opened: &Opened, seen: Option<Option<AtScreen>>) -> Vec<String> {
 
 /// Opens the pane for `id` on this Mac's screen (`open_on_screen`) and keeps whether it opened:
 /// one that didn't leaves no earlier success to be said.
-fn open_and_keep(screen: &dyn Screen, opened: &Opened, permissions: &Value, id: &str, name: &str) -> Result<(), Refusal> {
-    let result = open_on_screen(screen, permissions, id, name);
+fn open_and_keep(screen: &dyn Screen, opened: &Opened, permissions: &Value, id: &str, name: &str, here: bool) -> Result<(), Refusal> {
+    let result = open_on_screen(screen, permissions, id, name, here);
     let mut opened = opened.lock().expect("opened panes");
     match &result {
         Ok(()) => opened.insert(id.to_owned(), std::time::Instant::now()),
@@ -76,14 +81,15 @@ fn open_and_keep(screen: &dyn Screen, opened: &Opened, permissions: &Value, id: 
 
 /// Opens the System Settings pane where `id` is allowed on this Mac's own screen: only a pane
 /// of a permission that applies here, from its fixed address, and only once this account is
-/// known to be at the screen. Turning it on stays the person's, in macOS.
-fn open_on_screen(screen: &dyn Screen, permissions: &Value, id: &str, name: &str) -> Result<(), Refusal> {
+/// known to be at the screen, as it is where this Mac's own app asks (`here`). Turning it on stays
+/// the person's, in macOS.
+fn open_on_screen(screen: &dyn Screen, permissions: &Value, id: &str, name: &str, here: bool) -> Result<(), Refusal> {
     let applies = permissions["applies"] == true
         && permissions["list"].as_array().into_iter().flatten().any(|each| each["id"] == id);
     let pane = mac_permissions::pane(id).filter(|_| applies).ok_or_else(|| {
         refused(StatusCode::CONFLICT, format!("This permission doesn’t apply to Kuvo on {name}."))
     })?;
-    match screen.at_screen() {
+    match if here { Some(AtScreen::You) } else { screen.at_screen() } {
         Some(AtScreen::Nobody) => return Err(refused(StatusCode::CONFLICT, computer::nobody_at(name))),
         Some(AtScreen::Someone) => return Err(refused(StatusCode::CONFLICT, computer::someone_at(name))),
         None => return Err(refused(StatusCode::CONFLICT, computer::screen_unknown(name, id))),
@@ -93,17 +99,6 @@ fn open_on_screen(screen: &dyn Screen, permissions: &Value, id: &str, name: &str
         eprintln!("System Settings didn't open for {id}: {error}");
         refused(StatusCode::BAD_GATEWAY, computer::not_opened(name, id))
     })
-}
-
-/// The old Mac app or migration may have saved a preference. It has no freshness
-/// signal and says nothing about a desktop app being present or a live connection.
-fn mac_devices(home: &std::path::Path) -> Option<bool> {
-    let said: Value = serde_json::from_slice(&std::fs::read(home.join("run/mac-link.json")).ok()?).ok()?;
-    let relay = url::Url::parse(said["relay"].as_str()?).ok()?;
-    if !matches!(relay.scheme(), "ws" | "wss") {
-        return None;
-    }
-    said["phones"].as_bool()
 }
 
 /// Whether the page is asked for by the app on this computer itself.
@@ -118,23 +113,19 @@ fn from_here(ctx: &Context) -> bool {
 }
 
 pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
-    if at["id"] == "awake-on-battery" {
-        let Some(on) = value.as_bool() else {
-            return Err(bad("Say true or false."));
+    if at["id"] == "keep-awake" {
+        // (A switch, or where the Mac has a battery, one of three.)
+        let given = match value.as_bool() {
+            Some(on) => json!({ "keepsAwake": on }),
+            None => computer::AWAKE.iter().find(|(id, ..)| value == id)
+                .map(|(_, _, on, battery)| if *on { json!({ "keepsAwake": on, "awakeOnBattery": battery }) } else { json!({ "keepsAwake": on }) })
+                .ok_or_else(|| bad("Pick one of its choices."))?,
         };
-        ctx.ask(Method::PATCH, "kuvo/work/settings", Some(json!({ "awakeOnBattery": on }))).await?;
+        ctx.ask(Method::PATCH, "kuvo/work/settings", Some(given)).await?;
         return Ok(());
     }
-    if at["id"] == "keep-awake" {
-        let Some(on) = value.as_bool() else {
-            return Err(bad("Say true or false."));
-        };
-        ctx.ask(
-            Method::PATCH,
-            "kuvo/work/settings",
-            Some(json!({ "keepsAwake": on })),
-        )
-        .await?;
+    if at["id"] == "other-computers" {
+        ctx.ask(Method::PATCH, "kuvo/approval", Some(json!({ "otherComputers": value }))).await?;
         return Ok(());
     }
     if at["id"] != "agents-update" {
@@ -165,19 +156,13 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
         );
         let name = info.unwrap_or_default()["name"].as_str().unwrap_or("this Mac").to_owned();
         let permissions = permissions?;
-        let (settings, id) = (ctx.settings.clone(), id.to_owned());
-        tokio::task::spawn_blocking(move || open_and_keep(&*settings.screen, &settings.opened, &permissions, &id, &name))
+        let (settings, id, here) = (ctx.settings.clone(), id.to_owned(), from_here(ctx));
+        tokio::task::spawn_blocking(move || open_and_keep(&*settings.screen, &settings.opened, &permissions, &id, &name, here))
             .await
             .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "System Settings couldn’t be opened. Try again."))??;
         return Ok(());
     }
     match (at["id"].as_str(), action["id"].as_str()) {
-        (Some("state"), Some("restart")) => {
-            ctx.ask(Method::POST, "kuvo/engine/restart", None).await?;
-        }
-        (Some("state"), Some("stop")) => {
-            ctx.ask(Method::POST, "kuvo/box/stop", None).await?;
-        }
         (Some("version"), Some("update")) => {
             ctx.ask(Method::POST, "kuvo/update", Some(json!({"now":true})))
                 .await?;
@@ -189,10 +174,10 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
 
 #[cfg(test)]
 mod tests {
-    use super::{AtScreen, Computer, Devices, Opened, Screen, computer, mac_devices, mac_permissions, open_and_keep, open_on_screen, opened_now};
+    use super::{AtScreen, Computer, Opened, Screen, computer, mac_permissions, open_and_keep, open_on_screen, opened_now};
+    use kuvo_protocol::settings_pages::storage::Disk;
     use http::StatusCode;
     use serde_json::{Value, json};
-    use std::path::Path;
     use std::sync::Mutex;
 
     /// This Mac's screen as a test has it: who's at it, and what was opened on it.
@@ -246,27 +231,38 @@ mod tests {
         json!({"applies":true,"name":"Kuvo Helper","known":true,"list":list})
     }
 
-    /// The rows of mini-local's "What macOS Allows" card, as its page is made.
+    /// mini-local's page, with nothing out of the ordinary but what `change` makes of it.
+    fn page<'a>(change: impl FnOnce(&mut Computer<'a>)) -> Value {
+        static USUAL: std::sync::LazyLock<(Value, Value)> = std::sync::LazyLock::new(|| (json!({"version":"1.0.0","setUp":true}), json!({"keepsAwake":true,"awakeNow":false})));
+        let mut computer = Computer {
+            title: "mini-local",
+            name: "mini-local",
+            here: false,
+            update: &USUAL.0,
+            main: true,
+            agents_update: false,
+            disk: Some(Disk { free: 76_000_000_000, total: 494_000_000_000, almost_full: false }),
+            done_with: None,
+            work: Some(&USUAL.1),
+            others: Some(Ok(true)),
+            permissions: None,
+            screen: None,
+            opened: &[],
+            idle: None,
+        };
+        change(&mut computer);
+        computer::page(&computer)
+    }
+
+    fn group<'a>(page: &'a Value, id: &str) -> Vec<&'a Value> {
+        page["groups"].as_array().unwrap().iter().find(|group| group["id"] == id).map(|group| group["rows"].as_array().unwrap().iter().collect()).unwrap_or_default()
+    }
+
+    /// The rows that say what macOS doesn't allow there.
     fn allows(permissions: &Value, here: bool, screen: Option<AtScreen>, opened: &[&str]) -> Vec<Value> {
         let opened: Vec<String> = opened.iter().map(|id| (*id).to_owned()).collect();
-        let update = json!({"version":"1.0.0","setUp":true});
-        let page = computer::page(&Computer {
-            title: if here { "This Mac" } else { "mini-local" },
-            name: "mini-local",
-            mac: true,
-            here,
-            running: Some(true),
-            working: Some(false),
-            update: &update,
-            main: true,
-            devices: Devices::Mac(Some(true)),
-            agents_update: false,
-            work: None,
-            permissions: Some(permissions),
-            screen,
-            opened: &opened,
-        });
-        page["groups"].as_array().unwrap().iter().find(|group| group["id"] == "macos").unwrap()["rows"].as_array().unwrap().clone()
+        let page = page(|computer| (computer.here, computer.permissions, computer.screen, computer.opened) = (here, Some(permissions), screen, &opened));
+        group(&page, "macos").into_iter().cloned().collect()
     }
 
     fn row<'a>(rows: &'a [Value], id: &str) -> &'a Value {
@@ -277,67 +273,109 @@ mod tests {
         (refusal.status(), super::super::pages::said(refusal, "").await)
     }
 
-    /// From another computer, Open System Settings is something mini-local does: it isn't a dead
-    /// end telling you to open it on a Mac that has no Kuvo window (#5772). This Mac's own app
-    /// still opens the pane itself.
+    /// All well, the page is three rows and what's updated: nothing about what macOS allows, what runs,
+    /// or your other computers where there are none.
     #[test]
-    fn open_system_settings_from_another_computer_is_done_by_that_mac() {
-        let permissions = none_allowed(&["screenRecording", "accessibility", "fullDiskAccess"]);
-        let there = allows(&permissions, false, Some(AtScreen::You), &[]);
-        for id in ["screenRecording", "accessibility", "fullDiskAccess"] {
-            let action = &row(&there, id)["actions"][0];
-            assert_eq!(action["id"], format!("open-{id}"));
-            assert_eq!(action["title"], "Open System Settings");
-            assert!(action.get("can").is_none() && action.get("opens").is_none(), "{action}");
+    fn all_well_the_page_says_only_what_can_be_changed() {
+        let made = page(|_| {});
+        assert!(group(&made, "macos").is_empty());
+        let ids = |made: &Value| group(made, "computer").iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(ids(&made), ["storage", "keep-awake", "other-computers"]);
+        assert_eq!(group(&made, "computer")[0], &json!({"id":"storage","title":"Storage","kind":"open","section":"storage","line":"76 GB free"}));
+        assert_eq!(ids(&page(|computer| computer.others = None)), ["storage", "keep-awake"]);
+        // (Kuvo keeps only a Mac awake.)
+        let linux = json!({"projectsFolder":null});
+        assert_eq!(ids(&page(|computer| computer.work = Some(&linux))), ["storage", "other-computers"]);
+        // What couldn't be read is said so, and offers nothing.
+        let unread = page(|computer| (computer.disk, computer.work, computer.others) = (None, None, Some(Err(()))));
+        assert_eq!(ids(&unread), ["storage", "keep-awake", "other-computers"]);
+        assert_eq!(group(&unread, "computer")[0]["line"], "Kuvo couldn’t ask how much is free.");
+        for row in &group(&unread, "computer")[1..] {
+            assert_eq!((row["kind"].as_str(), row["value"].as_str(), row.get("can")), (Some("status"), Some("Couldn’t be read"), None));
         }
-        assert_eq!(row(&there, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files.");
-        assert!(!json!(there).to_string().contains("itself"));
-
-        let here = allows(&permissions, true, None, &[]);
-        assert_eq!(
-            row(&here, "fullDiskAccess")["actions"][0],
-            json!({"id":"open-fullDiskAccess","title":"Open System Settings","opens":"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"})
-        );
     }
 
-    /// Opened, the row says where and what's left to do there, in macOS's words. Where System
-    /// Settings can't open on that Mac (nobody or another account at its screen, or who's there
-    /// isn't known), a row not allowed reads like one allowed: "Not allowed", its usual line, no
-    /// warning and no button (#5772, Dec 12).
+    /// Where no coding agent can work, that comes first, with the way to sign one in; one that couldn't
+    /// be checked may well be signed in, so then nothing is said.
     #[test]
-    fn where_settings_cant_open_there_the_row_only_says_not_allowed() {
-        let permissions = json!({"applies":true,"name":"Kuvo Helper","known":true,"list":[
-            {"id":"screenRecording","name":"Screen Recording","line":"For agents that look at the screen.","allowed":false,"settings":mac_permissions::pane("screenRecording").unwrap()},
-            {"id":"accessibility","name":"Accessibility","line":"For agents that click and type in other apps.","allowed":true,"settings":mac_permissions::pane("accessibility").unwrap()},
-            {"id":"fullDiskAccess","name":"Files","line":"For agents that open protected files.","allowed":false,"settings":mac_permissions::pane("fullDiskAccess").unwrap()},
-        ]});
-        let rows = allows(&permissions, false, Some(AtScreen::You), &["fullDiskAccess"]);
-        assert_eq!(row(&rows, "fullDiskAccess")["line"], "System Settings opened on mini-local, at Privacy & Security › Full Disk Access. Turn on Kuvo Helper there, on its screen or through Screen Sharing.");
-        assert_eq!(row(&rows, "screenRecording")["line"], "Not allowed. Agents can’t look at the screen.");
-        assert_eq!(row(&rows, "screenRecording")["actions"][0]["title"], "Open System Settings");
+    fn only_a_computer_certain_to_have_no_agent_signed_in_says_so() {
+        use computer::{NoAgent, no_agent};
+        let agent = |id: &str, state: &str| json!({"id":id,"state":state,"section":"codingAgents"});
+        let catalog = |agents: Vec<Value>, engine: Vec<Value>| json!({"agents":agents,"engine":engine});
+        let out = || vec![agent("opencode-agent", "signedOut"), agent("claude-code", "signedOut"), agent("codex-cli", "ended"), agent("cursor", "notInstalled")];
+        assert_eq!(no_agent(&catalog(out(), vec![json!({"id":"openai","state":"signedOut"}), json!({"id":"github-work-queue","state":"signedIn"})])), Some(NoAgent::SignedOut));
+        assert_eq!(no_agent(&catalog(vec![agent("codex-cli", "notInstalled"), agent("antigravity", "notInstalled")], vec![])), Some(NoAgent::NotInstalled));
+        for one in ["signedIn", "unchecked", "of a newer Kuvo"] {
+            let mut agents = out();
+            agents.push(agent("antigravity", one));
+            assert_eq!(no_agent(&catalog(agents, vec![])), None, "{one}");
+        }
+        assert_eq!(no_agent(&catalog(out(), vec![json!({"id":"openai","state":"signedIn"})])), None);
+        assert_eq!(no_agent(&json!({"agents":[],"engine":[]})), None);
+        assert_eq!(no_agent(&json!({"agents":out(),"engine":[],"agentsDown":{"message":"Starting"}})), None);
+        // (OpenCode's providers are only known while it runs: they matter where it's installed.)
+        let down = |agents: Vec<Value>| json!({"agents":agents,"engine":[],"engineDown":{"reason":"notRunning"}});
+        assert_eq!(no_agent(&down(out())), None);
+        assert_eq!(no_agent(&down(vec![agent("opencode-agent", "notInstalled"), agent("codex-cli", "signedOut")])), Some(NoAgent::SignedOut));
 
-        // (An earlier open is said by no one who isn't at the screen now.)
-        for now in [Some(AtScreen::Nobody), Some(AtScreen::Someone), None] {
-            for opened in [&[][..], &["fullDiskAccess"][..]] {
-                let rows = allows(&permissions, false, now, opened);
-                for (id, line) in [("screenRecording", "For agents that look at the screen."), ("fullDiskAccess", "For agents that open protected files.")] {
-                    assert_eq!(row(&rows, id), &json!({"id":format!("allows-{id}"),"title":row(&rows, id)["title"],"line":line,"kind":"status","value":"Not allowed"}), "{now:?}");
-                }
-                assert_eq!(row(&rows, "accessibility")["value"], "Allowed");
-                let said = json!(rows).to_string();
-                assert!(!said.contains("System Settings") && !said.contains("signed in") && !said.contains("Another account"), "{said}");
-            }
+        let said = page(|computer| computer.idle = Some(NoAgent::SignedOut));
+        let row = group(&said, "agents")[0].clone();
+        assert_eq!((row["title"].as_str(), row["line"].as_str()), (Some("Agents can’t work on mini-local yet"), Some("Sign in to a coding agent there.")));
+        assert_eq!((row["section"].as_str(), row["actions"][0]["title"].as_str()), (Some("accounts"), Some("Sign In…")));
+        assert!(group(&page(|_| {}), "agents").is_empty());
+    }
+
+    #[test]
+    fn an_almost_full_disk_says_what_there_is_to_win() {
+        let low = |done| group(&page(|computer| {
+            computer.disk = Some(Disk { free: 3_000_000_000, total: 494_000_000_000, almost_full: true });
+            computer.done_with = done;
+        }), "computer")[0].clone();
+        assert_eq!(low(Some(13_300_000_000))["line"], "Only 3 GB free. Worktrees you’re done with take 13.3 GB.");
+        assert_eq!(low(Some(13_300_000_000))["actions"][0]["title"], "Make Room");
+        for nothing in [None, Some(0)] {
+            assert_eq!((low(nothing)["line"].as_str(), low(nothing)["tone"].as_str()), (Some("Only 3 GB free."), Some("warning")));
         }
-        // This Mac's own app opens the pane itself, whoever the box sees at the screen.
-        let here = allows(&permissions, true, Some(AtScreen::Nobody), &["fullDiskAccess"]);
-        assert_eq!(row(&here, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files.");
-        assert_eq!(row(&here, "fullDiskAccess")["actions"][0]["opens"], mac_permissions::pane("fullDiskAccess").unwrap());
-        // Not known whether it's allowed: said so, nothing offered.
-        let unknown = json!({"applies":true,"name":"Kuvo Helper","known":false,"list":[{"id":"fullDiskAccess","name":"Files","line":"For agents that open protected files.","allowed":null,"unknownLine":"Kuvo Helper hasn’t said yet."}]});
-        for (here, screen) in [(false, Some(AtScreen::You)), (false, Some(AtScreen::Nobody)), (true, None)] {
-            let rows = allows(&unknown, here, screen, &[]);
-            assert_eq!((rows[0]["value"].as_str(), rows[0].get("actions")), (Some("Not known yet"), None));
+    }
+
+    #[test]
+    fn a_mac_with_a_battery_has_three_ways_to_stay_awake() {
+        let shown = |on: bool, battery: bool| {
+            let work = json!({"keepsAwake":on,"awakeOnBattery":battery,"awakeNow":false});
+            group(&page(|computer| computer.work = Some(&work)), "computer")[1].clone()
+        };
+        assert_eq!(shown(true, false)["kind"], "choice");
+        assert_eq!(shown(true, false)["choices"].as_array().unwrap().iter().map(|choice| choice["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Off", "When plugged in", "Always"]);
+        for (on, battery, id) in [(true, false, "plugged-in"), (true, true, "always"), (false, true, "never"), (false, false, "never")] {
+            assert_eq!(shown(on, battery)["value"], id);
         }
+    }
+
+    /// What macOS doesn't allow is said by what it stops, with a button only where the pane it opens can
+    /// be seen (#5772); with nobody there, by where to find it. What's allowed isn't said, nor what isn't known.
+    #[test]
+    fn what_macos_stops_is_said_with_the_way_on_that_works_there() {
+        let permissions = json!({"applies":true,"name":"Kuvo Helper","known":true,"list":[
+            {"id":"screenRecording","name":"Screen Recording","allowed":false},
+            {"id":"accessibility","name":"Accessibility","allowed":true},
+            {"id":"fullDiskAccess","name":"Files","allowed":false},
+        ]});
+        for (here, screen) in [(false, Some(AtScreen::You)), (true, None)] {
+            let rows = allows(&permissions, here, screen, &["fullDiskAccess"]);
+            assert_eq!(rows.len(), 2);
+            assert_eq!((row(&rows, "screenRecording")["title"].as_str(), row(&rows, "screenRecording")["line"].as_str()), (Some("macOS hides the screen from agents"), Some("Allow it if you want agents to see the screen.")));
+            assert_eq!(row(&rows, "screenRecording")["actions"], json!([{"id":"open-screenRecording","title":"Allow…","busyWords":"Opening…"}]));
+            assert_eq!(row(&rows, "fullDiskAccess")["actions"][0]["title"], "Open Again");
+            assert_eq!(row(&rows, "fullDiskAccess")["line"], if here { "Turn on Kuvo Helper in Full Disk Access. This line goes once you have." } else { "Turn on Kuvo Helper in Full Disk Access. System Settings is open on mini-local’s screen." });
+        }
+        for (now, who) in [(Some(AtScreen::Nobody), "Nobody is signed in at mini-local. "), (Some(AtScreen::Someone), "Someone else is signed in at mini-local. "), (None, "")] {
+            let rows = allows(&permissions, false, now, &["fullDiskAccess"]);
+            assert_eq!(row(&rows, "screenRecording")["line"], format!("{who}Do this there or by Screen Sharing: System Settings › Privacy & Security › Screen Recording."));
+            assert!(rows.iter().all(|row| row["kind"] == "status" && row.get("actions").is_none()), "{now:?}");
+        }
+        let unknown = json!({"applies":true,"name":"Kuvo Helper","known":false,"list":[{"id":"fullDiskAccess","name":"Files","allowed":null}]});
+        assert!(allows(&unknown, true, None, &[]).is_empty());
+        assert!(allows(&json!({"applies":false,"list":[{"id":"fullDiskAccess","allowed":false}]}), true, None, &[]).is_empty());
     }
 
     /// Opened, then the person left that Mac's screen and came back: the pane may have closed with
@@ -348,16 +386,16 @@ mod tests {
         for away in [Some(AtScreen::Nobody), Some(AtScreen::Someone), None] {
             let screen = ChangingScreen { at: Mutex::new(Some(AtScreen::You)), opened: Mutex::default() };
             let opened = Opened::default();
-            assert!(open_and_keep(&screen, &opened, &mac, "fullDiskAccess", "mini-local").is_ok());
+            assert!(open_and_keep(&screen, &opened, &mac, "fullDiskAccess", "mini-local", false).is_ok());
             assert_eq!(opened_now(&opened, Some(Some(AtScreen::You))), ["fullDiskAccess"]);
             // (Asked of this Mac's own app, the screen isn't looked at: nothing is forgotten.)
             assert_eq!(opened_now(&opened, None), ["fullDiskAccess"]);
-            assert_eq!(row(&allows(&mac, false, away, &opened_now(&opened, Some(away)).iter().map(String::as_str).collect::<Vec<_>>()), "fullDiskAccess")["value"], "Not allowed");
+            assert_eq!(row(&allows(&mac, false, away, &opened_now(&opened, Some(away)).iter().map(String::as_str).collect::<Vec<_>>()), "fullDiskAccess")["kind"], "status");
             let back = opened_now(&opened, Some(Some(AtScreen::You)));
             assert!(back.is_empty(), "{away:?}");
             let rows = allows(&mac, false, Some(AtScreen::You), &[]);
-            assert_eq!(row(&rows, "fullDiskAccess")["line"], "Not allowed. Agents may be blocked from opening protected files.");
-            assert_eq!(row(&rows, "fullDiskAccess")["actions"][0]["title"], "Open System Settings");
+            assert_eq!(row(&rows, "fullDiskAccess")["line"], "Allow it if you want agents to open every folder.");
+            assert_eq!(row(&rows, "fullDiskAccess")["actions"][0]["title"], "Allow…");
         }
     }
 
@@ -372,127 +410,42 @@ mod tests {
             ("accessibility", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
         ] {
             let screen = FakeScreen::new(Some(AtScreen::You));
-            assert!(open_on_screen(&screen, &mac, id, "mini-local").is_ok());
+            assert!(open_on_screen(&screen, &mac, id, "mini-local", false).is_ok());
             assert_eq!(screen.opened(), [pane]);
         }
         // A machine's helper has only Files; nothing else, and nothing made up, opens.
         let machine = none_allowed(&["fullDiskAccess"]);
         let screen = FakeScreen::new(Some(AtScreen::You));
         for id in ["screenRecording", "x-apple.systempreferences:elsewhere", "../open"] {
-            let refused = open_on_screen(&screen, &machine, id, "mini-local").err().unwrap();
+            let refused = open_on_screen(&screen, &machine, id, "mini-local", false).err().unwrap();
             assert_eq!(words(refused).await, (StatusCode::CONFLICT, "This permission doesn’t apply to Kuvo on mini-local.".into()));
         }
-        assert!(open_on_screen(&screen, &json!({"applies":false,"list":[]}), "fullDiskAccess", "mini-local").is_err());
+        assert!(open_on_screen(&screen, &json!({"applies":false,"list":[]}), "fullDiskAccess", "mini-local", false).is_err());
         assert!(screen.opened().is_empty());
 
+        // (Asked by this Mac's own app, whoever is at it is the person who asks.)
+        let own = FakeScreen::new(None);
+        assert!(open_on_screen(&own, &mac, "accessibility", "mini-local", true).is_ok());
+        assert_eq!(own.opened().len(), 1);
+
         let nobody = FakeScreen::new(Some(AtScreen::Nobody));
-        let refused = open_on_screen(&nobody, &mac, "fullDiskAccess", "mini-local").err().unwrap();
+        let refused = open_on_screen(&nobody, &mac, "fullDiskAccess", "mini-local", false).err().unwrap();
         assert_eq!(words(refused).await, (StatusCode::CONFLICT, "Nobody is signed in on mini-local’s screen, so System Settings can’t open there yet. Sign in on its screen or through Screen Sharing first.".into()));
         let someone = FakeScreen::new(Some(AtScreen::Someone));
-        let refused = open_on_screen(&someone, &mac, "accessibility", "mini-local").err().unwrap();
+        let refused = open_on_screen(&someone, &mac, "accessibility", "mini-local", false).err().unwrap();
         assert!(words(refused).await.1.starts_with("Another account is using mini-local’s screen"));
         assert!(nobody.opened().is_empty() && someone.opened().is_empty());
 
         // Who's at the screen can't be told: nothing opens, and it says where to find the pane.
         let unknown = FakeScreen::new(None);
-        let refused = open_on_screen(&unknown, &mac, "fullDiskAccess", "mini-local").err().unwrap();
+        let refused = open_on_screen(&unknown, &mac, "fullDiskAccess", "mini-local", false).err().unwrap();
         assert_eq!(words(refused).await, (StatusCode::CONFLICT, "Kuvo couldn’t tell who is signed in on mini-local’s screen, so System Settings didn’t open there. Open it there, on its screen or through Screen Sharing, at Privacy & Security › Full Disk Access.".into()));
         assert!(unknown.opened().is_empty());
 
         // macOS didn't open it: where to find it there, not its error.
         let failing = FakeScreen { fails: true, ..FakeScreen::new(Some(AtScreen::You)) };
-        let refused = open_on_screen(&failing, &mac, "screenRecording", "mini-local").err().unwrap();
+        let refused = open_on_screen(&failing, &mac, "screenRecording", "mini-local", false).err().unwrap();
         assert_eq!(words(refused).await, (StatusCode::BAD_GATEWAY, "System Settings couldn’t open on mini-local. Open it there, on its screen or through Screen Sharing, at Privacy & Security › Screen Recording.".into()));
-    }
-
-    fn overview_devices(home: &Path, here: bool) -> Value {
-        let page = computer::page(&Computer {
-            title: if here { "This Mac" } else { "Studio" },
-            name: "Studio",
-            mac: true,
-            here,
-            running: Some(true),
-            working: None,
-            update: &Value::Null,
-            main: false,
-            devices: Devices::Mac(mac_devices(home)),
-            agents_update: false,
-            work: None,
-            permissions: None,
-            screen: None,
-            opened: &[],
-        });
-        page["groups"][0]["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["id"] == "devices")
-            .unwrap()
-            .clone()
-    }
-
-    #[test]
-    fn a_remote_mac_can_have_a_saved_setting_without_an_app() {
-        let home = tempfile::tempdir().unwrap();
-        let run = home.path().join("run");
-        std::fs::create_dir(&run).unwrap();
-        // A helper can keep running long after the app that wrote this file is gone.
-        std::fs::write(run.join("app.json"), r#"{"at":1,"desktop":"/Missing.app"}"#).unwrap();
-        for on in [true, false] {
-            let saved =
-                json!({"phones": on, "relay": "wss://relay.example", "own": true, "app": "0.8.0"});
-            std::fs::write(run.join("mac-link.json"), saved.to_string()).unwrap();
-            let remote = overview_devices(home.path(), false);
-            assert_eq!(remote["kind"], "status");
-            assert_eq!(
-                remote["value"],
-                if on {
-                    "On when saved"
-                } else {
-                    "Off when saved"
-                }
-            );
-            assert!(remote.get("can").is_none() && remote.get("actions").is_none());
-            assert_eq!(
-                remote["line"],
-                "You can’t change this setting here. Check Computers to see if Studio is connected."
-            );
-
-            let local = overview_devices(home.path(), true);
-            assert_eq!(local["kind"], "switch");
-            assert_eq!(local["value"], on);
-            assert_eq!(local["can"]["why"], "You can’t change this setting here.");
-            assert_eq!(
-                local["line"],
-                "This switch shows the last saved setting. Check Computers to see which computers are connected."
-            );
-        }
-    }
-
-    #[test]
-    fn a_mac_without_a_readable_setting_never_shows_off() {
-        let home = tempfile::tempdir().unwrap();
-        let run = home.path().join("run");
-        std::fs::create_dir(&run).unwrap();
-        std::fs::write(run.join("link.json"), r#"{"phones":false}"#).unwrap();
-        for saved in [
-            None,
-            Some("{"),
-            Some(r#"{"phones":false,"relay":"bad"}"#),
-            Some(r#"{"phones":true,"relay":""}"#),
-            Some(r#"{"phones":"false","relay":"wss://relay.example"}"#),
-            Some(r#"{"relay":"wss://relay.example"}"#),
-        ] {
-            if let Some(saved) = saved {
-                std::fs::write(run.join("mac-link.json"), saved).unwrap();
-            }
-            for here in [true, false] {
-                let row = overview_devices(home.path(), here);
-                assert_eq!(row["kind"], "status");
-                assert_eq!(row["value"], "Unknown");
-                assert!(row.get("can").is_none() && row.get("actions").is_none());
-            }
-        }
     }
 
     /// Opened, then tried again once nobody, or another account, is at the screen: the earlier
@@ -503,10 +456,10 @@ mod tests {
         for then in [Some(AtScreen::Nobody), Some(AtScreen::Someone), None] {
             let screen = ChangingScreen { at: Mutex::new(Some(AtScreen::You)), opened: Mutex::default() };
             let opened = Opened::default();
-            assert!(open_and_keep(&screen, &opened, &mac, "fullDiskAccess", "mini-local").is_ok());
+            assert!(open_and_keep(&screen, &opened, &mac, "fullDiskAccess", "mini-local", false).is_ok());
             assert_eq!(opened_now(&opened, None), ["fullDiskAccess"]);
             *screen.at.lock().unwrap() = then;
-            assert!(open_and_keep(&screen, &opened, &mac, "fullDiskAccess", "mini-local").is_err());
+            assert!(open_and_keep(&screen, &opened, &mac, "fullDiskAccess", "mini-local", false).is_err());
             assert!(opened_now(&opened, None).is_empty(), "{then:?}");
             assert_eq!(screen.opened.lock().unwrap().len(), 1, "nothing more opened");
         }

@@ -528,13 +528,17 @@ impl super::Resident {
         let Some(wake) = engine.agents_wake_engine() else { return; };
         for (ask, text) in book.deliveries() {
             let Some(session) = ask.session.as_deref() else { continue; };
-            if wake.tell(session, kuvo_engine::BoxMessage {
-                id: format!("msg_vault{}", ask.id.trim_start_matches("q_")),
-                text: text.clone(),
-                metadata: ask.group.as_ref().map(|group| serde_json::json!({"kuvo":{"groupCard":group}})),
-                from: "Vault",
-                words: &text,
-                steer: ask.kind == super::asks::AskKind::Item,
+            let card = book.landed(&ask);
+            let line = format!("{}: {}", card["title"].as_str().unwrap_or_default(), card["words"].as_str().unwrap_or_default());
+            if wake.tell_answer(kuvo_engine::LateAnswer {
+                session,
+                ask: &ask.id,
+                again: "",
+                asked: serde_json::json!(ask.at),
+                told: &text,
+                line: &line,
+                card: Some(&card),
+                group: ask.group.as_deref(),
             }).await.is_ok() {
                 let _ = book.remove(&ask.id, None);
             }

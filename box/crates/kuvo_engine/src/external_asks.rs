@@ -83,6 +83,10 @@ pub enum ExternalDecision {
     Reject,
 }
 
+/// The action on a step. Undo on an offer dismisses it, Restore takes back that dismissal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProposalPress { Undo, Show, Restore }
+
 pub struct ExternalReply<'a> {
     pub kind: ExternalAskKind,
     pub session: &'a str,
@@ -111,6 +115,13 @@ pub trait ExternalAsks: Send + Sync {
     /// A proposal turned down, open again.
     fn reopen(&self, _session: &str, _id: &str) -> Result<(), Refusal> {
         Err(Refusal::new(http::StatusCode::NOT_FOUND, "It isn’t here any more."))
+    }
+    fn press<'a>(&'a self, _session: &'a str, _id: &'a str, _action: ProposalPress) -> AskResult<'a, ()> {
+        Box::pin(async { Err(Refusal::new(http::StatusCode::NOT_FOUND, "It isn’t here any more.")) })
+    }
+    /// What an agent did at once in `session` that can be taken back (`Proposals::takes_back`).
+    fn takes_back(&self, _session: &str) -> Vec<serde_json::Value> {
+        Vec::new()
     }
     /// Why some of what `session` asks here couldn't be read, so `list` isn't all there is; none
     /// where it is.

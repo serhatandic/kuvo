@@ -621,6 +621,11 @@ pub fn libuv_words(error: &std::io::Error) -> Option<&'static str> {
     })
 }
 
+/// Windows takes `a` and `A` for the same.
+pub fn capitals_matter(_: &Path) -> bool {
+    false
+}
+
 pub fn disk_space(folder: &Path) -> io::Result<super::DiskSpace> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
