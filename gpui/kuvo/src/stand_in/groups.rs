@@ -91,7 +91,7 @@ impl Groups {
             discussing: true,
             paused: false,
             unread: true,
-            activity: vec![json!({ "kind": "tool", "call": { "type": "tool", "id": "st_l6", "name": "read", "state": { "status": "running", "input": { "filePath": "/Users/sam/Projects/website/CHANGELOG.md" } } } })],
+            activity: vec![json!({ "kind": "tool", "call": { "type": "tool", "id": "st_l6", "name": "read", "line": "Reading CHANGELOG.md", "state": { "status": "running", "input": { "filePath": "/Users/sam/Projects/website/CHANGELOG.md" } } } })],
             busy: false,
             stopped: Vec::new(),
             asking: false,

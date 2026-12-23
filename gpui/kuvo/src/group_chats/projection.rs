@@ -187,10 +187,11 @@ impl Projection {
             .role(gpui::Role::Status)
             .aria_label(text.clone());
         if !stale && !idle && !closed && !attention {
-            // (Whose turn it is, by its own mark; between turns, a plain one.)
+            // (Whose turn it is, by its own face; between turns, a plain one.)
             let speaker = d.speaker.as_ref().and_then(|speaker| person(d, speaker));
-            let mark = if d.wait.is_some() { MarkKind::Other } else { MarkKind::Think };
-            return row.child(WorkingLine::new("working-row", worker(speaker), mark, text)).into_any_element();
+            let look = if speaker.is_some() && d.wait.is_none() { Look::Work } else { Look::Start };
+            let words = LineWords { running: look == Look::Work, ..LineWords::plain(text) };
+            return row.child(WorkingLine::new("working-row", worker(speaker), look, words)).into_any_element();
         }
         let tone = if stale || attention { c.warning_text } else { c.text_muted };
         let mark = if stale || idle { I::Clock } else if attention { I::Hand } else { I::Check };

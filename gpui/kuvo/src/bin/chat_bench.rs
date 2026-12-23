@@ -66,16 +66,20 @@ fn events(tick: u32) -> Vec<Value> {
         data.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         json!({ "type": kind, "data": data })
     };
-    let doing = |phase: &str, mark: &str, title: &str| said("session.activity.updated", json!({ "activity": { "phase": phase, "mark": mark, "title": title, "elapsed": 0, "steps": round, "order": tick + 1 } }));
+    let doing = |phase: &str, mark: &str, title: &str| {
+        let (verb, object) = title.split_once(' ').unwrap_or((title, ""));
+        let line = json!({ "step": format!("c{round}"), "verb": verb, "object": object, "running": phase == "running", "look": "work", "nods": round, "timed": "{}", "from": 10_000, "elapsed": 0 });
+        said("session.activity.updated", json!({ "activity": { "phase": phase, "mark": mark, "title": title, "elapsed": 0, "steps": round, "order": tick + 1, "line": line } }))
+    };
     match at {
         60 => vec![
             said("session.tool.input.started", json!({ "name": "shell" })),
             said("session.tool.called", json!({ "input": { "command": "npm test" } })),
         ],
-        90 => vec![doing("running", "make", "Running a command")],
+        90 => vec![doing("running", "make", "Running the tests")],
         180 => vec![
             said("session.tool.success", json!({ "content": [{ "type": "text", "text": "ok" }] })),
-            doing("reasoning", "think", "Reasoning"),
+            doing("did", "think", "Ran the tests"),
         ],
         _ => Vec::new(),
     }

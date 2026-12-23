@@ -22,8 +22,8 @@ use kuvo_box::groups::{Activity, Chat, Group, GroupMessage, GroupTask};
 use kuvo_box::messages::{Content, Message, Step, Time, UserMessage};
 use kuvo_box::parts::Parts;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, ListRow, RowSpacing, StyledType, TypeSize, Worker, WorkingLine,
-    bot::{MarkKind, Shape},
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, LineWords, ListRow, RowSpacing, StyledType, TypeSize, Worker, WorkingLine,
+    bot::{Look as Gaze, Shape},
     chat_list::{ChatListState, chat_list},
     row::{CardCorners as _, card_piece},
     menu::{Menu, MenuEntry},
@@ -878,25 +878,31 @@ impl GroupChatView {
 
     /// What the bot talking now (`name`) is doing: waiting on its own conversation you stopped,
     /// still finishing something of its own (it answers after that), writing its reply, or
-    /// working on it.
+    /// working on it, by its last step where its computer says that.
     pub fn talking_line(&self, name: &str) -> String {
-        match self.talking_mark() {
-            MarkKind::You => format!("Waiting: {name}’s conversation is stopped"),
-            MarkKind::Other => format!("{name} is busy · answers after its current task"),
-            MarkKind::Make => format!("{name} is writing"),
+        if self.talker_stopped() {
+            return format!("Waiting: {name}’s conversation is stopped");
+        }
+        match self.chat.activity.last() {
+            _ if self.chat.busy => format!("{name} is busy · answers after its current task"),
+            Some(Activity::Writing) => format!("{name} is writing"),
+            Some(Activity::Tool { words: Some(words), .. }) => format!("{name} · {words}"),
             _ => format!("{name} is working"),
         }
     }
 
-    fn talking_mark(&self) -> MarkKind {
-        if self.chat.speaking.as_ref().is_some_and(|bot| self.chat.stopped.contains(bot)) {
-            MarkKind::You
-        } else if self.chat.busy {
-            MarkKind::Other
-        } else if matches!(self.chat.activity.last(), Some(Activity::Writing)) {
-            MarkKind::Make
-        } else {
-            MarkKind::Think
+    fn talker_stopped(&self) -> bool {
+        self.chat.speaking.as_ref().is_some_and(|bot| self.chat.stopped.contains(bot))
+    }
+
+    /// Where its face looks as it does.
+    fn talking_look(&self) -> Gaze {
+        match self.chat.activity.last() {
+            _ if self.talker_stopped() => Gaze::You,
+            Some(Activity::Thinking(_)) => Gaze::Think,
+            Some(Activity::Tool { .. } | Activity::Writing) => Gaze::Work,
+            _ if self.chat.busy => Gaze::Work,
+            _ => Gaze::Start,
         }
     }
 
@@ -909,7 +915,8 @@ impl GroupChatView {
             Author::Gone => (None, "A bot".into()),
         };
         let worker = look.map_or(Worker::Agent("".into()), |look| Worker::Bot { shape: Shape::of(&look.shape), color: look.color.into() });
-        div().debug_selector(|| "talking".into()).child(WorkingLine::new("working-row", worker, self.talking_mark(), self.talking_line(&name))).into_any_element()
+        let words = LineWords { running: !self.talker_stopped(), ..LineWords::plain(self.talking_line(&name)) };
+        div().debug_selector(|| "talking".into()).child(WorkingLine::new("working-row", worker, self.talking_look(), words)).into_any_element()
     }
 
     /// Before anything's been said: who's here, and how it goes.
