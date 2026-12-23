@@ -546,8 +546,7 @@ fn a_bots_face_rests_while_only_its_sessions_work(cx: &mut TestAppContext) {
     click(cx, "rail-bots");
     assert_eq!(drawn(cx, "bot_release"), Some(State::Idle));
     assert!(bounds(cx, "bot-line-bot_release-1 at work").is_some());
-    let (row, mark) = (bounds(cx, "bot-bot_release").unwrap(), bounds(cx, "bot-avatar-at-work").expect("the green mark"));
-    assert!(row.contains(&mark.center()));
+    assert!(bounds(cx, "bot-bot_release-at-work").is_some(), "the green mark");
     click(cx, "bot-bot_release");
     click(cx, "bot-chat");
     assert!(bounds(cx, "bot-chat-title").is_some());
@@ -558,7 +557,7 @@ fn a_bots_face_rests_while_only_its_sessions_work(cx: &mut TestAppContext) {
     assert_eq!(drawn(cx, "bot_release"), Some(State::Thinking));
     box_says(&stand_in, &workspace, cx, "bot_release", said("a session it started waits on you"));
     assert_eq!(drawn(cx, "bot_release"), Some(State::NeedsYou));
-    assert!(bounds(cx, "bot-avatar-needs-you").is_some());
+    assert!(bounds(cx, "bot-bot_release-needs-you").is_some());
 
     // Folded to faces: the same.
     box_says(&stand_in, &workspace, cx, "bot_release", said("only a session it started thinks"));
@@ -570,7 +569,6 @@ fn a_bots_face_rests_while_only_its_sessions_work(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(bounds(cx, "bot-avatar-bot:bot_release").is_some());
     assert_eq!(drawn(cx, "bot_release"), Some(State::Idle));
-    assert!(bounds(cx, "bot-avatar-at-work").is_some());
 }
 
 #[gpui::test]

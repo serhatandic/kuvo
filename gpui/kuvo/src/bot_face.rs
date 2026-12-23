@@ -118,6 +118,7 @@ impl SidebarMark {
         let words = self.words().to_owned();
         let mark = div()
             .id(SharedString::from(format!("bot-{id}-mark")))
+            .debug_selector(|| format!("bot-{id}-{}", self.slug()))
             .flex_none()
             .tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx))
             .child(self.trailing_mark(colors, row_bg, cx));
