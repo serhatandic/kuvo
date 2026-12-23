@@ -319,6 +319,20 @@ impl Work {
                 None
             }
             GroupChatTool::GroupChatRead(_) | GroupChatTool::GroupChatRequestFloor(_) => None,
+            // A turn of its own. One a group gave can't pass for it.
+            _ if !first["metadata"]["kuvo"]["groupChatGrant"].is_object() => {
+                if tool.named().is_none() {
+                    return Err(GroupChatError::Refused(
+                        "This works in a turn the group chat gives you. From your own turn, name the chat as groupChat in group_chat_say or, as its leader, in group_chat_plan.".into(),
+                    ));
+                }
+                if engine.turn_group(&conversation).await.is_some() {
+                    return Err(GroupChatError::Refused(
+                        "Do this from a turn in your own conversation.".into(),
+                    ));
+                }
+                None
+            }
             _ => {
                 let key: GrantKey =
                     serde_json::from_value(first["metadata"]["kuvo"]["groupChatGrant"].clone())
@@ -327,9 +341,18 @@ impl Work {
                     || key.conversation != conversation
                     || key.prompt != prompt
                     || key.computer != computer
-                    || prompts.len() != 1
                 {
                     return Err(denied());
+                }
+                if prompts.len() != 1 {
+                    return Err(GroupChatError::Refused(
+                        "This turn also got another message, so it no longer speaks for the group chat. Finish it, then use group_chat_say with groupChat from a turn of your own.".into(),
+                    ));
+                }
+                if tool.named().is_some_and(|named| *named != key.group_chat) {
+                    return Err(GroupChatError::Refused(
+                        "This turn is for another group chat. Leave groupChat out to answer it.".into(),
+                    ));
                 }
                 if !matches!(tool, GroupChatTool::GroupChatSay(_) | GroupChatTool::GroupChatPass {})
                     && !matches!(member, MemberId::Bot(_))

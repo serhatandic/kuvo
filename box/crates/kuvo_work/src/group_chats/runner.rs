@@ -1260,6 +1260,91 @@ mod tests {
         assert!(s.group_chat().tasks().next().is_none());
     }
 
+    fn own(s: &Script, member: MemberId, prompt: &str, name: &str, mut args: Value) -> Command {
+        args["groupChat"] = json!(s.key);
+        let id = match &member {
+            MemberId::Bot(id) | MemberId::Session(id) => id,
+        };
+        Command::Tool(ToolCall {
+            operation: format!("{prompt}_{name}"),
+            conversation: format!("ses_{id}"),
+            computer: if id == "review" { "B" } else { "A" }.into(),
+            member,
+            prompt: prompt.into(),
+            grant: None,
+            work_source: None,
+            tool: serde_json::from_value(json!({"name":name,"arguments":args})).unwrap(),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_leader_plans_in_the_turn_that_opens_the_chat_or_is_asked_once_after_it() {
+        for here in [true, false] {
+            let mut s = Script::new();
+            s.open(json!([{"session":"review"}])).await;
+            let opening = s.grant();
+            assert_eq!((opening.kind, opening.key.prompt.as_str()), (GrantKind::Plan, "home"));
+            s.restart().await;
+            assert_eq!(s.grant(), opening);
+            let end = Command::Settled { key: opening.key, outcome: Settlement::NoReply };
+            let lead = MemberId::Bot("lead".into());
+            let plan = json!({"points":[{"id":"p","question":"Ready?","sources":sources()}]});
+            if here {
+                s.send(own(&s, lead, "home", "group_chat_plan", plan)).await;
+                let asked = s.group_chat();
+                s.send(end.clone()).await;
+                assert_eq!(s.group_chat().grant, asked.grant);
+            } else {
+                s.send(end.clone()).await;
+                assert_eq!(s.grant().kind, GrantKind::Plan);
+                assert_ne!(s.grant().key.prompt, "home");
+                s.plan(sources()).await;
+            }
+            s.send(end).await;
+            assert_eq!(s.grant().kind, GrantKind::Choose);
+            let plans = s.group_chat().outbox.iter()
+                .filter(|d| matches!(&d.effect, Effect::Prompt(g) if g.kind == GrantKind::Plan && !g.key.opens()))
+                .count();
+            assert_eq!(plans, usize::from(!here));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_members_own_message_takes_up_a_resting_chat_once_and_never_a_stopped_one() {
+        let review = || MemberId::Session("review".into());
+        let lead = || MemberId::Bot("lead".into());
+        let s = Script::new();
+        s.open(json!([{"session":"review"}])).await;
+        s.plan(sources()).await;
+        s.finish().await;
+        let asked = s.prompts();
+        let news = own(&s, review(), "later", "group_chat_say", json!({"text":"The feed is live."}));
+        s.send(news.clone()).await;
+        s.send(news).await;
+        assert_eq!(s.prompts(), asked + 1);
+        assert_eq!(s.grant().key.member, lead());
+        assert!(s.grant().question.contains("The feed is live."));
+        let said = s.group_chat().messages.last().cloned().unwrap();
+        assert_eq!(said.turn.unwrap().prompt, "later");
+        // It allows a new plan, and the leader's own words wake nobody.
+        s.act("group_chat_plan", json!({"scopeMessage":said.sequence,"points":[{"id":"promo","question":"Announce it?","sources":[]}]})).await;
+        s.settle(Settlement::NoReply).await;
+        s.rests(RestReason::NoAnswer);
+        s.send(own(&s, lead(), "home2", "group_chat_say", json!({"text":"I’ll announce it."}))).await;
+        s.rests(RestReason::NoAnswer);
+        s.say_as_user("more", "Now.", json!([])).await;
+        s.send(s.client("stop", json!({"operation":"stop"}))).await;
+        let again = own(&s, review(), "after", "group_chat_say", json!({"text":"One more thing."}));
+        assert!(s.actor.submit(s.key.clone(), again, s.now).await.unwrap_err().to_string().contains("stopped"));
+        s.rests(RestReason::Stopped);
+        // Only the leader, or you.
+        let plan = json!({"points":[{"id":"next","question":"When?","sources":sources()}]});
+        let refused = own(&s, review(), "after", "group_chat_plan", plan.clone());
+        assert!(s.actor.submit(s.key.clone(), refused, s.now).await.is_err());
+        s.send(own(&s, lead(), "home3", "group_chat_plan", plan)).await;
+        assert_eq!(s.grant().kind, GrantKind::Choose);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn someone_still_joining_holds_up_only_their_own_question() {
         let s = Script::new();

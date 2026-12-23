@@ -561,6 +561,20 @@ impl Machine {
         answer.text
     }
     async fn open(&self, purpose: &str, members: Value) -> GroupChatRef {
+        let r = self.open_here(purpose, members).await;
+        self.complete(LEAD).await;
+        r
+    }
+    /// The conversation begins a turn of its own, from a message of yours.
+    async fn write_to(&self, session: &str, text: &str) {
+        self.complete(session).await;
+        let n = self.agent.tick();
+        self.agent.store.write_messages(session, vec![
+            json!({"type":"user","id":format!("msg_{n}"),"text":text,"time":{"created":n}})
+        ]).await.unwrap();
+        self.agent.start(session);
+    }
+    async fn open_here(&self, purpose: &str, members: Value) -> GroupChatRef {
         self.agent.end(LEAD);
         let n = self.agent.tick();
         self.agent.store.write_messages(LEAD,vec![
@@ -811,6 +825,40 @@ async fn ask_the_expert_without_a_viewer() {
                 .count(),
             1
         );
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_leader_that_plans_as_it_opens_gets_one_answer_and_hears_later_news_from_its_member() {
+    timeout(LIMIT, async {
+        let mut a = Machine::single().await;
+        let r = a.open_here("Which five features go on X?", json!([{"bot":"bot_expert"}])).await;
+        let points = json!([{"id":"p","question":"Which five?","sources":[{"id":"a","role":"Archive","essential":true}]}]);
+        a.call(LEAD, "group_chat_plan", json!({"groupChat":r,"points":points})).await;
+        a.ask(json!({"bot":"bot_expert"}), need("a")).await;
+        let asked = a.say(EXPERT, "Group chats, Undo, Storage, Teams and Insights.").await;
+        a.finish("Those five.").await;
+        let saved = a.saved(&r);
+        assert_eq!(saved.state, GroupChatState::Resting);
+        assert_eq!(saved.results.len(), 1);
+        let turns = |chat: &GroupChat| chat.outbox.iter().filter(|d| matches!(d.effect, Effect::Prompt(_))).count();
+        // Opening, choosing, answering and writing the result.
+        assert_eq!(turns(&saved), 4);
+        let late = a.refused(EXPERT, "group_chat_say", json!({"text":"Also…"})).await;
+        assert!(late.contains("at rest"), "{late}");
+        let late = a.refused(EXPERT, "group_chat_say", json!({"groupChat":r,"text":"Also…"})).await;
+        assert!(late.contains("at rest"), "an old group turn passed for a new message: {late}");
+        assert_eq!(a.saved(&r).messages, saved.messages);
+        a.write_to(EXPERT, "Undo isn’t out yet, tell them.").await;
+        a.call(EXPERT, "group_chat_say", json!({"groupChat":r,"text":"Undo isn’t out yet."})).await;
+        let told = a.take(LEAD).await;
+        assert!(told["text"].as_str().unwrap().contains("Undo isn’t out yet."));
+        assert_ne!(asked["id"], told["id"]);
+        a.finish("Four, without Undo.").await;
+        assert_eq!(a.saved(&r).results.len(), 2);
+        assert!(a.messages.try_recv().is_err());
     })
     .await
     .unwrap()

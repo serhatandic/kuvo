@@ -131,7 +131,11 @@ impl GroupChatVoice {
                             _ => Settlement::NoReply,
                         });
                     }
-                    Some("user") if row["delivery"] != "queue" => return Ok(Settlement::Cancelled),
+                    // Someone else's words make it another turn, but not the one that
+                    // opened the chat: that was theirs all along.
+                    Some("user") if row["delivery"] != "queue" && !key.opens() => {
+                        return Ok(Settlement::Cancelled);
+                    }
                     _ => {}
                 }
             }

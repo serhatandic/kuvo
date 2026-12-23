@@ -147,6 +147,18 @@ pub struct GrantKey {
     pub prompt: String,
 }
 
+impl GrantKey {
+    /// The leader's own turn that opened the chat. It can plan in it, and is
+    /// asked to once if that turn ends without a plan.
+    pub fn opening(group_chat: &GroupChatRef) -> String {
+        format!("{}_open", group_chat.id.as_str())
+    }
+
+    pub fn opens(&self) -> bool {
+        self.grant == Self::opening(&self.group_chat)
+    }
+}
+
 /// The actor chooses purpose, need and question. Only public context is
 /// forwarded, with eligible choices computed by the host. `since` is when the
 /// turn was given and never moves. No amount of time ends a turn by itself.

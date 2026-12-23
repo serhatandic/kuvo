@@ -197,11 +197,11 @@ impl GroupChats {
             )),
             GroupChatTool::GroupChatRead(read) => Ok(read.group_chat.clone()),
             GroupChatTool::GroupChatRequestFloor(request) => Ok(request.group_chat.clone()),
-            _ => call
-                .grant
-                .as_ref()
-                .map(|g| g.group_chat.clone())
-                .ok_or(GroupChatError::Conflict),
+            tool => match (call.grant.as_ref().map(|g| &g.group_chat), tool.named()) {
+                (Some(given), Some(named)) if given != named => Err(GroupChatError::Conflict),
+                (Some(id), _) | (None, Some(id)) => Ok(id.clone()),
+                (None, None) => Err(GroupChatError::Conflict),
+            },
         }
     }
 
@@ -231,8 +231,8 @@ impl GroupChats {
             if !matches!(
                 call.tool,
                 GroupChatTool::GroupChatRead(_) | GroupChatTool::GroupChatRequestFloor(_)
-            ) {
-                let key = call.grant.as_ref().ok_or(GroupChatError::Conflict)?;
+            ) && let Some(key) = &call.grant
+            {
                 if key.computer != sender
                     || key.member != call.member
                     || key.prompt != call.prompt

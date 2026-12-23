@@ -505,6 +505,7 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_group_chat_wit
             grant: Some(key),
             work_source: None,
             tool: GroupChatTool::GroupChatSay(Say {
+                group_chat: None,
                 text: "Titles and tags.".into(),
                 reply_to: Some(1),
                 objections: vec![],
