@@ -1303,7 +1303,8 @@ impl BotsView {
         self.new_describe.update(cx, |field, cx| field.set_text("", cx));
         self.describe_error = None;
         self.new_scroll.set_offset(gpui::point(px(0.), px(0.)));
-        self.wants_focus = Some(self.new_name.focus_handle(cx));
+        self.describe = Reading::NotYet;
+        self.wants_focus = Some(self.new_describe.focus_handle(cx));
     }
 
     /// New Bot's suggestion and personality, let go where the computer picked doesn't offer them

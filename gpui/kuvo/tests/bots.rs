@@ -2822,11 +2822,8 @@ fn a_described_bot_goes_to_chief_in_your_words(cx: &mut TestAppContext) {
     click(cx, "rail-bots");
     click(cx, "new-bot");
     assert!(shown(cx, "new-describe-field"));
-    // (Nothing written: the press puts you in the field, and sends nothing.)
-    click(cx, "new-describe");
-    assert!(shown(cx, "new-describe-field"));
     let field = page(&workspace, cx).read_with(cx, |page, _| page.describe_field().clone());
-    field.update(cx, |field, cx| field.set_text("Every Monday, tell me what changed", cx));
+    cx.simulate_input("Every Monday, tell me what changed");
     cx.run_until_parked();
     click(cx, "new-describe");
     assert!(!shown(cx, "new-describe-field"));
@@ -2844,8 +2841,7 @@ fn a_described_bot_starts_a_session_where_chief_cant(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
-    let field = page(&workspace, cx).read_with(cx, |page, _| page.describe_field().clone());
-    field.update(cx, |field, cx| field.set_text("Watch the build", cx));
+    cx.simulate_input("Watch the build");
     cx.run_until_parked();
     click(cx, "new-describe");
     let session = workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).expect("the session");
@@ -2870,4 +2866,6 @@ fn describing_a_bot_waits_until_its_known_who_takes_it(cx: &mut TestAppContext) 
     click(cx, "new-cancel");
     click(cx, "new-bot");
     assert!(!shown(cx, "new-describe-field") && shown(cx, "new-create"));
+    cx.simulate_input("Scout");
+    assert!(page(&workspace, cx).read_with(cx, |page, cx| page.new_fields().0.read(cx).text() == "Scout"));
 }
