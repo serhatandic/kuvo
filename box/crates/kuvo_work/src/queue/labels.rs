@@ -341,7 +341,9 @@ type OwnerDocuments = Vec<(PathBuf, Fields)>;
 
 /// Read the whole authoritative queue before changing any row. A later unreadable
 /// owner is not permission to unlabel the earlier owners or retire the shared label.
+/// (Under the queue's lock, and from each file as it is this moment.)
 fn owner_documents(store: &Store) -> Result<OwnerDocuments, Error> {
+    super::memory::plan_whole(&store.root.join("queues"))?;
     let mut documents = Vec::new();
     for file in super::storage::owner_files(&store.root.join("queues"))? {
         let Some(owner) = file
@@ -379,44 +381,38 @@ fn strip_documents(
     actor: Option<&Value>,
 ) -> Result<(), Error> {
     let now = kuvo_store::now_ms();
+    let mut patches = std::collections::BTreeMap::<String, super::storage::OwnerPatch>::new();
     for (file, mut fields) in documents {
-        let before = array(fields.get("items")).to_vec();
-        let mut changed = false;
-        for item in fields
-            .get_mut("items")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(labels) = item.get_mut("labels").and_then(Value::as_array_mut) {
-                let before = labels.len();
-                labels.retain(|label| {
-                    !label
-                        .as_str()
-                        .is_some_and(|label| removed.iter().any(|id| id == label))
-                });
-                if before != labels.len() {
-                    changed = true;
-                    if let Some(actor) = actor {
-                        super::items::append_event(
-                            item,
-                            json!({"at":now,"by":actor,"kind":"edited","fields":["labels"]}),
-                        );
-                        item["updated"] = json!({"at":now,"by":actor});
-                    }
-                }
+        let owner = file.file_stem().unwrap().to_str().unwrap();
+        let Some(Value::Array(items)) = fields.remove("items") else { continue };
+        // (An ID there twice is the first of them, as it's shown.)
+        let mut seen = std::collections::HashSet::new();
+        for mut item in items {
+            if !item["id"].as_str().is_some_and(|id| seen.insert(id.to_owned())) {
+                continue;
             }
-        }
-        if changed {
-            let owner = file.file_stem().unwrap().to_str().unwrap();
-            if migration::split(&store.root)? {
-                super::copies::files::save_local_owner(store, owner, &before, array(fields.get("items")))?;
-            } else {
-                super::storage::save_owner(&file, owner, fields, false)?;
+            let Some(labels) = item.get_mut("labels").and_then(Value::as_array_mut) else { continue };
+            let before = labels.len();
+            labels.retain(|label| {
+                !label
+                    .as_str()
+                    .is_some_and(|label| removed.iter().any(|id| id == label))
+            });
+            if before == labels.len() {
+                continue;
             }
-            cut("stripped");
+            if let Some(actor) = actor {
+                super::items::append_event(
+                    &mut item,
+                    json!({"at":now,"by":actor,"kind":"edited","fields":["labels"]}),
+                );
+                item["updated"] = json!({"at":now,"by":actor});
+            }
+            patches.entry(owner.to_owned()).or_default().put.push(item);
         }
     }
+    super::copies::files::save_own(store, patches)?;
+    cut("stripped");
     Ok(())
 }
 
@@ -880,7 +876,7 @@ mod durability_scenarios {
     }
 
     fn carrying(store: &Store, id: &str) -> usize {
-        store.kept().unwrap().iter().filter(|item| item.labels.iter().any(|label| label == id)).count()
+        store.shared_items().unwrap().iter().filter(|item| item.labels.iter().any(|label| label == id)).count()
     }
 
     fn pending(store: &Store) -> Vec<String> {
@@ -908,12 +904,7 @@ mod durability_scenarios {
                         "status":"todo","labels":ids})
                 })
                 .collect();
-            super::super::storage::apply_patch(
-                &store.root.join("queues"),
-                owner,
-                &super::super::storage::OwnerPatch::between(&[], &rows).unwrap(),
-            )
-            .unwrap();
+            super::super::copies::files::save_local_owner(&store, owner, &[], &rows).unwrap();
         }
         store
     }
@@ -927,8 +918,9 @@ mod durability_scenarios {
     /// item it was on, or on none and gone from the list.
     #[test]
     fn a_label_removal_killed_between_its_files_is_all_or_nothing_after_a_restart() {
-        // A kill once the list is saved, after each owner's items, and none.
-        let steps = [Some(("library saved", 0)), Some(("stripped", 0)), Some(("stripped", 1)), Some(("stripped", 2)), None];
+        // A kill once the list is saved, once every item is without it, and none. (What a kill
+        // between two item files leaves is finished by their journal: `copies::files`.)
+        let steps = [Some(("library saved", 0)), Some(("stripped", 0)), None];
         for kills in steps {
             let home = tempfile::tempdir().unwrap();
             let store = queue(home.path(), &["Bug", "Kept"]);

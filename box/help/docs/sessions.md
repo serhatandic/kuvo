@@ -22,6 +22,8 @@ To add a project, click **+** beside **Projects**, or choose **File › Open Fol
 - **⌘Return** queues the message for after this run. Queued messages wait above the field. **Send Now** stops the agent's current step and gives it the message.
 - **Stop** stops the current step.
 
+After an answer, the field can suggest what you'd write next, in faint words: **Tab** or **→** puts it in the field to change or send, **Esc** puts it away. It's off until you pick a model in **Settings**: pick the computer, then **Agents**, and **Suggest what to write next**. Your recent messages go to that model, and each suggestion uses a little of its plan.
+
 Type `@` to mention a bot or session. Drop files on the field, or click **Attach**, to send them along.
 
 <!-- picture: a session with the side panel open on Changes -->
@@ -38,7 +40,9 @@ Open it with ⌥⌘0 or the button at the top right. Each session has its own ta
 
 ## Worktrees
 
-Pick **Worktree** before the first message, and the session works in its own copy of the project, on its own branch. Your project folder stays as it is. When it's done, open **Branches** from **Changes** and click **Merge into** your branch. Or click **Create Pull Request…** to push it for review. To choose where worktrees go, open **Settings**, pick the computer, then **Projects › Worktrees**.
+Pick **Worktree** before the first message, and the session works in its own copy of the project, on its own branch. Your project folder stays as it is. When it's done, open **Branches** from **Changes** and click **Merge into** your branch. Or click **Create Pull Request…** to push it for review.
+
+Kuvo makes room by itself: a worktree nobody used for 14 days is put away, or sooner when the disk is almost full. Your commits, changes, new files and settings files like `.env` are kept, and all of it comes back when the session goes on. Only installed packages and build output don't. One that's in use is never touched. To see what your worktrees take, put one away yourself or choose where new ones go, open **Settings**, pick the computer, then **Storage**.
 
 ## Manage sessions
 

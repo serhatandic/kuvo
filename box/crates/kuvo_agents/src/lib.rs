@@ -47,6 +47,7 @@ pub mod tool_forwarder;
 pub mod tool_relay;
 pub mod mcp_oauth;
 mod turn_projection;
+pub use claude::diagnostic::redact as redact_credentials;
 pub use turn_projection::PlanLimits;
 pub mod turn_facts;
 pub mod turn_runtime;

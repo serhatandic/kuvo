@@ -2,21 +2,21 @@
 //! by their parts (what you wrote, the keyword it went with, who it's from, files it names); one
 //! another agent wrote, and its sessions' news, as a card from that agent; the agent's words
 //! (Markdown); a turn that didn't finish, said at its end. What it did between its words (tool
-//! steps and thinking) shows nothing there: its turn's one count of them, at its end, opens each in
-//! its place. While it works, one line says what it's doing. What's only for the agent (the box's
+//! steps and thinking) shows nothing there: its turn's one line, at its end, counts them and opens
+//! them right above itself, under the whole reply. While it works, that line says what it's doing. What's only for the agent (the box's
 //! other notes, a switch of mode) shows nothing.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, InteractiveElement, Window, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
+    AnyElement, App, ClickEvent, Div, InteractiveElement, Role, Stateful, Window, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder as _, px, relative,
 };
-use kuvo_box::messages::{Content, Message, News, Step};
+use kuvo_box::messages::{Activity, Content, Message, News, Step};
 use kuvo_box::{Conversation, Parts, pictures};
 use kuvo_box::parts::Pasted;
 use kuvo_box::attachments::{Carried, How};
@@ -27,8 +27,9 @@ use crate::dots::Dot;
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Notice, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Worker, WorkingLine,
-    bot::MarkKind,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineWords, LoadingLabel, Notice, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Timed, Worker, WorkingLine,
+    bot::Look,
+    chat_list::{Opened, Reached},
     markdown::{self, Markdown, Selectable},
     output::{self, DiffView, OutputWell, Shape, diff_units, parse_patch, well_units, well_units_shaped},
     selection::{Lead, SelectableText, SelectionState, Unit},
@@ -53,15 +54,22 @@ pub enum Entry {
     /// `joined`: the turn goes on in words after it, so they read as one text.
     Words { key: String, step: Rc<Step>, parts: Vec<usize>, error: bool, ends_turn: bool, joined: bool },
     /// What the agent did between its words, one after another across its steps: tool steps and
-    /// thinking, each by its step and where it is in it. Folded, they take no room: `turn`'s count
-    /// opens them all.
+    /// thinking, each by its step and where it is in it. Only what's for you shows here (files
+    /// shown, pictures made); `turn`'s line opens them all.
     /// `ended_on`: the one of `items` that failed and that the turn ended on, so nothing after it
-    /// says what went wrong: it stays in the chat.
+    /// says what went wrong: it stays in the chat until they're opened.
     Steps { key: String, items: Vec<(Rc<Step>, usize)>, ends_turn: bool, turn: String, joined: bool, ended_on: Option<usize> },
     /// Words this agent sent elsewhere (`send_message`, or a session it started with a task, as its
     /// box names it), standing on their own in the conversation in order with the words and steps
     /// around them.
     Sent { key: String, step: Rc<Step>, part: usize, ends_turn: bool },
+    /// Where the agent asked something, once other things stand between that and your answer: a line
+    /// that shows it.
+    Asked { key: String, line: String, answer: String },
+    /// What an agent proposed, as you answered it.
+    Proposed { id: String, record: Box<kuvo_box::asks::ProposalRecord> },
+    /// Something the agent changed at once, with its way back; or that it was taken back.
+    Changed { key: String, record: Box<kuvo_box::asks::ProposalRecord> },
     /// How a turn ended, at its end, where its box words it (stopped, or failed): its `line`, in
     /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
@@ -96,20 +104,151 @@ pub struct TurnCount {
     pub steps: Option<usize>,
     /// The files its steps changed, in the order it first did, each with its lines added and removed.
     pub changed: Vec<(String, usize, usize)>,
+    pub did: TurnSteps,
+}
+
+/// Everything a turn did so far, in order, as its line opens it: the steps its count counts (and
+/// those under way), and its thinking.
+#[derive(Clone, Debug, Default)]
+pub struct TurnSteps {
+    items: Vec<Done>,
+    /// Whether the turn's start is loaded.
+    whole: bool,
+}
+
+/// One thing a turn did: item `n` of `step`. `said`: what the agent wrote right before it, where it
+/// begins a run of steps.
+#[derive(Clone, Debug)]
+struct Done {
+    step: Rc<Step>,
+    n: usize,
+    said: Option<(Rc<Step>, usize)>,
+}
+
+/// (By which they are: what they say changes with their row's revision, and is long to compare.)
+impl PartialEq for TurnSteps {
+    fn eq(&self, other: &Self) -> bool {
+        self.whole == other.whole && self.items.len() == other.items.len() && self.items.iter().zip(&other.items).all(|(a, b)| a.n == b.n && a.step.id == b.step.id && a.said.is_some() == b.said.is_some())
+    }
+}
+
+impl TurnSteps {
+    /// What the turn of `rows` did.
+    fn of(rows: &[Entry], whole: bool) -> TurnSteps {
+        let mut items = Vec::new();
+        let mut said: Option<(Rc<Step>, usize)> = None;
+        for row in rows {
+            match row {
+                Entry::Words { step, parts, .. } if said.is_none() && posted_under(step, parts).is_none() => {
+                    said = parts.first().map(|&n| (step.clone(), n));
+                }
+                Entry::Steps { items: all, .. } => {
+                    let mut said = said.take();
+                    for (step, n) in all.iter().filter(|(step, n)| listed(&step.content[*n])) {
+                        items.push(Done { step: step.clone(), n: *n, said: said.take() });
+                    }
+                }
+                _ => {}
+            }
+        }
+        TurnSteps { items, whole }
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Item `at`, by its step and where it is in it.
+    pub fn get(&self, at: usize) -> Option<(&Step, usize)> {
+        self.items.get(at).map(|done| (&*done.step, done.n))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&Step, usize)> {
+        self.items.iter().map(|done| (&*done.step, done.n))
+    }
+
+    pub fn position(&self, step: &str, n: usize) -> Option<usize> {
+        self.iter().position(|(each, at)| each.id == step && at == n)
+    }
+
+    fn did(&self) -> Vec<Did<'_>> {
+        self.items.iter().enumerate().map(|(at, done)| {
+            let said = done.said.as_ref().and_then(|(step, n)| match &step.content[*n] {
+                Content::Text(text) => Some(text.as_str()),
+                _ => None,
+            });
+            Did { step: &done.step, n: done.n, said, at: at as u32 }
+        }).collect()
+    }
+
+    /// The first of them that shows while they're open (see [`first_shown`]).
+    pub fn first_shown(&self, turn: &str, open: &HashSet<Fold>) -> usize {
+        first_shown(&self.did(), turn, open)
+    }
+
+    /// Whether opening them shows where the turn's start would be, still to be read.
+    pub fn wants_start(&self, turn: &str, open: &HashSet<Fold>) -> bool {
+        !self.whole && open.contains(&Fold::Turn(turn.to_owned())) && self.first_shown(turn, open) == 0
+    }
+}
+
+/// One line of a turn's opened steps: item `n` of `step`, after what the agent `said`, its text
+/// selectable as `at` of its row.
+#[derive(Clone, Copy)]
+struct Did<'a> {
+    step: &'a Step,
+    n: usize,
+    said: Option<&'a str>,
+    at: u32,
+}
+
+impl Did<'_> {
+    fn is_step(&self) -> bool {
+        is_step(&self.step.content[self.n])
+    }
+}
+
+/// How many of a turn's steps show as they're opened: about a screen of them.
+const LATEST: usize = 20;
+
+/// The first of `did` that shows: of all of them once the earlier ones were asked for, of those
+/// since the one the reader's place was kept at, else of the latest.
+fn first_shown(did: &[Did], turn: &str, open: &HashSet<Fold>) -> usize {
+    if open.contains(&Fold::Earlier(turn.to_owned())) {
+        return 0;
+    }
+    let kept = open.iter().filter_map(|fold| match fold {
+        Fold::From(step, n) => did.iter().position(|did| did.step.id == *step && did.n == *n),
+        _ => None,
+    });
+    kept.min().unwrap_or_else(|| latest(did))
+}
+
+fn latest(did: &[Did]) -> usize {
+    let mut steps = did.iter().enumerate().rev().filter(|(_, did)| did.is_step()).map(|(at, _)| at);
+    match (steps.nth(LATEST - 1), steps.next()) {
+        (Some(first), Some(_)) => first,
+        _ => 0,
+    }
 }
 
 /// A run under way, as its one line says it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Live {
-    pub title: String,
-    pub mark: MarkKind,
-    /// When what it says began, where its computer says.
-    pub since: Option<Instant>,
+    pub words: LineWords,
+    pub look: Look,
+    /// How often its turn has nodded: once more for each step that finished.
+    pub nods: u32,
     /// Its turn and how many steps it has finished, once it has any.
     pub turn: Option<String>,
     pub steps: Option<usize>,
     /// Whether its computer says what it's doing (an older one doesn't).
     pub told: bool,
+    pub did: TurnSteps,
 }
 
 impl Entry {
@@ -142,8 +281,8 @@ impl Entry {
             Entry::Working(_) => "working",
             Entry::Count(count) => &count.key,
             Entry::Message(message) => message.id(),
-            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } => id,
-            Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } => key,
+            Entry::TurnEnd { id, .. } | Entry::Outgoing { id, .. } | Entry::Limit { id, .. } | Entry::Proposed { id, .. } => id,
+            Entry::Words { key, .. } | Entry::Steps { key, .. } | Entry::Sent { key, .. } | Entry::Asked { key, .. } | Entry::Changed { key, .. } => key,
         }
     }
 
@@ -156,12 +295,30 @@ impl Entry {
         }
     }
 
+    /// The turn this row is the line of, and what it opens: a finished turn's count, or the
+    /// working line once there's something to open.
+    pub fn line(&self) -> Option<(&str, &TurnSteps)> {
+        match self {
+            Entry::Count(count) => Some((&count.turn, &count.did)),
+            Entry::Working(live) if live.steps != Some(0) || !live.did.is_empty() => live.turn.as_deref().map(|turn| (turn, &live.did)),
+            _ => None,
+        }
+    }
+
+    /// What this row's line has open.
+    fn opened(&self, open: &HashSet<Fold>) -> Option<(&str, &TurnSteps)> {
+        self.line().filter(|(turn, _)| open.contains(&Fold::Turn((*turn).to_owned())))
+    }
+
     /// Whether `fold` is in this row, which is drawn again as it opens or closes.
     pub fn holds(&self, fold: &Fold) -> bool {
         match (self, fold) {
             (Entry::Steps { turn, .. }, Fold::Turn(opened)) => turn == opened,
-            (Entry::Count(count), Fold::Turn(opened)) => count.turn == *opened,
-            (Entry::Working(live), Fold::Turn(opened)) => live.turn.as_ref() == Some(opened),
+            (Entry::Count(_) | Entry::Working(_), fold) => self.line().is_some_and(|(turn, did)| match fold {
+                Fold::Turn(opened) | Fold::Earlier(opened) => turn == opened,
+                Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _) | Fold::From(step, n) => did.position(step, *n).is_some(),
+                _ => false,
+            }),
             (Entry::Message(message), Fold::Turn(opened)) => message.id() == opened.as_str(),
             (_, Fold::Turn(_)) => false,
             (Entry::Steps { items, .. }, Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _)) => items.iter().any(|(each, at)| each.id == *step && at == n),
@@ -211,6 +368,13 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     let mut turn = Turn { start: rows.len(), whole: conversation.earlier.is_none(), over: false };
     // (The agent's words that only said it reached its limit: the limit's row opens to them.)
     let mut limit_words: Option<String> = None;
+    // One opened again has a later answer: only the last is its record.
+    let mut answered: HashMap<String, String> = HashMap::new();
+    for message in &conversation.messages {
+        if let Some(record) = message.proposal() {
+            answered.insert(record.id, message.id().to_owned());
+        }
+    }
     for message in std::mem::take(&mut conversation.messages) {
         let revision = conversation.revision(message.id());
         // Idle ends a reply even when neither it nor the next turn's wake draws a row.
@@ -229,17 +393,50 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
                 }
             }
             turn.over = ends(&step);
+            let (id, asked) = (step.id.clone(), step.asked());
             if shows(&step) {
                 agent_rows(Rc::new(step), revision, &mut group, &mut rows, &mut revisions);
             }
+            for asked in asked {
+                group = None;
+                rows.push(Entry::Asked { key: format!("{id}-asked-{}", asked.answer), line: asked.line, answer: asked.answer });
+                revisions.push(revision);
+            }
             continue;
+        }
+        // (Answered right where it was asked: the answer says both.)
+        let near = rows.len().saturating_sub(2);
+        if let Some(at) = rows[near..].iter().position(|row| matches!(row, Entry::Asked { answer, .. } if answer == message.id()))
+            && rows[near + at + 1..].iter().all(|row| matches!(row, Entry::Count(_)))
+        {
+            rows.remove(near + at);
+            revisions.remove(near + at);
+            if turn.start > near + at { turn.start -= 1; }
         }
         // (A turn whose end its agent never said ends where you write again.)
         if turn.over && matches!(&message, Message::User(_)) {
             group = None;
             turn.close(false, &mut rows, &mut revisions);
         }
+        // Taken back: said where the change stands.
+        if let Some(undone) = message.proposal().filter(|record| record.undone)
+            && let Some(at) = rows.iter().position(|row| matches!(row, Entry::Changed { record, .. } if record.id == undone.id))
+            && let Some(Entry::Changed { record, .. }) = rows.get_mut(at)
+        {
+            **record = undone;
+            revisions[at] = revisions[at].max(revision);
+            continue;
+        }
         let row = match &message {
+            // (Answered, or left until it ended by itself.)
+            Message::User(_) | Message::Synthetic(_) if let Some(record) = message.proposal() => {
+                (answered.get(&record.id).map(String::as_str) == Some(message.id())).then(|| Entry::Proposed { id: message.id().to_owned(), record: Box::new(record) })
+            }
+            // Your answer is a message of yours, in the words you know it by.
+            Message::User(user) if let Some(answer) = user.your_answer() => {
+                let said = kuvo_box::messages::UserMessage { text: answer.words, read_parts: None, can_edit: false, ..user.clone() };
+                Some(Entry::Message(Box::new(Message::User(said))))
+            }
             // Keep cards from other sessions and wake-ups. Notes for the agent stay hidden.
             Message::User(user) if user.is_box_note() && !user.is_letter() => None,
             Message::User(_) => Some(Entry::Message(Box::new(message))),
@@ -280,13 +477,68 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
         return (rows, revisions);
     }
     let (steps, id) = turn.settle(&mut rows);
+    let did = TurnSteps::of(&rows[turn.start..], turn.whole);
+    let revision = steps_revision(&rows[turn.start..], &revisions[turn.start..]);
     let live = match conversation.activity {
-        Some(activity) => Live { title: activity.title, mark: MarkKind::of(&activity.mark), since: activity.since, turn: id, steps: steps.or(activity.steps), told: true },
-        None => Live { title: summarizing.or(conversation.working_title).unwrap_or_else(|| "Working…".into()), mark: MarkKind::Think, since: None, turn: id, steps, told: false },
+        Some(activity) => {
+            // (A step counts once the line has had its turn to say it, as it nods.)
+            let steps = match (steps, activity.steps) {
+                (Some(done), Some(said)) if activity.line.is_some() => Some(done.min(said)),
+                (steps, said) => steps.or(said),
+            };
+            let (words, look, nods) = said_line(activity, steps);
+            Live { words, look, nods, turn: id, steps, told: true, did }
+        }
+        None => {
+            let title = summarizing.or(conversation.working_title).unwrap_or_else(|| "Working…".into());
+            Live { words: LineWords::plain(title), look: Look::Start, nods: nods_of(steps), turn: id, steps, told: false, did }
+        }
     };
     rows.push(Entry::Working(live));
-    revisions.push(0);
+    revisions.push(revision);
     (rows, revisions)
+}
+
+/// The line as its computer says it: its words, where its worker looks, and how often it has nodded.
+pub(crate) fn said_line(activity: Activity, steps: Option<usize>) -> (LineWords, Look, u32) {
+    let timed = |words: String, since: Option<Instant>, from| since.map(|since| Timed { words: words.into(), since, from: Duration::from_millis(from) });
+    if let Some(line) = activity.line {
+        let words = LineWords {
+            step: line.step.into(),
+            verb: line.verb.into(),
+            object: line.object.into(),
+            running: line.running,
+            note: line.note.map(Into::into),
+            timed: line.timed.and_then(|words| timed(words, line.since, line.from)),
+        };
+        return (words, Look::of(&line.look), line.nods);
+    }
+    // COMPAT(2027-06-23): A computer from before the line's parts says one sentence and a mark.
+    // Goes when all supported peers, clients and rollback releases use the replacement.
+    let look = match (activity.mark.as_str(), activity.phase.as_str()) {
+        ("you", _) => Look::You,
+        ("none", _) => Look::Shut,
+        ("think", "reasoning") => Look::Think,
+        ("look" | "make" | "other", _) => Look::Work,
+        _ => Look::Start,
+    };
+    let words = LineWords {
+        step: activity.phase.into(),
+        running: look == Look::Work,
+        timed: timed("{}".into(), activity.since.filter(|_| look != Look::You), 10_000),
+        ..LineWords::plain(activity.title)
+    };
+    (words, look, nods_of(steps))
+}
+
+/// Where nobody says when to nod, a step more is one that finished.
+fn nods_of(steps: Option<usize>) -> u32 {
+    steps.and_then(|steps| steps.try_into().ok()).unwrap_or(0)
+}
+
+/// The revision of what a turn's line opens: its steps'.
+fn steps_revision(rows: &[Entry], revisions: &[u64]) -> u64 {
+    rows.iter().zip(revisions).filter(|(row, _)| matches!(row, Entry::Steps { .. })).map(|(_, revision)| *revision).max().unwrap_or(0)
 }
 
 /// The turn whose rows are being made.
@@ -310,7 +562,8 @@ impl Turn {
         if let Some(turn) = turn {
             let revision = revisions[self.start..].iter().copied().max().unwrap_or(0);
             let changed = changed_files(&rows[self.start..]);
-            let count = TurnCount { key: format!("count-{turn}"), turn, steps, changed };
+            let did = TurnSteps::of(&rows[self.start..], self.whole);
+            let count = TurnCount { key: format!("count-{turn}"), turn, steps, changed, did };
             // (Nothing to open where all it did stands in the conversation already.)
             if count.steps != Some(0) || thought(&rows[self.start..]) {
                 rows.push(Entry::Count(count));
@@ -374,6 +627,11 @@ fn ends(step: &Step) -> bool {
 /// (words sent, a file shown).
 fn is_step(content: &Content) -> bool {
     matches!(content, Content::Tool { name, .. } if !kuvo_box::own_tools::is(name, "show_file") || step_failed(content)) && !sends(content)
+}
+
+/// Whether a turn's opened steps list `content`: a step, or thinking there's something to read of.
+fn listed(content: &Content) -> bool {
+    is_step(content) || thinks(content)
 }
 
 fn under_way(content: &Content) -> bool {
@@ -461,6 +719,14 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                         revisions.push(revision);
                     }
                 }
+                if let Content::Tool { changed, .. } = content && !changed.is_empty() {
+                    flush(&mut words, false, n, rows, revisions);
+                    *group = None;
+                    for record in changed {
+                        rows.push(Entry::Changed { key: format!("changed-{}", record.id), record: Box::new(record.clone()) });
+                        revisions.push(revision);
+                    }
+                }
             }
             _ => {}
         }
@@ -495,6 +761,8 @@ fn refused(content: &Content) -> Option<&kuvo_box::messages::SendResult> {
 pub(crate) fn step_failed(content: &Content) -> bool {
     match content {
         Content::Tool { sent: Some(sent), .. } => sent.outcome == kuvo_box::messages::SendOutcome::Failed,
+        // (One you didn't allow never ran.)
+        Content::Tool { not_done: Some(_), .. } => false,
         Content::Tool { state, .. } => call_status(state).1,
         _ => false,
     }
@@ -519,7 +787,9 @@ const MADE: ((f32, f32), (f32, f32)) = ((560., 420.), (300., 200.));
 
 /// What's opened in a conversation, each by its step's id and which of the step's blocks it is:
 /// a thinking block, a tool step showing what it printed or changed, or that output (or one of its
-/// files' changes) shown whole rather than folded; all a turn did, by its first step's row; an
+/// files' changes) shown whole rather than folded; what a turn did, by its first step's row (its
+/// latest steps; `Earlier`: all of them; `From`: those from that one on, kept while the reader is
+/// among them and more come); an
 /// agent's own words of its limit, by its row; a message from another agent, by its id and which of them, shown whole.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Fold {
@@ -527,6 +797,8 @@ pub enum Fold {
     Step(String, usize),
     Whole(String, usize, usize),
     Turn(String),
+    Earlier(String),
+    From(String, usize),
     Group(String),
     Card(String, usize),
     /// Your message's words shown whole: what was pasted in them (its part), or long words without.
@@ -553,8 +825,8 @@ impl Fold {
     /// The step (or row, or message) it's in, whose row is drawn again as it changes.
     pub fn step(&self) -> &str {
         match self {
-            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) => step,
-            Fold::Turn(row) | Fold::Group(row) => row,
+            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) | Fold::From(step, _) => step,
+            Fold::Turn(row) | Fold::Earlier(row) | Fold::Group(row) => row,
         }
     }
 }
@@ -563,7 +835,7 @@ pub type SignIns = Rc<dyn Fn(&str, &str, &App) -> Option<AnyElement>>;
 
 /// What a conversation's rows do beyond opening and closing what's in them: open another of your
 /// conversations (one an agent's message is from), whether it waits on you now (a step under way
-/// then is what it waits on, and shows outside its group), and the clock for formatting times.
+/// then is what it waits on, and shows in the chat), and the clock for formatting times.
 #[derive(Clone)]
 pub struct Around {
     pub sign_ins: Option<SignIns>,
@@ -577,16 +849,29 @@ pub struct Around {
     pub worker: Worker,
     /// What its line says instead while its computer can't be heard, or one from before says only
     /// that it works.
-    pub instead: Option<(MarkKind, SharedString)>,
+    pub instead: Option<(Look, SharedString)>,
     /// The questions among its sessions' news that wait on it now ([`waiting_asks`]).
     pub asks: Rc<HashSet<Fold>>,
+    /// What's known of its answered proposals; none where they only show.
+    pub records: Option<crate::proposal::Records>,
+    pub start: Start,
     pub now: f64,
+}
+
+/// Where the start of a turn is whose first steps aren't loaded.
+#[derive(Clone)]
+pub enum Start {
+    Loading,
+    /// On a computer that can't be reached, in words: read as it's back.
+    Away(SharedString),
+    /// It couldn't be read: why, and to try again.
+    Failed(SharedString, Rc<dyn Fn(&mut App)>),
 }
 
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, now: time::now_ms() }
+        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, start: Start::Loading, now: time::now_ms() }
     }
 }
 
@@ -623,6 +908,9 @@ pub fn render(
             Message::User(user) if user.is_letter() => {
                 let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
                 from_agents(&user.id, &letters(user), user.time.created, open, toggle, around, &sel, looks, cx)
+            }
+            Message::User(user) if let Some(answer) = user.your_answer() => {
+                your_answer(&user.id, &answer, message_body(ix, entry.key(), message, open, toggle, selection, looks, cx), around, cx)
             }
             // (What its view draws under it: the files sent with yours, while its copy has none.)
             message => div().child(message_body(ix, entry.key(), message, open, toggle, selection, looks, cx)).child(own).into_any_element(),
@@ -661,8 +949,32 @@ pub fn render(
         Entry::TurnEnd { actions, .. } if !actions.is_empty() => own,
         Entry::TurnEnd { line, danger, .. } => turn_end(line, *danger, cx),
         Entry::Limit { id, title, account, detail, words, .. } => limit_row(id, title, account.as_deref(), detail.as_deref(), words.as_deref(), open, toggle, cx),
-        Entry::Count(count) => turn_count(count, open, toggle, looks, cx),
-        Entry::Working(live) => working(live, open, toggle, around),
+        Entry::Asked { key, line, answer } => asked_line(key, line, answer, around),
+        // (Open again, it's the card over the composer: its place here is empty.)
+        Entry::Proposed { record, .. } if around.records.as_ref().is_some_and(|records| records.open.contains(&record.id)) => {
+            let selector = format!("entry-{}", entry.key());
+            return div().debug_selector(move || selector).w_full().when(ix == 0, |d| d.pt(space::S6)).into_any_element();
+        }
+        Entry::Proposed { id, record } => {
+            let fold = Fold::Card(id.clone(), 0);
+            let whole = open.contains(&fold);
+            crate::proposal::record(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
+        }
+        Entry::Changed { key, record } => {
+            let fold = Fold::Card(key.clone(), 0);
+            let whole = open.contains(&fold);
+            crate::proposal::changed(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
+        }
+        Entry::Count(count) => {
+            let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
+            let did = entry.opened(open).map(|(turn, did)| opened_steps(turn, &did.did(), did.whole, open, toggle.clone(), around, &sel, looks, cx));
+            over_line(&count.turn, did, turn_count(count, open, toggle, looks, cx), looks)
+        }
+        Entry::Working(live) => {
+            let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
+            let did = entry.opened(open).map(|(turn, did)| opened_steps(turn, &did.did(), did.whole, open, toggle.clone(), around, &sel, looks, cx));
+            over_line(live.turn.as_deref().unwrap_or_default(), did, working(live, open, toggle, around), looks)
+        }
     };
     let gap = if matches!(entry, Entry::Words { joined: true, .. } | Entry::Steps { joined: true, .. }) { PARAGRAPHS } else { space::S5 };
     framed(ix, entry.key(), body, gap, actions)
@@ -813,6 +1125,8 @@ pub fn reply_ends(rows: &[Entry]) -> Vec<Option<usize>> {
                     close(&mut ends, start.take(), last_words.take(), ix + 1);
                 }
             }
+            // (What it changed stands among its words: its turn goes on.)
+            Entry::Changed { .. } => {}
             // (Under way: it has no end yet.)
             Entry::Working(_) => (start, last_words) = (None, None),
             _ => {
@@ -917,16 +1231,14 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
             _ => parts
                 .iter()
                 .filter_map(|n| match &step.content[*n] {
-                    Content::Text(text) => Some(markdown::units(&labeled(items, text, true), &[*n as u32])),
+                    Content::Text(text) => Some(markdown::block_units(&parsed(items, text), &[*n as u32])),
                     _ => None,
                 })
                 .flatten()
                 .collect(),
         },
-        Entry::Steps { items, turn, .. } if open.contains(&Fold::Turn(turn.clone())) => {
-            items.iter().enumerate().flat_map(|(at, (step, n))| content_units(step, *n, at as u32, open)).collect()
-        }
-        Entry::Steps { items, ended_on: Some(at), .. } => {
+        Entry::Count(_) | Entry::Working(_) => entry.opened(open).map(|(turn, did)| did_units(turn, &did.did(), did.whole, open)).unwrap_or_default(),
+        Entry::Steps { items, turn, ended_on: Some(at), .. } if !open.contains(&Fold::Turn(turn.clone())) => {
             let (step, n) = &items[*at];
             content_units(step, *n, *at as u32, open)
         }
@@ -951,7 +1263,10 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
 }
 
 // After every block of words, before the row-end sentinel.
-const NOTICE: u32 = u32::MAX - 1;
+const NOTICE: u32 = u32::MAX / 2;
+
+// The steps of a message drawn as one, under all it says: after its words and why it stopped.
+const STEPS: u32 = NOTICE + 1;
 
 fn stopped_units(step: &Step, units: &mut Vec<Unit>) {
     if step.error.is_some() && let Some(stopped) = step.stopped() {
@@ -960,7 +1275,7 @@ fn stopped_units(step: &Step, units: &mut Vec<Unit>) {
 }
 
 fn letter_units(letter: &Letter, base: &[u32], opened: bool, items: Option<&Items>) -> Vec<Unit> {
-    let mut units = if opened { markdown::units(&labeled(items, &letter.said, true), base) } else { Vec::new() };
+    let mut units = if opened { markdown::block_units(&parsed(items, &letter.said), base) } else { Vec::new() };
     if let Some(error) = &letter.error {
         units.extend(Notice::units(&[base, &[NOTICE]].concat(), error, ""));
     }
@@ -996,9 +1311,15 @@ pub fn search_folds(entry: &Entry, path: Option<&[u32]>) -> HashSet<Fold> {
         }
     };
     match entry {
-        Entry::Steps { items, turn, .. } => {
-            for (at, (step, n)) in items.iter().enumerate() { step_part(step, *n, at); }
-            folds.insert(Fold::Turn(turn.clone()));
+        // (Found in what their turn's line opens.)
+        Entry::Steps { turn, .. } => { folds.insert(Fold::Turn(turn.clone())); }
+        Entry::Count(_) | Entry::Working(_) => if let Some((turn, did)) = entry.line() {
+            let did = did.did();
+            for (at, did) in did.iter().enumerate() { step_part(did.step, did.n, at); }
+            folds.insert(Fold::Turn(turn.to_owned()));
+            if path.and_then(|path| path.first()).is_none_or(|&at| (at as usize) < latest(&did)) {
+                folds.insert(Fold::Earlier(turn.to_owned()));
+            }
         }
         Entry::Words { step, parts, .. } if posted_letter(step, parts).is_some() => {
             folds.insert(Fold::Card(row.to_owned(), 0));
@@ -1020,8 +1341,9 @@ pub fn search_folds(entry: &Entry, path: Option<&[u32]>) -> HashSet<Fold> {
                 for i in 0..parts.pasted.len() { folds.insert(Fold::Said(row.to_owned(), i)); }
             }
             Message::Assistant(step) => {
-                for n in 0..step.content.len() { step_part(step, n, n); }
+                for n in 0..step.content.len() { step_part(step, n, if listed(&step.content[n]) { STEPS as usize + n } else { n }); }
                 folds.insert(Fold::Turn(step.id.clone()));
+                folds.insert(Fold::Earlier(step.id.clone()));
             }
             Message::Shell(run) => { folds.insert(Fold::Whole(run.id.clone(), 0, 0)); }
             _ => {}
@@ -1043,22 +1365,35 @@ pub fn message_units(message: &Message, open: &HashSet<Fold>, items: Option<&Ite
             let mut units = Vec::new();
             for (n, content) in step.content.iter().enumerate() {
                 match content {
-                    Content::Text(text) if !text.trim().is_empty() => units.extend(markdown::units(&labeled(items, text, true), &[n as u32])),
+                    Content::Text(text) if !text.trim().is_empty() => units.extend(markdown::block_units(&parsed(items, text), &[n as u32])),
                     Content::Tool { .. } if sends(content) => {
                         let card_key = format!("{}:{n}", step.id);
                         for (c_ix, letter) in sent_letters(step, n).iter().enumerate() {
                             units.extend(letter_units(letter, &[n as u32, c_ix as u32], letter.opens(open, &card_key, c_ix), items));
                         }
                     }
-                    _ if open.contains(&Fold::Turn(step.id.clone())) => units.extend(content_units(step, n, n as u32, open)),
                     _ => {}
                 }
             }
             stopped_units(step, &mut units);
+            if open.contains(&Fold::Turn(step.id.clone())) {
+                units.extend(did_units(&step.id, &did_in(step), true, open));
+            }
             units
         }
         _ => Vec::new(),
     }
+}
+
+/// The selectable text of a turn's opened steps, as [`opened_steps`] draws them.
+fn did_units(turn: &str, did: &[Did], whole: bool, open: &HashSet<Fold>) -> Vec<Unit> {
+    if only_thought(did, whole) {
+        return did.iter().filter_map(|did| match &did.step.content[did.n] {
+            Content::Reasoning { text, .. } => Some(Unit::new(&[did.at, 0], text.trim(), Lead::Paragraph)),
+            _ => None,
+        }).collect();
+    }
+    did[first_shown(did, turn, open)..].iter().flat_map(|did| content_units(did.step, did.n, did.at, open)).collect()
 }
 
 /// The selectable text of a step's thinking or tool step `n`, opened, drawn at `at`: its thinking
@@ -1220,7 +1555,7 @@ fn said(words: &str, pasted: &[Pasted], label: &dyn Fn(&str) -> String) -> Vec<S
 /// words and each part pasted, in order, a paragraph apart, folded or not (what it quotes isn't
 /// selectable). Folded, what's hidden is still there to select and copy.
 fn said_units(words: &str, pasted: &[Pasted], items: Option<&Items>) -> Vec<Unit> {
-    said(words, pasted, &|text| labeled(items, text, false).into_owned())
+    said(words, pasted, &|text| labeled(items, text).into_owned())
         .into_iter()
         .filter_map(|said| match said {
             Said::Words { text, unit } | Said::Pasted { text, unit, .. } => Some(Unit::new(&[unit], text, Lead::Paragraph)),
@@ -1250,10 +1585,16 @@ fn cut(line: &str, most: usize) -> Cow<'_, str> {
 /// The fold of a message `key` that has nothing pasted (its words folded whole).
 const WHOLE_WORDS: usize = usize::MAX;
 
-/// `text` with the Work Queue items it names as their chips' labels, where they're known
-/// ([`Items::labeled`]).
-fn labeled<'a>(items: Option<&Items>, text: &'a str, markdown: bool) -> Cow<'a, str> {
-    items.map_or(Cow::Borrowed(text), |items| items.labeled(text, markdown))
+/// Plain text `text` with the Work Queue items it names as their chips' labels, where they're
+/// known ([`Items::labeled`]).
+fn labeled<'a>(items: Option<&Items>, text: &'a str) -> Cow<'a, str> {
+    items.map_or(Cow::Borrowed(text), |items| items.labeled(text))
+}
+
+/// Markdown `text` as blocks, with the Work Queue items it names as their chips' labels, where
+/// they're known ([`Items::parsed`]).
+fn parsed(items: Option<&Items>, text: &str) -> Vec<markdown::Block> {
+    items.map_or_else(|| markdown::parse(text), |items| items.parsed(text))
 }
 
 /// Markdown that draws the items it names as their chips.
@@ -1338,7 +1679,7 @@ fn user_message(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), ope
     }
     // Its words, in the order they were written.
     let inline = looks.items.as_ref().map(|items| items.inline());
-    let shown = said(&parts.words, &parts.pasted, &|text| labeled(looks.items.as_deref(), text, false).into_owned());
+    let shown = said(&parts.words, &parts.pasted, &|text| labeled(looks.items.as_deref(), text).into_owned());
     let has_pasted = shown.iter().any(|said| matches!(said, Said::Pasted { .. }));
     let ends_in_box = matches!(shown.last(), Some(Said::Pasted { .. }));
     let blocks: Vec<AnyElement> = shown
@@ -1527,20 +1868,29 @@ fn pasted_box(ix: usize, part: usize, text: String, lines: usize, whole: bool, u
         .into_any_element()
 }
 
+/// What a step drawn as one message did, as its line opens it.
+fn did_in(step: &Step) -> Vec<Did<'_>> {
+    let mut said = None;
+    let mut did = Vec::new();
+    for (n, content) in step.content.iter().enumerate() {
+        match content {
+            Content::Text(text) if !text.trim().is_empty() => said = said.or(Some(text.as_str())),
+            content if listed(content) => did.push(Did { step, n, said: said.take(), at: STEPS + n as u32 }),
+            Content::Tool { .. } => said = None,
+            _ => {}
+        }
+    }
+    did
+}
+
 /// A whole step drawn as one message (a group chat's): its words as one text, what it sent and
-/// showed among them, and one count of its steps at the end, opening each in its place.
+/// showed among them, and one line at the end that counts its steps and opens them above itself.
 fn agent_step(step: &Step, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
     let fold = Fold::Turn(step.id.clone());
     let opened = open.contains(&fold);
     let mut blocks: Vec<AnyElement> = Vec::new();
     let mut files: Vec<crate::shown_files::ViewModel> = Vec::new();
-    let mut did: Vec<AnyElement> = Vec::new();
-    let flush = |files: &mut Vec<crate::shown_files::ViewModel>, did: &mut Vec<AnyElement>, blocks: &mut Vec<AnyElement>| {
-        if !did.is_empty() {
-            let did = std::mem::take(did);
-            blocks.push(div().min_w_0().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border).flex().flex_col().gap(GAP).children(did).into_any_element());
-        }
+    let flush = |files: &mut Vec<crate::shown_files::ViewModel>, blocks: &mut Vec<AnyElement>| {
         if !files.is_empty() {
             blocks.push(crate::shown_files::render_group(&std::mem::take(files), &looks.file_actions, cx));
         }
@@ -1548,38 +1898,39 @@ fn agent_step(step: &Step, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App)
     for (n, content) in step.content.iter().enumerate() {
         match content {
             Content::Text(text) if !text.trim().is_empty() => {
-                flush(&mut files, &mut did, &mut blocks);
+                flush(&mut files, &mut blocks);
                 blocks.push(words_block(step, n, text, sel, looks));
             }
             Content::Tool { .. } if sends(content) => {
-                flush(&mut files, &mut did, &mut blocks);
+                flush(&mut files, &mut blocks);
                 let card_key = format!("{}:{n}", step.id);
                 let nested_sel = |base: &[u32]| sel(&[&[n as u32][..], base].concat());
                 blocks.push(from_agents(&card_key, &sent_letters(step, n), step.time.created, open, toggle.clone(), &Around::none(), &nested_sel, looks, cx));
             }
             _ => match rendered_shown_file(step, n, looks) {
                 Some(file) => files.push(file.clone()),
-                None if opened => did.extend(content_blocks(step, n, n as u32, open, toggle.clone(), false, &Around::none(), sel, looks, cx)),
                 None => {
                     if let Some(made) = made_pictures(step, n, looks, cx) {
-                        flush(&mut files, &mut did, &mut blocks);
+                        flush(&mut files, &mut blocks);
                         blocks.push(made);
                     }
                 }
             },
         }
     }
-    flush(&mut files, &mut did, &mut blocks);
+    flush(&mut files, &mut blocks);
     if step.error.is_some() {
         blocks.push(callout(step, sel(&[NOTICE])));
     }
-    let steps = step.content.iter().filter(|content| is_step(content)).count();
-    if steps > 0 || step.content.iter().any(thinks) {
+    let did = did_in(step);
+    if !did.is_empty() {
+        let steps = did.iter().filter(|did| did.is_step()).count();
+        let list = opened.then(|| opened_steps(&step.id, &did, true, open, toggle.clone(), &Around::none(), sel, looks, cx));
         let mut count = StepCount::new(SharedString::from(format!("steps-{}", step.id)), Some(steps), opened).on_click(move |_, _, cx| toggle(fold.clone(), cx));
         if steps == 0 {
             count = count.saying("Thought");
         }
-        blocks.push(div().flex().child(count).into_any_element());
+        blocks.push(over_line(&step.id, list, div().flex().child(count).into_any_element(), looks));
     }
     div().w_full().min_w_0().flex().flex_col().gap(PARAGRAPHS).children(blocks).into_any_element()
 }
@@ -1639,7 +1990,7 @@ fn posted_letter(step: &Step, parts: &[usize]) -> Option<Letter> {
 
 /// Block `n` of a step's words, as Markdown, with the pictures written in it.
 fn words_block(step: &Step, n: usize, text: &str, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks) -> AnyElement {
-    let mut words = with_items(Markdown::new(SharedString::from(format!("{}:{n}", step.id)), &labeled(looks.items.as_deref(), text, true)).selectable(sel(&[n as u32])), looks);
+    let mut words = with_items(Markdown::from_blocks(SharedString::from(format!("{}:{n}", step.id)), parsed(looks.items.as_deref(), text)).selectable(sel(&[n as u32])), looks);
     // (Pictures written in its words, drawn as the conversation reads them.)
     if text.contains("![") {
         words = words.pictures(crate::pictures::words_pictures(&step.id, n, text, MADE.0, looks));
@@ -1671,7 +2022,8 @@ fn made_pictures(step: &Step, n: usize, looks: &Looks, cx: &App) -> Option<AnyEl
 }
 
 /// A step's thinking or tool step `n`, drawn as item `at` of its row: its line, why it failed and
-/// what it's opened to. `waits`: it's what the conversation waits on you for.
+/// what it's opened to. `waits`: it's what the conversation waits on you for. (A service to sign in
+/// to again and pictures it made aren't here: they stand in the chat.)
 #[allow(clippy::too_many_arguments)]
 fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, waits: bool, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> Vec<AnyElement> {
     let c = &cx.theme().colors;
@@ -1685,28 +2037,19 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             let label = if *done { "Thought" } else { "Thinking" };
             let row = step_row(SharedString::from(format!("think-{key}")), IconName::Sparkle, label.into(), None, false, !*done, false, cx)
                 .trailing(chevron(opened))
-                .into_div(cx)
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.8))
-                .on_click(move |_, _, cx| toggle(fold.clone(), cx));
-            blocks.push(row.into_any_element());
+                .into_div(cx);
+            let row = presses(row, label.into(), Some(opened), move |_, _, cx| toggle(fold.clone(), cx), cx).into_any_element();
+            blocks.push(Reached::new(SharedString::from(format!("reach-{key}")), row, looks.reach.clone()).into_any_element());
             if opened && !text.trim().is_empty() {
-                blocks.push(
-                    div()
-                        .ml(px(7.))
-                        .pl(space::S3)
-                        .border_l_1()
-                        .border_color(c.border_strong)
-                        .text_ui(TypeSize::Small)
-                        .text_color(c.text_muted)
-                        .child(SelectableText::new(SharedString::from(format!("thought-{key}")), text.trim().to_owned()).selectable(Some(sel(&[at]).unit(&[0]))))
-                        .into_any_element(),
-                );
+                let thought = div().ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border_strong).child(thought_text(&key, text, at, sel, cx)).into_any_element();
+                blocks.push(Opened::new(key, thought, looks.list.clone()).into_any_element());
             }
         }
-        Content::Tool { name, state, title, doing, failure, .. } => {
+        Content::Tool { name, state, title, doing, failure, not_done, .. } => {
             let refused = refused(&step.content[n]);
             let (busy, failed) = call_status(state);
+            // (One you didn't allow is over at once, before its agent says so.)
+            let busy = busy && not_done.is_none();
             // (A message refused before anything was sent is no failure: one quiet line, who it
             // was for and the box's words, and nothing to open, never the tool's own reply.)
             let failed = failed && step_failed(&step.content[n]);
@@ -1714,6 +2057,11 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             if let Some(refused) = refused {
                 pres.label = format!("To {} · {}", refused.target, refused.words).into();
                 pres.target = None;
+            }
+            // What you didn't allow never ran: its box's words for that, and nothing to open.
+            if let Some(not_done) = not_done {
+                pres.label = not_done.clone().into();
+                pres.target = pres.target.filter(|_| crate::tool_step::is_engine_tool(name));
             }
             let failure = failure.as_ref().filter(|_| failed);
             // A failed step's row is its box's one short line; all it said shows once it's opened
@@ -1727,7 +2075,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                     command: state.pointer("/input/command").and_then(Value::as_str).map(|command| command.trim().to_owned()),
                     text: failure.error.clone(),
                 }),
-                _ if refused.is_some() => None,
+                _ if refused.is_some() || not_done.is_some() => None,
                 _ => details(name, state),
             };
             let error = match failure {
@@ -1737,14 +2085,26 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             };
             let fold = Fold::Step(step.id.clone(), n);
             // (What it brought back for itself shows once it's opened, and so does why it failed.)
-            let opens = shown.is_some() || error.is_some() || pictures::has_own(name, state);
+            let opens = shown.is_some() || error.is_some() || not_done.is_none() && pictures::has_own(name, state);
             let opened = opens && open.contains(&fold);
             // A file it read or changed opens in its own tab in the side panel, by its name.
             let file = looks.file_actions.preview_file.clone().and_then(|preview| step_file(name, state).map(|path| (path, preview)));
             let target = if file.is_some() { None } else { pres.target.clone() };
             // A Work Queue step's item, as its chip in its row ("Updated [○ #954 Remove slash…]").
-            let item = (failure.is_none()).then(|| crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(&step.content[n]))).flatten()
+            let item = (failure.is_none() && not_done.is_none()).then(|| crate::tool_step::queue_item(name, state, crate::tool_step::Told::of(&step.content[n]))).flatten()
                 .and_then(|number| looks.items.as_ref().and_then(|items| Some((items.row_chip(number, &key, cx)?, number))));
+            let mut said = [Some(&pres.label), pres.target.as_ref()].into_iter().flatten().map(|words| words.as_ref()).collect::<Vec<_>>().join(" ");
+            // What you answered when it asked, in the box's words.
+            let you_answered = match &step.content[n] {
+                Content::Tool { you_answered, .. } => you_answered.clone(),
+                _ => None,
+            };
+            if let Some(answer) = &you_answered {
+                said.push_str(&format!(". {answer}"));
+            }
+            if failed && failure.is_none() {
+                said.push_str(", failed");
+            }
             let mut row = match item {
                 Some((chip, number)) => {
                     let named = format!("#{number}");
@@ -1769,6 +2129,10 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             if let (Some((path, preview)), Some(named)) = (file, pres.target.clone()) {
                 row = row.trailing(file_link(SharedString::from(format!("tool-file-{key}")), named, path, preview, cx));
             }
+            if let Some(answer) = you_answered {
+                let selector = format!("tool-answered-{key}");
+                row = row.trailing(div().flex_none().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(answer).into_any_element());
+            }
             // One with something to show opens to it.
             if opens {
                 if let Some((added, removed)) = shown.as_ref().and_then(Details::counts) {
@@ -1777,19 +2141,17 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                         Some(show) => {
                             let selector = format!("tool-changes-{key}");
                             let hover = c.hover;
-                            div()
+                            let changes = div()
                                 .id(SharedString::from(format!("tool-changes-{key}")))
                                 .debug_selector(move || selector)
                                 .px(space::S1)
-                                .rounded(radius::SMALL)
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(hover))
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    show(window, cx);
-                                })
-                                .child(counts(added, removed, cx))
-                                .into_any_element()
+                                .child(counts(added, removed, cx));
+                            let show = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                cx.stop_propagation();
+                                show(window, cx);
+                            };
+                            presses(changes, "Show changes".into(), None, show, cx).into_any_element()
                         }
                         None => counts(added, removed, cx),
                     });
@@ -1800,15 +2162,11 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             if opens {
                 let toggle = toggle.clone();
                 let fold = fold.clone();
-                row = row
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.8))
-                    .on_click(move |_, _, cx| toggle(fold.clone(), cx));
+                row = presses(row, said.into(), Some(opened), move |_, _, cx| toggle(fold.clone(), cx), cx).hover(|s| s.opacity(0.8));
+            } else {
+                row = row.role(Role::ListItem).aria_label(said);
             }
-            blocks.push(row.into_any_element());
-            if failed && let Some(line) = sign_in_line(&step.content[n], &key, around, cx) {
-                blocks.push(line);
-            }
+            blocks.push(Reached::new(SharedString::from(format!("reach-{key}")), row.into_any_element(), looks.reach.clone()).into_any_element());
             if busy && waits {
                 blocks.push(
                     div()
@@ -1839,7 +2197,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                             .child(SelectableText::new(SharedString::from(format!("error-{key}")), error).selectable(Some(sel(&[at]).unit(&[1]))))
                             .into_any_element()
                     }));
-                blocks.push(guide.into_any_element());
+                blocks.push(Opened::new(key, guide.into_any_element(), looks.list.clone()).into_any_element());
             }
             if opened && !pictures::is_made(name, state) {
                 let prefix = format!("{}:{n}-", step.id);
@@ -1848,11 +2206,122 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                     blocks.push(div().ml(UNDER).child(crate::pictures::pictures(&own, MADE.1, MADE.1, looks, cx)).into_any_element());
                 }
             }
-            blocks.extend(made_pictures(step, n, looks, cx));
         }
         _ => {}
     }
     blocks
+}
+
+/// Something in a row that's pressed, by the pointer (which leaves the keyboard where it was) or
+/// the keyboard. `opened`: whether what it opens is.
+fn presses(row: Stateful<Div>, said: SharedString, opened: Option<bool>, press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> Stateful<Div> {
+    let (accent, wash) = (cx.theme().colors.accent, cx.theme().colors.hover);
+    row.role(Role::Button)
+        .aria_label(said)
+        .when_some(opened, |d, opened| d.aria_expanded(opened))
+        .rounded(radius::SMALL)
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(move |s| kuvo_ui::button::line_focus(s, accent, wash))
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(press)
+}
+
+/// What the agent thought, as it's opened.
+fn thought_text(key: &str, text: &str, at: u32, sel: &dyn Fn(&[u32]) -> Selectable, cx: &App) -> AnyElement {
+    div()
+        .text_ui(TypeSize::Small)
+        .text_color(cx.theme().colors.text_muted)
+        .child(SelectableText::new(SharedString::from(format!("thought-{key}")), text.trim().to_owned()).selectable(Some(sel(&[at]).unit(&[0]))))
+        .into_any_element()
+}
+
+/// Whether all of a turn is thinking: its line says "Thought" and opens to it at once.
+fn only_thought(did: &[Did], whole: bool) -> bool {
+    whole && !did.iter().any(Did::is_step)
+}
+
+/// What a turn did, opened right above its line: its latest steps, one a row, with the way to the
+/// earlier ones on top and, before each run of them, one quiet line of what the agent wrote there.
+#[allow(clippy::too_many_arguments)]
+fn opened_steps(turn: &str, did: &[Did], whole: bool, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let thought = only_thought(did, whole);
+    let first = if thought { 0 } else { first_shown(did, turn, open) };
+    let waits_at = around.waiting.then(|| did.iter().rposition(|did| under_way(&did.step.content[did.n]))).flatten();
+    let mut rows: Vec<AnyElement> = Vec::new();
+    if first > 0 {
+        let words = match did[..first].iter().filter(|did| did.is_step()).count() {
+            1 if whole => "Show 1 earlier step".to_owned(),
+            hidden if whole && hidden > 0 => format!("Show {hidden} earlier steps"),
+            _ => "Show earlier steps".to_owned(),
+        };
+        let (toggle, fold) = (toggle.clone(), Fold::Earlier(turn.to_owned()));
+        let show = Button::new(SharedString::from(format!("earlier-steps-{turn}")), words).ghost().quiet().hanging().keeps_focus().size(ButtonSize::Small).on_click(move |event, window, cx| {
+            // (It goes as they show: the keyboard goes on to the step after it.)
+            if event.is_keyboard() {
+                window.focus_next(cx);
+            }
+            toggle(fold.clone(), cx);
+        });
+        rows.push(Reached::new(SharedString::from(format!("reach-earlier-{turn}")), div().flex().child(show).into_any_element(), looks.reach.clone()).into_any_element());
+    } else if !whole {
+        rows.push(match &around.start {
+            Start::Loading => LoadingLabel::new(SharedString::from(format!("loading-steps-{turn}")), "Loading earlier steps…").flush().into_any_element(),
+            Start::Away(words) => TextRow::wrapping(SharedString::from(format!("away-steps-{turn}")), words.clone())
+                .debug_selector(format!("away-steps-{turn}"))
+                .text_color(c.text_muted)
+                .into_any_element(),
+            Start::Failed(why, again) => {
+                let again = again.clone();
+                let failed = CouldntLoad::new(SharedString::from(format!("failed-steps-{turn}")), "Earlier steps couldn’t be read.").then(why.clone()).on_retry(move |_, _, cx| again(cx)).dense();
+                // (Its words where the steps' are.)
+                div().mx(-space::S2).child(failed).into_any_element()
+            }
+        });
+    }
+    for (at, did) in did.iter().enumerate().skip(first) {
+        let key = format!("{}:{}", did.step.id, did.n);
+        if thought {
+            if let Content::Reasoning { text, .. } = &did.step.content[did.n] {
+                rows.push(thought_text(&key, text, did.at, sel, cx));
+            }
+            continue;
+        }
+        if let Some(said) = did.said.map(|said| markdown::plain_text(&cut(said, SAID))).filter(|said| !said.is_empty()) {
+            let line = TextRow::truncated(SharedString::from(format!("said-{key}")), said.clone()).debug_selector(format!("said-{key}")).text_color(c.text_faint).into_div(cx);
+            rows.push(line.when(!rows.is_empty(), |d| d.pt(space::S1)).role(Role::ListItem).aria_label(said).into_any_element());
+        }
+        rows.extend(content_blocks(did.step, did.n, did.at, open, toggle.clone(), waits_at == Some(at), around, sel, looks, cx));
+    }
+    let selector = format!("did-{turn}");
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .role(Role::List)
+        .aria_label(if thought { "Thought" } else { "Steps" })
+        .min_w_0()
+        .ml(px(7.))
+        .pl(space::S3)
+        .border_l_1()
+        .border_color(c.border)
+        .flex()
+        .flex_col()
+        .gap(GAP)
+        .children(rows)
+        .into_any_element()
+}
+
+/// How much of what the agent wrote its one quiet line is made from: more than the widest shows.
+const SAID: usize = 400;
+
+/// A turn's `line`, with what it opened right above it.
+fn over_line(turn: &str, opened: Option<AnyElement>, line: AnyElement, looks: &Looks) -> AnyElement {
+    let line = Reached::new(SharedString::from(format!("reach-line-{turn}")), line, looks.reach.clone()).into_any_element();
+    match opened {
+        Some(opened) => div().w_full().min_w_0().flex().flex_col().gap(GAP).child(opened).child(line).into_any_element(),
+        None => line,
+    }
 }
 
 /// Whether a tool step is under way, and whether it failed, as the engine says.
@@ -1866,13 +2335,11 @@ fn last_running_tool(items: &[(Rc<Step>, usize)]) -> Option<usize> {
     items.iter().rposition(|(step, n)| matches!(&step.content[*n], Content::Tool { state, .. } if call_status(state).0))
 }
 
-/// What the agent did between its words. Folded, only what's for you: what it showed or made, the
-/// step it waits on you for, the failed one its turn ended on (`ended_on`), and a service to sign in
-/// to again; none where there's nothing of it.
-/// `opened`: each step, along a line, in its place under the words it came after.
+/// What the agent did between its words, in the chat: only what's for you. What it showed or made, a
+/// service to sign in to again and, until the turn's steps are `opened` above its line, the step it
+/// waits on you for and the failed one its turn ended on (`ended_on`). None where there's none of it.
 #[allow(clippy::too_many_arguments)]
 fn steps(items: &[(Rc<Step>, usize)], opened: bool, ended_on: Option<usize>, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> Option<AnyElement> {
-    let c = &cx.theme().colors;
     let waits_at = around.waiting.then(|| last_running_tool(items)).flatten();
     let mut files: Vec<crate::shown_files::ViewModel> = Vec::new();
     let mut did: Vec<AnyElement> = Vec::new();
@@ -1887,28 +2354,26 @@ fn steps(items: &[(Rc<Step>, usize)], opened: bool, ended_on: Option<usize>, ope
     for (at, (step, n)) in items.iter().enumerate() {
         if let Some(file) = rendered_shown_file(step, *n, looks) {
             files.push(file.clone());
-        } else if opened || waits_at == Some(at) || ended_on == Some(at) {
-            did.extend(content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), around, sel, looks, cx));
-        } else {
-            let content = &step.content[*n];
-            if step_failed(content) && matches!(content, Content::Tool { integration: Some(id), .. } if signed.insert(id)) {
-                did.extend(sign_in_line(content, &format!("{}:{n}", step.id), around, cx));
-            }
-            did.extend(made_pictures(step, *n, looks, cx));
+            continue;
         }
+        if !opened && (waits_at == Some(at) || ended_on == Some(at)) {
+            did.extend(content_blocks(step, *n, at as u32, open, toggle.clone(), waits_at == Some(at), around, sel, looks, cx));
+        }
+        let content = &step.content[*n];
+        if step_failed(content) && matches!(content, Content::Tool { integration: Some(id), .. } if ended_on == Some(at) || signed.insert(id)) {
+            did.extend(sign_in_line(content, &format!("{}:{n}", step.id), around, cx));
+        }
+        did.extend(made_pictures(step, *n, looks, cx));
     }
     if did.is_empty() && files.is_empty() {
         return None;
     }
-    let did = (!did.is_empty()).then(|| {
-        let did = div().min_w_0().flex().flex_col().gap(GAP).children(did);
-        if opened { did.ml(px(7.)).pl(space::S3).border_l_1().border_color(c.border) } else { did.w_full() }
-    });
+    let did = (!did.is_empty()).then(|| div().w_full().min_w_0().flex().flex_col().gap(GAP).children(did));
     let files = (!files.is_empty()).then(|| crate::shown_files::render_group(&files, &looks.file_actions, cx));
     Some(div().w_full().min_w_0().flex().flex_col().gap(GAP).children(did).children(files).into_any_element())
 }
 
-/// The one row under a finished turn: how many steps it took, which it opens in their places, and
+/// The one line under a finished turn: how many steps it took, which it opens above itself, and
 /// the files it changed, opening its changes.
 fn turn_count(count: &TurnCount, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + 'static, looks: &Looks, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
@@ -1924,10 +2389,13 @@ fn turn_count(count: &TurnCount, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mu
         };
         let (added, removed) = count.changed.iter().fold((0, 0), |(a, r), (_, added, removed)| (a + added, r + removed));
         let selector = format!("changed-{}", count.turn);
+        let said = format!("Changed {what}, {added} added, {removed} removed");
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .min_w_0()
+            .mx(-space::S1)
+            .px(space::S1)
             .flex()
             .items_center()
             .gap(space::S1)
@@ -1936,7 +2404,7 @@ fn turn_count(count: &TurnCount, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mu
             .child(div().flex_none().child("Changed"))
             .child(div().min_w_0().truncate().text_color(c.text_muted).child(what))
             .child(counts(added, removed, cx))
-            .when_some(looks.file_actions.show_changes.clone(), |d, show| d.cursor_pointer().hover(|s| s.opacity(0.8)).on_click(move |_, window, cx| show(window, cx)))
+            .when_some(looks.file_actions.show_changes.clone(), |d, show| presses(d, said.into(), None, move |_, window, cx| show(window, cx), cx).hover(|s| s.opacity(0.8)))
     });
     div().h(working_line_height()).w_full().min_w_0().flex().items_center().gap(space::S3).child(steps).children(changed).into_any_element()
 }
@@ -2260,7 +2728,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
         };
         let said = whole.then(|| {
             let selector = format!("{id}-said");
-            let words = body.take().filter(|_| n == 0).unwrap_or_else(|| with_items(Markdown::new(SharedString::from(format!("{id}-said")), &labeled(looks.items.as_deref(), &letter.said, true)).selectable(sel(&[n as u32])), looks).into_any_element());
+            let words = body.take().filter(|_| n == 0).unwrap_or_else(|| with_items(Markdown::from_blocks(SharedString::from(format!("{id}-said")), parsed(looks.items.as_deref(), &letter.said)).selectable(sel(&[n as u32])), looks).into_any_element());
             div().debug_selector(move || selector).min_w_0().border_l_2().border_color(c.border).pl(SET_IN - px(2.)).child(words)
         });
         // (Its box's words alone say it: "It wasn't delivered.")
@@ -2458,17 +2926,25 @@ fn step_file(name: &str, state: &Value) -> Option<String> {
 /// A file's name in a step, opening it in its own tab in the side panel.
 fn file_link(id: SharedString, name: SharedString, path: String, open: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)>, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let (faint, text) = (c.text_faint, c.text);
+    let (faint, text, accent, wash) = (c.text_faint, c.text, c.accent, c.hover);
     let selector = id.to_string();
     div()
         .id(id)
         .debug_selector(move || selector)
         .min_w_0()
+        .mx(-space::S1)
+        .px(space::S1)
         .truncate()
         .text_ui(TypeSize::Small)
         .text_color(faint)
+        .rounded(radius::SMALL)
         .cursor_pointer()
+        .role(Role::Link)
+        .aria_label(name.clone())
+        .tab_index(0)
         .hover(move |s| s.text_color(text).underline())
+        .focus_visible(move |s| kuvo_ui::button::line_focus(s, accent, wash))
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             open(&path, window, cx);
@@ -2679,6 +3155,38 @@ fn turn_end(line: &str, danger: bool, cx: &App) -> AnyElement {
     div().flex().justify_center().text_ui(TypeSize::Caption).text_color(color).child(line.to_owned()).into_any_element()
 }
 
+/// What you answered, under what you were asked, with the way to change it.
+fn your_answer(id: &str, answer: &kuvo_box::messages::YourAnswer, words: AnyElement, around: &Around, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let change = around.records.as_ref().filter(|_| answer.change.is_some()).map(|records| {
+        let (change, which, selector) = (records.change.clone(), id.to_owned(), format!("answer-change-{id}"));
+        div().debug_selector({ let selector = selector.clone(); move || selector }).child(
+            Button::new(SharedString::from(selector), "Change")
+                .ghost()
+                .size(ButtonSize::Small)
+                .accessible_name(format!("Change your answer to {}", answer.title))
+                .on_click(move |_, window, cx| change(&which, window, cx)),
+        )
+    });
+    let selector = format!("answer-asked-{id}");
+    div().w_full().min_w_0().flex().flex_col().items_end().gap(space::S1)
+        .child(div().debug_selector(move || selector).max_w(gpui::relative(0.8)).text_ui(TypeSize::Caption).text_color(c.text_faint).text_right().child(answer.title.clone()))
+        .child(words)
+        .children(change)
+        .into_any_element()
+}
+
+/// Where something was asked that's answered further down: it shows the answer.
+fn asked_line(key: &str, line: &str, answer: &str, around: &Around) -> AnyElement {
+    let selector = SharedString::from(format!("asked-{key}"));
+    let button = Button::new(selector.clone(), line.to_owned()).ghost().size(ButtonSize::Small).icon(IconName::Question).accessible_name(format!("{line}. Show your answer"));
+    let button = match around.records.as_ref().map(|records| records.reveal.clone()) {
+        Some(reveal) => { let answer = answer.to_owned(); button.on_click(move |_, _, cx| reveal(&answer, cx)) }
+        None => button,
+    };
+    div().debug_selector(move || selector.to_string()).w_full().min_w_0().flex().child(button).into_any_element()
+}
+
 fn quiet_line(words: String, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     div().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element()
@@ -2689,18 +3197,18 @@ pub(crate) fn working_room() -> gpui::Pixels {
     working_line_height() + space::S5
 }
 
-/// The one line of a run under way: what it's doing, for how long, and its steps so far, opening
-/// them in their places.
+/// The one line of a run under way: what it's doing and for how long; and in a session its steps so
+/// far, opening them above it. (A bot's chat isn't about its steps.)
 fn working(live: &Live, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + 'static, around: &Around) -> AnyElement {
-    let steps = live.turn.clone().filter(|_| live.steps != Some(0)).map(|turn| {
+    let steps = live.turn.clone().filter(|_| live.steps != Some(0) && matches!(around.worker, Worker::Agent(_))).map(|turn| {
         let fold = Fold::Turn(turn);
         StepCount::new("steps-now", live.steps, open.contains(&fold)).on_click(move |_, _, cx| toggle(fold.clone(), cx))
     });
-    let line = match &around.instead {
-        Some((mark, title)) => WorkingLine::new("working-row", around.worker.clone(), *mark, title.clone()),
-        None => WorkingLine::new("working-row", around.worker.clone(), live.mark, live.title.clone()).since(live.since),
+    let (look, words) = match &around.instead {
+        Some((look, title)) => (*look, LineWords::plain(title.clone())),
+        None => (live.look, live.words.clone()),
     };
-    line.steps(steps).into_any_element()
+    WorkingLine::new("working-row", around.worker.clone(), look, words).nods(live.nods).steps(steps).into_any_element()
 }
 
 #[cfg(test)]
@@ -2727,7 +3235,7 @@ mod tests {
     }
 
     fn says(rows: &[Entry]) -> &str {
-        &live(rows).title
+        &live(rows).words.object
     }
 
     /// Each turn's count: its row, and how many steps it says.
@@ -3223,6 +3731,22 @@ mod tests {
         ));
         assert_eq!(keys(&rows), ["u1", "a1", "a2", "a3"]);
         assert_eq!(reply_ends(&rows), [None, Some(2), Some(2), Some(3)]);
+    }
+
+    /// An offer that ended by itself leaves its line where it ended, until it's answered after all.
+    #[test]
+    fn an_offer_nobody_answered_leaves_a_line_until_its_answered() {
+        let record = |words: &str| json!({ "kuvo": { "notice": true, "proposal": { "id": "prp_1", "kind": "skill", "title": "Release checklist", "words": words, "again": "Show Again" } } });
+        let mut messages = json!([
+            { "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Ship it" },
+            step("a1", 2.0, json!([{ "type": "text", "text": "Done." }])),
+            { "type": "synthetic", "id": "s1", "time": { "created": 3 }, "text": "Release checklist: not added, no answer in 3 days.", "metadata": record("Not added: no answer in 3 days") },
+        ]);
+        let (rows, _) = entries(conversation(messages.clone(), false, None));
+        assert_eq!(keys(&rows), ["u1", "a1", "s1"]);
+        assert!(matches!(&rows[2], Entry::Proposed { record, .. } if record.words == "Not added: no answer in 3 days" && record.again.is_some()));
+        messages.as_array_mut().unwrap().push(json!({ "type": "user", "id": "u2", "time": { "created": 4 }, "text": "Added.", "metadata": record("Added.") }));
+        assert_eq!(keys(&entries(conversation(messages, false, None)).0), ["u1", "a1", "u2"]);
     }
 
     #[test]

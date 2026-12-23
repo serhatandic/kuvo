@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "id": "prp_h4bVZXbVg45T",
+  "revision": "sSdV2al63K02",
+  "session": "ses_golden",
+  "at": 1798029038429,
+  "kind": "bot",
+  "key": "make:bot_9sg3skc9hp",
+  "title": "Scout",
+  "declined": "The bot Scout wasn’t created.",
+  "declinedWords": "Not created",
+  "payload": {
+    "plan": {
+      "id": "bot_9sg3skc9hp",
+      "name": "Scout",
+      "job": {
+        "line": "Watch the release board and tell me what slipped",
+        "details": "Watch the release board and tell me what slipped.\n\nLook at every open release. Never change one."
+      },
+      "look": {
+        "color": "mint",
+        "shape": "round",
+        "face": "curious"
+      },
+      "modelWords": "ACP Test · Default",
+      "model": {
+        "providerID": "grok-cli",
+        "id": "acp-test"
+      }
+    },
+    "do": "make",
+    "session": "ses_golden",
+    "at": 1798029038420,
+    "asker": null
+  }
+}

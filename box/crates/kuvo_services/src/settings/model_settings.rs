@@ -66,18 +66,18 @@ const MODELS: &[(&str, &[&str], &str, &str, &str)] = &[
         "The session’s model",
     ),
     (
-        SUGGESTIONS,
-        &[suggestions::SETTING],
-        "Next prompt suggestions",
-        "Recent messages go to the model you pick. Each suggestion uses a little of its plan.",
-        "Off",
-    ),
-    (
         "subagent-model",
         &["subagent_model"],
         "Subagents use",
         "For the parts of a task an agent hands off, in every session here.",
         "Same as the conversation",
+    ),
+    (
+        SUGGESTIONS,
+        &[suggestions::SETTING],
+        "Suggest what to write next",
+        "Recent messages go to the model you pick. Each suggestion uses a little of its plan.",
+        "Off",
     ),
 ];
 
@@ -258,7 +258,8 @@ pub async fn usage(ctx: &Context) -> Value {
     };
     let data = answer.get("data").unwrap_or(&answer);
     let notifications = notifications(data).unwrap_or_default();
-    let can = if ctx.settings.setup.usage_setup().is_some_and(|setup| !setup.primary) {
+    // (An agent's change is sent to the main computer: `change_usage`.)
+    let can = if !ctx.for_agent && ctx.settings.setup.usage_setup().is_some_and(|setup| !setup.primary) {
         json!({"why":"Change your setup’s usage settings on its main computer."})
     } else { json!(true) };
     let rows = NOTICES.iter().map(|(id,title,line)| {
@@ -337,6 +338,15 @@ pub async fn usage(ctx: &Context) -> Value {
     );
     result
 }
+/// Keeps one of the usage settings (`part`), whole. On a computer that isn't its setup's main one
+/// an agent's change goes to the main computer, which keeps it for them all.
+async fn keep_usage(ctx: &Context, part: &str, value: Value, based: &Value) -> Result<Value, Refusal> {
+    if ctx.for_agent && ctx.settings.setup.usage_setup().is_some_and(|setup| !setup.primary) {
+        return ctx.settings.usage.save_part(part, value, based).await;
+    }
+    ctx.ask(Method::PUT, USAGE, Some(json!({part:value,"based":{part:based}}))).await
+}
+
 pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
     let id = at["id"].as_str().ok_or_else(no_action)?;
     if id.starts_with("cap-") {
@@ -360,7 +370,7 @@ pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<()
             "weekly" => threshold.weekly = percent,
             _ => return Err(no_action()),
         }
-        let answer = ctx.ask(Method::PUT, USAGE, Some(json!({"pauseCaps":caps,"based":{"pauseCaps":at["based"]}}))).await?;
+        let answer = keep_usage(ctx, "pauseCaps", json!(caps), &at["based"]).await?;
         if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|part|part == "pauseCaps")) {
             return Err(stale(usage(ctx).await));
         }
@@ -381,13 +391,7 @@ pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<()
         return Err(stale(usage(ctx).await));
     }
     notifications[id] = value.clone();
-    let answer = ctx
-        .ask(
-            Method::PUT,
-            USAGE,
-            Some(json!({"notifications":notifications,"based":{"notifications":at["based"]}})),
-        )
-        .await?;
+    let answer = keep_usage(ctx, "notifications", notifications, &at["based"]).await?;
     if answer["data"]["stale"]
         .as_array()
         .is_some_and(|parts| parts.iter().any(|part| part == "notifications"))
@@ -482,6 +486,19 @@ pub async fn act_account(
     Ok(())
 }
 
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub(super) const MODEL_MARKS: &[Marked] = &[
+    does("new-model", None),
+    does("title-model", None),
+    does("subagent-model", None),
+];
+
+pub(super) const USAGE_MARKS: &[Marked] = &[
+    does("underTenPercent", None),
+    asks("cap-default-*", None),
+    asks("cap-account-*", None),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,10 +526,10 @@ mod tests {
         use kuvo_agents::suggestions::Held;
         let offered = json!({"known":{"engine":true},"models":[{"providerID":"codex-cli","id":"astra","name":"GPT-6 Astra"}],"providers":[]});
         let rows = model_rows(&json!({}), Some(&offered), None);
-        assert_eq!(rows.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), ["new-model", "title-model", "suggestion-model", "subagent-model"]);
-        assert_eq!((rows[2]["words"].as_str(), rows[2]["choices"][0]["title"].as_str()), (Some("Off"), Some("Off")));
+        assert_eq!(rows.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), ["new-model", "title-model", "subagent-model", "suggestion-model"]);
+        assert_eq!((rows[3]["words"].as_str(), rows[3]["choices"][0]["title"].as_str()), (Some("Off"), Some("Off")));
         let rows = model_rows(&json!({"suggestion_model":"codex-cli/astra"}), Some(&offered), None);
-        assert_eq!(rows[2]["words"], "GPT-6 Astra");
+        assert_eq!(rows[3]["words"], "GPT-6 Astra");
         let said = |standing: Standing| suggestions_stopped(&standing, "this Mac", |_| "Thursday at 09:00".into());
         assert!(said(Standing::Off).is_none() && said(Standing::Ready).is_none());
         let (words, action) = said(Standing::SignedOut { provider: "codex-cli".into(), name: "Codex".into() }).unwrap();

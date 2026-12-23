@@ -154,21 +154,6 @@ fn a_bare_refusal_names_the_computer_without_a_status_code(cx: &mut TestAppConte
 
 
 #[gpui::test]
-fn opening_a_remote_session_before_its_first_reply_tells_its_computer(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.share_setup_lists();
-    let devbox = stand_in.peer_box("key_devbox").unwrap();
-    devbox.set_facts("ses_invoices", |facts| {
-        facts["line"] = serde_json::json!(["ses_lead"]);
-        facts["running"] = true.into();
-        facts.as_object_mut().unwrap().remove("unread");
-    });
-    let (_workspace, cx) = open(cx, stand_in);
-    click(cx, "session-project-ses_invoices");
-    assert_eq!(devbox.seen_at("POST", "kuvo/sessions/ses_invoices/read").len(), 1);
-}
-
-#[gpui::test]
 fn the_rail_opens_an_unread_conversation_in_a_folded_remote_project(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();

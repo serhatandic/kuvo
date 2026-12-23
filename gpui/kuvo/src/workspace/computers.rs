@@ -565,7 +565,7 @@ impl Workspace {
             if let Some(view) = self.area_view(Area::Settings).cloned() {
                 view.update(cx, |view, cx| {
                     view.set_joining(said.joining, cx);
-                    view.set_said(said.setup_update, said.main_computer, said.offer_sandbox, cx);
+                    view.set_said(said.setup_update, cx);
                 });
             }
             said.computers

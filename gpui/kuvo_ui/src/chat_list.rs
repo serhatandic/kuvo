@@ -8,16 +8,19 @@
 //! - Scroll up and it stays exactly where you left it while text keeps arriving.
 //! - While you're away from the bottom, a button jumps back to the latest; it says "New
 //!   messages" if something arrived since you scrolled up.
+//! - Open or close something above what you pressed ([`ChatListState::hold`]) and what you pressed
+//!   stays under the pointer. So does something that opens under itself
+//!   ([`ChatListState::hold_above`]), also at the latest message.
 //! - Messages can be any height and change height; only those near the view are laid out.
 //!
 //! The list itself is GPUI's `list` (Apache-2.0), which keeps the scroll anchored to an item and
 //! can follow its tail; this block adds the conversation's behaviour and look around it.
 
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::{cell::{Cell, RefCell}, ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Element, ElementId, FollowMode, GlobalElementId, InspectorElementId, LayoutId, InteractiveElement, IntoElement, ListAlignment,
-    ListState, ParentElement, Pixels, RenderOnce, Styled, Window, canvas, div, list, px,
+    ListState, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, list, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -36,7 +39,19 @@ pub struct ChatListState {
     /// The height of what floats over the list's bottom (the composer, and what's stacked on it).
     inset: Rc<Cell<Pixels>>,
     /// How much of that height the last message doesn't make way for ([`ChatListState::docked_holding`]).
-    held: Rc<Cell<Pixels>>,
+    covered: Rc<Cell<Pixels>>,
+    /// The message whose end stays where it is at the next layout, and how far down the view that is.
+    held: Rc<Cell<Option<(usize, Pixels)>>>,
+    /// Room over the first message, so one held in a conversation shorter than the view stays where
+    /// it is. Gone once the reader's back at the latest.
+    lead: Rc<Cell<Pixels>>,
+    /// Whether the next layout is the first since a message was held away from the latest.
+    left: Rc<Cell<bool>>,
+    /// What was last opened under its line, by its [`Opened`]'s key, and how high it was as last
+    /// laid out (none until it is).
+    opened: Rc<RefCell<Option<(SharedString, Option<Pixels>)>>>,
+    /// The room [`ChatList`] was given over the first message and under the last.
+    spaces: Rc<Cell<(Pixels, Pixels)>>,
     /// Measures the messages again when the text size changes, while the list is kept.
     _sized: Rc<gpui::Subscription>,
 }
@@ -60,7 +75,7 @@ impl ChatListState {
             }
             view.update(cx, |_, cx| cx.notify()).ok();
         });
-        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), held: Rc::new(Cell::new(px(0.))), _sized: sized }
+        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), _sized: sized }
     }
 
     /// Put inside what floats over the list's bottom, filling it: measures its height as it's laid
@@ -80,7 +95,7 @@ impl ChatListState {
     /// once the composer is laid out): that much of it covers the gap under the message instead of
     /// moving it. No more than that gap, or it would cover the message's words.
     pub fn docked_holding(&self, transcript: AnyElement, composer: AnyElement, hold: impl Fn(&mut Window, &mut App) -> Pixels + 'static) -> impl IntoElement {
-        Docked { transcript, composer, inset: self.inset.clone(), held: self.held.clone(), hold: Box::new(hold) }
+        Docked { transcript, composer, inset: self.inset.clone(), covered: self.covered.clone(), hold: Box::new(hold) }
     }
 
     /// How much of the list's bottom is under what floats over it.
@@ -106,6 +121,122 @@ impl ChatListState {
         }
     }
 
+    /// Message `ix` was pressed at its end, and it or those above it are about to change height: keep
+    /// its end where it is. Call it before [`Self::changed`]. (At the latest it stays by itself: the
+    /// list keeps to its end.)
+    pub fn hold(&self, ix: usize) {
+        if let Some(place) = self.place(ix) {
+            self.hold_at(ix, place.end);
+        }
+    }
+
+    /// Where message `ix` is, down the view from its top; none while following the latest, or where
+    /// it isn't laid out.
+    pub fn place(&self, ix: usize) -> Option<Range<Pixels>> {
+        if self.list.is_following_tail() {
+            return None;
+        }
+        let message = self.list.bounds_for_item(ix)?;
+        let top = self.list.viewport_bounds().top() - self.lead.get();
+        Some(message.top() - top..message.bottom() - top)
+    }
+
+    /// How far down the view its messages show: to what floats over its bottom.
+    pub fn shown_height(&self) -> Pixels {
+        self.list.viewport_bounds().size.height - self.spaces.get().0 - self.inset.get()
+    }
+
+    /// Message `ix`'s end goes `end` down the view (as [`Self::place`] says it) at the next layout:
+    /// for one held through [`Self::sync_rows`].
+    pub fn hold_at(&self, ix: usize, end: Pixels) {
+        self.held.set(Some((ix, end)));
+    }
+
+    /// Something in a message was pressed and what's under it is about to change height: keep it,
+    /// and all above it, where it is. Call it before [`Self::changed`]. (Away from the latest the
+    /// list does by itself; at the latest this stops following.)
+    pub fn hold_above(&self) {
+        let count = self.item_count();
+        if !self.list.is_following_tail() || count == 0 {
+            return;
+        }
+        let (over, under) = self.spaces.get();
+        let room = self.list.viewport_bounds().size.height - over - under - self.inset.get();
+        self.list.scroll_to(gpui::ListOffset { item_ix: count, offset_in_item: px(0.) });
+        self.list.scroll_by(-room);
+        // (Shorter than the view, it sits at its bottom: the room over it stays.)
+        let top = self.list.logical_scroll_top();
+        let short = if top.item_ix == 0 && top.offset_in_item <= px(0.) {
+            self.list.bounds_for_item(count - 1).map(|last| room - (last.bottom() - self.list.viewport_bounds().top()))
+        } else {
+            None
+        };
+        self.lead.set(short.unwrap_or_default().max(px(0.)));
+        self.left.set(true);
+    }
+
+    /// Scrolls so the held message's end is where it was: measures from it up to the view's top, as
+    /// the list keeps its place by the message there.
+    fn keep_held(&self, bounds: Bounds<Pixels>, render: &mut RenderItem, window: &mut Window, cx: &mut App) {
+        let Some((ix, mut above)) = self.held.take().filter(|(ix, _)| *ix < self.item_count()) else { return };
+        self.left.set(true);
+        let space = gpui::size(gpui::AvailableSpace::Definite(bounds.size.width), gpui::AvailableSpace::MinContent);
+        let mut top = ix + 1;
+        while top > 0 && (above > px(0.) || top > ix) {
+            top -= 1;
+            above -= render(top, window, cx).layout_as_root(space, window, cx).height;
+        }
+        self.lead.set(above.max(px(0.)));
+        self.list.scroll_to(gpui::ListOffset { item_ix: top, offset_in_item: (-above).max(px(0.)) });
+    }
+
+    /// Something is about to open under the line that was pressed, drawn in an [`Opened`] of this
+    /// `key`: the line stays where it is ([`Self::hold_above`]), or goes up just as far as what
+    /// opened needs to show, then and as it grows (a command printing), until it's scrolled away.
+    pub fn open_under(&self, key: impl Into<SharedString>) {
+        self.hold_above();
+        self.opened.replace(Some((key.into(), None)));
+    }
+
+    /// Where what floats over the list begins, in the window.
+    fn shown_bottom(&self) -> Pixels {
+        self.list.viewport_bounds().top() + self.spaces.get().0 + self.shown_height()
+    }
+
+    /// What opened is laid out `height` high: how high it was, if it's new (0) or grew.
+    fn grew(&self, key: &SharedString, height: Pixels) -> Option<Pixels> {
+        let mut opened = self.opened.borrow_mut();
+        let (_, last) = opened.as_mut().filter(|(opened, _)| opened == key)?;
+        let before = last.replace(height).unwrap_or_default();
+        (height > before).then_some(before)
+    }
+
+    /// Scrolls just as far as shows what opened at `bounds`, its line over it still in view; not
+    /// when its end, `before` high, was already scrolled away.
+    fn reveal(&self, bounds: Bounds<Pixels>, before: Pixels) {
+        if before > px(0.) && bounds.top() + before > self.shown_bottom() {
+            return;
+        }
+        let top = self.list.viewport_bounds().top() + self.spaces.get().0;
+        let hidden = bounds.bottom() + space::S2 - self.shown_bottom();
+        let room = bounds.top() - space::S8 - top;
+        let by = hidden.min(room);
+        if by > px(0.) {
+            self.scroll_by(by);
+        }
+    }
+
+    /// Scrolls just as far as shows `bounds` (in the window) clear of what floats over the list.
+    pub fn show(&self, bounds: Bounds<Pixels>) {
+        let top = self.list.viewport_bounds().top() + self.spaces.get().0;
+        let bottom = top + self.shown_height();
+        if bounds.top() < top + space::S2 {
+            self.scroll_by(bounds.top() - top - space::S2);
+        } else if bounds.bottom() > bottom - space::S2 {
+            self.scroll_by(bounds.bottom() - bottom + space::S2);
+        }
+    }
+
     /// Late-arriving decorations changed how rows lay out.
     pub fn remeasure(&self) {
         self.list.remeasure_items(0..self.item_count());
@@ -126,6 +257,7 @@ impl ChatListState {
             }
         };
         if prefix != end || prefix != next {
+            self.held.take();
             if (prefix..end).contains(&top)
                 && let Some(at) = (prefix..next).find(|&i| key(&new[i]) == key(&old[top]))
             {
@@ -231,7 +363,7 @@ impl ChatListState {
         }
         let view = self.list.viewport_bounds();
         match self.list.bounds_for_item(count - 1) {
-            Some(last) => last.bottom() > view.bottom() - self.inset.get() + self.held.get() + px(1.),
+            Some(last) => last.bottom() > view.bottom() - self.inset.get() + self.covered.get() + px(1.),
             None => true,
         }
     }
@@ -271,7 +403,7 @@ struct Docked {
     transcript: AnyElement,
     composer: AnyElement,
     inset: Rc<Cell<Pixels>>,
-    held: Rc<Cell<Pixels>>,
+    covered: Rc<Cell<Pixels>>,
     hold: Box<dyn Fn(&mut Window, &mut App) -> Pixels>,
 }
 
@@ -293,7 +425,7 @@ impl Element for Docked {
         // The transcript still fills the viewport and scrolls under the composer.
         // Its list reads the inset during layout, before either is painted.
         self.inset.set(window.layout_bounds(*composer).size.height);
-        self.held.set((self.hold)(window, cx));
+        self.covered.set((self.hold)(window, cx));
         self.transcript.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
         self.composer.prepaint(window, cx);
     }
@@ -301,6 +433,89 @@ impl Element for Docked {
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut LayoutId, _: &mut (), window: &mut Window, cx: &mut App) {
         self.transcript.paint(window, cx);
         self.composer.paint(window, cx);
+    }
+}
+
+/// What a line in a list's message opened to, right under it: brought into view as it opens and
+/// grows (see [`ChatListState::open_under`]).
+#[derive(IntoElement)]
+pub struct Opened {
+    key: SharedString,
+    child: AnyElement,
+    list: Option<ChatListState>,
+}
+
+impl Opened {
+    pub fn new(key: impl Into<SharedString>, child: AnyElement, list: Option<ChatListState>) -> Self {
+        Self { key: key.into(), child, list }
+    }
+}
+
+impl RenderOnce for Opened {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let key = self.key;
+        let Some(list) = self.list.filter(|list| list.opened.borrow().as_ref().is_some_and(|(opened, _)| *opened == key)) else { return self.child };
+        let shown = canvas(move |bounds, window, cx| {
+            if let Some(before) = list.grew(&key, bounds.size.height) {
+                let window = window.window_handle();
+                cx.defer(move |cx| {
+                    list.reveal(bounds, before);
+                    window.update(cx, |_, window, _| window.refresh()).ok();
+                });
+            }
+        }, |_, _, _, _| {});
+        div().relative().w_full().min_w_0().child(self.child).child(shown.absolute().inset_0()).into_any_element()
+    }
+}
+
+/// Told where something is as the keyboard reaches it.
+pub type OnReach = Rc<dyn Fn(Bounds<Pixels>, &mut App)>;
+
+/// Something in a list's message the keyboard can reach: as Tab comes to what's in it, `on_reach` is
+/// told where it is, to bring it into view ([`ChatListState::show`]). A press leaves the keyboard
+/// where it was.
+#[derive(IntoElement)]
+pub struct Reached {
+    id: ElementId,
+    child: AnyElement,
+    on_reach: Option<OnReach>,
+}
+
+impl Reached {
+    pub fn new(id: impl Into<ElementId>, child: AnyElement, on_reach: Option<OnReach>) -> Self {
+        Self { id: id.into(), child, on_reach }
+    }
+}
+
+impl RenderOnce for Reached {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(on_reach) = self.on_reach else { return self.child };
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| (cx.focus_handle(), false));
+        let (focus, was) = state.read(cx).clone();
+        let reached = focus.contains_focused(window, cx);
+        if reached != was {
+            state.update(cx, |state, _| state.1 = reached);
+        }
+        let tell = reached && !was && window.last_input_was_keyboard();
+        div()
+            .id((self.id, "reached"))
+            .track_focus(&focus)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(self.child)
+            .when(tell, |d| {
+                let told = canvas(move |bounds, window, cx| {
+                    let window = window.window_handle();
+                    cx.defer(move |cx| {
+                        on_reach(bounds, cx);
+                        window.update(cx, |_, window, _| window.refresh()).ok();
+                    });
+                }, |_, _, _, _| {});
+                d.child(told.absolute().inset_0())
+            })
+            .into_any_element()
     }
 }
 
@@ -312,6 +527,42 @@ pub fn chat_list(
     render: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> ChatList {
     ChatList { state: state.clone(), render: Box::new(render), top_space: px(0.), bottom_space: px(0.) }
+}
+
+/// GPUI's list, with the held message put back in its place before it's laid out.
+struct Held {
+    list: gpui::List,
+    state: ChatListState,
+    render: Rc<RefCell<RenderItem>>,
+}
+
+impl Element for Held {
+    type RequestLayoutState = <gpui::List as Element>::RequestLayoutState;
+    type PrepaintState = <gpui::List as Element>::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
+
+    fn request_layout(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Self::RequestLayoutState) {
+        self.list.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut Self::RequestLayoutState, window: &mut Window, cx: &mut App) -> Self::PrepaintState {
+        self.state.keep_held(bounds, &mut self.render.borrow_mut(), window, cx);
+        self.list.style().padding.top = Some((self.state.spaces.get().0 + self.state.lead.get()).into());
+        let held = self.state.left.take().then(|| self.state.list.logical_scroll_top());
+        let state = self.list.prepaint(id, inspector, bounds, layout, window, cx);
+        // (GPUI's list takes the room over it into account a layout late, and may have taken this for
+        // the latest.)
+        if let Some(top) = held && self.state.list.is_following_tail() && self.state.list.is_scrolled_to_end() == Some(false) {
+            self.state.list.scroll_to(top);
+        }
+        state
+    }
+
+    fn paint(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut Self::RequestLayoutState, prepaint: &mut Self::PrepaintState, window: &mut Window, cx: &mut App) {
+        self.list.paint(id, inspector, bounds, layout, prepaint, window, cx);
+    }
 }
 
 #[derive(IntoElement)]
@@ -338,10 +589,14 @@ impl ChatList {
 
 impl RenderOnce for ChatList {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.state.spaces.set((self.top_space, self.bottom_space));
+        if self.state.is_following() {
+            self.state.lead.set(px(0.));
+        }
         let away = self.state.away_from_latest();
         let unseen = self.state.has_unseen();
         let state = self.state.clone();
-        let (inset, held) = (self.state.inset.get(), self.state.held.get());
+        let (inset, covered) = (self.state.inset.get(), self.state.covered.get());
         let surface = cx.theme().colors.surface;
         let shadow = cx.theme().elevated_shadow();
         let jump = away.then(|| {
@@ -375,10 +630,15 @@ impl RenderOnce for ChatList {
                         })),
                 )
         });
+        let render = Rc::new(RefCell::new(self.render));
+        let row = render.clone();
+        let list = list(self.state.list.clone(), move |ix, window, cx| (row.borrow_mut())(ix, window, cx))
+            .size_full()
+            .pb((inset + self.bottom_space - covered).max(px(0.)));
         div()
             .relative()
             .size_full()
-            .child(list(self.state.list.clone(), self.render).size_full().pt(self.top_space).pb((inset + self.bottom_space - held).max(px(0.))))
+            .child(Held { list, state: self.state.clone(), render })
             .children(jump)
     }
 }

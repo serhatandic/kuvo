@@ -1,6 +1,6 @@
 //! Register the resident's peer reads and desktop grant routes with the common dispatcher.
 
-use std::{io, path::Path};
+use std::{collections::HashMap, io};
 
 use futures_util::stream;
 use http::StatusCode;
@@ -85,6 +85,9 @@ impl ComputerLimits {
 /// Rental records come from the account owner, not from the desktop.
 pub type RentalRead = std::sync::Arc<dyn Fn() -> Option<Vec<GetKuvoComputersStatus200ComputersItemSandbox>> + Send + Sync>;
 
+/// How many messages this box keeps for each computer until it answers, by its key.
+pub type WaitingRead = std::sync::Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, HashMap<String, usize>> + Send + Sync>;
+
 pub fn register(
     registry: &mut Registry,
     peers: Reader,
@@ -97,6 +100,7 @@ pub fn register(
     + 'static,
     limits: Option<ComputerLimits>,
     rentals: Option<RentalRead>,
+    waiting: Option<WaitingRead>,
 ) {
     crate::moves::register(registry, &peers);
     follow::<get_kuvo_setup_sessions_events::Spec>(
@@ -196,7 +200,11 @@ pub fn register(
         let view = state.view();
         let now = state.now();
         let rows = computers(&view, now, listed(), &ComputerLimits::listed(plan_services.as_ref()), read_rentals(cloud.as_ref()).as_deref(), &wake).computers;
-        std::future::ready(stale_lines(&call.request.path, &rows, now).map(RouteReply::json_as_kept::<200>))
+        let waiting = waiting.as_ref().map(|waiting| waiting());
+        async move {
+            let waiting = match waiting { Some(waiting) => waiting.await, None => HashMap::new() };
+            stale_lines(&call.request.path, &rows, &waiting, now).map(RouteReply::json_as_kept::<200>)
+        }
     });
     let wake = follows.clone();
     read::<get_kuvo_computers::Spec>(registry, &peers, NOT_READY, move |view, now| {
@@ -210,19 +218,19 @@ pub fn register(
         async move {
             let id = call.param("session").unwrap_or_default().to_owned();
             let with_tools = query(&call.request.path, "tools").as_deref() == Some("1");
-            let locate = |computer| location(&state.view(), &state.run, &id, with_tools, state.now(), computer);
-            let missing = match locate(None) {
+            let locate = |computer| location(&state, &id, with_tools, computer);
+            let missing = match locate(None).await {
                 Err(error) if error.status() == StatusCode::NOT_FOUND => error,
                 result => return result.map(RouteReply::json::<200>),
             };
             // Confirm a negative lookup on the computer named by the caller. Unlike open,
             // this route has no page read of its own to verify the address.
             let Some(key) = query(&call.request.path, "computer") else { return Err(missing) };
-            let answer = locate(Some(&key))?;
+            let answer = locate(Some(&key)).await?;
             let checked = checks.read(call.dispatcher(), &call.request.caller, &key, &id, Resource::Location, "").await;
             match checked.status {
                 StatusCode::OK => Ok(RouteReply::json::<200>(answer)),
-                StatusCode::NOT_FOUND => locate(None).map(RouteReply::json::<200>),
+                StatusCode::NOT_FOUND => locate(None).await.map(RouteReply::json::<200>),
                 _ => Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, CONVERSATION_NOT_READY)),
             }
         }
@@ -292,7 +300,7 @@ pub fn merged_project_page(
 /// `kuvo/computers/stale`: with `computer`, that computer's line from what the client saw
 /// (`seen`, `since`, `tried`); without, a line for each computer this box knows is away, its data
 /// from when it was last heard from. Times on the client's clock (`zone`).
-fn stale_lines(path: &str, rows: &[GetKuvoComputersStatus200ComputersItem], now: Millis) -> Result<serde_json::Value, Refusal> {
+fn stale_lines(path: &str, rows: &[GetKuvoComputersStatus200ComputersItem], waiting: &HashMap<String, usize>, now: Millis) -> Result<serde_json::Value, Refusal> {
     use crate::stale::{Asked, Known, Seen, line, zone_named};
     use GetKuvoComputersStatus200ComputersItemReach as Reach;
     let zone = zone_named(query(path, "zone").as_deref());
@@ -303,6 +311,7 @@ fn stale_lines(path: &str, rows: &[GetKuvoComputersStatus200ComputersItem], now:
         Reach::Connected => Known::Answering,
     };
     let seen_of = |row: &GetKuvoComputersStatus200ComputersItem| row.last_seen.as_ref().and_then(|seen| seen.as_i64());
+    let waits = |row: &GetKuvoComputersStatus200ComputersItem| waiting.get(&row.key).copied().unwrap_or_default();
     let lines: Vec<serde_json::Value> = match query(path, "computer") {
         Some(key) => {
             let row = rows.iter().find(|row| row.key == key && row.here != Some(BoolLiteral)).ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That isn’t one of your other computers."))?;
@@ -335,12 +344,12 @@ fn stale_lines(path: &str, rows: &[GetKuvoComputersStatus200ComputersItem], now:
             if says_itself(row) {
                 return Ok(json!({"lines": []}));
             }
-            vec![line(&Asked { key: &row.key, name: &row.name, seen, known: known(row), since, tried, now, zone: &zone })]
+            vec![line(&Asked { key: &row.key, name: &row.name, seen, known: known(row), since, heard: seen_of(row), waiting: waits(row), tried, now, zone: &zone })]
         }
         None => rows
             .iter()
             .filter(|row| row.here != Some(BoolLiteral) && row.reach == Reach::Away && !says_itself(row))
-            .map(|row| line(&Asked { key: &row.key, name: &row.name, seen: Seen::Failed, known: known(row), since: seen_of(row), tried: false, now, zone: &zone }))
+            .map(|row| line(&Asked { key: &row.key, name: &row.name, seen: Seen::Failed, known: known(row), since: seen_of(row), heard: seen_of(row), waiting: waits(row), tried: false, now, zone: &zone }))
             .collect(),
     };
     Ok(json!({"lines": lines}))
@@ -555,18 +564,17 @@ fn follow_asked<R, S>(
     });
 }
 
-pub(crate) fn location(
-    view: &View,
-    run: &Path,
+pub(crate) async fn location(
+    reader: &Reader,
     id: &str,
     with_tools: bool,
-    now: Millis,
     started_on: Option<&str>,
 ) -> Result<get_kuvo_sessions_session_location::Status200, Refusal> {
     use GetKuvoSessionsSessionLocationStatus200 as Answer;
     if !conversation::valid_session(id) {
         return Err(Refusal::new(StatusCode::NOT_FOUND, CONVERSATION_GONE));
     }
+    let (view, run, now) = (reader.view(), reader.run.as_path(), reader.now());
     // A confirmed switch retires the source even while the old engine
     // still lists it, or before the session list has refreshed.
     let mut ownership = view.local.ownership.clone();
@@ -698,18 +706,18 @@ pub(crate) fn location(
             },
         ));
     }
-    if !view.local.knows_its_own()
-        || entry.is_some()
-        || owner.is_some()
-        || journal.is_some()
+    // The list can be current but omit a single unreadable conversation.
+    // Confirm only a miss, after moves and peer ownership have been resolved.
+    if view.local.knows_its_own()
+        && entry.is_none()
+        && owner.is_none()
+        && journal.is_none()
+        && let Some(home) = run.parent()
+        && matches!(kuvo_agents::session_store::recorded(home, id).await, Ok(false))
     {
-        Err(Refusal::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            CONVERSATION_NOT_READY,
-        ))
-    } else {
-        Err(Refusal::new(StatusCode::NOT_FOUND, CONVERSATION_GONE))
+        return Err(Refusal::new(StatusCode::NOT_FOUND, CONVERSATION_GONE));
     }
+    Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, CONVERSATION_NOT_READY))
 }
 
 fn tools(
@@ -1467,17 +1475,25 @@ mod stale_tests {
     #[test]
     fn the_line_is_this_boxs_from_what_it_knows_of_each_computer() {
         let now = 1_796_547_600_000;
-        let lines = stale_lines("kuvo/computers/stale?zone=Europe/Istanbul", &rows(), now).ok().expect("lines");
+        let lines = stale_lines("kuvo/computers/stale?zone=Europe/Istanbul", &rows(), &HashMap::new(), now).ok().expect("lines");
         let lines = lines["lines"].as_array().unwrap();
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["computer"], "k_away");
         assert_eq!(lines[0]["words"], "studio-mini is offline · showing data from 11:00 · changes aren’t available while it’s offline");
         assert_eq!(lines[0]["short"], "Offline · data from 11:00");
-        let one = |query: &str| stale_lines(&format!("kuvo/computers/stale?zone=Europe/Istanbul&{query}"), &rows(), now);
+        assert_eq!(lines[0]["away"]["line"], "Not answering since 11:00. This is how it was then.");
+        let waiting = HashMap::from([("k_away".to_owned(), 2), ("k_up".to_owned(), 5)]);
+        let away = stale_lines("kuvo/computers/stale?zone=Europe/Istanbul&computer=k_away&seen=never", &rows(), &waiting, now).ok().expect("a line");
+        assert_eq!(away["lines"][0]["away"], json!({
+            "line": "Not answering since 11:00.",
+            "check": { "title": "Check that studio-mini is on and online", "words": "Kuvo keeps trying, and 2 messages wait for it.", "retry": "Try Now" },
+        }));
+        let one = |query: &str| stale_lines(&format!("kuvo/computers/stale?zone=Europe/Istanbul&{query}"), &rows(), &HashMap::new(), now);
         let slow_away = one("computer=k_away&seen=slow&since=1796547600000").ok().expect("a line");
         assert_eq!((slow_away["lines"][0]["state"].as_str(), slow_away["lines"][0]["writes"].as_bool()), (Some("offline"), Some(false)));
         let failed = one("computer=k_up&seen=failed&since=1796547600000&tried=1").ok().expect("a line");
         assert_eq!(failed["lines"][0]["words"], "Couldn’t refresh from devbox · showing data from 12:00");
+        assert!(failed["lines"][0].get("away").is_none(), "it's on");
         assert_eq!(failed["lines"][0]["tried"], "Tried just now");
         assert_eq!(one("computer=k_here&seen=failed").err().map(|refusal| refusal.status()), Some(StatusCode::NOT_FOUND));
         assert_eq!(one("computer=k_up&seen=maybe").err().map(|refusal| refusal.status()), Some(StatusCode::BAD_REQUEST));
@@ -1508,7 +1524,7 @@ mod stale_tests {
             let row = computer_row(id.clone(), "Other".into(), reach, false, "Here");
             for seen in ["failed", "slow", "never"] {
                 let path = format!("kuvo/computers/stale?computer={id}&seen={seen}&since={now}");
-                let answer = stale_lines(&path, std::slice::from_ref(&row), at).ok().expect("a line");
+                let answer = stale_lines(&path, std::slice::from_ref(&row), &HashMap::new(), at).ok().expect("a line");
                 let line = &answer["lines"][0];
                 assert_eq!(line["computer"], id);
                 assert_eq!(line["writes"], writes, "{reach:?} after {seen}");
@@ -1598,7 +1614,7 @@ mod stale_tests {
         assert!(!status.asleep);
         assert_eq!(status.words, "Waking Other…");
         let path = format!("?computer={id}&seen=failed");
-        let line = stale_lines(&path, &list.computers, now + 1).ok().unwrap();
+        let line = stale_lines(&path, &list.computers, &HashMap::new(), now + 1).ok().unwrap();
         assert_eq!(line["lines"][0]["state"], "standby");
         assert_eq!(line["lines"][0]["retrying"], status.words);
 
@@ -1625,16 +1641,16 @@ mod stale_tests {
                 "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe", "heading": "Deletes in 2 days" } })));
         // (One that's neither, and can't be reached, is said as any other.)
         rows.push(rented("k_failed", "failed", json!({})));
-        let lines = |query: &str| stale_lines(&format!("kuvo/computers/stale?zone=Europe/Istanbul{query}"), &rows, now).ok().expect("lines")["lines"]
+        let lines = |query: &str| stale_lines(&format!("kuvo/computers/stale?zone=Europe/Istanbul{query}"), &rows, &HashMap::new(), now).ok().expect("lines")["lines"]
             .as_array().unwrap().iter().map(|line| line["computer"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(lines(""), ["k_away", "k_failed"]);
         for seen in ["failed", "slow", "never"] {
-            let answer = stale_lines(&format!("?computer=k_standby&seen={seen}"), &rows, now).ok().unwrap();
+            let answer = stale_lines(&format!("?computer=k_standby&seen={seen}"), &rows, &HashMap::new(), now).ok().unwrap();
             let line = &answer["lines"][0];
             assert_eq!(line["state"], if seen == "never" { "wake" } else { "standby" });
             assert_eq!(line["writes"], seen != "never");
             assert!(line["retry"].is_null());
-            let failed = stale_lines(&format!("?computer=k_standby&seen={seen}&tried=1"), &rows, now).ok().unwrap();
+            let failed = stale_lines(&format!("?computer=k_standby&seen={seen}&tried=1"), &rows, &HashMap::new(), now).ok().unwrap();
             assert!(failed["lines"][0]["retry"].is_string());
             assert!(lines(&format!("&computer=k_ended&seen={seen}")).is_empty(), "ended, {seen}");
             assert_eq!(lines(&format!("&computer=k_failed&seen={seen}")), ["k_failed"]);

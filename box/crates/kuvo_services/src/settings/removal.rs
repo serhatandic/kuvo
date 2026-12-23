@@ -44,6 +44,11 @@ struct Dirty {
     path: String,
 }
 
+/// What the sheet asks: on the computer itself, or from another.
+fn question(name: &str, here: bool) -> String {
+    if here { format!("Remove Kuvo from this {}?", kuvo_os::platform::KIND_NAME) } else { format!("Remove {name}?") }
+}
+
 /// What the sheet says (GET kuvo/removal).
 pub(super) async fn describe(ctx: &Context) -> Value {
     let info = ctx.ask(Method::GET, "kuvo/info", None).await.unwrap_or_default();
@@ -52,11 +57,11 @@ pub(super) async fn describe(ctx: &Context) -> Value {
     let shown = crate::config::shown_root(&home);
     let mut answer = json!({
         "computer": name,
-        "title": format!("Remove Kuvo from {name}"),
+        "title": question(&name, super::advanced::from_here(ctx)),
         "line": NEVER,
         "choices": [],
         "uncommitted": [],
-        "button": format!("Remove Kuvo from {name}"),
+        "button": "Remove",
         "done": done(ctx, &name, &shown),
     });
     // (Its worker gave up while this resident still runs: it's no longer under way.)
@@ -101,7 +106,7 @@ pub(super) async fn describe(ctx: &Context) -> Value {
         Ok(dirty) => (dirty, false),
         Err(()) => (Vec::new(), true),
     };
-    let all_waits = unknown.then_some("Kuvo couldn’t check its worktrees here for work that isn’t committed, so All Data waits. Try again once the coding agents are ready.");
+    let all_waits = unknown.then_some("Kuvo couldn’t check its worktrees here for work that isn’t committed, so nothing can be deleted yet. Try again once the coding agents are ready.");
     choices(&mut answer, &places, &shown, others, all_waits, &dirty).await;
     if places.platform == kuvo_os::platform::Platform::Mac
         && super::advanced::from_here(ctx)
@@ -127,20 +132,19 @@ async fn choices(answer: &mut Value, places: &Places, shown: &str, others: bool,
     // (On Windows the app goes too, on either choice.)
     let goes = if app { "the app, its startup entries" } else { "its startup entries" };
     let keep_line = if others {
-        format!("Unlinks it from your setup, removes {goes} and the sign-ins Kuvo keeps for itself, and keeps {shown} for a reinstall.")
+        format!("Its sessions, bots and settings stay in {shown}: add it again later and they’re back. What goes is {goes} and the sign-ins Kuvo keeps for itself.")
     } else {
-        format!("Stops Kuvo here for good and removes {goes} and the sign-ins Kuvo keeps for itself. {shown} stays for a reinstall, as its own setup.")
+        format!("Your sessions, bots and settings stay in {shown}: install Kuvo again later and they’re back. What goes is {goes} and the sign-ins Kuvo keeps for itself.")
     };
-    let mut all = json!({"id": "all", "title": "Remove Kuvo & All Data",
-        "line": format!("{}rases {shown} with its sessions, bots, settings, vault and the worktrees Kuvo made, and Kuvo’s other files beside it{}.",
-            if others { "Unlinks it, then e" } else { "E" },
+    let mut all = json!({"id": "all", "title": "Delete it too",
+        "line": format!("Its sessions, bots, settings, Vault, sign-ins and the worktrees Kuvo made go for good, with Kuvo’s other files{}.",
             if places.platform == kuvo_os::platform::Platform::Mac { ", the app’s caches, logs and preferences among them" } else if app { ", and removes the app" } else { "" }),
         "size": leaving::size_words(facts.bytes)});
     if let Some(why) = all_waits {
         all["why"] = json!(why);
     }
     answer["choices"] = json!([
-        {"id": "keep", "title": "Remove Kuvo, Keep Data", "line": keep_line},
+        {"id": "keep", "title": "Keep what Kuvo has there", "line": keep_line},
         all,
     ]);
     if !dirty.is_empty() {
@@ -297,15 +301,29 @@ fn here(ctx: &Context) -> Option<String> {
 }
 
 /// Kuvo's worktrees on this computer with work that isn't committed (only those in its folder,
-/// which All Data erases: those the list names, and any other folder there git calls a worktree),
-/// with how many files git counts in each. Err: the list couldn't be read, so it isn't known.
+/// which All Data erases: those the list names, and any other folder there git calls a worktree;
+/// and those put away), with how many files each has. Err: they couldn't be read, so it isn't known.
 async fn uncommitted(ctx: &Context, home: &Path) -> Result<Vec<Dirty>, ()> {
     let listed = ctx.ask(Method::GET, "kuvo/worktrees", None).await.map_err(|_| ())?;
     let trees = listed["worktrees"].as_array().ok_or(())?;
     let trees = trees.iter()
         .filter_map(|tree| Some((Path::new(tree["path"].as_str()?).canonicalize().ok()?, tree["projectName"].as_str().unwrap_or_default().to_owned(), tree["uncommitted"] == false)))
         .collect();
-    Ok(changed_worktrees(home, trees).await)
+    let mut found = changed_worktrees(home, trees).await;
+    found.extend(put_away(home).await?);
+    Ok(found)
+}
+
+/// Those that are put away with work that isn't committed: what was kept of it goes too.
+async fn put_away(home: &Path) -> Result<Vec<Dirty>, ()> {
+    let named = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+    let trees = crate::git::worktrees::look::unsaved(home, |_| true).await.map_err(|_| ())?;
+    Ok(trees.into_iter().map(|tree| Dirty {
+        project: named(&tree.project),
+        worktree: named(&tree.root),
+        files: tree.files,
+        path: tree.root.to_string_lossy().into_owned(),
+    }).collect())
 }
 
 /// The worktrees in Kuvo's folder with work that isn't committed: those `known` (each with its
@@ -379,11 +397,11 @@ pub mod while_stopped {
         let shown = crate::config::shown_root(home);
         let mut answer = json!({
             "computer": name,
-            "title": format!("Remove Kuvo from {name}"),
+            "title": question(&name, true),
             "line": NEVER,
             "choices": [],
             "uncommitted": [],
-            "button": format!("Remove Kuvo from {name}"),
+            "button": "Remove",
             "done": done_here(&name, &shown),
         });
         if only_app {
@@ -408,8 +426,11 @@ pub mod while_stopped {
         if leaving::in_a_setup(home) {
             answer["line"] = json!(format!("{NEVER} Kuvo isn’t running here, so your other computers aren’t told: remove {name} from their Computers afterwards."));
         }
-        let dirty = changed_worktrees(home, Vec::new()).await;
-        choices(&mut answer, &places, &shown, false, None, &dirty).await;
+        let mut dirty = changed_worktrees(home, Vec::new()).await;
+        let kept = put_away(home).await;
+        let all_waits = kept.is_err().then_some("Kuvo couldn’t read which worktrees are put away here, so All Data waits.");
+        dirty.extend(kept.unwrap_or_default());
+        choices(&mut answer, &places, &shown, false, all_waits, &dirty).await;
         answer
     }
 }

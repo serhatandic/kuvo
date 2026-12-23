@@ -84,6 +84,13 @@ impl Running {
         work.counting(super::told::now())
     }
 
+    /// When nothing of it counts any more, if none of it ends before (ms).
+    pub fn until(&self) -> u64 {
+        let commands = self.commands.iter().map(|each| each.started);
+        let helpers = self.subagents.iter().chain(&self.tasks).map(|each| each.since);
+        commands.chain(helpers).max().unwrap_or(0).saturating_add(AT_WORK_LIMIT)
+    }
+
     /// It in words, a part each: "`cargo build`", "1 subagent", "2 background tasks".
     pub fn words(&self) -> Vec<String> {
         let mut words: Vec<String> = self

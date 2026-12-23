@@ -299,16 +299,20 @@ describe("a client with no rules of its own", () => {
     try {
       await send(session, "msg_thinLine", "Check it");
       const running = await opened(session, open => open.activity?.phase === "running", "the command its turn runs");
-      assert.equal(draw.working(running), "Running a command");
-      assert.equal(running.activity.mark, "make");
+      assert.equal(draw.working(running), "Looking through the files");
+      const { step, elapsed, ...line } = running.activity.line;
+      assert.ok(step && elapsed >= 0, JSON.stringify(running.activity));
+      assert.deepEqual(line, { verb: "Looking", object: "through the files", running: true, look: "work", nods: 0, timed: "{}", from: 10000 });
+      assert.equal(running.activity.mark, "look");
       assert.equal(running.activity.steps, 0);
       assert.ok(running.activity.elapsed >= 0);
       const told = await until(() => heard.find(each => each?.phase === "running"), "The command was never heard.");
-      assert.deepEqual([told.title, told.mark], ["Running a command", "make"]);
-      // Done: the line goes on to what's next, with the step counted.
+      assert.deepEqual([told.title, told.mark], ["Looking through the files", "look"]);
+      // Done: the same step's words in the past, one nod, and the step counted.
       codex.go("thin-line-command");
       const next = await until(() => heard.find(each => each?.steps === 1 && each.phase !== "running"), () => `Nothing followed it: ${JSON.stringify(heard)}`);
       assert.ok(next.order > told.order);
+      assert.deepEqual([next.title, next.line.step, next.line.running, next.line.nods], ["Looked through the files", step, false, 1]);
       assert.ok(heard.every((each, at) => at === 0 || !each || !heard[at - 1] || each.order > heard[at - 1].order), JSON.stringify(heard));
     } finally {
       stop();
@@ -416,7 +420,7 @@ describe("a client with no rules of its own", () => {
       () => `The bells never differed by the ask: ${JSON.stringify([seen("bell")?.bell, seen("bellNoAsks")?.bell])}`);
     // Escape would tell it what to do instead; the user presses Return, and the client sends the
     // choice the box marks Return with, as the card has it.
-    assert.equal(draw.keyChoice(card, "escape")?.title, "Tell It What to Do Instead…", JSON.stringify(card.keys));
+    assert.equal(draw.keyChoice(card, "escape")?.title, "Something Else…", JSON.stringify(card.keys));
     const enter = draw.keyChoice(card, "return");
     assert.equal(enter?.answer, "once", JSON.stringify(card.keys));
     const answered = await client.answer(session, card.id, draw.answerOf(enter));

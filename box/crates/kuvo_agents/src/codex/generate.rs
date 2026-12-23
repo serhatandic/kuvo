@@ -21,6 +21,26 @@ use tokio_util::sync::CancellationToken;
 const OPEN: Duration = Duration::from_secs(60);
 const ANSWER: Duration = Duration::from_secs(120);
 
+const INSTRUCTIONS: &str = "Answer the request in plain text.";
+
+/// Without the tools, skills and notes a coding thread starts with: most of what a one-off answer
+/// used of the plan was reading them. (A Codex that hasn't one of these passes over it.)
+fn bare() -> Value {
+    let off = [
+        "shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "image_generation", "goals",
+        "tool_suggest", "code_mode",
+    ];
+    json!({
+        "web_search":"disabled",
+        "include_apps_instructions":false,
+        "include_environment_context":false,
+        "include_permissions_instructions":false,
+        "skills":{"include_instructions":false},
+        "project_doc_max_bytes":0,
+        "features":off.into_iter().map(|feature| (feature.to_owned(), json!(false))).collect::<serde_json::Map<_, _>>(),
+    })
+}
+
 struct Routed {
     shared: Arc<Shared>,
     key: String,
@@ -44,7 +64,10 @@ pub(super) async fn answer(
     let folder = tempfile::tempdir_in(scratch)?;
     let _used = shared.using();
     let server = shared.server().await?;
-    let mut params = json!({"ephemeral":true,"cwd":folder.path(),"approvalPolicy":"never","sandbox":"read-only"});
+    let mut params = json!({
+        "ephemeral":true,"cwd":folder.path(),"approvalPolicy":"never","sandbox":"read-only",
+        "baseInstructions":INSTRUCTIONS,"config":bare(),
+    });
     if let Some(model) = model.as_ref().filter(|model| model.id != "default") {
         params["model"] = json!(model.id);
     }

@@ -5,7 +5,7 @@ use std::{borrow::Cow, cell::RefCell, collections::{HashMap, HashSet}, rc::Rc, t
 
 use gpui::{AnyElement, App, Context, Entity, Task, Window};
 use kuvo_box::{BoxClient, messages::{Content, Message}, work_queue::{Item, Mention, QueueSaid}};
-use kuvo_ui::{chat_list::ChatListState, markdown::{self, InlineItems}, selection::{ItemOverlay, ItemPart}};
+use kuvo_ui::{chat_list::ChatListState, markdown::{self, Block, InlineItems, NamedItem}, selection::{ItemOverlay, ItemPart}};
 
 use super::preview::Reference;
 
@@ -113,35 +113,24 @@ impl Items {
         }
     }
 
-    /// `text` with each item it names (outside code and links) as its label, which the text draws
-    /// as its chip ([`markdown::item_label`]); escaped for Markdown when it's `markdown`.
-    pub fn labeled<'a>(&self, text: &'a str, markdown: bool) -> Cow<'a, str> {
-        let Some(mentions) = self.mentions.get(text) else { return Cow::Borrowed(text) };
-        const COMPACT_AT: usize = 3;
-        if mentions.is_empty() { return Cow::Borrowed(text); }
-        let regions = if markdown || mentions.len() >= COMPACT_AT { markdown::item_regions(text) } else { Default::default() };
-        let edits: Vec<_> = super::references::ranges(text, mentions).into_iter()
-            .filter(|(range, _)| !markdown || !regions.protected.iter().any(|kept| kept.start < range.end && range.start < kept.end))
-            .filter_map(|(range, mention)| {
-                let item = self.mentioned(mention)?;
-                let block = regions.starts.partition_point(|&start| start <= range.start);
-                let range = super::references::with_parentheses(text, range);
-                Some((block, range, item.number.unwrap_or(mention.number), item.title.as_str()))
-            }).collect();
-        if edits.is_empty() { return Cow::Borrowed(text); }
-        // Count only chips that will actually draw. Selection and painting both use these labels.
-        let mut out = String::with_capacity(text.len());
-        let mut at = 0;
-        for block in edits.chunk_by(|a, b| a.0 == b.0) {
-            for (_, range, number, title) in block {
-                let label = markdown::item_label(*number, if block.len() >= COMPACT_AT { "" } else { title });
-                out.push_str(&text[at..range.start]);
-                if markdown { out.push_str(&markdown::escaped(&label)); } else { out.push_str(&label); }
-                at = range.end;
-            }
-        }
-        out.push_str(&text[at..]);
-        Cow::Owned(out)
+    /// The items `text` names that the queue has, in order, each where its chip goes.
+    fn named(&self, text: &str) -> Vec<NamedItem> {
+        let Some(mentions) = self.mentions.get(text) else { return Vec::new() };
+        super::references::ranges(text, mentions).into_iter().filter_map(|(range, mention)| {
+            let item = self.mentioned(mention)?;
+            let range = super::references::with_parentheses(text, range);
+            Some(NamedItem { range, number: item.number.unwrap_or(mention.number), title: item.title.clone() })
+        }).collect()
+    }
+
+    /// Markdown `text`, the items it names (outside code and links) as their chips' labels.
+    pub fn parsed(&self, text: &str) -> Vec<Block> {
+        markdown::parse_naming(text, &self.named(text))
+    }
+
+    /// Plain text `text` (yours), the items it names as their chips' labels.
+    pub fn labeled<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        markdown::plain_naming(text, &self.named(text))
     }
 
     fn reference(&self, number: u64) -> Option<Reference> {

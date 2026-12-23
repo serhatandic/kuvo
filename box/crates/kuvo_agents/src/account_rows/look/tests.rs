@@ -62,10 +62,12 @@ fn at_rest_a_line_counts_from_its_agents_last_list_and_claims_nothing() {
 fn nothing_new_takes_an_answer_about_the_models_and_the_version() {
     let line = news(&facts());
     assert_eq!((line.tone, line.since, line.detail.is_none()), (Tone::Quiet, Some(ENDED), true));
+    assert!(line.short.is_some() && line.action.is_none(), "nothing to act on: said in short");
     // The version couldn't be read, or wasn't: only the models are spoken for.
     for check in [None, Some(Check::Failed { at: ENDED })] {
         let line = news(&Facts { check, ..facts() });
-        assert_eq!((line.tone, line.detail.is_some()), (Tone::Plain, true), "{check:?}");
+        assert_eq!((line.tone, line.detail.is_some(), line.short), (Tone::Plain, true, None), "{check:?}");
+        assert_eq!(act(&line), Some(("look", vec!["claude-code"])), "{check:?}");
     }
     // Its installer never says which version is newest.
     let unknown = news(&Facts { maintenance: version("1.0.0", None), ..facts() });
@@ -77,7 +79,7 @@ fn nothing_new_takes_an_answer_about_the_models_and_the_version() {
 #[test]
 fn an_agent_that_couldnt_be_asked_says_so_with_the_time_of_the_list_it_has() {
     let line = news(&Facts { looked: looked(false), ..facts() });
-    assert_eq!((line.tone, line.since, act(&line)), (Tone::Warning, Some(LISTED), None));
+    assert_eq!((line.tone, line.since, act(&line)), (Tone::Warning, Some(LISTED), Some(("look", vec!["claude-code"]))));
     // The version was read all the same: it's the way forward.
     let line = news(&Facts { looked: looked(false), ..outdated(facts()) });
     assert_eq!((line.tone, act(&line)), (Tone::Warning, Some(("update", vec!["claude-code"]))));
@@ -142,6 +144,7 @@ fn together_nothing_new_takes_every_agents_answer() {
     assert_eq!(all(&[facts(), codex()]).tone, Tone::Quiet);
     let silent = all(&[facts(), Facts { looked: looked(false), ..codex() }]);
     assert!(silent.tone == Tone::Warning && silent.title.contains("Codex"));
+    assert_eq!(act(&silent), Some(("look", vec!["codex-cli"])));
     let unasked = all(&[facts(), Facts { check: Some(Check::Failed { at: ENDED }), ..codex() }]);
     assert!(unasked.tone == Tone::Plain && unasked.detail.unwrap().contains("Codex"));
     let asking = Looked { started: STARTED, at: None, answered: false, updated_to: None };

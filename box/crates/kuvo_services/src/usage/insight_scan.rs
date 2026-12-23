@@ -23,15 +23,17 @@ impl Service {
         let root = self.home.join("agents/sessions");
         let pricing = self.pricing()?;
         let mut headers = BTreeMap::new();
+        let listed = changed.is_none().then(|| {
+            kuvo_store::files::list_of(&root)
+                .into_iter()
+                .filter_map(|name| name.to_str().map(str::to_owned))
+                .collect::<BTreeSet<_>>()
+        });
         let mut wanted = changed
-            .cloned()
-            .unwrap_or_else(|| {
-                kuvo_store::files::list_of(&root)
-                    .into_iter()
-                    .filter_map(|name| name.to_str().map(str::to_owned))
-                    .collect()
-            })
+            .or(listed.as_ref())
             .into_iter()
+            .flatten()
+            .cloned()
             .collect::<Vec<_>>();
         let mut seen = BTreeSet::new();
         while let Some(id) = wanted.pop() {
@@ -62,7 +64,7 @@ impl Service {
             .observed_stamps
             .lock()
             .expect("usage file observations");
-        let mut observations = Vec::new();
+        let mut observations = BTreeMap::new();
         let tx = db.transaction()?;
         let changes = tx.total_changes();
         let mut seq = get(&tx, "sequence")?.and_then(|v| v.as_u64()).unwrap_or(0);
@@ -81,6 +83,9 @@ impl Service {
             .collect::<BTreeMap<_, _>>();
         let bots = lineage::Bots::read(&self.home);
         let lines_changed = lineage::take(&tx, 1, &nodes, &bots, &mut seq, repair)?;
+        for id in gone(&tx, &root, changed, listed.as_ref())? {
+            tx.execute("DELETE FROM state WHERE key=?", [checkpoint_key(&id)])?;
+        }
         for (id, (folder, session)) in &headers {
             if changed.is_some_and(|selected| !selected.contains(id)) {
                 continue;
@@ -92,7 +97,7 @@ impl Service {
             if agent.is_some_and(|agent| agent.kind == kuvo_agents::accounts::AgentKind::OpenCode) {
                 continue;
             }
-            let stamp = hash(&json!(
+            let mut stamp = hash(&json!(
                 [
                     "session.json",
                     "agent.json",
@@ -101,11 +106,12 @@ impl Service {
                     "messages.json"
                 ]
                 .map(|name| file_stamp(&folder.join(name))
+                    // (Opening a transcript with no WAL leaves an empty one beside it: the same.)
+                    .filter(|(len, _)| *len != 0 || !name.ends_with("-wal"))
                     .map(|(len, mtime)| (len, mtime.map(|n| n.to_string()))))
             ));
-            let checkpoint = format!("scan/rust-transcript-v1/{id}");
-            let durable = get(&tx, &checkpoint)?
-                .and_then(|v| serde_json::from_value::<TranscriptCheckpoint>(v).ok());
+            let checkpoint = checkpoint_key(id);
+            let durable = kept_checkpoint(&tx, &checkpoint)?;
             let before = durable.as_ref().map(|durable| {
                 observed
                     .get(id)
@@ -139,8 +145,15 @@ impl Service {
                 "skills-v1-buckets-v2",
                 threads
             ]));
-            if before.is_some_and(|b| b.header == header && b.stamp == stamp) {
+            let known = |stamp: &str| before.is_some_and(|b| b.header == header && b.stamp == stamp);
+            if known(&stamp) {
                 continue;
+            }
+            if !self.settled(id, &stamp, &folder.join("messages-v1.sqlite-wal"), now) {
+                stamp.push_str(UNSETTLED);
+                if known(&stamp) {
+                    continue;
+                }
             }
             let mut decoded = 0;
             let mut cursor = None;
@@ -280,6 +293,9 @@ impl Service {
                 Ok(())
             };
             if folder.join("messages-v1.sqlite").is_file() {
+                #[cfg(test)]
+                self.transcripts_opened
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut transcript = match kuvo_store::sqlite::open_agent_index(
                     &folder.join("messages-v1.sqlite"),
                     kuvo_store::sqlite::INSIGHTS_BUSY,
@@ -344,9 +360,8 @@ impl Service {
                 }
             }
             // A streamed fragment can advance the transcript's cursor without
-            // adding usage. Persist the checkpoint with actual index changes;
-            // otherwise remember it only in memory. A restart can safely read
-            // those uncounted fragments again from the durable cursor.
+            // adding usage. It's remembered in memory, and written with the next
+            // pass that writes anyway, or looks at everything.
             let next = TranscriptCheckpoint {
                 stamp,
                 header,
@@ -358,9 +373,8 @@ impl Service {
                 || seq != transcript_sequence
             {
                 set(&tx, &checkpoint, &serde_json::to_value(next)?)?;
-                observations.push((id.clone(), None));
             } else if let Some(durable) = durable {
-                observations.push((id.clone(), Some((durable, next))));
+                observations.insert(id.clone(), (durable, next));
             }
         }
         set(&tx, "sequence", &json!(seq))?;
@@ -374,18 +388,22 @@ impl Service {
             )?;
             set(&tx, "rust-local-scan", &json!(now))?;
         }
-        tx.commit()?;
-        // A failed transaction cannot leave remembered observations ahead of its
-        // checkpoints. Limit memory to 512 observations.
-        for (id, observation) in observations {
-            if let Some(observation) = observation {
-                if observed.len() >= 512 && !observed.contains_key(&id) {
-                    observed.pop_first();
+        let keep = changed.is_none() || tx.total_changes() != changes;
+        if keep {
+            let earlier = observed.iter().filter(|(id, _)| !observations.contains_key(*id));
+            for (id, (durable, latest)) in earlier.chain(&observations) {
+                let checkpoint = checkpoint_key(id);
+                if kept_checkpoint(&tx, &checkpoint)?.as_ref() == Some(durable) {
+                    set(&tx, &checkpoint, &serde_json::to_value(latest)?)?;
                 }
-                observed.insert(id, observation);
-            } else {
-                observed.remove(&id);
             }
+        }
+        tx.commit()?;
+        // (Only once they're committed: a failed transaction leaves them as they were.)
+        if keep {
+            observed.clear();
+        } else {
+            observed.append(&mut observations);
         }
         self.remember_counted(now);
         Ok(lines_changed || seq != started)
@@ -400,4 +418,103 @@ impl Service {
         }
         Ok(())
     }
+}
+
+const CHECKPOINTS: &str = "scan/rust-transcript-v1/";
+
+fn checkpoint_key(id: &str) -> String {
+    format!("{CHECKPOINTS}{id}")
+}
+
+/// The checkpoint kept, if there's one that can be read: without it the conversation is read again.
+fn kept_checkpoint(db: &Connection, key: &str) -> Result<Option<TranscriptCheckpoint>> {
+    let body: Option<String> = db
+        .prepare_cached("SELECT body FROM state WHERE key=?")?
+        .query_row([key], |row| row.get(0))
+        .optional()?;
+    Ok(body.and_then(|body| serde_json::from_str(&body).ok()))
+}
+
+/// Ends the stamp of a transcript that's to be looked at once more, whatever happens before.
+const UNSETTLED: &str = "+";
+/// A writer's rows are in the WAL a moment before SQLite shows them to a reader. One that looks in
+/// between sees the file as it stays, without what's in it.
+const SETTLES: i64 = 2000;
+
+impl Service {
+    /// Whether what a reader finds in the transcript now is all its files hold: its WAL wasn't
+    /// written just now, or the same files were already looked at `SETTLES` ago (whatever time the
+    /// WAL gives itself, so one more look is always the last). If not, it's looked at again then.
+    fn settled(&self, id: &str, stamp: &str, wal: &Path, now: i64) -> bool {
+        let written = file_stamp(wal)
+            .filter(|(len, _)| *len != 0)
+            .and_then(|(_, at)| i64::try_from(at? / 1_000_000).ok());
+        if written.is_none_or(|at| at <= now - SETTLES) {
+            return true;
+        }
+        let mut unsettled = self.unsettled.lock().expect("transcripts to look at again");
+        let first = unsettled
+            .get(id)
+            .filter(|(seen, at)| seen == stamp && *at <= now)
+            .map(|(_, at)| *at);
+        if first.is_none() {
+            unsettled.insert(id.to_owned(), (stamp.to_owned(), now));
+            self.look_again.notify_one();
+        }
+        first.is_some_and(|at| at <= now - SETTLES)
+    }
+    /// How long until a transcript is to be looked at again, if any is.
+    pub(super) fn settles_in(&self, now: i64) -> Option<std::time::Duration> {
+        let unsettled = self.unsettled.lock().expect("transcripts to look at again");
+        let first = unsettled.values().map(|(_, at)| *at).min()?;
+        let wait = (first + SETTLES - now).clamp(0, SETTLES);
+        Some(std::time::Duration::from_millis(wait as u64))
+    }
+    /// The transcripts to look at again now, each with when it was first seen as it is.
+    pub(super) fn settling(&self, now: i64) -> BTreeMap<String, i64> {
+        let unsettled = self.unsettled.lock().expect("transcripts to look at again");
+        unsettled
+            .iter()
+            .filter(|(_, (_, at))| *at <= now - SETTLES || *at > now)
+            .map(|(id, (_, at))| (id.clone(), *at))
+            .collect()
+    }
+    /// They've been looked at again: once, whatever came of it. (One written since stays.)
+    pub(super) fn looked_again(&self, looked: &BTreeMap<String, i64>) {
+        self.unsettled
+            .lock()
+            .expect("transcripts to look at again")
+            .retain(|id, (_, at)| looked.get(id) != Some(at));
+    }
+}
+
+/// The conversations whose folders are gone, of those looked at: `listed` is every one there is,
+/// when all are. (None at all more likely means the folder couldn't be read.)
+fn gone(
+    db: &Connection,
+    root: &Path,
+    changed: Option<&BTreeSet<String>>,
+    listed: Option<&BTreeSet<String>>,
+) -> Result<Vec<String>> {
+    if let Some(changed) = changed {
+        return Ok(changed
+            .iter()
+            .filter(|id| id.starts_with("ses_") && matches!(root.join(id).try_exists(), Ok(false)))
+            .cloned()
+            .collect());
+    }
+    let Some(listed) = listed.filter(|listed| !listed.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut query = db.prepare("SELECT key FROM state WHERE key>=?1 AND key<?1||'~'")?;
+    let kept = query.query_map([CHECKPOINTS], |row| row.get::<_, String>(0))?;
+    let mut gone = Vec::new();
+    for key in kept {
+        if let Some(id) = key?.strip_prefix(CHECKPOINTS)
+            && !listed.contains(id)
+        {
+            gone.push(id.to_owned());
+        }
+    }
+    Ok(gone)
 }

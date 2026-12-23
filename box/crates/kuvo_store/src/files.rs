@@ -183,7 +183,20 @@ pub fn write_atomic_batch(
     gone: &[PathBuf],
     done: impl FnMut(&Path),
 ) -> io::Result<()> {
+    write_atomic_batch_checked(folder, writes, gone, || Ok(()), done)
+}
+
+/// `write_atomic_batch` with a check for outside edits once every draft is flushed, just before
+/// the first file is replaced or taken out: one it refuses changes none of them.
+pub fn write_atomic_batch_checked(
+    folder: &Path,
+    writes: &[(PathBuf, Vec<u8>)],
+    gone: &[PathBuf],
+    check: impl FnOnce() -> io::Result<()>,
+    done: impl FnMut(&Path),
+) -> io::Result<()> {
     let drafts = draft_batch(folder, folder, writes, gone)?;
+    check()?;
     publish_batch(folder, folder, drafts, writes, gone, done)
 }
 

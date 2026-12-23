@@ -116,6 +116,15 @@ impl StandIn {
     }
 }
 
+/// A holder nobody serves yet, its agent, what that hears, and what keeps the agent's output open.
+pub(super) fn unserved(folder: &Path) -> (State, Agent, mpsc::Receiver<String>, (mpsc::Sender<String>, mpsc::Sender<String>)) {
+    let (stdin, heard) = mpsc::channel(32);
+    let (says, stdout) = mpsc::channel(1);
+    let (errs, stderr) = mpsc::channel(1);
+    let agent = Agent { group: None, stdin: Some(stdin), stdout, stderr, status: None, diagnostic: String::new() };
+    (state(folder, "key".into(), protocol::HoldKind::JsonRpc), agent, heard, (says, errs))
+}
+
 fn state(folder: &Path, key: String, kind: protocol::HoldKind) -> State {
     let pid = std::process::id();
     let mut meta = serde_json::json!({ "askAnswerReceipts": {}, "turns": {} });
@@ -159,6 +168,8 @@ fn state(folder: &Path, key: String, kind: protocol::HoldKind) -> State {
         orphan: WAIT_FOR_CONTROLLER,
         linger: WAIT_FOR_CONTROLLER,
         departure: None,
+        run: folder.parent().and_then(Path::parent).map(Path::to_owned),
+        next: None,
         stopping: None,
         connection_id: 0,
         portable_requests: None,

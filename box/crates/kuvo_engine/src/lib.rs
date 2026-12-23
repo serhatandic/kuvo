@@ -16,7 +16,9 @@ mod ended_sign_ins;
 mod legacy_sign_ins;
 mod external_asks;
 pub mod group_turn;
+pub mod mask;
 mod launch;
+mod led_session;
 mod lifetime;
 mod model_preferences;
 mod model_refresh;
@@ -27,6 +29,7 @@ mod naming;
 pub use naming::{Kind as MentionKind, Name as MentionName};
 mod notes;
 pub mod old_seat;
+mod open_sessions;
 mod opencode_server;
 mod ownership;
 mod parts;
@@ -86,7 +89,7 @@ pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, CapInForce, CatalogRead, EarlyVersion, ModelAccount, PlanAccount, PlanCap,
     PlanMeter, PlanReading,
 };
-pub use conversation::activity::{ActivityChanges, EVENT as ACTIVITY_CHANGED};
+pub use conversation::activity::{ActivityChanges, GroupActivity, EVENT as ACTIVITY_CHANGED};
 pub use agent_sessions::{
     AgentAsk, AgentCall, AgentDecided, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
@@ -97,13 +100,14 @@ pub use agent_sessions::{
 pub use sessions::SIDE_OF;
 pub use attachment_retention::{AttachmentRead, AttachmentSource, AttachmentVisitor};
 pub use external_asks::{
-    AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
+    ProposalPress, AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,
 };
+pub use led_session::{AfterSwitch, LedQueue, PickedModel, same_agent};
 pub use launch::native_sign_in_environment;
 pub use lifetime::{Engine, EngineEvent, State};
 pub use project_places::{Placed, ProjectPlaces};
-pub use queue::{WorkStopped, WorkStops, sending_offer};
+pub use queue::{StoppedBy, WorkStopped, WorkStops, sending_offer};
 pub use read::Read;
 pub use queue::limit::{LimitResume, limit_reached, reset_time, resets_in, when as moment_words};
 pub use model_preferences::{ModelStar, ModelStarSource, StarSave};
@@ -132,8 +136,8 @@ pub use start_session::{
 pub use transcript::{TranscriptError, TranscriptScope, folded};
 pub use waiting::{PeerWaiting, QueueItems, queue_count_from_files, queue_item_waits};
 pub use bot_port::BotEngine;
-pub use wake_port::{BoxMessage, Delivered as WakeDelivered, SESSION_NEWS_FROM, Unreachable, WAKE_MARKER, WakeEngine, routine_at};
-pub use worktree_notes::{WorktreeConversation, WorktreeGit};
+pub use wake_port::{BoxMessage, LateAnswer, Delivered as WakeDelivered, SESSION_NEWS_FROM, Unreachable, WAKE_MARKER, WakeEngine, routine_at};
+pub use worktree_notes::{WorktreeConversation, WorktreeGit, WorktreeUse, mark, new_mark, set_mark};
 
 impl Engine {
     pub fn register(&self, routes: &mut Registry) -> LocalSessions {

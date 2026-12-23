@@ -1264,7 +1264,7 @@ impl Runner {
             PeerState::Stopped { stopped } => {
                 self.progress(generation, Progress::Stopped(stopped))
             }
-            PeerState::Activity { activity } => {
+            PeerState::Activity { by_kind: true, activity } => {
                 self.progress(generation, Progress::Activity(activity))
             }
             _ => Ok(()),
@@ -1310,6 +1310,7 @@ impl Runner {
             }
             Progress::Activity(shown) => {
                 self.state.activity = shown;
+                self.state.heard = Some(tokio::time::Instant::now());
                 self.publish_activity();
             }
         }
@@ -1682,13 +1683,19 @@ impl Runner {
         else {
             return Ok(());
         };
+        let mut started = false;
         for task in tasks.iter_mut().filter(|task| task.state == Proposed) {
             task.source = Some(WorkSource::User);
             task.state = Waiting;
             task.started = Some(stamp());
+            started = true;
         }
         self.store
             .save_messages(&self.kept.record.group.id, &self.kept.messages)?;
+        // (The split is a card where it was made: further up by now, the chat's end says so.)
+        if started && self.kept.messages.last().is_some_and(|last| last.id != wrap_up) {
+            self.append(Self::new_message("You started the work as it was split.".into(), Kind::Note, None, None)?)?;
+        }
         self.start_ready(wrap_up)
     }
     fn start_ready(&mut self, wrap_up: &str) -> io::Result<()> {

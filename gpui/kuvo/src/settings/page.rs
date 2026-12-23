@@ -5,7 +5,7 @@
 
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
+    AnyElement, App, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
     prelude::FluentBuilder as _, px,
 };
 use kuvo_box::areas::Level;
@@ -22,7 +22,6 @@ use kuvo_ui::{
 use super::rows::{AccountLayout, Act, Chip, Control, FlowDrawn, Layout, Leading, Meter, Part, Push, Row, Step, Style, Tone};
 use kuvo_box::settings_pages::{BadgeTone, FlowState};
 use super::{Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
-use crate::this_kuvo::Stands;
 use crate::time;
 
 pub(super) fn opencode_provider_mark(id: &str, selector: String) -> AnyElement {
@@ -76,7 +75,7 @@ impl SettingsView {
             // box words it, with its mark.)
             let standing = match &unchecked {
                 Some(unchecked) => unchecked.stands.words(false).filter(|_| computer.here).map(|words| {
-                    let mark = if unchecked.stands == Stands::Starting { crate::computers::Mark::Busy } else { crate::computers::Mark::Dot(crate::computers::DotTone::Warning) };
+                    let mark = if unchecked.stands.at_work() { crate::computers::Mark::Busy } else { crate::computers::Mark::Dot(crate::computers::DotTone::Warning) };
                     (words.row.to_owned(), mark)
                 }),
                 None => crate::computers::standing_mark(&computer).filter(|_| self.computers_unread().is_none()),
@@ -178,34 +177,16 @@ impl SettingsView {
             // Every group's heading (a group never draws without one: `mod.rs`).
             Item::Group { label, words } => ListHeader::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).meta(words).into_any_element(),
             Item::Row { row, first, last } => {
+                // (With no heading over it, the room one would have.)
+                let apart = first && row.apart;
                 let gap = first && matches!(row.account_layout, Some(AccountLayout::Program { .. }))
                     && matches!(ix.checked_sub(1).and_then(|i| self.items.get(i)), Some(Item::Row { row, .. }) if row.layout != Layout::Heading);
                 let element = self.row(*row, first, last, cx);
-                if gap { div().pt(space::S4).child(element).into_any_element() } else { element }
+                if apart { div().pt(space::S6).child(element).into_any_element() } else if gap { div().pt(space::S4).child(element).into_any_element() } else { element }
             }
+            Item::PickHead { back, title, line } => self.pick_head(back, title, line, cx),
+            Item::Pick { item, on, first, last } => self.pick_row(item, on, first, last, cx),
             Item::Keys { row, first, last } => super::keyboard::line(row, first, last, cx),
-            Item::Permissions(warnings) => {
-                let count = warnings.len();
-                div().flex().flex_col()
-                    .child(ListHeader::new("overview-permissions", "Permissions").selector("overview-permissions"))
-                    .children(warnings.into_iter().enumerate().map(|(ix, warning)| {
-                        let button = warning.button;
-                        let open = Button::new(SharedString::from(format!("{}-action", warning.key)), button.label)
-                            .outlined().size(ButtonSize::Row);
-                        let open = match button.act {
-                            Some(act) => open.on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))),
-                            None => open.disabled(true),
-                        };
-                        ListRow::new(SharedString::from(warning.key.clone()), warning.effect)
-                            .selector(warning.key)
-                            .wrap_title()
-                            .description(warning.fix)
-                            .status_mark(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning))
-                            .end_slot(open)
-                            .in_card(ix == 0, ix + 1 == count)
-                    }))
-                    .into_any_element()
-            }
             Item::Note { key, words, busy: true, .. } => {
                 let first = self.items.iter().find_map(|item| match item { Item::Note { key, busy: true, .. } => Some(key), _ => None });
                 if first == Some(&key) {
@@ -242,8 +223,8 @@ impl SettingsView {
                 .child(CouldntLoad::new("settings-tab-unanswered", title).selector("settings-tab-unanswered").icon(IconName::Computer).then(words).on_retry(cx.listener(|this, _, _, cx| this.try_again_tab(cx))).whole())
                 .into_any_element(),
             Item::End => div().h(space::S10).into_any_element(),
-            Item::ComputerPage => self.computers_page.clone().map_or_else(|| div().into_any_element(), |page| page.update(cx, |page, cx| page.part(crate::computers::Part::Page, cx))),
-            Item::ComputerManage => self.computers_page.clone().map_or_else(|| div().into_any_element(), |page| page.update(cx, |page, cx| page.part(crate::computers::Part::Manage, cx))),
+            Item::ComputerPage => self.computers_page.clone().map_or_else(|| div().into_any_element(), |page| page.update(cx, |page, cx| page.page(cx))),
+            Item::Asking => div().pt(space::S6).child(kuvo_ui::LoadingRows::new("computer-asking", format!("Asking {}", self.computer_name()), kuvo_ui::RowShape::new(px(0.)).one_line().in_card().end(px(28.))).count(3)).into_any_element(),
         };
         div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
     }
@@ -257,7 +238,10 @@ impl SettingsView {
             Layout::Alone => return self.alone(row, cx),
             Layout::Beside => {}
         }
-        let Row { key, leading, title, detail, tone, why, mut control, badge, notice, notice_act, flow, aside, tags, standing, account_layout, .. } = row;
+        if let Control::Parts(parts) = &row.control {
+            return parts_card(&row, parts, first, last, cx);
+        }
+        let Row { key, leading, title, detail, tone, why, mut control, badge, notice, notice_act, flow, aside, measuring, tags, standing, account_layout, .. } = row;
         // A failed read can arrive as a warning from any computer, including
         // earlier releases. Keep its words and retry the view, never a write.
         let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_))
@@ -297,6 +281,8 @@ impl SettingsView {
         // (An item of a kind, as the Vault lists them: its line stays one line, cut in its middle,
         // the whole of it in a tooltip.)
         let one_line = matches!(leading, Leading::Icon(_));
+        // (A title that says something in words wraps in a narrow window; an item's name is cut.)
+        let says = !program && matches!(leading, Leading::None | Leading::Plain(_) | Leading::Going | Leading::Done);
         let line_id = SharedString::from(format!("{key}-line"));
         let (mark, letter) = (format!("{key}-mark"), format!("{key}-initial"));
         let indent = if matches!(leading, Leading::None) { px(0.) } else { tile };
@@ -323,6 +309,15 @@ impl SettingsView {
             Leading::Icon(icon) => {
                 let id = format!("{key}-icon");
                 Some(div().debug_selector(move || id).flex().flex_none().items_center().justify_center().size(tile).rounded(radius::NAV).bg(c.sunken).border_1().border_color(c.border).child(Icon::new(icon).size(IconSize::Nav).color(c.icon)).into_any_element())
+            }
+            // How it stands, or what it is, by an icon alone: each in the same room.
+            Leading::Plain(_) | Leading::Going | Leading::Done => {
+                let (id, drawn) = match leading {
+                    Leading::Plain(icon) => (format!("{key}-icon"), Icon::new(icon).size(IconSize::Nav).color(c.icon).into_any_element()),
+                    Leading::Done => (format!("{key}-done"), Icon::new(IconName::Check).size(IconSize::Nav).color(c.success).into_any_element()),
+                    _ => (format!("{key}-going"), spinner(SharedString::from(format!("{key}-spinner")), IconSize::Nav, c.text_muted).into_any_element()),
+                };
+                Some(div().debug_selector(move || id).flex().flex_none().items_center().size(space::S5).child(drawn).into_any_element())
             }
             Leading::Face { bot, look } => {
                 let id = format!("{key}-face");
@@ -383,8 +378,8 @@ impl SettingsView {
         };
         let aside = aside.map(|words| {
             let selector = format!("{key}-aside");
-            div().debug_selector(move || selector).flex_none().text_ui(if folds.is_some() || program { TypeSize::Small } else { TypeSize::Body }).when(program, |d| d.tabular()).text_color(c.text_muted).child(words)
-        });
+            div().debug_selector(move || selector).flex_none().text_ui(if folds.is_some() || program { TypeSize::Small } else { TypeSize::Body }).when(program, |d| d.tabular()).text_color(c.text_muted).child(words).into_any_element()
+        }).or_else(|| measuring.then(|| kuvo_ui::LoadingWords::new(format!("{key}-measuring"), "Measuring").into_any_element()));
         // What isn't as usual, quietly, each apart.
         let tags = (!tags.is_empty()).then(|| {
             let selector = format!("{key}-tags");
@@ -415,6 +410,9 @@ impl SettingsView {
         let kept = sign_in && !title.is_empty();
         let (doing_key, standing_selector) = (key.clone(), format!("{key}-standing"));
         let mut drawn = ListRow::new(SharedString::from(key.clone()), title.clone()).selector(key).in_card(first, last);
+        if says {
+            drawn = drawn.wrap_title();
+        }
         if kept {
             drawn = drawn.body(div().min_w_0().text_ui(TypeSize::Body).text_color(c.text)
                 .child(kuvo_ui::EndKept::new(title).size(TypeSize::Body)).children(line));
@@ -570,51 +568,25 @@ impl SettingsView {
         div().flex().items_center().gap(space::S2).children(buttons).into_any_element()
     }
 
-    /// A row on the page itself: a group's one multi-line field, full width; or a whole by its
-    /// parts, its title (none while it's first measured, and no space for one) and actions over its bar.
+    /// A row on the page itself: a group's one multi-line field, full width.
     fn bare_row(&mut self, row: Row, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let Row { key, title, detail, tone, why, control, .. } = row;
+        let Row { key, why, control, .. } = row;
         let selector = key.clone();
         let why = why.map(|why| Empty::new(SharedString::from(format!("{key}-why")), why).reason());
-        let body: AnyElement = match control {
-            Control::Parts { parts, actions, busy, open, expand } => {
-                let buttons = self.buttons(&key, actions, cx);
-                let header = div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5).when(!title.is_empty(), |d| d.child(div().debug_selector({ let key = key.clone(); move || format!("{key}-title") }).text_ui(TypeSize::Body).medium().text_color(c.text).child(title))).when(!detail.is_empty(), |d| d.child(if tone == Tone::Warning { kuvo_ui::Notice::inline(format!("{key}-needs-you"), kuvo_ui::Tone::Warning, detail).into_any_element() } else { div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail).into_any_element() })))
-                    .children(busy.map(|words| div().debug_selector({ let key = key.clone(); move || format!("{key}-busy") }).flex().items_center().gap(space::S1_5).text_ui(TypeSize::Small).text_color(c.text_muted).child(spinner(SharedString::from(format!("{key}-busy-spinner")), IconSize::Nav, c.text_muted)).child(div().id(SharedString::from(format!("{key}-busy-label"))).child(words).pulsing())))
-                    .children(buttons);
-                div().flex().flex_col().gap(space::S3).child(header).child(parts_drawn(&key, &parts, open, expand, cx)).into_any_element()
-            }
-            control => {
-                let field = self.field(&key).cloned();
-                let busy = match &control {
-                    Control::Field { busy, .. } => busy.clone(),
-                    _ => None,
-                };
-                let lines = match &control {
-                    Control::Field { lines, .. } => *lines,
-                    _ => None,
-                };
-                let search = matches!(&control, Control::Field { save: Act::Filter, .. });
-                match field {
-                    Some(field) if search => kuvo_ui::SearchField::new(format!("{key}-field"), &field).busy(busy.is_some()).into_any_element(),
-                    Some(field) => {
-                        let mut input = kuvo_ui::TextInput::new(&field).selector(format!("{key}-field")).leaves_on_press_outside();
-                        if let Some((min, _)) = lines {
-                            input = input.multi_line(min);
-                        }
-                        if busy.is_some() {
-                            input = input.busy(format!("{key}-busy"));
-                        }
-                        input.into_any_element()
-                    }
-                    None => self.control(&key, control, cx),
+        let field = self.field(&key).cloned();
+        let body: AnyElement = match (field, &control) {
+            (Some(field), Control::Field { save: Act::Filter, busy, .. }) => kuvo_ui::SearchField::new(format!("{key}-field"), &field).busy(busy.is_some()).into_any_element(),
+            (Some(field), Control::Field { lines, busy, .. }) => {
+                let mut input = kuvo_ui::TextInput::new(&field).selector(format!("{key}-field")).leaves_on_press_outside();
+                if let Some((min, _)) = lines {
+                    input = input.multi_line(*min);
                 }
+                if busy.is_some() {
+                    input = input.busy(format!("{key}-busy"));
+                }
+                input.into_any_element()
             }
+            _ => self.control(&key, control, cx),
         };
         div().id(SharedString::from(key)).debug_selector(move || selector).w_full().child(body).children(why).into_any_element()
     }
@@ -867,7 +839,8 @@ impl SettingsView {
                     }))
                     .into_any_element()
             }
-            Control::Parts { parts, open, expand, .. } => parts_drawn(key, &parts, open, expand, cx),
+            // (Drawn across its own card: `parts_card`.)
+            Control::Parts(_) => div().into_any_element(),
             Control::Steps(steps) => self.steps(key, steps, cx),
             Control::Fold { .. } => div().into_any_element(),
             Control::Opens(act) => Button::icon_only(SharedString::from(format!("{key}-open")), IconName::ChevronRight, "Open").ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))).into_any_element(),
@@ -938,74 +911,43 @@ impl SettingsView {
     }
 }
 
-/// The colours a whole's parts are drawn in, in order: the last a neutral grey, for what's left.
-fn part_color(ix: usize, count: usize, cx: &App) -> Hsla {
-    let c = &cx.theme().colors;
-    if ix + 1 == count && count > 1 {
-        return c.text_faint;
-    }
-    c.art.parts[ix % c.art.parts.len()]
-}
-
-/// A whole by its parts: one bar of them, each its colour and share; under it each one's dot,
-/// name and words; and, where they're made of more, a breakdown that opens.
-fn parts_drawn(key: &str, parts: &[Part], open: bool, expand: Act, cx: &mut Context<SettingsView>) -> AnyElement {
+/// A whole by its parts, across its card: what's left said large, one bar (this app's colour
+/// first, the rest in greys, what's free the bar itself), and each part's words under it.
+fn parts_card(row: &Row, parts: &[Part], first: bool, last: bool, cx: &mut Context<SettingsView>) -> AnyElement {
     let c = cx.theme().colors.clone();
-    let count = parts.len();
+    let key = &row.key;
+    let selector = |name: &str| { let id = format!("{key}-{name}"); move || id };
+    let color = |ix: usize| if ix == 0 && parts.len() > 1 { c.accent } else { c.border_strong };
+    let low = row.tone == Tone::Warning;
+    // (Between the body's size and a page title's, as a raised card's title.)
+    let title = div().flex().items_center().gap(space::S2)
+        .when(low, |d| d.child(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning)))
+        .child(div().debug_selector(selector("title")).text_size(kuvo_ui::theme::scaled(px(18.))).line_height(kuvo_ui::theme::scaled(px(24.))).font_weight(gpui::FontWeight::MEDIUM).text_color(c.text).child(row.title.clone()));
     // (A part too small to see still shows a sliver.)
-    let bar = div()
-        .debug_selector({ let key = key.to_owned(); move || format!("{key}-bar") })
-        .h(px(10.))
-        .w_full()
-        .flex()
-        .gap(px(2.))
-        .rounded(radius::PILL)
-        .overflow_hidden()
-        .bg(c.border)
-        .children(parts.iter().enumerate().filter(|(_, part)| part.share > 0.).map(|(ix, part)| div().h_full().flex_basis(gpui::relative(part.share.max(0.004))).min_w(px(3.)).bg(part_color(ix, count, cx))));
-    let legend = div().flex().flex_wrap().gap_x(space::S6).gap_y(space::S2).children(parts.iter().enumerate().map(|(ix, part)| {
-        let selector = format!("{key}-part-{ix}");
-        div()
-            .debug_selector(move || selector)
-            .flex()
-            .flex_col()
-            .gap(space::S0_5)
-            .child(div().flex().items_center().gap(space::S1_5).text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::StatusDot::new(part_color(ix, count, cx)).size(kuvo_ui::DotSize::Large)).child(part.title.clone()))
-            .child(div().pl(px(14.)).text_ui(TypeSize::Small).text_color(c.text).child(part.words.clone()))
+    let bar = div().debug_selector(selector("bar")).h(px(8.)).w_full().flex().gap(px(2.)).rounded(radius::PILL).overflow_hidden().bg(c.border)
+        .children(parts.iter().enumerate().filter(|(_, part)| part.share > 0.).map(|(ix, part)| {
+            // (What's over the bar's ends isn't cut to their shape: the parts there have it.)
+            let ends = parts.iter().take(ix + 1).map(|part| part.share).sum::<f32>() > 0.99;
+            div().h_full().w(gpui::relative(part.share.clamp(0.004, 1.))).min_w(px(3.)).bg(color(ix)).when(ix == 0, |d| d.rounded_l(radius::PILL)).when(ends, |d| d.rounded_r(radius::PILL))
+        }));
+    let legend = div().flex().flex_wrap().gap_x(space::S5).gap_y(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted).children(parts.iter().enumerate().map(|(ix, part)| {
+        div().debug_selector(selector(&format!("part-{ix}"))).flex().items_center().gap(space::S1_5)
+            .child(kuvo_ui::StatusDot::new(color(ix)))
+            .child(format!("{} {}", part.title, part.words))
     }));
-    let made_of: Vec<&Part> = parts.iter().filter(|part| !part.parts.is_empty()).collect();
-    let breakdown = (!made_of.is_empty()).then(|| {
-        let toggle = div()
-            .id(SharedString::from(format!("{key}-breakdown")))
-            .debug_selector({ let key = key.to_owned(); move || format!("{key}-breakdown") })
-            .flex()
-            .items_center()
-            .gap(space::S1)
-            .cursor_pointer()
-            .text_ui(TypeSize::Small)
-            .text_color(c.text_muted)
-            .hover(|d| d.text_color(c.text))
-            .child("Breakdown")
-            .child(kuvo_ui::Disclosure::new(open).vertical().nav().strong())
-            .on_click(cx.listener(move |this, _, _, cx| this.act(expand.clone(), cx)));
-        let list = open.then(|| {
-            kuvo_ui::row::card_piece(true, true, cx)
-                .debug_selector({ let key = key.to_owned(); move || format!("{key}-breakdown-list") })
-                .mt(space::S1)
-                .flex()
-                .flex_col()
-                .px(space::S5)
-                .children(made_of.iter().flat_map(|part| {
-                    let heading = div().pt(space::S3).pb(space::S1).text_ui(TypeSize::Small).medium().text_color(c.text).child(part.title.clone()).into_any_element();
-                    std::iter::once(heading).chain(part.parts.iter().map(|(title, words)| {
-                        div().flex().items_center().justify_between().gap(space::S3).py(space::S1).text_ui(TypeSize::Small).child(div().min_w_0().truncate().text_color(c.text_muted).child(title.clone())).child(div().flex_none().text_color(c.text).child(words.clone())).into_any_element()
-                    }))
-                }))
-                .child(div().h(space::S3))
-        });
-        div().flex().flex_col().child(toggle).children(list)
-    });
-    div().flex().flex_col().gap(space::S3).child(bar).child(legend).children(breakdown).into_any_element()
+    kuvo_ui::row::card_piece(first, last, cx)
+        .id(SharedString::from(key.clone()))
+        .debug_selector({ let key = key.clone(); move || key })
+        .px(space::S5)
+        .py(space::S4)
+        .flex()
+        .flex_col()
+        .gap(space::S3)
+        .child(title)
+        .child(bar)
+        .child(legend)
+        .when(!row.detail.is_empty(), |d| d.child(div().debug_selector(selector("line")).text_ui(TypeSize::Small).text_color(c.text_muted).child(row.detail.clone())))
+        .into_any_element()
 }
 
 /// How a thing stands, beside its name: a dot of its tone and the box's words.
@@ -1133,13 +1075,18 @@ impl Render for SettingsView {
         self.hear_blurs(window, cx);
         let loading = self.items.iter().all(|item| matches!(item, Item::Title(_) | Item::End | Item::Note { busy: true, .. }))
             .then(|| self.items.iter().find_map(|item| match item { Item::Note { words, busy: true, .. } => Some(words.clone()), _ => None })).flatten();
+        if std::mem::take(&mut self.focus_picks) && self.picking.is_some() {
+            window.focus(&self.focus, cx);
+        }
+        let picks_foot = self.picks_foot(PAGE_WIDTH, cx);
         let renames = self.computers_page().cloned();
         // A computer's Overview: its page is in the list (`Item::ComputerPage`); its view draws
         // only its confirm and sheets, over the page.
         let computer_page = renames.clone();
         let head = self.head.clone().map(|head| {
             let computer = self.computer_key().map(str::to_owned);
-            div().flex_none().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(computer_head(head, computer, renames, cx)))
+            let said = self.computers_page.clone().zip(self.head_said(cx));
+            div().flex_none().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(computer_head(head, computer, said, renames, cx)))
         });
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
@@ -1227,6 +1174,15 @@ impl Render for SettingsView {
             let new_button = (offers_new && new_folder.is_none()).then(|| {
                 Button::new("settings-folder-new", "New Folder…").ghost().on_click(cx.listener(|this, _, _, cx| this.open_new_folder(cx)))
             });
+            // (A row with no field of its own to empty goes back to its usual folder here.)
+            let usual = (picker.words.button.is_some() && !picker.words.clear.is_empty() && picker.at.original.as_ref().and_then(serde_json::Value::as_str).is_some_and(|path| !path.is_empty())).then(|| {
+                let at = picker.at.clone();
+                Button::new("settings-folder-usual", picker.words.clear.clone()).ghost().on_click(cx.listener(move |this, _, _, cx| {
+                    this.folder_picker = None;
+                    this.act(Act::Change { at: at.clone(), value: serde_json::json!(""), asked: false }, cx);
+                }))
+            });
+            let starts = (new_button.is_some() || usual.is_some()).then(|| div().flex().items_center().gap(space::S1).children(new_button).children(usual));
             let at = picker.at;
             let for_form = picker.for_form.clone();
             let path = picker.path.clone();
@@ -1252,7 +1208,7 @@ impl Render for SettingsView {
                 )
                 .children(new_folder)
                 .child(body)
-                .when_some(new_button, |d, new_button| d.footer_start(new_button))
+                .when_some(starts, |d, starts| d.footer_start(starts))
                 .button(Button::new("settings-folder-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
                     this.folder_picker = None;
                     cx.notify();
@@ -1374,7 +1330,15 @@ impl Render for SettingsView {
             .size_full()
             // (A section drawn alone sits on the page of the area it's in.)
             .bg(c.sidebar)
-            .child(div().size_full().flex().flex_col().children(problem).children(head).child(div().flex_1().min_h_0().child(page)))
+            .when(self.picks_foot.is_some(), |d| {
+                d.track_focus(&self.focus).on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" && this.picking.is_some() {
+                        cx.stop_propagation();
+                        this.close_picks(cx);
+                    }
+                }))
+            })
+            .child(div().size_full().flex().flex_col().children(problem).children(head).child(div().flex_1().min_h_0().child(page)).children(picks_foot))
             .children(confirm)
             .children(sign_in)
             .children(form)
@@ -1397,13 +1361,70 @@ fn sheet_keyed(content: AnyElement, id: impl Into<gpui::ElementId>, dismiss: imp
     crate::overlay::sheet("settings-sheet", card, dismiss, cx)
 }
 
+/// What a computer's head says under its name: what it runs and what's at work, or how it stands.
+fn head_line(page: gpui::Entity<crate::computers::ComputersView>, said: crate::computers::Head, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let dot = || div().text_color(c.text_faint).child("·");
+    let words = (!said.words.is_empty()).then(|| div().debug_selector(|| "computer-head-line".into()).when(said.urgent, |d| d.text_color(c.danger)).child(said.words.clone()));
+    let first = words.is_none();
+    let work = said.work.map(|(words, opens)| match opens {
+        true => div().debug_selector(|| "computer-head-work".into()).child(
+            Button::new("computer-head-work", words).ghost().hanging().regular().size(ButtonSize::Small).label_size(TypeSize::Body).label_color(c.accent_text)
+                .on_click(move |_, _, cx| page.update(cx, |page, cx| page.show_sessions(cx))),
+        ),
+        false => div().debug_selector(|| "computer-head-work".into()).child(words),
+    });
+    let asking = said.asking.map(|words| {
+        div().debug_selector(|| "computer-head-asking".into()).flex().items_center().gap(space::S2).child(spinner("computer-head-spin", IconSize::SMALL, c.text_muted)).child(words)
+    });
+    let after: Vec<gpui::Div> = work.into_iter().chain(asking).collect();
+    div()
+        .min_h(ButtonSize::Small.height())
+        .flex()
+        .items_center()
+        .gap(space::S2)
+        .text_ui(TypeSize::Body)
+        .text_color(c.text_muted)
+        .children(words)
+        .children(after.into_iter().flat_map(|part| [(!first).then(dot), Some(part)]).flatten())
+        .into_any_element()
+}
+
+/// What can be done with the computer itself, beside its name: another name, and taking it away.
+fn head_menu(page: gpui::Entity<crate::computers::ComputersView>, menu: Vec<crate::computers::HeadAction>) -> AnyElement {
+    let trigger = Button::icon_only("computer-menu", IconName::More, "Rename or remove").ghost().size(ButtonSize::Small);
+    let menu = PopoverMenu::new("computer-menu-popover", trigger, move |_, cx| {
+        let (page, menu) = (page.clone(), menu.clone());
+        cx.new(|cx| {
+            let mut drawn = Menu::new(cx).width(px(200.));
+            for (ix, action) in menu.into_iter().enumerate() {
+                if action.removes && ix > 0 {
+                    drawn = drawn.separator();
+                }
+                let page = page.clone();
+                let offered = action.offered();
+                let mut entry = MenuEntry::new(action.label).disabled(!offered);
+                if action.removes {
+                    entry = entry.destructive();
+                }
+                if let Some(why) = action.why {
+                    entry = entry.description(why);
+                }
+                drawn = drawn.entry(entry.on_select(move |_, cx| page.update(cx, |page, cx| page.press_menu(action.id, cx))));
+            }
+            drawn
+        })
+    });
+    div().debug_selector(|| "computer-menu".into()).flex_none().child(menu.align_right()).into_any_element()
+}
+
 /// A computer's page head: its name and what it is, then its tabs along the top.
-fn computer_head(head: super::Head, computer: Option<String>, renames: Option<gpui::Entity<crate::computers::ComputersView>>, cx: &mut Context<SettingsView>) -> AnyElement {
+fn computer_head(head: super::Head, computer: Option<String>, said: Option<(gpui::Entity<crate::computers::ComputersView>, crate::computers::Head)>, renames: Option<gpui::Entity<crate::computers::ComputersView>>, cx: &mut Context<SettingsView>) -> AnyElement {
     let c = cx.theme().colors.clone();
-    let super::Head { name, kind, tabs, open, line } = head;
-    // (On its page, its name is renamed in place, as its box offers.)
+    let super::Head { name, tabs, open, line } = head;
+    // (On its page, its name is changed in place.)
     let renaming = renames.as_ref().and_then(|page| page.read(cx).renaming_field());
-    let rename = renames.as_ref().and_then(|page| page.read(cx).rename_offered().map(|key| (page.clone(), key)));
+    let menu = renames.as_ref().filter(|_| renaming.is_none()).map(|page| (page.clone(), page.read(cx).head_menu())).filter(|(_, menu)| !menu.is_empty());
     let name: AnyElement = match (renaming, renames.clone()) {
         (Some((field, busy)), Some(page)) => {
             let (save, cancel) = (page.clone(), page);
@@ -1417,17 +1438,7 @@ fn computer_head(head: super::Head, computer: Option<String>, renames: Option<gp
                 .child(div().debug_selector(|| "rename-cancel".into()).child(Button::new("rename-cancel", "Cancel").size(ButtonSize::Small).disabled(busy).on_click(move |_, _, cx| cancel.update(cx, |page, cx| page.cancel_rename(cx)))))
                 .into_any_element()
         }
-        _ => div()
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .child(div().debug_selector(|| "computer-head-name".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(name))
-            .children(rename.map(|(page, key)| {
-                div().debug_selector(|| "action-rename".into()).child(
-                    Button::icon_only("action-rename-button", IconName::Pencil, "Rename").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| page.update(cx, |page, cx| page.start_rename(&key, cx))),
-                )
-            }))
-            .into_any_element(),
+        _ => div().debug_selector(|| "computer-head-name".into()).min_w_0().truncate().text_ui(TypeSize::Title).medium().text_color(c.text).child(name).into_any_element(),
     };
     // (Under its name: the quiet line while it isn't answering, #994.)
     let line = line.map(|(line, retrying)| crate::stale::bar("settings-stale", &line, retrying, cx.listener(|this, _, _, cx| this.try_again(cx)), cx));
@@ -1444,9 +1455,11 @@ fn computer_head(head: super::Head, computer: Option<String>, renames: Option<gp
         .flex_col()
         .gap(space::S4)
         .child(
-            div().flex().items_center().gap(space::S2)
-                .child(name)
-                .when(!kind.is_empty(), |d| d.child(div().debug_selector(|| "settings-computer-kind".into()).text_ui(TypeSize::Body).text_color(c.text_faint).child(format!("· {kind}")))),
+            div().flex().flex_col().gap(space::S1)
+                .child(div().min_h(ButtonSize::Medium.height()).flex().items_center().gap(space::S2)
+                    .child(div().flex_1().min_w_0().flex().items_center().child(name))
+                    .children(menu.map(|(page, menu)| head_menu(page, menu))))
+                .children(said.map(|(page, said)| head_line(page, said, cx))),
         )
         .children(line)
         .child(kuvo_ui::UnderlineTabs::new("settings-tabs").tabs(tabs))

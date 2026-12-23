@@ -299,10 +299,15 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Start populating the queue cache when all resident routes can answer.
+    /// Read the queue into memory once all resident routes can answer, then keep it true to
+    /// what other programs change in its files.
     pub fn load(&self, stopping: tokio_util::sync::CancellationToken) -> tokio::task::JoinHandle<()> {
         let store = self.reads.store.clone();
-        tokio::spawn(async move { store.load(stopping).await })
+        tokio::spawn(async move {
+            store.load(stopping.clone()).await;
+            // (On its own: what waits for the queue to be loaded doesn't wait for this to end.)
+            tokio::spawn(async move { stopping.run_until_cancelled(super::memory::follow(store)).await });
+        })
     }
 
     pub fn follow_waiting(
@@ -490,6 +495,7 @@ fn follow(registry: &mut Registry, views: Views) {
             let mut peer_view = peers.view();
             let mut setup = reader.setup.clone();
             let mut readings = reader.github.changes();
+            let mut outside = super::store::outside_changes();
             let mut bots_files = kuvo_os::watch::FileSet::new(watchers.clone());
             if let Some(home) = folder.parent().and_then(std::path::Path::parent) {
                 bots_files.set_child_files(home.join("bots"), ["bot.json", "session"]);
@@ -520,6 +526,7 @@ fn follow(registry: &mut Registry, views: Views) {
                         let relevant = tokio::select! {
                             () = call.cancel.cancelled() => return,
                             () = queue_change(&mut files) => true,
+                            _ = outside.changed() => true,
                             _ = bots_files.changed() => true,
                             changed = catalog.changed() => if !changed { return } else { true },
                             changed = setup.changed() => if !changed { return } else { true },

@@ -873,7 +873,7 @@ test("a restart finishes draining a resumed inbox-only queue in its saved order"
   const index = path.join(here.home, "run", "queues.json");
   const saved = readJSON(index);
   saved[session].paused = false;
-  delete saved[session].userPaused;
+  delete saved[session].heldBy;
   saved[session].resumed = Date.now();
   write(index, JSON.stringify(saved));
   const after = await here.start().ready();
@@ -1128,7 +1128,7 @@ test("a restart resumes the first saved draft and failure holds the next", { tim
   const index = path.join(here.home, "run", "queues.json");
   const saved = readJSON(index);
   saved[session].paused = false;
-  delete saved[session].userPaused;
+  delete saved[session].heldBy;
   write(index, JSON.stringify(saved));
   record = await here.start().ready();
   const held = await until(async () => {

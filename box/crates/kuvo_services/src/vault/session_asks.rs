@@ -147,15 +147,7 @@ impl Resident {
     }
 
     /// Why some of what `session` asks of the vault may be missing from its cards: the requests kept
-    /// before this start couldn't be read. Only a bot's are kept, so only for its conversations
-    /// (and one whose owner isn't known for sure).
-    pub async fn asks_unreadable(&self, session: &str) -> Option<String> {
-        let why = self.broker.asks.unreadable()?;
-        let caller = self.broker.reader.caller(session).await;
-        (caller.bot.is_some() || caller.seat).then(|| why.to_owned())
-    }
-
-    /// The same for this computer as a whole, for its bell.
+    /// before this start couldn't be read. Whose they were isn't known, so it's said of each.
     pub fn requests_unreadable(&self) -> Option<String> {
         self.broker.asks.unreadable().map(str::to_owned)
     }
@@ -239,10 +231,22 @@ impl Resident {
                 || question.kind == AskKind::Item && answer.decision == Decision::Once;
             let mut retry = None;
             let mut once_item = None;
+            let to = question.bot_name.clone().or_else(|| question.session_name.clone()).unwrap_or_else(|| "the agent".to_owned());
+            let how_long = if answer.decision == Decision::Always { "from now on" } else { "this once" };
+            let mut given = None;
+            let mut came = match question.kind {
+                AskKind::Use if answer.decision == Decision::No => "Not allowed.".to_owned(),
+                AskKind::Use => format!("Allowed, {how_long}."),
+                AskKind::Item => "Not given.".to_owned(),
+            };
             let response = match question.kind {
                 AskKind::Item => {
-                    let (response, once) = resident.give_item(&caller, answer).await?;
-                    once_item = once;
+                    let added = answer.saved.is_some();
+                    let (response, once, name) = resident.give_item(&caller, answer).await?;
+                    if name.is_some() {
+                        came = if added { format!("You added it to your Vault for {to}, {how_long}.") } else { format!("You gave it to {to}, {how_long}.") };
+                    }
+                    (given, once_item) = (name, once);
                     response.text
                 },
                 AskKind::Use => {
@@ -263,6 +267,7 @@ impl Resident {
             let caveat = if transient || once_item.is_some() {
                 " One-use consent may no longer be available if this computer restarts again or the conversation stays stopped; check it before continuing, and request fresh consent if necessary."
             } else { "" };
+            self.broker.asks.land(&question, given.as_deref(), &came);
             self.broker.asks.finish(&id, format!("Vault request {id} ({}) was answered. {response}{caveat}", plain(&question)), || {
                 if let Some(answer) = retry { self.broker.asks.approve_retry(question, answer); }
                 if let Some(item) = once_item { self.broker.allow_once(&caller, &item); }
@@ -295,6 +300,11 @@ impl Resident {
     /// A completed bot deletion also withdraws its requests and pending replies.
     pub fn withdraw_bot(&self, id: &str) -> Result<(), Error> {
         self.broker.asks.withdraw_bot(id)
+    }
+
+    /// A deleted conversation's own requests go with it.
+    pub fn withdraw_session(&self, session: &str) -> Result<(), Error> {
+        self.broker.asks.withdraw_session(session)
     }
 
     /// A watch snapshot lets consumers compute additions and removals even if
@@ -475,7 +485,18 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         ));
         note
     };
+    let suggested_title = suggested.map(|item| format!("Let {who} use {}?", item.name));
+    let form = add_api_key.as_ref().or(add_item.as_ref().map(|offer| &offer.form));
+    let asks = match ask.kind {
+        AskKind::Use if ask.command.is_some() => format!("Let {who} use {} for this command?", quoted(&ask.item_names)),
+        AskKind::Use => format!("Let {who} use {}?", ask.item_name.as_ref().map_or_else(|| "an item".into(), |name| format!("“{name}”"))),
+        AskKind::Item => suggested_title.clone().or_else(|| form.map(|form| form.title.clone())).unwrap_or_else(|| title.clone()),
+    };
+    // (What's typed into the form is kept or not: nothing is allowed that was there before.)
+    let shown = serde_json::json!({ "title": asks, "about": "vault", "waits": !ask.posted(), "why": ask.why.as_deref().unwrap_or_default(),
+        "no": if form.is_some() { "Don’t Add" } else { "Don’t Allow" } });
     VaultCard {
+        shown: serde_json::from_value(shown).ok(),
         id: ask.id.clone(),
         kind: vault_kind(),
         session,
@@ -487,7 +508,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         note: nullable(note),
         posted: ask.posted().then_some(true),
         suggested_item: suggested.map(|item| item.id.clone()),
-        suggested_title: suggested.map(|item| format!("Let {who} use {}?", item.name)),
+        suggested_title,
         add_api_key,
         add_item,
         choices,
@@ -518,18 +539,18 @@ fn inline_offer(ask: &Question, who: &str, taken: &HashSet<String>) -> Option<Ad
         username_label: (kind == Input::SignIn).then(|| "Username (optional)".into()),
         form: Form {
             name,
-            title: format!("Let {who} use {need} once?"),
+            title: format!("Add {need} for {who}?"),
             placeholder: placeholder.into(),
             save_as: "Save in Vault as".into(),
             rename: "Rename".into(),
             done: "Done".into(),
             only_here: super::ADD_ONLY_HERE,
             storage: if super::ADD_ONLY_HERE {
-                "Kuvo will keep this item only on this computer."
+                "Goes into this computer’s Vault, never into the chat."
             } else {
-                "Kuvo will keep this item on all your computers."
+                "Goes into your Vault, never into the chat."
             }.into(),
-            save: "Save and Allow Once".into(),
+            save: "Add and Allow".into(),
             save_failed: "Kuvo couldn’t confirm the save. Check Vault before trying again.".into(),
             answer_failed: "The item is saved. Check the request in Vault to see if it still needs an answer.".into(),
         },

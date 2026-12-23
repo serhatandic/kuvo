@@ -735,12 +735,13 @@ pub struct LoadingLabel {
     fill: bool,
     compact: bool,
     dense: bool,
+    flush: bool,
     form: LoadingForm,
 }
 
 impl LoadingLabel {
     pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), words: words.into(), fill: false, compact: false, dense: false, form: LoadingForm::Region }
+        Self { id: id.into(), words: words.into(), fill: false, compact: false, dense: false, flush: false, form: LoadingForm::Region }
     }
     /// Occupy the remaining space of a column.
     pub fn fill(mut self) -> Self { self.fill = true; self }
@@ -751,6 +752,9 @@ impl LoadingLabel {
     /// One quiet line in a dense list (the sidebar, a menu), at its start, where
     /// [`crate::Empty::dense`]'s words sit.
     pub fn dense(mut self) -> Self { self.dense = true; self }
+
+    /// One quiet line among others of a text or a list of its own, flush with them.
+    pub fn flush(mut self) -> Self { self.flush = true; self }
 
     /// In a picture's or a file's place, filling the room kept for it: the tile, a spinner and
     /// its words (the picture's name).
@@ -802,7 +806,7 @@ impl RenderOnce for LoadingLabel {
         let strength = if !cx.reduce_motion() && !loading_is_visible(started.elapsed()) { 0. } else { pulse };
         div().debug_selector(move || selector).w_full().flex().items_center()
             .when(self.dense, |d| d.px(space::S2).py(space::S1_5))
-            .when(!self.dense, |d| d.min_h(px(if self.compact { 24. } else { 160. })).justify_center())
+            .when(!self.dense && !self.flush, |d| d.min_h(px(if self.compact { 24. } else { 160. })).justify_center())
             .when(self.fill, |d| d.flex_1().h_full().min_h_0())
             .text_ui(TypeSize::Small).text_color(color).child(self.words)
             .opacity(strength)

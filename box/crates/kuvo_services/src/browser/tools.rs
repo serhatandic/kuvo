@@ -858,6 +858,22 @@ mod wording_tests {
         }
     }
 
+    // A conversation is told of the tools for the sessions it started, and find_tools gives them.
+    #[tokio::test]
+    async fn what_is_done_to_a_session_already_started_is_told_and_found() {
+        let home = tempfile::tempdir().unwrap();
+        let server = ToolServer::new(home.path().into(), false).unwrap();
+        for bot in [false, true] {
+            for name in ["switch_model", "resume_session"] {
+                assert!(server.routes_for(bot).contains(name), "{name}");
+            }
+        }
+        for name in ["switch_model", "resume_session"] {
+            let found = server.find(Some("ses_plain"), &json!({"query":name}), CancellationToken::new()).await.to_string();
+            assert!(found.contains(&format!("\\\"name\\\":\\\"{name}\\\"")), "{name}: {found}");
+        }
+    }
+
     #[test]
     fn agent_tools_only_describe_current_permission_modes() {
         let definitions = Definitions::current().unwrap();

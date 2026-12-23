@@ -2,7 +2,8 @@
 //! quarter-hours. Only aggregate rows are decoded to answer a client's zone.
 use super::{
     native_logs::{Kind, Observation},
-    pricing::Pricing,
+    pricing::{Pricing, Rates},
+    repricing,
 };
 #[path = "history_slots.rs"]
 mod history_slots;
@@ -22,12 +23,41 @@ pub struct Priced {
     unknown: bool,
     fallback: Option<String>,
 }
+fn named(model: Option<&str>) -> Option<&str> {
+    model.map(str::trim).filter(|s| !s.is_empty())
+}
+/// The name Codex's price is looked up by.
+fn codex_name<'a>(model: Option<&'a str>, pricing_model: Option<&'a str>) -> &'a str {
+    if model == Some("codex-auto-review") {
+        "codex-auto-review"
+    } else {
+        pricing_model.or(model).unwrap_or("")
+    }
+}
+/// The first of a call's models that the lists have a price for.
+fn listed<'a>(pricing: &Pricing, model: Option<&'a str>, pricing_model: Option<&'a str>) -> Option<(&'a str, Rates)> {
+    [model, pricing_model]
+        .into_iter()
+        .flatten()
+        .find_map(|name| pricing.resolve(name).map(|r| (name, r)))
+}
+/// Everything `price` takes from the lists for the calls asking for this (`repricing::CALLS`).
+fn prices(asks: &str, pricing: &Pricing, fallback: Option<&str>) -> Value {
+    let Some((kind, models)) = asks.find('[').map(|at| asks.split_at(at)) else {
+        return Value::Null;
+    };
+    let models: Vec<Option<String>> = serde_json::from_str(models).unwrap_or_default();
+    let model = |i: usize| models.get(i).and_then(Option::as_deref);
+    let (model, pricing_model) = (named(model(0)), model(1));
+    if kind == Kind::Codex.name() {
+        return super::codex_pricing::prices(pricing, codex_name(model, pricing_model), fallback);
+    }
+    let listed = listed(pricing, model, pricing_model);
+    let called = listed.as_ref().map(|(name, _)| pricing.canonical_name(name));
+    json!([listed, called])
+}
 fn price(event: &Observation, kind: Kind, pricing: &Pricing, fallback: Option<&str>) -> Priced {
-    let model = event
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let model = named(event.model.as_deref());
     let tokens = if kind == Kind::Codex {
         event.counts.total.unwrap_or(event.counts.processed())
     } else {
@@ -36,11 +66,7 @@ fn price(event: &Observation, kind: Kind, pricing: &Pricing, fallback: Option<&s
     if kind == Kind::Codex {
         let resolution = super::codex_pricing::price(
             pricing,
-            if model == Some("codex-auto-review") {
-                "codex-auto-review"
-            } else {
-                event.pricing_model.as_deref().or(model).unwrap_or("")
-            },
+            codex_name(model, event.pricing_model.as_deref()),
             event.at,
             &event.counts,
             fallback,
@@ -53,11 +79,7 @@ fn price(event: &Observation, kind: Kind, pricing: &Pricing, fallback: Option<&s
             fallback: resolution.fallback,
         };
     }
-    let candidates = [model, event.pricing_model.as_deref()];
-    let priced = candidates
-        .into_iter()
-        .flatten()
-        .find_map(|name| pricing.resolve(name).map(|r| (name, r)));
+    let priced = listed(pricing, model, event.pricing_model.as_deref());
     let cost = event.billed.or_else(|| {
         priced
             .as_ref()
@@ -124,6 +146,7 @@ pub fn schema(db: &Connection) -> rusqlite::Result<()> {
     super::engine_codex_history::schema(db)?;
     super::engine_hosted_history::schema(db)?;
     super::cursor_history_store::schema(db)?;
+    repricing::schema(db, &[repricing::CALLS, repricing::ENGINE, repricing::CURSOR])?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS native_price(source TEXT NOT NULL,position INTEGER NOT NULL,ordinal INTEGER NOT NULL,model TEXT,tokens INTEGER NOT NULL,cost REAL,unknown INTEGER NOT NULL,fallback TEXT,
           PRIMARY KEY(source,position,ordinal));
           ")?;
@@ -156,35 +179,34 @@ pub fn put(
     )?;
     Ok(())
 }
-/// Used only on the initial migration, a new price catalog or a fallback change;
-/// the raw observations are already present, so no maker file is read again.
+/// What the calls, OpenCode's calls and Cursor's uses ask for whose price in the lists isn't the
+/// one they were counted with, or that were never counted. It's kept as theirs from now.
+pub fn priced(db: &Connection, pricing: &Pricing, fallback: Option<&str>) -> Result<[Vec<String>; 3]> {
+    Ok([
+        repricing::changed(db, &repricing::CALLS, |asks| prices(asks, pricing, fallback))?,
+        repricing::changed(db, &repricing::ENGINE, |model| {
+            super::codex_pricing::prices(pricing, model, None)
+        })?,
+        repricing::changed(db, &repricing::CURSOR, |model| json!(pricing.resolve(model)))?,
+    ])
+}
+/// Prices those again. The raw observations are kept, so no maker file is read again. How many that
+/// was.
 pub fn reprice(
-    db: &mut Connection,
-    epoch: &str,
+    db: &Connection,
     pricing: &Pricing,
     fallback: Option<&str>,
     now: i64,
-) -> Result<()> {
-    let prior: Option<String> = db
-        .query_row(
-            "SELECT body FROM state WHERE key='native-price-v1'",
-            [],
-            |r| r.get(0),
-        )
-        .ok();
-    if prior
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<String>(s).ok())
-        .as_deref()
-        == Some(epoch)
-    {
-        return Ok(());
-    }
-    let tx = db.transaction()?;
-    {
-        let mut query =
-            tx.prepare("SELECT source,position,ordinal,kind,body FROM native_call WHERE at>=?")?;
-        let mut rows = query.query([now - 35 * DAY])?;
+) -> Result<usize> {
+    let since = now - 35 * DAY;
+    let [calls, engine, cursor] = priced(db, pricing, fallback)?;
+    let mut again = 0;
+    let mut query = db.prepare(&format!(
+        "SELECT source,position,ordinal,kind,body FROM native_call INDEXED BY native_call_asks WHERE {}=? AND at>=?",
+        repricing::CALLS.asks
+    ))?;
+    for asked in calls {
+        let mut rows = query.query(params![asked, since])?;
         while let Some(row) = rows.next()? {
             let source: String = row.get(0)?;
             let kind: String = row.get(3)?;
@@ -197,7 +219,7 @@ pub fn reprice(
             };
             let body: String = row.get(4)?;
             put(
-                &tx,
+                db,
                 &source,
                 row.get(1)?,
                 row.get(2)?,
@@ -206,13 +228,16 @@ pub fn reprice(
                 pricing,
                 fallback,
             )?;
+            again += 1;
         }
     }
-    super::engine_codex_history::reprice(&tx, pricing, now)?;
-    super::cursor_history_store::reprice(&tx, pricing, now)?;
-    tx.execute("INSERT INTO state(key,body) VALUES('native-price-v1',?) ON CONFLICT(key) DO UPDATE SET body=excluded.body",[serde_json::to_string(epoch)?])?;
-    tx.commit()?;
-    Ok(())
+    for model in engine {
+        again += super::engine_codex_history::reprice(db, &model, pricing, since)?;
+    }
+    for model in cursor {
+        again += super::cursor_history_store::reprice(db, &model, pricing, since)?;
+    }
+    Ok(again)
 }
 #[derive(Default, Clone)]
 struct Day {

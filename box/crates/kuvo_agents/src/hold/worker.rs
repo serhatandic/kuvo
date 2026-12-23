@@ -17,6 +17,7 @@ use std::{
     process::ExitStatus,
     time::Duration,
 };
+use kuvo_store::{moving, starting::{self, Step}};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{BufReader, ReadHalf, WriteHalf},
@@ -28,12 +29,18 @@ use tokio::{
 #[cfg(all(test, unix))]
 mod answers;
 #[cfg(all(test, unix))]
+mod next_box;
+#[cfg(all(test, unix))]
 pub(crate) mod stand_in;
 
 const HUNG: Duration = Duration::from_secs(60);
 /// How long output may stay open after the agent itself exited.
 const OUTPUT_AFTER_EXIT: Duration = Duration::from_secs(2);
 const WAIT_FOR_CONTROLLER: Duration = Duration::from_secs(15 * 60);
+/// How often it looks whether the next box is still on its way, once it has waited that long.
+const LOOK_FOR_NEXT: Duration = Duration::from_secs(10);
+/// How long another start may take to follow one that ended.
+const NEXT_START: Duration = Duration::from_secs(60);
 
 pub(super) async fn run(
     folder: &Path,
@@ -148,6 +155,8 @@ pub(super) async fn run(
         orphan: duration(boot.spec.orphan),
         linger: duration(boot.spec.linger),
         departure: None,
+        run: folder.parent().and_then(Path::parent).map(Path::to_owned),
+        next: None,
         stopping: None,
         connection_id: 0,
         portable_requests: boot.spec.portable_requests,
@@ -370,6 +379,9 @@ struct State {
     orphan: Duration,
     linger: Duration,
     departure: Option<Instant>,
+    /// Where the next box says how far it is, and what was last seen of it, since when.
+    run: Option<PathBuf>,
+    next: Option<(NextBox, Instant)>,
     stopping: Option<(Instant, bool)>,
     connection_id: u64,
     portable_requests: Option<Vec<String>>,
@@ -380,6 +392,36 @@ struct State {
     ask_answer_requests: BTreeMap<String, String>,
     ask_answer_replies: BTreeMap<String, serde_json::Value>,
     ask_answer_waiters: BTreeMap<String, Vec<serde_json::Value>>,
+}
+
+/// A box on its way, by what it says of its start.
+#[derive(PartialEq)]
+struct NextBox {
+    step: Step,
+    moving: Option<i64>,
+    runs: bool,
+}
+
+impl NextBox {
+    fn seen(run: &Path) -> Option<Self> {
+        let step = starting::step(run)?;
+        Some(Self {
+            moving: moving::since(run, step.pid),
+            runs: matches!(kuvo_os::process::ProcessIdentity::read(step.pid), Ok(Some(_))),
+            step,
+        })
+    }
+
+    /// How long this may stay as it is until no box is expected any more.
+    /// (Its keeper ends one that takes longer, and another follows it.)
+    fn may_take(&self) -> Duration {
+        let start = match self {
+            Self { runs: false, .. } => 0,
+            Self { moving: Some(_), .. } => starting::MOVING_MS,
+            _ => starting::STEP_MS,
+        };
+        Duration::from_millis(start as u64) + NEXT_START
+    }
 }
 
 struct Connection {
@@ -713,12 +755,28 @@ impl State {
                         }
                     }
                     if self.departure.is_some_and(|deadline| Instant::now() >= deadline) {
+                        if self.stopping.is_none() && self.controller.is_none() && self.next_box_comes() {
+                            self.departure = Some(Instant::now() + LOOK_FOR_NEXT);
+                            continue;
+                        }
                         if self.record.exited.is_some() { return Ok(()); }
                         self.stop(&mut agent, "orphan timeout")?;
                     }
                 }
             }
         }
+    }
+
+    /// Whether a box still starts, and moves on with it: it takes up what's held here.
+    fn next_box_comes(&mut self) -> bool {
+        let Some(seen) = self.run.as_deref().and_then(NextBox::seen) else { return false };
+        let since = match self.next.take() {
+            Some((before, since)) if before == seen => since,
+            _ => Instant::now(),
+        };
+        let comes = since.elapsed() < seen.may_take();
+        self.next = Some((seen, since));
+        comes
     }
 
     fn stop(&mut self, agent: &mut Agent, reason: &str) -> io::Result<()> {
@@ -867,6 +925,7 @@ impl State {
                 }),
             );
             self.departure = Some(Instant::now() + self.orphan);
+            self.next = None;
             false
         }
     }

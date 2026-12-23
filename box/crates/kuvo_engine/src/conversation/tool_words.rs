@@ -3,7 +3,7 @@
 mod catalog;
 mod notes;
 
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 
 use regex::{Regex, RegexSet};
 use serde::Serialize;
@@ -20,15 +20,54 @@ pub(super) fn own(name: &str, tool: &str) -> bool {
 
 /// The tool a step runs, by its bare name: Kuvo's own without its server, and the one
 /// `call_tool` runs once its input names it.
-fn bare_tool(name: &str, input: &Value) -> String {
+pub(super) fn bare_tool(name: &str, input: &Value) -> String {
     let called = kuvo_store::own_tools::called(name, input).map(|(name, _)| name);
     let name = called.as_deref().unwrap_or(name);
     kuvo_store::own_tools::tool(name).unwrap_or(name).to_ascii_lowercase()
 }
 
-/// What an agent does as it runs `name`.
-pub(super) fn phase(name: &str, input: &Value) -> super::activity::Phase {
-    catalog::phase(&bare_tool(name, input))
+/// The words of a tool the catalogue knows ("Took a screenshot", "Taking a screenshot"): `name` as its
+/// step has it, `bare` without its server.
+pub(super) fn known(name: &str, bare: &str) -> Option<(&'static str, &'static str)> {
+    let own = || {
+        kuvo_store::own_tools::tool(name)?;
+        catalog::OWN.iter().find_map(|&(id, said, doing)| (id == bare).then_some((said, doing)))
+    };
+    own().or_else(|| catalog::bridge_words(name, &Value::Null)).or_else(|| catalog::bridge_words(bare, &Value::Null))
+}
+
+/// The service whose tool a step uses, by its name: an integration's, or another server's that's
+/// known or named in the tool ("Linear"). None for Kuvo's own and an agent's.
+pub(super) fn service(name: &str, input: &Value) -> Option<String> {
+    let titled = |id: &str| {
+        let known = catalog::MCP.iter().find(|(server, _)| server.eq_ignore_ascii_case(id));
+        known.map_or_else(|| service_name(id), |(_, title)| (*title).to_owned())
+    };
+    if let Some(id) = kuvo_store::own_tools::integration(name, input) {
+        return Some(titled(id));
+    }
+    if kuvo_store::own_tools::tool(name).is_some() {
+        return None;
+    }
+    if let Some((server, _)) = name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+        return Some(titled(server));
+    }
+    let of = |server: &str| name.strip_prefix(server).is_some_and(|rest| rest.starts_with('_'));
+    catalog::MCP.iter().filter(|(server, _)| of(server)).max_by_key(|(server, _)| server.len()).map(|(_, title)| (*title).to_owned())
+}
+
+/// A server's name as words: "mcp-linear-app", an integration's address, is "Linear".
+fn service_name(id: &str) -> String {
+    let mut parts: Vec<&str> = id.split(['-', '_', '.']).filter(|part| !part.is_empty()).collect();
+    if parts.len() > 1 && matches!(parts[0], "mcp" | "api" | "www") {
+        parts.remove(0);
+    }
+    if parts.len() > 1 && matches!(*parts.last().unwrap_or(&""), "com" | "app" | "dev" | "io" | "ai" | "org" | "net" | "run" | "so" | "mcp") {
+        parts.pop();
+    }
+    let words = parts.join(" ");
+    let mut letters = words.chars();
+    letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect()
 }
 
 /// Whether a finished step is one of the turn's steps, as its folded line counts them: words sent
@@ -37,10 +76,32 @@ pub(super) fn counts(name: &str, input: &Value) -> bool {
     !matches!(bare_tool(name, input).as_str(), "send_message" | "start_session" | "answer_ask" | "show_file")
 }
 
+/// Why a step failed, as its error says, in the order they're told apart: declined, stopped,
+/// blocked, timed out, not found.
+static REASONS: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new([
+        r"user doesn['’]t want to proceed|rejected|declined|(?:user|you) denied|denied by (?:the )?user",
+        r"^(?:\[request interrupted|interrupted|stopped|aborted|cancell?ed)(?-u:\b)",
+        r"(?-u:\b)blocked(?-u:\b)|not allowed|not permitted|permission denied|(?-u:\b)denied(?-u:\b)|sandbox",
+        r"timed out|(?-u:\btimeout\b)",
+        r"does not exist|doesn['’]t exist|no such file|(?-u:\bnot found\b)|enoent",
+    ])
+    .expect("the reasons a step fails for")
+});
+
+/// Whether a failed step never ran, or was stopped, as its error says.
+pub(super) fn refusal_or_stop(error: &Value) -> Option<&'static str> {
+    let said = error.as_str().or_else(|| error["message"].as_str()).unwrap_or_default();
+    match (REASONS.matches(&said.to_lowercase()).iter().next(), error["type"] == "aborted") {
+        (Some(0 | 2), _) => Some("not allowed"),
+        (Some(1), _) | (_, true) => Some("stopped"),
+        _ => None,
+    }
+}
+
 pub(crate) struct ToolWords {
     error_tag: Regex,
     error_prefix: Regex,
-    reasons: RegexSet,
     exit: Regex,
     notes: notes::Notes,
     old_start: Regex,
@@ -61,13 +122,6 @@ impl ToolWords {
             error_prefix: Regex::new(
                 r"(?i)^(?:mcp error|tool error|error|failed|exception)\s*:\s*",
             )?,
-            reasons: RegexSet::new([
-                r"user doesn['’]t want to proceed|rejected|declined|(?:user|you) denied|denied by (?:the )?user",
-                r"^(?:\[request interrupted|interrupted|stopped|aborted|cancell?ed)(?-u:\b)",
-                r"(?-u:\b)blocked(?-u:\b)|not allowed|not permitted|permission denied|(?-u:\b)denied(?-u:\b)|sandbox",
-                r"timed out|(?-u:\btimeout\b)",
-                r"does not exist|doesn['’]t exist|no such file|(?-u:\bnot found\b)|enoent",
-            ])?,
             exit: Regex::new(r"^exit code ([0-9]+)")?,
             notes: notes::Notes::new()?,
             old_start: Regex::new(r#"^(?:\[On ([^\n]+)\] )?Started (?:"([^\n]*)"|a new session)(?: in [^\n]*?)? \(address (ses_[a-zA-Z0-9]{1,60})\)[.:]"#)?,
@@ -124,6 +178,7 @@ impl ToolWords {
             let answers = row["metadata"]["kuvo"]["answeredSessions"].clone();
             let results = row["metadata"]["kuvo"]["toolResults"].clone();
             let sends = row["metadata"]["kuvo"]["sendResults"].clone();
+            let asks = row["metadata"]["kuvo"]["answeredAsks"].clone();
             let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) else {
                 continue;
             };
@@ -157,6 +212,8 @@ impl ToolWords {
                     Some(_) => (None, (None, None)),
                     None => (self.legacy_wake_at(name, state), legacy_reply_fields(name, state)),
                 };
+                // What it did at once, with the person's Undo (`{answer: "undo"}` on its ID).
+                let changed = step["id"].as_str().and_then(|id| results.get(id)?.get("changed")).cloned();
                 let is_send = send_step(step);
                 let native_error = matches!(state["status"].as_str(), Some("error" | "failed"));
                 let integration = native_error
@@ -182,6 +239,13 @@ impl ToolWords {
                     step["title"] = Value::String(said.into_owned());
                     step["doing"] = Value::String(doing.into_owned());
                 }
+                let answer = step["id"].as_str().and_then(|id| asks[id].as_str()).map(str::to_owned);
+                if let Some(said) = answer.as_deref().and_then(you_answered) {
+                    step["youAnswered"] = Value::String(said.to_owned());
+                }
+                // (It never ran: said so, whatever its agent made of the refusal.)
+                let refused = matches!(answer.as_deref(), Some("reject" | "instead"));
+                let failure = failure.filter(|_| !refused);
                 if let Some(started) = started {
                     step["startedSession"] = started;
                 }
@@ -190,6 +254,9 @@ impl ToolWords {
                 }
                 if let Some(reply) = reply {
                     step["sendReply"] = reply;
+                }
+                if let Some(changed) = changed {
+                    step["changed"] = changed;
                 }
                 if let Some(summary) = cancel_summary {
                     step["cancelSummary"] = Value::String(summary);
@@ -219,6 +286,9 @@ impl ToolWords {
                 if let Some(failure) = failure {
                     step["failure"] =
                         serde_json::to_value(failure).expect("a tool failure serializes");
+                }
+                if refused && !is_send {
+                    never_ran(step);
                 }
             }
         }
@@ -348,7 +418,7 @@ impl ToolWords {
 
     fn reason(&self, error: &str, aborted: bool) -> Cow<'static, str> {
         let lower = error.to_lowercase();
-        let first = self.reasons.matches(&lower).iter().next();
+        let first = REASONS.matches(&lower).iter().next();
         Cow::Borrowed(match (first, aborted) {
             (Some(0), _) => "declined",
             (Some(1), _) | (_, true) => "stopped",
@@ -525,6 +595,91 @@ fn printed(state: &Value) -> String {
         .join("\n")
 }
 
+/// What a step says of what the person answered for it.
+fn you_answered(answer: &str) -> Option<&'static str> {
+    Some(match answer {
+        "once" => "You allowed it once",
+        "always" => "You allowed it from now on",
+        "reject" => "You didn’t allow it",
+        "instead" => "You told it what to do instead",
+        "item" => "You picked one from your Vault",
+        "typed" => "You typed it in",
+        "code" => "You entered the code",
+        "page" => "You did it on the page",
+        "cannot" => "You couldn’t do it then",
+        "form" => "You filled in its form",
+        "link" => "You opened its page",
+        "declined" => "You turned it down",
+        _ => return None,
+    })
+}
+
+/// A step you didn't allow: `notDone` says what it didn't do, and what its agent wrote for a
+/// result goes, since there is none. (Clients from before `notDone` draw a failed one by its
+/// `failure`, and any other by its title.)
+fn never_ran(step: &mut Value) {
+    let words = not_done(step["name"].as_str().unwrap_or_default(), &step["state"]["input"], step["title"].as_str());
+    if let Some(state) = step["state"].as_object_mut() {
+        state.insert("content".into(), serde_json::json!([]));
+        let failed = matches!(state.get("status").and_then(Value::as_str), Some("error" | "failed"));
+        if state.remove("error").is_some() || failed {
+            state.insert("error".into(), Value::String("You didn’t allow it.".into()));
+        }
+        if let Some(metadata) = state.get_mut("metadata").and_then(Value::as_object_mut) {
+            for printed in ["output", "diff", "filediff", "files"] {
+                metadata.remove(printed);
+            }
+        }
+        if failed {
+            step["failure"] = serde_json::json!({ "line": words, "reason": "declined", "error": "You didn’t allow it." });
+        }
+    }
+    if step["title"].is_string() {
+        step["title"] = Value::String(words.clone());
+        step["doing"] = Value::String(words.clone());
+    }
+    step["notDone"] = Value::String(words);
+}
+
+/// What a step you didn't allow didn't do. (A client puts what it was for after it, for the tools
+/// whose title it makes itself: "Didn’t run" and the command.)
+fn not_done(name: &str, input: &Value, title: Option<&str>) -> String {
+    let has = |field: &str| input[field].as_str().is_some_and(|text| !text.trim().is_empty());
+    let file = has("filePath") || has("path");
+    let own = match name {
+        "shell" | "bash" if has("command") => "Didn’t run",
+        "shell" | "bash" => "Didn’t run a command",
+        "read" if file => "Didn’t read",
+        "read" => "Didn’t read a file",
+        "edit" | "multiedit" | "patch" | "apply_patch" if file => "Didn’t edit",
+        "edit" | "multiedit" | "patch" | "apply_patch" => "Didn’t edit a file",
+        "write" if file => "Didn’t write",
+        "write" => "Didn’t write a file",
+        "webfetch" if has("url") => "Didn’t read",
+        "webfetch" => "Didn’t read a web page",
+        "websearch" if has("query") => "Didn’t search the web for",
+        "websearch" => "Didn’t search the web",
+        "grep" if has("pattern") => "Didn’t search for",
+        "grep" => "Didn’t search",
+        "glob" | "list" | "ls" if has("pattern") || has("path") => "Didn’t list",
+        "glob" | "list" | "ls" => "Didn’t list files",
+        "task" | "subagent" => "Didn’t ask a subagent",
+        "execute" => "Didn’t run code",
+        _ => {
+            let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) else {
+                return "Didn’t use a tool".to_owned();
+            };
+            let (first, rest) = title.split_once(' ').unwrap_or((title, ""));
+            return match catalog::did_not(first) {
+                Some(verb) => format!("Didn’t {verb} {rest}").trim_end().to_owned(),
+                // (A service's own words, "Linear · Create issue".)
+                None => format!("Not done: {title}"),
+            };
+        }
+    };
+    own.to_owned()
+}
+
 /// What a tool that asks you and goes on is called once it asked, as it says so itself.
 fn asked_words(name: &str, state: &Value) -> Option<String> {
     if state["status"] != "completed" || !printed(state).starts_with("Asked the user") {
@@ -536,6 +691,28 @@ fn asked_words(name: &str, state: &Value) -> Option<String> {
             || "Asked to make a project".to_owned(),
             |project| format!("Asked to make the project {project}"),
         ));
+    }
+    if own(name, "bot_propose") {
+        let named = state["input"]["name"].as_str().and_then(target_name);
+        return Some(named.map_or_else(|| "Proposed a bot".to_owned(), |name| format!("Proposed the bot {name}")));
+    }
+    if own(name, "skill_propose") {
+        let input = &state["input"];
+        let named = |field: &str| input[field].as_str().and_then(target_name);
+        return Some(match (named("skill"), named("name")) {
+            (Some(skill), _) => format!("Proposed a change to the skill {skill}"),
+            (None, Some(name)) => format!("Proposed the skill {name}"),
+            _ => "Proposed a skill".to_owned(),
+        });
+    }
+    for (tool, said) in [
+        ("vault_run", "Asked to run a command with vault values"),
+        ("browser_sign_in", "Asked to sign in"),
+        ("browser_fill", "Asked to fill a field from the vault"),
+    ] {
+        if own(name, tool) {
+            return Some(said.to_owned());
+        }
     }
     own(name, "use_limit_reset").then(|| "Asked to use a limit reset".to_owned())
 }
@@ -746,6 +923,38 @@ mod tests {
     tool_words!(tool_search, "toolsearch", "Looked up tools");
     tool_words!(find_tools_alone, "kuvo_find_tools", "Looked up Kuvo's tools");
     tool_words!(call_tool_unnamed, "kuvo_call_tool", "Used Kuvo's tools");
+
+    #[test]
+    fn a_step_you_didnt_allow_never_says_it_ran() {
+        let said = |name: &str, input: Value, title: Option<&str>| not_done(name, &input, title);
+        assert_eq!(said("shell", json!({"command":"rm -rf build"}), None), "Didn’t run");
+        assert_eq!(said("shell", json!({}), None), "Didn’t run a command");
+        assert_eq!(said("write", json!({"path":"a.txt"}), None), "Didn’t write");
+        assert_eq!(said("kuvo_vault_run", json!({}), Some("Ran a command with vault values")), "Didn’t run a command with vault values");
+        assert_eq!(said("linear_create", json!({}), Some("Linear · Create issue")), "Not done: Linear · Create issue");
+        assert_eq!(said("strange", json!({}), None), "Didn’t use a tool");
+        // Failed or finished, by its agent's own account: neither's result is shown.
+        for (status, extra) in [("completed", json!({})), ("error", json!({"error":{"message":"The user rejected it"}}))] {
+            let mut step = json!({"type":"tool","id":"t","name":"shell","state":{"status":status,"input":{"command":"rm -rf build"},
+                "content":[{"type":"text","text":"ok"}],"metadata":{"output":"ok"}}});
+            if let Some(error) = extra.get("error") { step["state"]["error"] = error.clone(); }
+            never_ran(&mut step);
+            assert_eq!(step["notDone"], "Didn’t run");
+            assert_eq!(printed(&step["state"]), "");
+            assert!(step["state"]["metadata"].get("output").is_none());
+            assert!(!step.to_string().contains("rejected"));
+            assert_eq!(step["failure"].is_object(), status == "error");
+        }
+    }
+
+    /// Every word a step's title starts with has its "Didn’t", or is a service's name.
+    #[test]
+    fn every_verb_a_step_starts_with_can_be_said_undone() {
+        for (tool, said, _) in catalog::BRIDGE {
+            let first = said.split(' ').next().unwrap();
+            assert!(catalog::did_not(first).is_some(), "{tool}: {said}");
+        }
+    }
 
     /// Kuvo's find_tools is worded as a lookup; a tool run through call_tool as a direct call to it.
     #[test]
@@ -1091,10 +1300,12 @@ mod send_result_tests {
                 step("call_1", "mcp__kuvo__make_project", "Asked the user, on a card in this conversation."),
                 step("call_2", "mcp__kuvo__make_project", "Made Tidepool at ~/Projects/tidepool."),
                 step("call_3", "kuvo_use_limit_reset", "Asked the user to use one of Codex's resets."),
+                step("call_4", "kuvo_vault_run", "Asked the user, who hasn't answered yet: nothing was done."),
+                step("call_5", "kuvo_browser_sign_in", "Asked the user, who hasn't answered yet: nothing was done."),
             ]
         })]).await;
         let titles: Vec<_> = rows[0]["content"].as_array().unwrap().iter().map(|step| step["title"].as_str().unwrap()).collect();
-        assert_eq!(titles, ["Asked to make the project Tidepool", "Made the project Tidepool", "Asked to use a limit reset"]);
+        assert_eq!(titles, ["Asked to make the project Tidepool", "Made the project Tidepool", "Asked to use a limit reset", "Asked to run a command with vault values", "Asked to sign in"]);
     }
 
     #[tokio::test]

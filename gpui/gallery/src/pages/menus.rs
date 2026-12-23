@@ -3,10 +3,11 @@ use gpui::{
     div, px,
 };
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, IconName, LineTone, PickerLine, Raised as _, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, IconName, LineTone, PickerLine, PickerRefresh, Raised as _, StyledType, TypeSize,
     menu::{ContextMenuArea, HoverCard, Menu, MenuEntry, MenuItem, PopoverMenu, PopoverMenuHandle, hover_card_frame, tooltip_frame},
     row::NavRow,
     small::Avatar,
+    text_field::TextField,
     theme::space,
 };
 
@@ -57,11 +58,12 @@ pub struct Menus {
     pub model: PopoverMenuHandle,
     pub context: Entity<Menu>,
     pub states: [Entity<Menu>; 3],
+    pub refresh_search: Entity<TextField>,
 }
 
 impl Menus {
     pub fn new(cx: &mut Context<Gallery>) -> Self {
-        Self { model: PopoverMenuHandle::default(), context: session_menu(cx), states: states_menus(cx) }
+        Self { model: PopoverMenuHandle::default(), context: session_menu(cx), states: states_menus(cx), refresh_search: cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search models…")) }
     }
 }
 
@@ -72,7 +74,8 @@ pub fn page(menus: &Menus, _window: &mut Window, cx: &mut Context<Gallery>) -> A
         vec![
             section("Dropdown and context menu", menus_row(menus, cx), cx),
             section("Loading, nothing there, couldn’t load", states_row(menus), cx),
-            section("The line under a picker’s list", picker_lines(cx), cx),
+            section("Reading a picker’s list again", picker_refreshes(menus, cx), cx),
+            section("The line at a picker’s foot", picker_lines(cx), cx),
             section("Hover card and tooltips", hovers(cx), cx),
         ],
         cx,
@@ -139,28 +142,38 @@ fn states_row(menus: &Menus) -> impl IntoElement {
     div().flex().items_start().gap(space::S6).children(menus.states.iter().cloned())
 }
 
+/// Every state of the button that reads a picker's list again, at the end of its search.
+fn picker_refreshes(menus: &Menus, cx: &App) -> impl IntoElement {
+    const LABEL: &str = "Look for New Models";
+    let button = |id: &'static str| PickerRefresh::new(id, LABEL).detail(Some("Checked 2 hours ago")).on_click(|_, _, _| {});
+    let states = [
+        button("refresh-rest"),
+        button("refresh-turning").turning(true).note(Some("Checking…")),
+        button("refresh-nothing").note(Some("Nothing new")),
+        PickerRefresh::new("refresh-off", LABEL),
+    ];
+    div().flex().flex_wrap().gap(space::S4).children(states.into_iter().enumerate().map(|(ix, refresh)| {
+        div().w(px(320.)).popover_shell(cx).child(kuvo_ui::SearchField::new(format!("refresh-search-{ix}"), &menus.refresh_search).bare().header().trailing(refresh))
+    }))
+}
+
 /// Every state of a picker's line, as wide as in a picker: one height in all of them.
 fn picker_lines(cx: &App) -> impl IntoElement {
-    const REFRESH: &str = "Look for New Models";
-    let line = |id: &'static str, title: &'static str| PickerLine::new(id, title, REFRESH).on_refresh(|_, _, _| {});
-    let warning = |id, title| line(id, title).tone(LineTone::Warning);
-    let plain = |id, title| line(id, title).tone(LineTone::Plain);
-    let busy = |id, title| line(id, title).tone(LineTone::Busy);
+    let warning = |id: &'static str, title: &'static str| PickerLine::new(id, title).tone(LineTone::Warning);
+    let plain = |id: &'static str, title: &'static str| PickerLine::new(id, title);
     let act = |line: PickerLine, label: &'static str| line.action(label, |_, _, _| {});
     let states = [
-        line("line-rest", "Checked 2 hours ago"),
-        busy("line-asking", "Asking Claude Code…"),
-        line("line-nothing", "Nothing new. Checked just now."),
         plain("line-new", "Opus 5.6 is new"),
         act(plain("line-out", "Claude Code 2.1.354 is out").detail(Some("You have 2.1.353")), "Update"),
-        busy("line-updating", "Updating Claude Code…").detail(Some("You can keep working")),
+        act(plain("line-acting", "Claude Code 2.1.354 is out").detail(Some("You have 2.1.353")), "Update").acting(true),
+        plain("line-updating", "Updating Claude Code…").tone(LineTone::Busy).detail(Some("You can keep working")),
         plain("line-updated", "Claude Code is now 2.1.354").detail(Some("No new models in it")),
         act(plain("line-all", "2 agents have updates").detail(Some("Claude Code, Codex")), "Update All"),
         act(plain("line-early", "Codex 0.180.0-alpha.19").detail(Some("Early version. Can have bugs.")), "Get It"),
-        warning("line-unasked", "Couldn’t ask Claude Code").detail(Some("List from 2 hours ago")),
+        act(plain("line-unasked", "No new models").detail(Some("Couldn’t check for a newer Codex")), "Try Again"),
+        act(warning("line-silent", "Couldn’t ask Claude Code").detail(Some("List from 2 hours ago")), "Try Again"),
         act(warning("line-failed", "Update didn’t finish").detail(Some("The installer couldn’t reach its server, so Claude Code stays as it was")), "Try Again"),
-        warning("line-offline", "Mac mini is offline").detail(Some("List from yesterday")),
-        PickerLine::new("line-unknown", "", REFRESH),
+        act(warning("line-offline", "Mac mini is offline").detail(Some("List from yesterday")), "Try Again"),
     ];
     div()
         .flex()

@@ -19,9 +19,11 @@ mod sys;
 
 mod descriptors;
 pub use descriptors::{OPEN_FILES_WANTED, raise_open_files, raised_open_files};
+mod there;
+pub use there::working_in;
 mod priority;
 pub use priority::{
-    background_command, lower_this_thread, wait_for_background_memory,
+    background_command, load, lower_this_thread, wait_for_background_memory,
     wait_for_background_memory_or_cancel,
 };
 
@@ -43,6 +45,18 @@ pub enum ProcessState {
     Live,
     Stale,
     Unknown,
+}
+
+/// Whether someone stopped this process where it stands (a debugger, `kill -STOP`): it can't do anything
+/// until they let it go on. (Windows has no one state for that: never, there.)
+pub fn paused(pid: u32) -> io::Result<bool> {
+    #[cfg(unix)]
+    return sys::paused(pid);
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        Ok(false)
+    }
 }
 
 impl ProcessIdentity {

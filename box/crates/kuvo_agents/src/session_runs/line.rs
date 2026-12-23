@@ -103,7 +103,8 @@ pub(super) enum Request {
         into: bool,
         now: bool,
         retry: bool,
-        reply: Reply<()>,
+        /// Whether it begins a turn, rather than going into or after one that goes on.
+        reply: Reply<bool>,
     },
     Cancel {
         session: String,
@@ -203,7 +204,10 @@ impl Request {
     pub(super) fn while_unavailable(self, busy: impl Fn() -> io::Error) {
         match self {
             Self::ArchiveIdle { reply, .. } => { let _ = reply.send(Ok(None)); }
-            Self::Prompt { reply, .. } | Self::SetDelivery { reply, .. } => {
+            Self::Prompt { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
+            Self::SetDelivery { reply, .. } => {
                 let _ = reply.send(Err(busy()));
             }
             Self::Cancel { reply, .. } => {
@@ -473,10 +477,16 @@ impl Service {
                 retry,
                 reply,
             } => {
+                // (A turn being stopped, or that has ended and isn't settled yet, doesn't go on.)
+                let goes_on = match &state.conversation(&session).doing {
+                    Doing::Running(live) => !live.turn.is_finishing(),
+                    Doing::Starting { stop, .. } => !stop.is_cancelled(),
+                    _ => false,
+                };
                 let answer = self
                     .set_delivery(state, &session, &id, delivery, into, now, retry)
                     .await;
-                let _ = reply.send(answer);
+                let _ = reply.send(answer.map(|()| !goes_on));
             }
             Request::Cancel {
                 session,

@@ -754,6 +754,35 @@ fn a_file_the_conversation_names_opens_in_its_tab(cx: &mut TestAppContext) {
     assert!(bounds(cx, "file-viewer").is_some());
 }
 
+/// The number is of all that are done, and scrolling to the end brings the older ones.
+#[gpui::test]
+fn the_subagents_tab_counts_all_done_and_brings_the_older_ones_as_its_scrolled(cx: &mut TestAppContext) {
+    for (count, pages) in [(101, 1), (2_345, 23)] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let subagent = |at: usize| json!({ "session": format!("ses_d{at:04}"), "title": "Read the tests", "started": NOW - 9_000_000., "ended": NOW - 60_000. * (at + 1) as f64, "state": "finished" });
+        stand_in.set_subagents_done("ses_signup", (0..count).map(subagent).collect());
+        let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+        workspace.update(cx, |workspace, cx| workspace.arrive(kuvo::panel::Arrival::Subagents(None), cx));
+        cx.run_until_parked();
+        assert!(bounds(cx, &format!("subagents-Done-{count}")).is_some(), "{count}");
+        let reads = || stand_in.seen_at("GET", "kuvo/work/subagents/ses_signup/done").len();
+        assert_eq!(reads(), 0);
+        let at = bounds(cx, "subagents-list").unwrap().center();
+        let last = format!("subagent-ses_d{:04}", count - 1);
+        for _ in 0..200 {
+            cx.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(gpui::point(0., -100.)), ..Default::default() });
+            cx.run_until_parked();
+            if bounds(cx, &last).is_some() {
+                break;
+            }
+        }
+        assert!(bounds(cx, &last).is_some(), "{count}: the oldest is reached");
+        assert_eq!(reads(), pages, "{count}: each page once");
+        assert!(bounds(cx, "subagents-show-older").is_none(), "{count}: that's all of them");
+        assert!(bounds(cx, "subagent-ses_d0000").is_none(), "{count}: rows far off screen aren't drawn");
+    }
+}
+
 #[gpui::test]
 fn the_subagents_tab_lists_those_at_work_and_done_and_opens_one_to_its_conversation(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

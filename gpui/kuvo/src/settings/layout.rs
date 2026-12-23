@@ -27,10 +27,10 @@ pub(crate) const TABS: &[Tab] = &[
     tab("accounts", "Accounts", IconName::User, &["accounts"], "sign in plan provider api key coding agents limits"),
     tab("agents", "Agents", IconName::Bot, &["models", "new-sessions", "conversations", "agents"], "default model thinking subagents titles summarize"),
     tab("permissions", "Permissions", IconName::Shield, &["permissions"], "mode new sessions full access ask allow"),
-    tab("projects", "Projects", IconName::Folder, &["git", "worktrees"], "branch commit pull request worktree folder"),
+    tab("projects", "Projects", IconName::Folder, &["git", "worktrees"], "branch commit pull request new projects folder"),
     tab("browser", "Browser", IconName::Globe, &["browser"], "search engine tabs sign-ins"),
     tab("vault", "Vault", IconName::Hand, &["vault"], "keys passwords secrets"),
-    tab("storage", "Storage", IconName::Drive, &["storage"], "disk space copies budget"),
+    tab("storage", "Storage", IconName::Drive, &["storage"], "disk full free space make room clean up worktrees put away worktree folder older versions downloads"),
     tab("advanced", "Advanced", IconName::Sliders, &[], ""),
 ];
 

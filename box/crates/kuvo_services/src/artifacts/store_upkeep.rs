@@ -2,18 +2,6 @@
 use super::*;
 
 impl StoreInner {
-    pub(super) fn set_budget(&mut self, bytes: u64, confirmed: bool) -> Result<Option<String>, StoreError> {
-        let older = self.storage()?.older;
-        if bytes < older && !confirmed { return Ok(Some(budget_confirmation(older).body)); }
-        let mut settings = read_settings(&self.root)?;
-        settings.insert("budget".to_owned(), Value::from(bytes));
-        let encoded = serde_json::to_string(&ARTIFACT_SETTINGS_FORMAT.encode(settings)).map_err(io::Error::other)?;
-        kuvo_store::files::write_atomic(&self.root.join("settings.json"), encoded.as_bytes())?;
-        self.chosen_budget = Some(bytes);
-        self.settle()?;
-        Ok(None)
-    }
-
     pub(super) fn clear_older(&mut self, before: Option<&str>) -> io::Result<usize> {
         let mut cleared = 0;
         for (id, n, _, _) in self.prunable()?.into_iter()

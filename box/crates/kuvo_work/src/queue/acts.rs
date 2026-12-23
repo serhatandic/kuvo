@@ -255,6 +255,10 @@ impl Acts {
                 format!("{named} is on {display}, which can’t be reached from here now, so it wasn’t changed. Try again in a moment."),
             )
         })?;
+        // It went out, so it may have been done there: never told as a change that wasn't made.
+        let unsure = |reason: String| {
+            Refusal::json(StatusCode::SERVICE_UNAVAILABLE, json!({"message":reason,"computer":computer,"sent":true}))
+        };
         let session_write =
             area.as_deref() == Some("ownership") && records::session_write(&item).is_some();
         let feature = match area.as_deref() {
@@ -387,7 +391,7 @@ impl Acts {
             tokio::select! {
                 _ = tokio::time::sleep_until(deadline) => {
                     let here = &view.roster.name;
-                    return Err(failed(StatusCode::SERVICE_UNAVAILABLE, format!("{display} didn't answer in time, so {here} can't tell whether it was done there. Look again in a moment.")));
+                    return Err(unsure(format!("{display} didn't answer in time, so {here} can't tell whether it was done there. Look again in a moment.")));
                 }
                 _ = retry.tick() => {
                     if self.destination(peer, released).is_err() { return Err(away()); }
@@ -405,7 +409,7 @@ impl Acts {
                     Ok(event) => match event.as_ref() {
                         RelayEvent::Unreachable(address) if *address == host.address => {
                             let here = &view.roster.name;
-                            return Err(failed(StatusCode::SERVICE_UNAVAILABLE, format!("{display} stopped answering, so {here} can't tell whether it was done there. Look again once it's back.")));
+                            return Err(unsure(format!("{display} stopped answering, so {here} can't tell whether it was done there. Look again once it's back.")));
                         }
                         RelayEvent::Mail { key, envelope, .. } if key == &peer => {
                             let Some(value) = envelope.0.get("workQueue").and_then(|value| value.get("acted")) else { continue; };

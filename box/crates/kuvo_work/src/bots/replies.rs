@@ -7,7 +7,7 @@ use kuvo_engine::{BotEngine, SessionCatalog};
 use serde_json::Value;
 
 use super::Bots;
-use crate::work::watch::turns;
+use crate::{preview, work::watch::turns};
 
 #[derive(Default)]
 pub(super) struct Replies(Mutex<HashMap<String, Preview>>);
@@ -16,7 +16,22 @@ struct Preview {
     session: String,
     updated: u64,
     running: bool,
-    text: Option<String>,
+    text: Option<Reply>,
+}
+
+/// The start of what a bot said last, in plain words.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Reply {
+    /// As its row has room for it.
+    pub line: String,
+    /// A few lines of it.
+    pub start: String,
+}
+
+impl Reply {
+    fn of(text: &str) -> Option<Self> {
+        Some(Self { line: preview::line(text)?, start: preview::start(text)? })
+    }
 }
 
 impl Bots {
@@ -24,7 +39,7 @@ impl Bots {
         &self,
         catalog: &SessionCatalog,
         own: &HashMap<String, String>,
-    ) -> HashMap<String, String> {
+    ) -> HashMap<String, Reply> {
         let mut cache = self.inner.replies.0.lock().expect("bot replies");
         cache.retain(|id, _| own.contains_key(id));
         let mut batch = Vec::new();
@@ -108,7 +123,7 @@ impl Bots {
 // Read newest first, one local page at a time. A long turn can span many
 // pages. Retain only its most recent text and the requests needed to tell
 // a private group turn apart. Never relay tool output or a partial answer.
-async fn read(engine: &BotEngine, session: &str) -> Option<Option<String>> {
+async fn read(engine: &BotEngine, session: &str) -> Option<Option<Reply>> {
     const PAGE: u32 = 32;
     let mut page = engine.agent_recent(session, PAGE).await?;
     let mut cursor = None;
@@ -139,7 +154,7 @@ struct History {
 }
 
 impl History {
-    fn page(&mut self, rows: Vec<Value>, done: bool) -> Option<String> {
+    fn page(&mut self, rows: Vec<Value>, done: bool) -> Option<Reply> {
         for row in rows {
             match row["type"].as_str() {
                 Some("idle") => {
@@ -158,13 +173,13 @@ impl History {
         if done { self.finish() } else { None }
     }
 
-    fn finish(&mut self) -> Option<String> {
+    fn finish(&mut self) -> Option<Reply> {
         let requests = std::mem::take(&mut self.requests);
         let text = self.text.take()?;
         if turns::group_chat_only(&requests) {
             return None;
         }
-        crate::preview::line(&text)
+        Reply::of(&text)
     }
 }
 
@@ -193,13 +208,13 @@ mod tests {
         let mut history = History::default();
         assert_eq!(history.page(rows[..3].to_vec(), false), None);
         assert_eq!(
-            history.page(rows[3..].to_vec(), true).as_deref(),
-            Some("Ready See the report and notes.")
+            history.page(rows[3..].to_vec(), true).unwrap().line,
+            "Ready See the report and notes."
         );
         let long = History::default()
             .page(vec![end, reply(&"あ".repeat(200))], true)
             .unwrap();
-        assert_eq!(long.chars().count(), 96);
-        assert!(long.ends_with('…'));
+        assert_eq!((long.line.chars().count(), long.start.chars().count()), (96, 200));
+        assert!(long.line.ends_with('…'));
     }
 }

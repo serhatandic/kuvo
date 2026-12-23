@@ -204,7 +204,7 @@ pub(super) async fn sign_in(
     let mut kept_name = None;
     let answer=match vault {
         Some((200,vault))=>{kept_name=vault["item"]["name"].as_str().map(str::to_owned);json!({"type":"signIn","username":vault["username"],"password":vault["values"]["password"]})},
-        Some((status,error)) if status==403||status==409||(args["item"].is_string()&&status!=423)=>return Ok(text(error["message"].as_str().unwrap_or("The vault didn't fill that."),status!=403)),
+        Some((status,error)) if status==403||status==409||(args["item"].is_string()&&status!=423)=>{let said=error["message"].as_str().unwrap_or("The vault didn't fill that.");return Ok(text(said,status!=403&&!crate::vault::asked_and_open(said)))},
         _=>ctx.ask_user(json!({"kind":"signIn","host":host,"origin":url::Url::parse(&address).ok().map(|url| url.origin().ascii_serialization()),"username":username.is_some(),"password":password.is_some()})).await?,
     };
     if answer["type"] != "signIn" {
@@ -300,13 +300,12 @@ pub(super) async fn fill_vault(
         ));
     };
     if status != 200 {
-        return Ok(text(
-            answer["message"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("The vault didn't fill that ({status}).")),
-            status != 403,
-        ));
+        let said = answer["message"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("The vault didn't fill that ({status})."));
+        let failed = status != 403 && !crate::vault::asked_and_open(&said);
+        return Ok(text(said, failed));
     }
     let name = words(&answer["item"]["name"]);
     let Some((field, value)) = answer["values"].as_object().and_then(|m| m.iter().next()) else {

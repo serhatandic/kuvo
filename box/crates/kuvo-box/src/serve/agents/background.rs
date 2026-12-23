@@ -7,7 +7,7 @@ mod subagents;
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -22,13 +22,16 @@ use kuvo_protocol::routes::{
     get_kuvo_work_background_session_commands_id_output as output,
     get_kuvo_work_background_session_commands_id_output_events as output_events,
     get_kuvo_work_background_session_events as one_events,
+    get_kuvo_work_background_session_finished as finished_page,
     get_kuvo_work_subagents_session as panel,
+    get_kuvo_work_subagents_session_done as done_page,
     get_kuvo_work_subagents_session_events as panel_events,
 };
 use super::typed;
 use kuvo_server::{Access, JsonLine, Registry, RouteReply};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use kuvo_work::work::bot::{Finished, Older};
 
 /// How much of the end of what it printed is shown, in bytes.
 const SHOWN_OUTPUT: u64 = 24_000;
@@ -236,23 +239,14 @@ impl Listed {
         let (running, subagents) = read_session(file, session);
         let (mut commands, due) = settled.settle(running, now);
         let list = self.sessions.catalog();
-        let bot = list.row(session).and_then(|row| row.text("bot")).filter(|bot| {
-            kuvo_work::bots::here::BotHere::read(&self.bots, bot)
-                .is_some_and(|here| here.session == session)
-        });
+        let bot = self.bot_of(&list, session);
         let activity = self
             .peers
             .view()
             .activity(Some(session), bot, true, self.peers.now());
         let (helping, helping_due) = self.helping(file, session);
         let at_work = !commands.is_empty() || helping;
-        let mut finished = bot.map(|bot| {
-            let run = self.bots.parent().unwrap_or(&self.bots).join("run");
-            kuvo_work::work::bot::finished_sessions(&list, &run, bot, session, |id| {
-                // (One at work on a computer that can't be reached hasn't ended either.)
-                activity.sessions.iter().chain(&activity.last_seen_sessions).any(|row| row.session == id)
-            })
-        }).unwrap_or_default();
+        let mut finished = bot.map(|bot| self.finished(&list, bot, session, &activity, &Older::default())).unwrap_or_default();
         let subagents: Vec<Value> = subagents
             .into_iter()
             .map(|mut row| {
@@ -278,7 +272,36 @@ impl Listed {
         let worded_due = activity_due.into_iter().chain(commands_due).filter_map(|at| u64::try_from(at).ok());
         let due = due.into_iter().chain(helping_due).chain(worded_due).min();
         (json!({ "commands": commands, "commandsLine": commands_line, "activity": activity,
-            "subagents": subagents, "atWork": at_work, "finished": finished }), due)
+            "subagents": subagents, "atWork": at_work, "finished": finished.rows }), due)
+    }
+
+    /// The bot whose own conversation `session` is.
+    fn bot_of<'a>(&self, list: &'a kuvo_engine::SessionCatalog, session: &str) -> Option<&'a str> {
+        list.row(session).and_then(|row| row.text("bot")).filter(|bot| {
+            kuvo_work::bots::here::BotHere::read(&self.bots, bot)
+                .is_some_and(|here| here.session == session)
+        })
+    }
+
+    /// `bot`'s sessions that ended: all counted, and those `older` asks for.
+    fn finished(&self, list: &kuvo_engine::SessionCatalog, bot: &str, session: &str, activity: &Activity, older: &Older) -> Finished {
+        let run = self.bots.parent().unwrap_or(&self.bots).join("run");
+        // (One at work on a computer that can't be reached hasn't ended either.)
+        let at_work: HashSet<&str> = activity.sessions.iter().chain(&activity.last_seen_sessions).map(|row| row.session.as_str()).collect();
+        kuvo_work::work::bot::finished_sessions(list, &run, bot, session, |id| at_work.contains(id), older)
+    }
+
+    /// The next of `session`'s bot's ended sessions, for its Activity's list.
+    fn finished_page(&self, session: &str, older: &Older, now: u64) -> Value {
+        let list = self.sessions.catalog();
+        let mut found = self.bot_of(&list, session).map(|bot| {
+            let activity = self.peers.view().activity(Some(session), Some(bot), true, self.peers.now());
+            self.finished(&list, bot, session, &activity, older)
+        }).unwrap_or_default();
+        for row in &mut found.rows {
+            time_fields(row, "ended", TimestampUnit::Milliseconds, now as f64, Direction::Past);
+        }
+        json!({ "finished": found.rows, "more": found.more })
     }
 }
 
@@ -300,24 +323,25 @@ fn commands_line(commands: &mut [Value], now: f64) -> section_lines::Said {
 
 /// `activity` in words, and when they next change (Unix ms): the heading over its sessions, since
 /// when each has been at work, which computers can't be reached, and its sessions on one line, with
-/// those that ended (`finished`). Its subagents are rows of it too, and counted in their own section.
-fn worded(activity: Activity, finished: &mut [Value], now: f64) -> (Value, Option<i64>) {
+/// those that ended (`finished`, all of them counted). Its subagents are rows of it too, and counted
+/// in their own section.
+fn worded(activity: Activity, finished: &mut Finished, now: f64) -> (Value, Option<i64>) {
     let own = |rows: &[ActivitySession]| rows.iter().filter(|row| row.subagent != Some(true)).count();
     let asking = activity.sessions.iter().filter(|row| row.subagent != Some(true) && row.state == State::Asking).count();
     let working = own(&activity.sessions) - asking;
     let words = display_words::at_work(working, asking);
     let mut due: Option<i64> = None;
     let mut soonest = |at: Option<i64>| due = due.into_iter().chain(at).min();
-    for row in finished.iter_mut() {
+    for row in &mut finished.rows {
         soonest(time_fields(row, "ended", TimestampUnit::Milliseconds, now, Direction::Past));
     }
     let (line, line_due) = section_lines::sessions(section_lines::Sessions {
         working,
         asking,
         away: own(&activity.last_seen_sessions),
-        failed: finished.iter().filter(|row| row["state"] == "failed" && row["acknowledged"] != true).count(),
-        ended: finished.len(),
-        last_ended: finished.iter().filter_map(|row| row["ended"].as_f64()).max_by(f64::total_cmp),
+        failed: finished.failed,
+        ended: finished.all,
+        last_ended: finished.last,
         unheard: !activity.pending_computers.is_empty(),
     }, now);
     soonest(line_due);
@@ -433,6 +457,19 @@ async fn read_output(
     })
 }
 
+/// A value of a request's query, decoded; none where it isn't given or is empty.
+fn asked(path: &str, name: &str) -> Option<String> {
+    let (_, value) = path.split_once('?')?.1.split('&').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == name)?;
+    Some(decoded(Some(value))).filter(|value| !value.is_empty())
+}
+
+/// The last row a client has, as it says it (`before=<ms>.<session>`): the next are after it.
+fn before(path: &str) -> Option<(u64, String)> {
+    let said = asked(path, "before")?;
+    let (at, id) = said.split_once('.')?;
+    Some((at.parse().ok()?, id.to_owned()))
+}
+
 fn decoded(value: Option<&str>) -> String {
     percent_encoding::percent_decode_str(value.unwrap_or_default())
         .decode_utf8_lossy()
@@ -540,6 +577,23 @@ pub(in crate::serve) fn register(
             let session = decoded(call.param("session"));
             let (value, _) = listed.session(&file, &session, &mut Settled::default(), now());
             Ok(RouteReply::json::<200>(typed(value)?))
+        }
+    });
+    let lists = listed.clone();
+    routes.register::<finished_page::Spec, _, _>(Access::Any, move |call| {
+        let listed = lists.clone();
+        async move {
+            let session = decoded(call.param("session"));
+            let older = Older { before: before(&call.request.path), find: asked(&call.request.path, "find").map(|words| words.trim().to_lowercase()) };
+            Ok(RouteReply::json::<200>(typed(listed.finished_page(&session, &older, now()))?))
+        }
+    });
+    let (here, lists) = (file.clone(), listed.clone());
+    routes.register::<done_page::Spec, _, _>(Access::Any, move |call| {
+        let (file, listed) = (here.clone(), lists.clone());
+        async move {
+            let session = decoded(call.param("session"));
+            Ok(RouteReply::json::<200>(listed.subagents_done(&file, &session, before(&call.request.path).as_ref())))
         }
     });
     let (here, agents, event_lists) = (file.clone(), background.clone(), listed.clone());
@@ -654,7 +708,7 @@ mod tests {
         };
         let words = |sessions: Vec<ActivitySession>| {
             let count = |state: State| sessions.iter().filter(|row| row.state == state).count();
-            worded(Activity { working: count(State::Working), asking: count(State::Asking), sessions, last_seen_sessions: vec![], pending_computers: vec![], away: vec![] }, &mut [], 1e12).0
+            worded(Activity { working: count(State::Working), asking: count(State::Asking), sessions, last_seen_sessions: vec![], pending_computers: vec![], away: vec![] }, &mut Finished::default(), 1e12).0
         };
         assert_eq!(words(vec![])["words"], json!([]));
         assert_eq!(words(vec![row(State::Working, Some(true)), row(State::Asking, Some(true))])["words"], json!([]), "only subagents");
@@ -681,24 +735,43 @@ mod tests {
             working: sessions.len(), asking: 0, sessions, last_seen_sessions: vec![row("ses_far", Some(now - 2 * hour))],
             pending_computers: vec![], away: vec![(computer("windows-pc"), now - 2 * hour)],
         };
-        let mut finished = [json!({ "session": "ses_old", "state": "finished", "ended": now - 5 * hour })];
+        let mut finished = Finished {
+            rows: vec![json!({ "session": "ses_old", "state": "finished", "ended": now - 5 * hour })],
+            all: 1, last: Some((now - 5 * hour) as f64), ..Finished::default()
+        };
         let (said, due) = worded(activity(vec![]), &mut finished, now as f64);
         assert_eq!(said["line"], json!({ "words": [{ "text": "1 away" }], "count": 2 }));
         assert_eq!(said["awayWords"], "windows-pc last seen 2h ago");
         assert_eq!(said["lastSeenSessions"][0]["sinceShort"], "3h");
-        assert_eq!(finished[0]["endedWords"], "5h ago");
+        assert_eq!(finished.rows[0]["endedWords"], "5h ago");
         assert_eq!(due, Some(now + hour), "the words are said again when the first of them changes");
         let (said, _) = worded(activity(vec![row("ses_near", None)]), &mut finished, now as f64);
         assert_eq!(said["line"], json!({ "words": [{ "text": "1 at work" }, { "text": ", 1 away" }], "count": 3, "mark": "working" }));
         // Several at once are only counted: the foot has one line.
         let mut several = activity(vec![]);
         several.away = ["windows-pc", "mini", "nas"].map(|name| (computer(name), now - hour)).into();
-        assert_eq!(worded(several, &mut [], now as f64).0["awayWords"], "3 computers are away");
+        assert_eq!(worded(several, &mut Finished::default(), now as f64).0["awayWords"], "3 computers are away");
         // One that hasn't answered yet leaves no "none at work" behind.
         let mut unheard = activity(vec![]);
         (unheard.last_seen_sessions, unheard.away, unheard.pending_computers) = (vec![], vec![], vec![computer("mini")]);
-        let (said, _) = worded(unheard, &mut [], now as f64);
+        let (said, _) = worded(unheard, &mut Finished::default(), now as f64);
         assert_eq!((&said["line"]["words"][0]["text"], &said["awayWords"]), (&json!("checking…"), &json!("Checking mini…")));
+    }
+
+    /// The sessions' line counts every one that ended, whatever the feed lists.
+    #[test]
+    fn the_sessions_line_counts_all_that_ended_not_those_listed() {
+        let activity = Activity { working: 0, asking: 0, sessions: vec![], last_seen_sessions: vec![], pending_computers: vec![], away: vec![] };
+        let mut finished = Finished { all: 2_134, failed: 3, more: true, ..Finished::default() };
+        let line = worded(activity, &mut finished, 1e12).0["line"].clone();
+        assert_eq!((&line["count"], &line["words"][0]["text"]), (&json!(2_134), &json!("3 failed")));
+    }
+
+    #[test]
+    fn a_page_is_asked_for_after_the_last_row_a_client_has() {
+        assert_eq!(before("kuvo/x/finished?find=a&before=1700.ses_1"), Some((1_700, "ses_1".into())));
+        assert_eq!((before("kuvo/x/finished"), before("kuvo/x/finished?before=junk")), (None, None));
+        assert_eq!(asked("kuvo/x?find=the%20cart%20%26%20more", "find").as_deref(), Some("the cart & more"));
     }
 
     /// The commands' line and rows say what each is for and how long it has run.

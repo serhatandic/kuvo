@@ -37,7 +37,7 @@ impl Compaction {
     /// that number bind to its item. `before` is the queue as it was, so only a number that is new
     /// to it binds. The sync reads the whole queue, so it starts only here, and only while some
     /// mention is still unbound (#5611).
-    pub(super) fn numbered(&mut self, before: &[Item]) {
+    pub(super) fn numbered(&mut self, before: &[Arc<Item>]) {
         self.sync_mentions = crate::queue::mentions::before_numbering(before);
     }
 
@@ -135,7 +135,7 @@ impl Writer {
             .map_err(storage_refusal)
     }
 
-    pub(super) fn changes(&self, now: i64) -> Result<(Arc<Vec<Item>>, Compaction), Refusal> {
+    pub(super) fn changes(&self, now: i64) -> Result<(Items, Compaction), Refusal> {
         Ok((self.strict_items(now)?, Compaction::default()))
     }
 
@@ -144,12 +144,19 @@ impl Writer {
     pub(super) fn expire_deleted(&self, now: i64) -> Result<(), Refusal> {
         let due = |item: &Item| item.removed.as_ref()
             .is_some_and(|stamp| now as f64 - stamp.at > RETAIN_DELETED as f64);
-        if !self.store.shared_items().is_ok_and(|items| items.iter().any(due)) {
+        if !self.store.shared_items().is_ok_and(|items| items.iter().any(|item| due(item))) {
             return Ok(());
         }
         let guard = lock_queue(&self.store).map_err(storage_refusal)?;
+        // (What's due is looked up now: one brought back meanwhile is kept, with no receipt that
+        // would shut it out.)
+        let folder = self.store.root.join("queues");
+        let files: Vec<_> = self.strict_items(now)?.iter().filter(|item| due(item))
+            .flat_map(|item| storage::files_of(&folder, &item.owner, [item.id.as_str()])).collect();
+        crate::queue::memory::plan_from(files.iter().map(PathBuf::as_path)).map_err(storage_refusal)?;
         let items = self.strict_items(now)?;
         let mut gone = HashSet::new();
+        let mut receipts = Vec::new();
         for item in items.iter().filter(|item| due(item)) {
             let path = Fence::Deleted.path(&self.store, &item.id);
             let mut record = Fields::from_iter([
@@ -165,7 +172,9 @@ impl Writer {
                 record.insert("toolReplies".into(), replies.clone());
             }
             // Validate any existing fence before replacing it. Retain the fence even if the mutation is refused.
-            self.fence(Fence::Deleted, &item.id)?;
+            if self.fence(Fence::Deleted, &item.id)?.is_none() {
+                receipts.push(path.clone());
+            }
             let bytes = serde_json::to_vec(&RECEIPT.encode(record)).map_err(internal)?;
             let run = self.store.root.parent().expect("Work Queue under run");
             files::write_atomic_through(&path, &bytes, run)
@@ -177,15 +186,28 @@ impl Writer {
             gone.insert(item.id.clone());
         }
         if gone.is_empty() { return Ok(()); }
+        storage::kill::reached(&self.store.root, "receipts");
         let owners = items.iter().filter(|item| gone.contains(&item.id) || pruned(&item.saved, &gone))
             .map(|item| item.owner.as_str()).collect::<std::collections::BTreeSet<_>>();
+        let mut documents = Vec::new();
         for owner in owners {
             let mut document = self.read_owner(owner, now)?;
             document.items.retain(|row| !expired(&gone, &row["id"]));
             for row in document.items.iter_mut().filter_map(Value::as_object_mut) {
                 prune(row, &gone);
             }
-            document.save(&self.store).map_err(storage_refusal)?;
+            documents.push(document);
+        }
+        if let Err(error) = Document::save_all(&self.store, documents) {
+            // (None went, so none keeps a receipt that would shut it out once it's brought back,
+            // unless their going is still to be finished.)
+            if !crate::queue::copies::files::transition_pending(&self.store).map_err(storage_refusal)? {
+                for path in receipts {
+                    files::remove_file_synced(&path).map_err(Error::from).map_err(storage_refusal)?;
+                }
+            }
+            // (Another program changed one of them just now: the next write looks again.)
+            return if matches!(error, Error::Busy) { Ok(()) } else { Err(storage_refusal(error)) };
         }
         drop(guard);
         let parent = self.store.root.join("files");
@@ -212,7 +234,7 @@ impl Writer {
         now: i64,
         before: &std::collections::HashMap<String, u32>,
     ) -> Result<(), Refusal> {
-        let all = self.store.kept().map_err(storage_refusal)?;
+        let all = self.store.shared_items().map_err(storage_refusal)?;
         let updates = crate::queue::mentions::sync_indexes(&all, before);
         let mut documents = std::collections::BTreeMap::new();
         let mut refused = HashSet::new();
@@ -235,10 +257,7 @@ impl Writer {
                 row.remove("mentionLinks");
             }
         }
-        for document in documents.into_values() {
-            document.save(&self.store).map_err(storage_refusal)?;
-        }
-        Ok(())
+        Document::save_all(&self.store, documents.into_values()).map_err(storage_refusal)
     }
 }
 
@@ -293,7 +312,7 @@ mod scenarios {
         Item::read("usr_you", &row).expect("a queue item")
     }
 
-    fn queue(bound: bool) -> Vec<Item> {
+    fn queue(bound: bool) -> Vec<Arc<Item>> {
         let mention = if bound {
             json!({"start": 4, "end": 9, "number": 9000, "item": "wqi_BBBBBBBBBBBBBBBBBBBB"})
         } else {
@@ -303,7 +322,7 @@ mod scenarios {
         if bound {
             items.push(item("wqi_BBBBBBBBBBBBBBBBBBBB", 9000, "The target", None));
         }
-        items
+        items.into_iter().map(Arc::new).collect()
     }
 
     #[test]
@@ -360,7 +379,7 @@ mod scenarios {
         assert!(creating.syncs_mentions());
         // The new item takes #9000: only a number new since `before` binds.
         let mut after = items.clone();
-        after.push(item("wqi_BBBBBBBBBBBBBBBBBBBB", 9000, "The target", None));
+        after.push(item("wqi_BBBBBBBBBBBBBBBBBBBB", 9000, "The target", None).into());
         let before = before_numbering(&items).expect("an unbound mention");
         let bound = sync_indexes(&after, &before);
         assert_eq!(bound.len(), 1);

@@ -296,7 +296,7 @@ impl Writer {
         }
 
         // Allocate an order between neighbors, renumbering a dense status first.
-        let same_status = |other: &&Item| {
+        let same_status = |other: &&Arc<Item>| {
             other.id != item.id && other.removed.is_none() && other.status == new_status
         };
         let ordering = status_changed || to_top || fields.get("before").is_some() || fields.get("after").is_some();
@@ -313,7 +313,7 @@ impl Writer {
         let mut peers: Vec<_> = ordered
             .iter()
             .filter(same_status)
-            .map(|other| (other, other.order))
+            .map(|other| (other.as_ref(), other.order))
             .collect();
         peers.sort_by(|a, b| a.1.total_cmp(&b.1));
         let before = fields.get("before");
@@ -479,7 +479,7 @@ impl Writer {
         }
         if destination == item.owner && documents.is_empty() {
             published.commit();
-            self.replace_item(item, parsed, now)?;
+            self.replace_item(item, parsed)?;
         } else if destination == item.owner {
             let source = self.document(&mut documents, &item.owner, now)?;
             *source
@@ -493,15 +493,10 @@ impl Writer {
             let target = self.document(&mut documents, destination, now)?;
             target.items.retain(|saved| saved["id"] != item.id);
             target.items.push(row);
-            // Publish the new keeper first. If the source write fails, the
-            // newer copy wins the store's ordinary duplicate reconciliation.
-            let target = documents.remove(destination).expect("edited queue");
             published.commit();
-            target.save(&self.store).map_err(storage_refusal)?;
         }
-        for document in documents.into_values() {
-            document.save(&self.store).map_err(storage_refusal)?;
-        }
+        // (An item handed on leaves one queue as it's put in the other, or neither changes.)
+        Document::save_all(&self.store, documents.into_values()).map_err(storage_refusal)?;
         // Publish every owner document before reclaiming old blobs. On an
         // uncertain commit the old and new documents may both refer to them.
         if let Err(error) = super::super::attachments::remove(&self.store, &item.id, &removed) {
@@ -511,17 +506,8 @@ impl Writer {
     }
 
     /// A single edit needs neither a copy nor a diff of its owner's other items.
-    pub(super) fn replace_item(&self, item: &Item, updated: Item, now: i64) -> Result<(), Refusal> {
-        let row = updated.normalized();
-        if storage::save_one(&self.store, &item.owner, &row).map_err(storage_refusal)? {
-            return Ok(());
-        }
-        let mut document = self.read_owner(&item.owner, now)?;
-        *document
-            .items
-            .find_mut(|saved| saved["id"] == item.id)
-            .expect("changed queue item") = row;
-        document.save(&self.store).map_err(storage_refusal)
+    pub(super) fn replace_item(&self, item: &Item, updated: Item) -> Result<(), Refusal> {
+        self.save_row(&item.owner, updated.normalized())
     }
 
     pub(super) fn document<'a>(
@@ -660,10 +646,10 @@ pub(super) struct Relations<'a> {
 }
 
 impl<'a> Relations<'a> {
-    pub(super) fn new(all: &'a [Item], item: &'a Item) -> Self {
+    pub(super) fn new(all: &'a [Arc<Item>], item: &'a Item) -> Self {
         use crate::queue::refs::{direct, inverse, parents};
         let live = all.iter().filter(|row| row.removed.is_none())
-            .map(|row| (row.id.as_str(), row)).collect::<std::collections::HashMap<_, _>>();
+            .map(|row| (row.id.as_str(), row.as_ref())).collect::<std::collections::HashMap<_, _>>();
         let mut kinds = direct(item).filter(|(id, _)| live.contains_key(id)).collect::<std::collections::HashMap<_, _>>();
         for other in live.values() {
             for (target, kind) in direct(other) {

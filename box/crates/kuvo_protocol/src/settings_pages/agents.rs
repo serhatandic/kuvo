@@ -471,6 +471,15 @@ pub fn checked(known: &Facts, id: Option<&str>, values: &Value) -> Checked {
     }
 }
 
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::asks("agent-*", None),
+    super::marks::asks("agents", Some("add")),
+    super::marks::asks("agent-*", Some("edit")),
+    super::marks::asks("agent-*", Some("delete")),
+    super::marks::asks("claude-*", Some("import")),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

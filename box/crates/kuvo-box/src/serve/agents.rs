@@ -47,6 +47,8 @@ pub(super) mod turns;
 #[cfg(test)]
 mod move_tests;
 #[cfg(test)]
+mod agents_own_tests;
+#[cfg(test)]
 mod bot_seen_tests;
 #[cfg(test)]
 mod cap_line_tests;

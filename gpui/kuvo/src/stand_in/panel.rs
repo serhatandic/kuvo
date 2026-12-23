@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::git::Git;
-use super::work_bars::WorkBars;
+use super::work_bars::{WorkBars, page};
+use kuvo_box::subagents::DONE_FIRST;
 
 #[derive(Default)]
 pub struct Panel {
@@ -44,7 +45,19 @@ impl Panel {
                     }
                     row
                 }).collect();
-                (200, json!({ "active": active, "done": self.done.get(*session).cloned().unwrap_or_default() }))
+                let all = self.done.get(*session).cloned().unwrap_or_default();
+                let (done, more) = page(&all, "ended", None, DONE_FIRST);
+                let mut list = json!({ "active": active, "done": if more { done } else { all.clone() } });
+                if more && !work.counts_listed {
+                    let asking = active.iter().filter(|row| row["asking"] == true).count();
+                    list["line"] = json!(kuvo_protocol::section_lines::subagents(active.len() - asking, asking, all.len()));
+                }
+                (200, list)
+            }
+            ("GET", ["kuvo", "work", "subagents", session, "done"]) => {
+                if work.pages_fail { return Some((503, json!({ "message": "Not now." }))) }
+                let (done, more) = page(self.done.get(*session).map(Vec::as_slice).unwrap_or_default(), "ended", query("before").as_deref(), DONE_FIRST);
+                (200, json!({ "done": done, "more": more }))
             }
             _ => return None,
         })

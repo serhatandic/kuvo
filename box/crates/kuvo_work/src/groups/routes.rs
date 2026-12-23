@@ -116,7 +116,7 @@ fn move_data(snapshot: &super::runner::Snapshot) -> Value {
         talk["speaking"] = speaking.clone().into();
     }
     if !state.activity.is_empty() {
-        talk["activity"] = json!(state.activity);
+        talk["activity"] = json!(state.doing());
     }
     if !state.stopped.is_empty() {
         talk["stopped"] = json!(state.stopped);

@@ -14,11 +14,11 @@ type Answer = (u16, Value);
 type Checked<T> = Result<T, Answer>;
 
 #[derive(Clone, Serialize, Deserialize, Default)]
-struct Content {
-    name: String,
-    description: String,
-    instructions: String,
-    files: Vec<SkillFile>,
+pub(super) struct Content {
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) instructions: String,
+    pub(super) files: Vec<SkillFile>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -529,7 +529,7 @@ fn key(skill: Option<&str>) -> Checked<String> {
         _ => Err(no(400, "That isn’t a skill name.")),
     }
 }
-fn file_text(file: &SkillFile) -> Option<String> {
+pub(super) fn file_text(file: &SkillFile) -> Option<String> {
     let text = String::from_utf8(STANDARD.decode(&file.data).ok()?).ok()?;
     (!text
         .chars()
@@ -593,7 +593,7 @@ fn path_key(path: &str) -> String {
     path.nfd().flat_map(char::to_lowercase).collect()
 }
 
-fn split_document(text: &str) -> (String, String) {
+pub(super) fn split_document(text: &str) -> (String, String) {
     let norm = text.replace("\r\n", "\n").replace('\r', "\n");
     if let Some((start, rest)) = norm.split_once('\n')
         && start.trim() == "---"
@@ -613,7 +613,7 @@ fn split_document(text: &str) -> (String, String) {
     (String::new(), norm)
 }
 
-fn package(content: &Content, old_front: &str) -> Checked<Vec<SkillFile>> {
+pub(super) fn package(content: &Content, old_front: &str) -> Checked<Vec<SkillFile>> {
     // Preserve other frontmatter entries, including blank lines in literal blocks.
     let mut extra = String::new();
     let mut skipping = false;
@@ -1264,49 +1264,15 @@ impl MarketplaceService {
             }
             _ => return Err(no(400, "Choose an editor action.")),
         }
-        let files = package(&d.content, &d.front)?;
+        package(&d.content, &d.front)?;
         if action == "save" {
-            if !valid_name(&d.content.name)
-                || d.content.description.trim().is_empty()
-                || d.content.instructions.trim().is_empty()
-            {
-                return Err(no(
-                    400,
-                    "Give the skill a valid name, description and instructions.",
-                ));
-            }
-            if skill != Some(d.content.name.as_str()) {
-                let (_, check) = self.check_skill_name(&d.content.name, skill).await;
-                if check["available"] != true {
-                    return Err(no(
-                        409,
-                        check["words"]
-                            .as_str()
-                            .unwrap_or("That name isn’t available."),
-                    ));
-                }
-            }
-            let sk = InstalledSkill {
-                name: d.content.name.clone(),
-                files,
-                origin: "created".into(),
-                source: None,
-                version: None,
-            };
+            let sk = self
+                .save_written_skill(skill, d.revision.as_deref(), &d.content, &d.front, false)
+                .await?;
             let rev = skill_revision(&sk);
             let text = skill_text(&sk);
             d.content.description = skill_about(&text).description.unwrap_or_default();
             d.content.instructions = split_document(&text).1;
-            let saved = self
-                .save(
-                    "edit-skill",
-                    json!({"skill":sk,"original":skill,"was":d.revision}),
-                    &[],
-                )
-                .await;
-            if saved.0 != 200 {
-                return Err(saved);
-            }
             self.editor.discard(&key)?;
             d.revision = Some(rev.clone());
             d.version = rev;
@@ -1320,5 +1286,62 @@ impl MarketplaceService {
         }
         self.editor.write(&key, &mut d)?;
         Ok(view(&d, true))
+    }
+
+    /// A skill the person wrote, or agreed to, saved in their library: the one named `skill` as it
+    /// was at `revision`, or a new one. `copy`: that one is someone else's, and this takes its
+    /// place as the person's own.
+    pub(super) async fn save_written_skill(
+        &self,
+        skill: Option<&str>,
+        revision: Option<&str>,
+        content: &Content,
+        front: &str,
+        copy: bool,
+    ) -> Checked<InstalledSkill> {
+        let files = package(content, front)?;
+        if !valid_name(&content.name)
+            || content.description.trim().is_empty()
+            || content.instructions.trim().is_empty()
+        {
+            return Err(no(
+                400,
+                "Give the skill a valid name, description and instructions.",
+            ));
+        }
+        if skill != Some(content.name.as_str()) {
+            let (_, check) = self.check_skill_name(&content.name, skill).await;
+            if check["available"] != true {
+                return Err(no(
+                    409,
+                    check["words"]
+                        .as_str()
+                        .unwrap_or("That name isn’t available."),
+                ));
+            }
+        }
+        let sk = InstalledSkill {
+            name: content.name.clone(),
+            files,
+            origin: "created".into(),
+            source: None,
+            version: None,
+        };
+        let saved = if copy {
+            // (Under another name theirs stays, with its updates.)
+            let was = revision.filter(|_| skill == Some(content.name.as_str()));
+            self.save("save-skill", json!({"skill":sk,"was":was}), &[]).await
+        } else {
+            self.save(
+                "edit-skill",
+                json!({"skill":sk,"original":skill,"was":revision}),
+                &[],
+            )
+            .await
+        };
+        if saved.0 != 200 {
+            return Err(saved);
+        }
+        Ok(sk)
     }
 }

@@ -124,7 +124,8 @@ fn escape_puts_it_away_for_that_answer_only(cx: &mut TestAppContext) {
     assert_eq!(offered(&composer, cx), None);
     // Nothing shows: → and Tab write nothing.
     press(cx, "right tab");
-    assert_eq!(written(&composer, cx).0, "");
+    assert_eq!(written(&composer, cx).0.trim(), "");
+    press(cx, "cmd-a backspace");
     suggest(&composer, cx, "msg_r9", LONG);
     assert_eq!(offered(&composer, cx).as_deref(), Some(LONG));
 }
@@ -138,7 +139,7 @@ fn what_you_write_attach_or_are_asked_comes_first(cx: &mut TestAppContext) {
     suggest(&composer, cx, "msg_r1", SHORT);
     assert_eq!(offered(&composer, cx), None);
     press(cx, "left right tab");
-    assert_eq!(written(&composer, cx).0, "Or soup");
+    assert_eq!(written(&composer, cx).0.trim_end(), "Or soup");
     press(cx, "cmd-a backspace");
     assert!(offered(&composer, cx).is_some());
     // The agent at work.
@@ -169,7 +170,7 @@ fn a_question_has_the_boxs_place(cx: &mut TestAppContext) {
     suggest(&composer, cx, "msg_l1", SHORT);
     assert!(cx.debug_bounds("suggestion-key").is_none());
     press(cx, "tab");
-    assert_eq!(written(&composer, cx).0, "");
+    assert_eq!(written(&composer, cx).0.trim(), "");
 }
 
 #[gpui::test]
@@ -177,13 +178,13 @@ fn the_mention_list_keeps_tab_and_escape(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, composer, cx) = open(cx, stand_in, "ses_recipes", false);
     suggest(&composer, cx, "msg_r1", SHORT);
-    cx.simulate_input("/");
+    cx.simulate_input("@");
     settle(cx);
     let listed = composer.read_with(cx, |composer, cx| composer.shown_offers(cx).len());
-    assert!(listed > 0, "the commands are listed");
+    assert!(listed > 0, "bots and sessions are listed");
     press(cx, "tab");
     let now = written(&composer, cx).0;
-    assert!(now.starts_with('/') && now.len() > 1, "Tab picked a command: {now}");
+    assert!(now.starts_with('@') && now.len() > 1, "Tab picked one: {now}");
     assert!(!now.contains(SHORT));
 }
 

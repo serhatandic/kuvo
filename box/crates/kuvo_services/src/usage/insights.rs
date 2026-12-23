@@ -185,10 +185,19 @@ pub struct Service {
     caught_up: Arc<std::sync::atomic::AtomicBool>,
     // A read-only scan confirms freshness without making the durable index dirty.
     local_counted: Arc<std::sync::atomic::AtomicI64>,
-    // Recent no-op file observations, tied to the durable checkpoint they extend.
+    // No-op file observations not written yet, tied to the durable checkpoint they extend.
     observed_stamps: Arc<Mutex<BTreeMap<String, (TranscriptCheckpoint, TranscriptCheckpoint)>>>,
+    // The transcripts to look at once more, with their stamp and when it was first seen
+    // (`Service::settled`), and word that one was added.
+    unsettled: Arc<Mutex<BTreeMap<String, (String, i64)>>>,
+    look_again: Arc<tokio::sync::Notify>,
+    #[cfg(test)]
+    transcripts_opened: Arc<std::sync::atomic::AtomicUsize>,
+    // How much of the usage kept was priced again.
+    #[cfg(test)]
+    priced_again: Arc<std::sync::atomic::AtomicUsize>,
     // A maker can stream words without new usage. Observe its cursor in memory
-    // until the next real change can commit that cursor together with its data.
+    // until a fold that writes anyway, or looks at everything, writes it too.
     native_observations: Arc<Mutex<native_index::Observations>>,
     engine_observations:
         Arc<Mutex<BTreeMap<String, (Option<Value>, super::engine_index::Checkpoint)>>>,
@@ -233,6 +242,12 @@ impl Service {
             caught_up: Arc::default(),
             local_counted: Arc::default(),
             observed_stamps: Arc::default(),
+            unsettled: Arc::default(),
+            look_again: Arc::default(),
+            #[cfg(test)]
+            transcripts_opened: Arc::default(),
+            #[cfg(test)]
+            priced_again: Arc::default(),
             native_observations: Arc::default(),
             engine_observations: Arc::default(),
             account_scans: Arc::default(),
@@ -411,6 +426,8 @@ impl Service {
             .expect("usage account scans")
             .insert((provider.into(), source), now);
     }
+    /// The prices of now, with all the usage kept here priced by them. Called with the Insights
+    /// gate held: whoever writes usage takes its prices under the same hold, never from before.
     fn price_index(
         &self,
         db: &mut Connection,
@@ -425,33 +442,47 @@ impl Service {
             .as_ref()
             .map(|book| book.stamp)
             .unwrap_or_default();
+        // Which lists were last held against the usage. A new one is only a reason to look.
+        let lists = format!(
+            "{PRICED_BY_MODEL}{}",
+            hash(&json!([stamp, fallback, super::pricing::shipped()]))
+        );
+        let before = [
+            get(db, "native-price-v1")?,
+            get(db, "rust-insight-price-v1")?,
+        ];
+        let before = before.each_ref().map(|kept| kept.as_ref().and_then(Value::as_str));
+        if before == [Some(lists.as_str()); 2] {
+            return Ok((pricing, fallback, chosen));
+        }
+        let by_model = before.iter().all(|kept| kept.is_some_and(|k| k.starts_with(PRICED_BY_MODEL)));
+        let tx = db.transaction()?;
+        if !by_model {
+            super::repricing::forget(&tx)?;
+        }
+        // COMPAT(2027-03-23): A release before prices were kept by model priced everything by the
+        // lists it names here. If they're still today's, that's kept as it is, not done again.
+        // (Not without all three: its own lists stood in for one missing, and ours may be newer.)
+        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let catalog = hash(&json!(["usage-pricing-v1", stamp]));
-        let history_epoch = hash(&json!([catalog, fallback]));
-        super::history::reprice(db, &history_epoch, &pricing, fallback.as_deref(), now)?;
-        if get(db, "rust-insight-price-v1")?
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .as_deref()
-            != Some(&catalog)
+        let epoch = hash(&json!([catalog, fallback]));
+        let again = if before == [Some(epoch.as_str()), Some(catalog.as_str())]
+            && stamp.iter().all(Option::is_some)
         {
-            let tx = db.transaction()?;
-            {
-                let mut query = tx.prepare(&format!(
-                    "SELECT key,{} FROM event WHERE human=0",
-                    body_columns("event")
-                ))?;
-                let mut rows = query.query([])?;
-                while let Some(row) = rows.next()? {
-                    let key: String = row.get(0)?;
-                    let body = body_of(row, 1)?;
-                    let cost = estimate_body(&serde_json::from_str(&body)?, &pricing, now);
-                    tx.execute(
-                        "UPDATE event SET cost=? WHERE key=? AND cost IS NOT ?",
-                        params![cost, key, cost],
-                    )?;
-                }
-            }
-            set(&tx, "rust-insight-price-v1", &json!(catalog))?;
-            tx.commit()?;
+            super::history::priced(&tx, &pricing, fallback.as_deref())?;
+            priced_events(&tx, &pricing)?;
+            0
+        } else {
+            super::history::reprice(&tx, &pricing, fallback.as_deref(), now)?
+                + reprice_events(&tx, &pricing, now)?
+        };
+        for key in ["native-price-v1", "rust-insight-price-v1"] {
+            set(&tx, key, &json!(lists))?;
+        }
+        tx.commit()?;
+        #[cfg(test)]
+        self.priced_again.fetch_add(again, std::sync::atomic::Ordering::Relaxed);
+        if again > 0 {
             self.changed_index();
         }
         Ok((pricing, fallback, chosen))
@@ -502,6 +533,7 @@ impl Service {
         )?;
         native_index::schema(&db)?;
         super::history::schema(&db)?;
+        super::repricing::schema(&db, &[super::repricing::EVENTS])?;
         lineage::schema(&db)?;
         rollup::schema(&db)?;
         Ok(db)
@@ -640,9 +672,14 @@ impl Service {
             let mut open = true;
             while open {
                 if pending.is_empty() {
-                    match notices.recv().await {
-                        Some(notice) => pending.add(notice),
-                        None => break,
+                    let settles = service.settles_in(kuvo_store::now_ms());
+                    tokio::select! {
+                        notice = notices.recv() => match notice {
+                            Some(notice) => pending.add(notice),
+                            None => break,
+                        },
+                        () = service.look_again.notified() => continue,
+                        () = timer_fires::sleep(Timer::UsageInsightsSettle, settles.unwrap_or_default()), if settles.is_some() => {}
                     }
                 }
                 // File writes arrive in bursts (SQLite WALs and metadata). Batch a burst,
@@ -657,12 +694,15 @@ impl Service {
                         }
                     }
                 }
+                let again = service.settling(kuvo_store::now_ms());
+                pending.changed.extend(again.keys().cloned());
                 if pending.is_empty() {
                     continue;
                 }
                 let Batch { changed, rescan } = std::mem::take(&mut pending);
-                let service = service.clone();
+                let worker = service.clone();
                 let scan = tokio::task::spawn_blocking(move || {
+                    let service = worker;
                     let _gate = service.hold();
                     let mut db = service.open().map_err(|e| e.to_string())?;
                     let now = kuvo_store::now_ms();
@@ -696,6 +736,7 @@ impl Service {
                         },
                     }
                 };
+                service.looked_again(&again);
                 if !matches!(result, Ok(Ok(()))) {
                     eprintln!("Couldn't fold Insights updates: {result:?}");
                 }
@@ -715,8 +756,7 @@ impl Batch {
         use kuvo_os::watch::Notice;
         match notice {
             Notice::Changed { paths } => {
-                // (SQLite's shared memory beside a transcript changes as it's read.)
-                for path in paths.iter().filter(|path| !is_shared_memory(path)) {
+                for path in &paths {
                     if let Some(id) = path.iter().next().and_then(|part| part.to_str()) {
                         self.changed.insert(id.to_owned());
                     }
@@ -733,12 +773,6 @@ impl Batch {
     fn is_empty(&self) -> bool {
         !self.rescan && self.changed.is_empty()
     }
-}
-
-fn is_shared_memory(path: &std::path::Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with("-shm"))
 }
 
 /// Keep the wire-compatible compact record and its SQL projection together.
@@ -803,6 +837,54 @@ fn save_event(
         *seq = next;
     }
     Ok(())
+}
+/// Starts the name of the lists that usage was priced by, model by model (`repricing`). An older
+/// release takes it for lists it doesn't know, and prices everything once. Changing how a price is
+/// worked out, not the lists, needs another name here: then this release does too.
+const PRICED_BY_MODEL: &str = "models/";
+/// The records asking for something the lists now have another price for.
+fn priced_events(db: &Connection, pricing: &Pricing) -> Result<Vec<String>> {
+    super::repricing::changed(db, &super::repricing::EVENTS, |asks| {
+        // (`1` or `0`, then the models `estimate_body` tries.)
+        let (codex, models) = asks.split_at(1);
+        let models: Vec<Option<String>> = serde_json::from_str(models).unwrap_or_default();
+        models
+            .iter()
+            .flatten()
+            .map(|model| {
+                if codex == "1" {
+                    super::codex_pricing::prices(pricing, model, None)
+                } else {
+                    json!(pricing.resolve(model))
+                }
+            })
+            .collect()
+    })
+}
+/// Prices those again. How many that was.
+fn reprice_events(db: &Connection, pricing: &Pricing, now: i64) -> Result<usize> {
+    let mut again = 0;
+    let part = super::repricing::EVENTS;
+    let mut query = db.prepare(&format!(
+        "SELECT key,{} FROM event INDEXED BY event_asks WHERE {} AND {}=?",
+        body_columns("event"),
+        part.priced,
+        part.asks
+    ))?;
+    for asked in priced_events(db, pricing)? {
+        let mut rows = query.query([asked])?;
+        while let Some(row) = rows.next()? {
+            let key: String = row.get(0)?;
+            let body = body_of(row, 1)?;
+            let cost = estimate_body(&serde_json::from_str(&body)?, pricing, now);
+            db.execute(
+                "UPDATE event SET cost=? WHERE key=? AND cost IS NOT ?",
+                params![cost, key, cost],
+            )?;
+            again += 1;
+        }
+    }
+    Ok(again)
 }
 fn estimate_body(body: &Value, pricing: &Pricing, now: i64) -> Option<f64> {
     if body["human"] == true || body["partial"] == true {

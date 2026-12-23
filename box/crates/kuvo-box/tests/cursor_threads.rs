@@ -172,8 +172,23 @@ export class JsonlLocalAgentStore {{ constructor(root) {{ this.root = root }} }}
 // The real worker validates the picked model through this SDK catalog before every prompt.
 export const Cursor = {{
   me: async () => ({{ userEmail: "fixture@example.invalid" }}),
-  models: {{ list: async () => [{{ id: "composer-2", displayName: "Composer 2", parameters: [] }}] }},
+  models: {{ list: async () => [{{ id: "composer-2", displayName: "Composer 2", parameters: [] }}, planned] }},
 }}
+// A plan runs this model only with one of its full sets of settings.
+const setting = (id, value) => ({{ id, value }})
+const planned = {{
+  id: "grok-4.7", displayName: "Grok 4.7", aliases: ["grok-latest"],
+  parameters: [
+    {{ id: "context", values: [{{ value: "256k" }}] }},
+    {{ id: "reasoning_effort", values: [{{ value: "low" }}, {{ value: "medium" }}] }},
+    {{ id: "fast", values: [{{ value: "false" }}] }},
+  ],
+  variants: ["low", "medium"].map((effort) => ({{
+    params: [setting("context", "256k"), setting("reasoning_effort", effort), setting("fast", "false")],
+    displayName: effort, ...(effort === "medium" && {{ isDefault: true }}),
+  }})),
+}}
+const allowed = (model) => model.id !== planned.id || planned.variants.some((v) => JSON.stringify(v.params) === JSON.stringify(model.params))
 let runs = 0
 const wait = (file) => new Promise((resolve) => {{
   const check = () => (existsSync(join(gate, file)) ? resolve() : setTimeout(check, 20))
@@ -182,7 +197,14 @@ const wait = (file) => new Promise((resolve) => {{
 const agent = (agentId) => ({{
   agentId,
   close() {{}},
-  async send(message, {{ onDelta }}) {{
+  async send(message, {{ onDelta, model }}) {{
+    if (message === "one-off") {{
+      appendFileSync(join(gate, "one-off.jsonl"), JSON.stringify(model) + "\n")
+      const refused = !allowed(model) || existsSync(join(gate, "refuse"))
+      return {{ wait: async () => refused
+        ? {{ status: "error", error: {{ code: "RATE_LIMITED_CHANGEABLE", message: "Model unavailable on Plus Plus includes other models with fixed settings." }} }}
+        : {{ status: "finished", result: "ok" }} }}
+    }}
     const n = ++runs
     appendFileSync(join(gate, "sent.jsonl"), JSON.stringify({{ pid: process.pid, agentId, n, message }}) + "\n")
     await onDelta({{ update: {{ type: "text-delta", text: "started " + n + " " }} }})
@@ -211,15 +233,20 @@ export const createAgentPlatform = async () => ({{ prewarmLocalWorkspace: async 
 
 #[test]
 fn cursor_holder_survives_handover_and_let_go_stops_stale_recovery() {
-    cursor_holder_scenario(false);
+    isolated(false, "run_cursor_holder_scenario");
 }
 
 #[test]
 fn cursor_update_finishes_the_old_held_turn_before_resuming_with_the_new_sdk() {
-    cursor_holder_scenario(true);
+    isolated(true, "run_cursor_holder_scenario");
 }
 
-fn cursor_holder_scenario(previous_sdk: bool) {
+#[test]
+fn a_one_off_answer_runs_every_model_the_plan_allows_even_from_an_older_list() {
+    isolated(false, "run_cursor_one_off_answers");
+}
+
+fn isolated(previous_sdk: bool, scenario: &str) {
     #[cfg(unix)]
     let root = tempfile::Builder::new()
         .prefix("kcur-")
@@ -274,7 +301,7 @@ fn cursor_holder_scenario(previous_sdk: bool) {
         .env("KUVO_TEST_PATH_ONLY", "1")
         .args([
             "--exact",
-            "run_cursor_holder_scenario",
+            scenario,
             "--ignored",
             "--nocapture",
         ])
@@ -660,5 +687,75 @@ fn run_cursor_holder_scenario() {
         })
         .await
         .unwrap();
+    });
+}
+
+/// Also runs against the real SDK: with `KUVO_CURSOR_TEST_HOME` a home that has it and a
+/// sign-in, `KUVO_CURSOR_TEST_GATE` any empty folder and `KUVO_CURSOR_TEST_REAL=1`.
+#[test]
+#[ignore = "Runs inside isolated env spawned by a_one_off_answer_runs_every_model_the_plan_allows_even_from_an_older_list"]
+fn run_cursor_one_off_answers() {
+    let binary = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_BOX").unwrap());
+    let home_path = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_HOME").unwrap());
+    let gate = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_GATE").unwrap());
+    let real = env::var_os("KUVO_CURSOR_TEST_REAL").is_some();
+    let prompt = if real { "Reply with only the word ok." } else { "one-off" };
+    let model = |id: &str, variant: Option<&str>| ModelRef {
+        provider: "cursor".into(),
+        id: id.into(),
+        variant: variant.map(str::to_owned),
+    };
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(async {
+        let home = Home::new(home_path).unwrap();
+        let runtime = Runtime::for_home(&home);
+        let factories = std::collections::HashMap::from([(
+            AgentKind::Cursor,
+            Arc::new(CursorFactory::new(home.clone(), binary, None)) as Arc<dyn Factory>,
+        )]);
+        let (roster, _) = runtime.activate(&factories).await.unwrap();
+        let agent = roster
+            .find(&kuvo_agents::accounts::Provider::parse("cursor").unwrap())
+            .unwrap()
+            .agent
+            .clone();
+
+        // The list as an earlier version kept it: no settings, and an effort since withdrawn.
+        agent.models(true).await.unwrap();
+        let file = home.run().join("agents/cursor/catalogs/cursor.json");
+        let mut kept: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        kept["version"] = 1.into();
+        for row in kept["models"].as_array_mut().unwrap() {
+            *row = serde_json::json!({ "id": row["id"], "name": row["name"], "aliases": [], "efforts": ["withdrawn"], "effort_param": "effort" });
+        }
+        fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
+
+        let mut choices = Vec::new();
+        for listed in agent.models(false).await.unwrap().models {
+            assert!(!listed.efforts.contains(&"withdrawn".to_owned()), "{listed:?}");
+            choices.push(model(&listed.id, None));
+            choices.extend(listed.efforts.iter().map(|effort| model(&listed.id, Some(effort))));
+        }
+        for choice in &choices {
+            let answer = agent.generate(prompt, Some(choice)).await;
+            if real {
+                println!("{} {:?}: {answer:?}", choice.id, choice.variant);
+            }
+            assert!(answer.as_ref().is_ok_and(|answer| answer.text.to_lowercase().contains("ok")), "{choice:?}: {answer:?}");
+        }
+        if real {
+            return;
+        }
+
+        agent.generate(prompt, Some(&model("grok-latest", Some("low")))).await.unwrap();
+        let sent = fs::read_to_string(gate.join("one-off.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(sent.lines().last().unwrap()).unwrap();
+        assert_eq!(last["id"], "grok-4.7", "its other name keeps its settings");
+        assert_eq!(last["params"][1]["value"], "low");
+
+        agent.generate(prompt, Some(&model("grok-4.7", Some("high")))).await.unwrap();
+
+        fs::write(gate.join("refuse"), "").unwrap();
+        let refused = agent.generate(prompt, Some(&model("grok-4.7", None))).await.unwrap_err();
+        assert!(refused.to_string().contains("Pick another of its models"), "{refused}");
     });
 }

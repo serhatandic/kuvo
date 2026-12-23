@@ -501,7 +501,7 @@ impl Work {
         if let Some(bot) = bot {
             ask["bot"] = json!(bot.id);
             if self.bot_allows(&bot.id, action) && (named.is_some() || root.is_some()) {
-                let (text, failed) = self.do_work(&ask).await;
+                let super::super::answers::Came { text, failed, .. } = self.do_work(&ask).await;
                 return Said {
                     text,
                     refused: failed,

@@ -128,7 +128,7 @@ async function answer(method, params) {
       })
       const result = await run.wait()
       if (result?.status === "cancelled") throw new Error("Cursor cancelled the answer.")
-      if (result?.status === "error") throw new Error(result.error?.message ?? "Cursor couldn't answer.")
+      if (result?.status === "error") throw Object.assign(new Error(result.error?.message ?? "Cursor couldn't answer."), { code: result.error?.code })
       return { text: text || (typeof result?.result === "string" ? result.result : "") }
     } finally {
       agent.close?.()
@@ -198,6 +198,11 @@ impl SidecarError {
             status,
             auth: d["auth"] == true || status == Some(401),
         }
+    }
+
+    /// As a turn's end reads an error.
+    pub(crate) fn details(&self) -> Value {
+        json!({ "message": self.message, "code": self.code, "name": self.name, "status": self.status, "auth": self.auth })
     }
 }
 

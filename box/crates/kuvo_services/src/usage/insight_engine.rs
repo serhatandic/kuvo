@@ -132,7 +132,6 @@ impl Service {
     }
     pub(super) fn fold_engine(&self, paths: Vec<PathBuf>, force_headers: bool) -> Result<()> {
         let now = kuvo_store::now_ms();
-        let prices = self.pricing()?;
         let folder = self.engine_folder();
         let computer = self.machine_identity();
         let place = native_index::place_of(computer, &folder, None);
@@ -176,6 +175,7 @@ impl Service {
             let _gate = self.hold();
             let result = (|| -> Result<(bool, Option<Vec<&'static str>>)> {
                 let mut db = self.open()?;
+                let prices = self.pricing()?;
                 let key = key_of(&path);
                 let durable = get(&db, &key)?;
                 let mut observations = self

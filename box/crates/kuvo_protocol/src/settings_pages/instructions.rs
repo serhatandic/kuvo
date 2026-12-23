@@ -15,3 +15,8 @@ pub fn page(text: &str, setup_wide: bool) -> Value {
     card["note"] = json!(note);
     made("instructions", "Instructions for Every Session", vec![card])
 }
+
+/// What an agent may do here by itself (`marks`). Anything not named asks the person.
+pub const MARKS: &[super::marks::Marked] = &[
+    super::marks::asks("instructions", None),
+];

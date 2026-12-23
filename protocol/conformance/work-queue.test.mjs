@@ -3653,8 +3653,21 @@ test("a queue left empty by handing, moving or expiring its only item still list
 
   // Moved by the user: their only item, given to a bot, goes to the bot's queue.
   const mine = (await ok("POST", "kuvo/work-queue/items", { operation: "empty-mine", title: "For the bot" })).item.id;
-  const given = (await ok("PATCH", "kuvo/work-queue/items/" + mine, { assignee: { kind: "bot", id: botId } })).item;
+  // (Edited by hand in its file just before: it's moved with that edit, or refused until it is.)
+  const byHand = JSON.parse(readFileSync(itemFile(folder, "usr_you", mine), "utf8"));
+  byHand.items[0].title = "For the bot, by hand";
+  write(itemFile(folder, "usr_you", mine), JSON.stringify(byHand));
+  const given = await until(async () => {
+    const answer = await ask("PATCH", "kuvo/work-queue/items/" + mine, { assignee: { kind: "bot", id: botId } }, app);
+    if (answer.status === 503) {
+      assert.equal(existsSync(itemFile(folder, botSession, mine)), false, "a refused move leaves nothing in the bot's queue");
+      return null;
+    }
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json.item;
+  }, "The item was never moved.");
   assert.equal(given.owner, botSession);
+  assert.equal(savedItem(folder, botSession, mine).title, "For the bot, by hand");
   assert.equal((await listed("usr_you")).includes(mine), false);
   assert.equal(await everywhere(mine), 1);
   assert.deepEqual(ownerless(folder), []);
@@ -3668,8 +3681,11 @@ test("a queue left empty by handing, moving or expiring its only item still list
   kept.items[0].removed = { at: old, by: { user: true } };
   kept.items[0].updated = { at: old, by: { user: true } };
   write(file, JSON.stringify(kept));
-  await ok("PATCH", "kuvo/work-queue/items/" + mine, { title: "For the bot, again" });
-  assert.equal(existsSync(file), false);
+  // (An edit in place is noticed a moment later. The next change then finds it due.)
+  await until(async () => {
+    await ok("PATCH", "kuvo/work-queue/items/" + mine, { title: "For the bot, again" });
+    return !existsSync(file);
+  }, "The deleted item never expired.");
   assert.deepEqual(await listed(other.id), []);
   assert.equal(await everywhere(expired), 0);
   assert.deepEqual(ownerless(folder), []);
@@ -6960,12 +6976,13 @@ test("a newer owner file saved during a resident edit is preserved unchanged", {
   // Format 2 is now the owner header for item files; 3 is genuinely newer.
   const newer = JSON.stringify({ formatVersion: 3, owner: "usr_you", work: [{ id: made.json.item.id }], additional: ["preserve this"] });
   write(file, newer);
-  const read = await ask("GET", route + "/" + made.json.item.id);
-  assert.notEqual(read.status, 200, read.text);
-  assert.match(read.json.message, /Work Queue owner file format version 3 is unsupported/);
+  // (Refused at once: a change looks at the files it's for, whether or not the edit was noticed yet.)
   const edit = await ask("PATCH", route + "/" + made.json.item.id, { title: "Do not overwrite" }, app);
   assert.notEqual(edit.status, 200, edit.text);
   assert.match(edit.json.message, /Work Queue owner file format version 3 is unsupported/);
+  const read = await ask("GET", route + "/" + made.json.item.id);
+  assert.notEqual(read.status, 200, read.text);
+  assert.match(read.json.message, /Work Queue owner file format version 3 is unsupported/);
   const added = await ask("POST", route, { title: "Do not append", operation: "future-owner-add" }, app);
   assert.notEqual(added.status, 200, added.text);
   assert.match(added.json.message, /Work Queue owner file format version 3 is unsupported/);
@@ -7446,10 +7463,12 @@ test("a malformed item in an otherwise readable owner document is not forgotten"
   const malformed = JSON.stringify(document);
   write(file, malformed);
   const read = () => ask("GET", "kuvo/work-queue?owner=all&glance=1");
-  assert.notEqual((await read()).status, 200);
+  // (An edit in place is noticed a moment later.)
+  await until(async () => (await read()).status !== 200, "The malformed item was never noticed.");
   assert.notEqual((await ask("POST", items, {operation: "after-malformed-row", title: "New work"}, app)).status, 200);
   assert.equal(readFileSync(file, "utf8"), malformed);
   write(file, kept);
+  await until(async () => (await read()).status === 200, "The repaired item was never read again.");
   assert.deepEqual((await read()).json.items.map(item => item.title), ["Confirmed work"]);
 });
 

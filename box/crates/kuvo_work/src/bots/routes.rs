@@ -10,7 +10,7 @@ use kuvo_services::marketplace::routes::MarketplaceService;
 use http::StatusCode;
 use kuvo_protocol::routes::{
     delete_kuvo_bots_id as delete, get_kuvo_bots as list, get_kuvo_bots_events as events,
-    get_kuvo_bots_templates as templates, patch_kuvo_bots_id as change, post_kuvo_bots as make,
+    get_kuvo_bots_describe as describe, get_kuvo_bots_templates as templates, patch_kuvo_bots_id as change, post_kuvo_bots as make,
     post_kuvo_bots_id_arrived as arrived, post_kuvo_bots_id_seen as seen,
     post_kuvo_bots_retell as retell,
 };
@@ -153,6 +153,11 @@ fn keys_route(path: &str) -> bool {
 
 fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<MarketplaceService>>) {
     let here = bots.clone();
+    routes.register::<describe::Spec, _, _>(Access::Any, move |_| {
+        let bots = here.clone();
+        async move { Ok(RouteReply::json::<200>(typed(bots.describe().await)?)) }
+    });
+    let here = bots.clone();
     let market = marketplace.clone();
     routes.register::<templates::Spec, _, _>(Access::Any, move |_| {
         let bots = here.clone();
@@ -163,22 +168,20 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
         }
     });
     let here = bots.clone();
-    routes.register::<make::Spec, _, _>(Access::Any, move |call| {
+    // (No agent makes or deletes a bot by itself, whatever its approval: it proposes that on a
+    // card, `bot_propose` and `bot_delete`. It changes one only with `bot_change`, which keeps the
+    // Undo. Only the person's own app or paired device comes to these three.)
+    routes.register::<make::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let bots = here.clone();
         let market = marketplace.clone();
         async move {
             let given = body_of(&call);
-            // A catalog pick can install shared skills, so it requires the same authority
-            // as Add Agent. Making a bot from scratch keeps the released route's access.
-            if given.get("template").is_some_and(|v| !v.is_null()) && !Access::DesktopOrPaired.admits(&call.request.caller) {
-                return Err(Refusal::new(StatusCode::FORBIDDEN, "Add a Marketplace bot from Kuvo Code on your computers or iPhone."));
-            }
             let made = bots.make(given, market.as_deref()).await.map_err(refused)?;
             Ok(RouteReply::json::<201>(typed(made)?))
         }
     });
     let here = bots.clone();
-    routes.register::<change::Spec, _, _>(Access::Any, move |call| {
+    routes.register::<change::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let bots = here.clone();
         async move {
             let id = bot_of(&call)?;
@@ -207,7 +210,7 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
         }
     });
     let here = bots.clone();
-    routes.register::<delete::Spec, _, _>(Access::Any, move |call| {
+    routes.register::<delete::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let bots = here.clone();
         async move {
             let id = bot_of(&call)?;

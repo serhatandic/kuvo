@@ -2,8 +2,6 @@
 
 use serde_json::Value;
 
-use crate::conversation::activity::Phase;
-
 // A more specific description can use structured facts supplied by the agent,
 // rather than interpreting its arguments. The ordinary name catalogue is the fallback.
 struct Variant {
@@ -77,6 +75,76 @@ pub(super) fn did_once(name: &str) -> &'static str {
         "todowrite" | "todoread" => "Updated its plan",
         _ => "Used 1 tool",
     }
+}
+
+/// The word for not having done what a step's title starts with ("Ran": didn’t "run").
+pub(super) fn did_not(first: &str) -> Option<&'static str> {
+    Some(match first {
+        "Added" => "add",
+        "Answered" => "answer",
+        "Asked" => "ask",
+        "Attached" => "attach",
+        "Canceled" => "cancel",
+        "Checked" => "check",
+        "Chose" => "choose",
+        "Clicked" => "click",
+        "Closed" => "close",
+        "Created" => "create",
+        "Drafted" => "draft",
+        "Ended" => "end",
+        "Entered" => "enter",
+        "Filled" => "fill",
+        "Gave" => "give",
+        "Handed" => "hand",
+        "Hovered" => "hover",
+        "Imported" => "import",
+        "Interrupted" => "interrupt",
+        "Left" => "leave",
+        "Listed" => "list",
+        "Looked" => "look",
+        "Made" => "make",
+        "Managed" => "manage",
+        "Marked" => "mark",
+        "Opened" => "open",
+        "Pressed" => "press",
+        "Proposed" => "propose",
+        "Published" => "publish",
+        "Ran" => "run",
+        "Read" => "read",
+        "Recalled" => "recall",
+        "Recorded" => "record",
+        "Removed" => "remove",
+        "Reported" => "report",
+        "Resumed" => "resume",
+        "Saved" => "save",
+        "Scheduled" => "schedule",
+        "Scrolled" => "scroll",
+        "Searched" => "search",
+        "Sent" => "send",
+        "Set" => "set",
+        "Shared" => "share",
+        "Showed" => "show",
+        "Signed" => "sign",
+        "Started" => "start",
+        "Stopped" => "stop",
+        "Subscribed" => "subscribe",
+        "Suggested" => "suggest",
+        "Summarized" => "summarize",
+        "Switched" => "switch",
+        "Took" => "take",
+        "Thought" => "think",
+        "Typed" => "type",
+        "Unsubscribed" => "unsubscribe",
+        "Updated" => "update",
+        "Used" => "use",
+        "Viewed" => "view",
+        "Waited" => "wait",
+        "Watched" => "watch",
+        "Went" => "go",
+        "Worked" => "work",
+        "Wrote" => "write",
+        _ => return None,
+    })
 }
 
 pub(super) const BRIDGE: &[(&str, &str, &str)] = &[
@@ -460,9 +528,27 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
         "Summarized a session",
         "Summarizing a session",
     ),
+    ("switch_model", "Switched a session’s model", "Switching a session’s model"),
+    ("resume_session", "Resumed a session", "Resuming a session"),
     ("answer_ask", "Answered a session", "Answering a session"),
+    (
+        "settings_read",
+        "Read Kuvo's settings",
+        "Reading Kuvo's settings",
+    ),
+    (
+        "settings_change",
+        "Asked for a change in Settings",
+        "Asking for a change in Settings",
+    ),
     ("list_models", "Listed the models", "Listing the models"),
     ("make_project", "Made a project", "Making a project"),
+    ("skill_read", "Read the skills", "Reading the skills"),
+    ("skill_propose", "Proposed a skill", "Proposing a skill"),
+    ("bot_read", "Read the bots", "Reading the bots"),
+    ("bot_propose", "Proposed a bot", "Proposing a bot"),
+    ("bot_change", "Changed a bot", "Changing a bot"),
+    ("bot_delete", "Asked to delete a bot", "Asking to delete a bot"),
     (
         "list_projects",
         "Listed the projects",
@@ -572,6 +658,12 @@ pub(super) fn target(name: &str) -> Option<Target> {
             "Making the project {}",
             false,
         ),
+        "skill_read" => (
+            "name",
+            "Read the skill {}",
+            "Reading the skill {}",
+            false,
+        ),
         "queue_add" => (
             "title",
             "Added {} to the Work Queue",
@@ -622,30 +714,3 @@ pub(super) const MCP: &[(&str, &str)] = &[
     ("asana", "Asana"),
     ("zoom", "Zoom"),
 ];
-
-/// What an agent does as it runs a tool (its bare name, in lower case), as the line under its
-/// conversation says it. Only a tool known here says more than that one is used: a command that
-/// reads a file is a command.
-pub(super) fn phase(name: &str) -> Phase {
-    match name {
-        "read" | "webfetch" | "read_file" | "view_image" | "open_image" | "listmcpresourcestool"
-        | "readmcpresourcetool" | "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource"
-        | "read_conversation" | "group_chat_read" | "queue_show" | "queue_read" | "read_thread" | "read_post"
-        | "browser_snapshot" | "browser_text" | "browser_screenshot" => Phase::Reading,
-        "grep" | "glob" | "list" | "ls" | "websearch" | "codesearch" | "lsp" | "lints" | "list_dir"
-        | "grep_files" | "search_query" | "file_search" | "web_search" | "search_posts" | "toolsearch"
-        | "tool_search" | "find_tools" => Phase::Searching,
-        "edit" | "multiedit" | "patch" | "apply_patch" | "write" => Phase::Editing,
-        "shell" | "bash" | "powershell" | "execute" | "exec" | "repl" | "shell_command" | "exec_command" => Phase::Running,
-        // (Its call lasts for as long as the subagent works, where the turn waits for it.)
-        "task" | "subagent" | "spawn_agent" | "spawn_agents_on_csv" | "wait_agent" | "agent_wait" => Phase::Subagent,
-        "followup_task" | "send_input" | "resume_agent" | "agent_sendinput" | "agent_resumeagent" => Phase::Asking,
-        "wait_shell" | "functions.wait" | "taskoutput" | "monitor" => Phase::Command,
-        "send_message" | "sendmessage" | "send_message_to_user_async" | "start_session" | "answer_ask"
-        | "notify_user" | "pushnotification" | "group_chat_say" | "post" => Phase::Sending,
-        "group_pass" | "group_hand_out" | "group_chat_pass" | "group_chat_floor" => Phase::Passing,
-        // (Both wait for you.)
-        "browser_ask_code" | "browser_ask_user" => Phase::You,
-        _ => Phase::Using,
-    }
-}

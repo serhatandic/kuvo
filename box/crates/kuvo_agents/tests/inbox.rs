@@ -1202,6 +1202,42 @@ async fn stop_holds_what_waits_and_steering_it_starts_it() {
     assert_eq!(case.runs(), ["first", "second"]);
 }
 
+// Steering says whether the message begins a turn, for the box to let the rest of a held queue go:
+// not where the turn under way goes on, but while a stopped one still ends it does.
+#[tokio::test]
+async fn steering_says_whether_the_turn_under_way_goes_on_or_is_being_stopped() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_steer_begins");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let joins = case.send(&id, "second", Delivery::Queue).await;
+    let begins = case.send(&id, "third", Delivery::Queue).await;
+    assert!(!case.runs.advance_line(id.clone(), joins, false).await.unwrap(), "its turn goes on");
+    assert!(case.runs.interrupt(id.clone()).await.unwrap());
+    assert!(case.runs.advance_line(id.clone(), begins, false).await.unwrap(), "its turn was stopped");
+}
+
+// A turn whose agent still gets ready goes on too, and takes the message in; one stopped meanwhile
+// doesn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn steering_into_a_turn_still_starting_begins_none_unless_it_was_stopped() {
+    let mut case = Case::new().await;
+    let opening = Arc::new(Notify::new());
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.opening = Some(opening.clone());
+    });
+    let id = case.create("ses_steer_starting");
+    case.send(&id, "first", Delivery::Steer).await;
+    let joins = case.send(&id, "second", Delivery::Queue).await;
+    let begins = case.send(&id, "third", Delivery::Queue).await;
+    assert!(!answered(case.runs.advance_line(id.clone(), joins, false)).await.unwrap(), "its turn goes on");
+    assert!(answered(case.runs.interrupt(id.clone())).await.unwrap());
+    assert!(answered(case.runs.advance_line(id.clone(), begins, false)).await.unwrap(), "its turn was stopped");
+    opening.notify_one();
+}
+
 // "Send Now: the message you picked goes next, not the first in line"
 #[tokio::test]
 async fn send_now_starts_the_message_you_picked_then_the_rest_in_line() {
@@ -4455,6 +4491,7 @@ impl kuvo_agents::suggestions::Plans for StandPlans {
 
 struct Suggesting {
     case: Case,
+    agents: ResidentAgents,
     plans: Arc<StandPlans>,
     suggestions: kuvo_agents::suggestions::Suggestions,
 }
@@ -4478,9 +4515,9 @@ impl Suggesting {
         });
         let plans = Arc::new(StandPlans::default());
         let suggestions = kuvo_agents::suggestions::Suggestions::start(
-            agents, case.store.clone(), case.runs.clone(), case.root.clone(), false, plans.clone(),
+            agents.clone(), case.store.clone(), case.runs.clone(), case.root.clone(), false, plans.clone(),
         );
-        let made = Self { case, plans, suggestions };
+        let made = Self { case, agents, plans, suggestions };
         made.pick(Some("codex-cli/stand-mini"));
         made
     }
@@ -4581,7 +4618,7 @@ async fn nothing_is_suggested_where_it_should_not_be() {
     let runs = on.case.runs().len();
     on.case.send(&id, "Fix the logout", Delivery::Steer).await;
     until("the turn that fails", || on.case.runs().len() == runs + 1).await;
-    on.case.release(Outcome::Failed(TurnError { kind: "provider.unknown".into(), message: "No".into() }));
+    on.case.release(Outcome::Failed(TurnError { kind: "provider.unknown".into(), message: "No".into(), status: None, limit: None }));
     turn_idle(&mut on.case.events, &id).await;
     on.case.with(|script| script.mode = Mode::Replies);
     on.nothing_for(&mut shown).await;
@@ -4640,6 +4677,7 @@ async fn a_model_that_cannot_answer_suggests_nothing_and_says_why() {
     *on.plans.0.lock().unwrap() = None;
     on.nothing_for(&mut shown).await;
     on.case.with(|script| script.signed_out = true);
+    on.agents.roster().find(&kuvo_agents::accounts::Provider::of_model("codex-cli").unwrap()).unwrap().credentials_changed().await;
     assert_eq!(on.suggestions.standing().await, Standing::SignedOut { provider: "codex-cli".into(), name: "Codex".into() });
     on.pick(Some("claude-code/haiku"));
     assert!(matches!(on.suggestions.standing().await, Standing::Missing { .. }));

@@ -37,6 +37,10 @@ pub struct Line {
     #[serde(default)]
     pub tone: Tone,
     pub title: String,
+    /// The title in two or three words, where there's nothing to act on (none from a box before
+    /// it had one).
+    #[serde(default)]
+    pub short: Option<String>,
     #[serde(default)]
     pub detail: Option<String>,
     /// What `{ago}` in its words is counted from (ms, on the box's clock).
@@ -47,6 +51,12 @@ pub struct Line {
 }
 
 impl Line {
+    /// Whether there's nothing to act on: how the list stands, that it's being asked for, or that
+    /// nothing is new. Said at the refresh button, never as a line of its own.
+    pub fn is_passing(&self) -> bool {
+        self.tone == Tone::Quiet || self.tone == Tone::Busy && self.detail.is_none()
+    }
+
     /// Its title and detail as they read at `now`, on the box's clock.
     pub fn words(&self, now: f64) -> (String, Option<String>) {
         let ago = self.since.and_then(|since| kuvo_protocol::display_words::age_in_words(since, now)).unwrap_or_default();

@@ -26,7 +26,7 @@ A sandbox is a computer like any other. Rent one from any sandbox company, or us
 
 ## The main computer
 
-One of your computers is the **main computer**. It approves new devices, keeps the list of your computers and shares settings. To hand that role to another computer, click **Make Main** at the foot of its page in **Computers**, then **Hand Over Main Computer**.
+One of your computers is the **main computer**. It approves new devices, keeps the list of your computers and shares settings. Kuvo picks it by itself, and another one takes over while it's away.
 
 ## While a computer is off
 
@@ -40,8 +40,8 @@ Kuvo updates itself on every computer.
 
 ## Remove a computer
 
-Open the computer's page in **Computers** and click **Unlink…** (or **Remove…** on an older setup). If the computer is offline, you can unlink it now. Its files stay there. Remove Kuvo on that computer when it's back online.
+Open the computer's page in **Settings** and choose **Remove…** from the **…** menu beside its name. Then choose whether what Kuvo has there stays or goes; the [uninstall steps](/docs/get-started/#uninstall) say what that is. A computer that isn't answering can leave now, and its files stay there. Remove Kuvo on it once it's back.
 
-If you see **Remove Kuvo, Keep Data** and **Remove Kuvo & All Data**, follow the [uninstall steps](/docs/get-started/#uninstall). If you see **Unlink**, that leaves Kuvo running separately with its sessions and bots. Where offered, **Unlink + wipe** also erases Kuvo there, including its sessions and bots.
+If you see **Unlink**, that leaves Kuvo running separately with its sessions and bots. Where offered, **Unlink + wipe** also erases Kuvo there, including its sessions and bots.
 
-If your last computer offers **Wipe…**, confirming **Wipe This Computer** erases Kuvo's data there and ends the setup.
+On your last computer, **Remove…** and then **Wipe This Computer** erases Kuvo's data there and ends the setup.

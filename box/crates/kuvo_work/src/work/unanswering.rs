@@ -64,6 +64,14 @@ pub struct Unanswering {
     pub until: u64,
 }
 
+impl Unanswering {
+    /// When it's back, where its error said so: else `until` is only when it's offered again.
+    pub fn resets(&self) -> Option<u64> {
+        let guessed = matches!(self.until.checked_sub(self.at), Some(UNKNOWN_RESET | BRIEF_RESET));
+        (!guessed).then_some(self.until)
+    }
+}
+
 /// A model, as a session names it, and whether it's free (costs nothing), where that's known.
 #[derive(Clone, Debug, Default)]
 pub struct ModelRef {

@@ -90,6 +90,7 @@ pub struct SummaryLine {
     lead: Option<AnyElement>,
     words: Vec<(SharedString, Voice)>,
     count: Option<usize>,
+    at_least: bool,
     action: Option<AnyElement>,
     pointed: bool,
     on_click: Option<OnClick>,
@@ -97,7 +98,7 @@ pub struct SummaryLine {
 
 impl SummaryLine {
     pub fn new(id: impl Into<SharedString>, name: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), name: name.into(), lead: None, words: Vec::new(), count: None, action: None, pointed: false, on_click: None }
+        Self { id: id.into(), name: name.into(), lead: None, words: Vec::new(), count: None, at_least: false, action: None, pointed: false, on_click: None }
     }
 
     /// Between its name and its words: a status dot, the marks of who works.
@@ -119,6 +120,12 @@ impl SummaryLine {
     /// How many it opens; none where that isn't known.
     pub fn count(mut self, count: Option<usize>) -> Self {
         self.count = count;
+        self
+    }
+
+    /// There may be more than the number says ("60+").
+    pub fn at_least(mut self, at_least: bool) -> Self {
+        self.at_least = at_least;
         self
     }
 
@@ -151,7 +158,8 @@ impl RenderOnce for SummaryLine {
         let (is_cut, measure) = cut(&id, all.clone(), TypeSize::Caption.size(), 1, window, cx);
         let named = |part: &str| format!("{id}-{part}");
         let (selector, name_at, words_at, said_at) = (id.to_string(), named("name"), named("words"), named(&format!("words-{all}")));
-        let count_at = self.count.map(|count| named(&format!("count-{count}")));
+        let count = self.count.map(|count| format!("{count}{}", if self.at_least { "+" } else { "" }));
+        let count_at = count.as_ref().map(|count| named(&format!("count-{count}")));
         let opens = self.on_click.is_some();
         let end = match self.action.filter(|_| on) {
             Some(action) => div().flex_none().mr(-space::S1).child(action).into_any_element(),
@@ -164,7 +172,7 @@ impl RenderOnce for SummaryLine {
                 .child(
                     div().text_ui(TypeSize::Caption).tabular().text_color(c.text_muted).when(on && opens, |d| d.invisible())
                         .when_some(count_at, |d, at| d.debug_selector(move || at))
-                        .children(self.count.map(|count| count.to_string())),
+                        .children(count),
                 )
                 .when(on && opens, |d| {
                     d.child(div().absolute().inset_0().flex().items_center().justify_end().child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_muted)))

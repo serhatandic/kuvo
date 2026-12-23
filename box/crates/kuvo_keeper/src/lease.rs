@@ -33,7 +33,7 @@ struct Record {
     observed: bool,
 }
 
-fn clock(home: &Home) -> io::Result<i64> {
+pub(crate) fn clock(home: &Home) -> io::Result<i64> {
     let now = kuvo_os::process::awake_millis()?;
     if std::env::var_os("KUVO_TEST_LEASE_CLOCK").is_some()
         && crate::prepare_command::is_scratch(home).unwrap_or(false)
@@ -43,6 +43,11 @@ fn clock(home: &Home) -> io::Result<i64> {
         return Ok(now.saturating_add(offset));
     }
     Ok(now)
+}
+
+/// How long to wait between two looks at that clock: a test moves it on much faster than time goes by.
+pub(crate) fn pulse() -> Duration {
+    if std::env::var_os("KUVO_TEST_LEASE_CLOCK").is_some() { Duration::from_millis(200) } else { PULSE }
 }
 
 /// Where a running program is. (Linux adds " (deleted)" once its file was replaced, as the rescue program's is
