@@ -184,14 +184,19 @@ fn each_computers_integration_token_shows_only_on_its_own_and_never_after_a_swit
         let count = asked.clone();
         cx.update(|_, cx| cx.set_global(SeeValues::new(move |_: &str| { count.fetch_add(1, Ordering::SeqCst); Answer::Yes }, Instant::now)));
     };
-    let (view, cx) = vault_on_a(cx, client, computers);
+    // The current topic surfaces refused sign-ins only. No healthy token
+    // or Show action may leak into it, even when both are listed on A.
+    let tab = client.settings_tab("vault").unwrap();
+    assert!(tab.sections.iter().all(|page| page.row("integration-tokens").is_none()
+        && page.rows().all(|row| row.integration.as_deref() != Some(app))));
+    let (view, cx) = vault_on_a(cx, BoxClient::new(Held::legacy(&two)), computers);
     check(cx);
     open_tokens(&view, cx, &row_a);
     click(cx, &row_a);
     assert_eq!(in_the_sheet(&view, cx).as_deref(), Some(""), "nothing read as it opens");
     click(cx, "settings-form-token-show");
     until(cx, "A's token", Duration::from_secs(30), |cx| in_the_sheet(&view, cx).as_deref() == Some(on_a));
-    assert_eq!(view.read_with(cx, |view, _| view.place()), "box//vault");
+    assert_eq!(view.read_with(cx, |view, _| view.place()), "yours/vault");
     click(cx, "settings-form-cancel");
     click(cx, &row_b);
     assert!(drawn(cx, "settings-form") && !drawn(cx, "settings-form-token-show"), "B's isn't shown on A");
@@ -240,18 +245,22 @@ fn each_computers_integration_token_shows_only_on_its_own_and_never_after_a_swit
     click(cx, "settings-form-cancel");
 
     on_its_way(cx);
-    view.update(cx, |view, cx| view.set_place(&format!("box/{}/vault", two.b.key), cx));
+    view.update(cx, |view, cx| view.set_place(&format!("box/{}/overview", two.b.key), cx));
     nothing_shows(cx);
     assert!(in_the_sheet(&view, cx).is_none(), "A's sheet went with its page");
-    // B's own page, from A: its own token has nothing to show here either.
-    open_tokens(&view, cx, &row_b);
+    // B's older section, reached over the relay, cannot grant Show for
+    // either token. A computer link now opens the shared topic on A.
+    let remote = two.b_from_a();
+    let page = harness::until("both tokens listed on B", Duration::from_secs(60), || {
+        let page = remote.settings_page("vault").ok()?;
+        (page.rows().filter(|r| r.integration.as_deref() == Some(app)).count() == 2).then_some(page)
+    });
     for row in [&row_b, &row_a] {
-        click(cx, row);
-        assert!(drawn(cx, "settings-form") && !drawn(cx, "settings-form-token-show"), "no value is read over the relay");
-        assert_eq!(in_the_sheet(&view, cx).as_deref(), Some(""));
-        click(cx, "settings-form-cancel");
+        let token = page.row(&row["row-".len()..]).unwrap();
+        assert!(token.actions.iter().filter_map(|a| a.form.as_ref()).flat_map(|form| &form.fields).all(|field| field.shows.is_none()));
     }
-    view.update(cx, |view, cx| view.set_place("box//vault", cx));
+    view.update(cx, |view, cx| view.set_place(&format!("box/{}/vault", two.b.key), cx));
+    assert_eq!(view.read_with(cx, |view, _| view.place()), "yours/vault");
     nothing_shows(cx);
     assert!(in_the_sheet(&view, cx).is_none(), "nor is it there on the way back");
 }
@@ -266,7 +275,7 @@ fn a_shown_token_goes_once_its_signed_out_from_another_computer(cx: &mut TestApp
     let app = two.integration_tokens(on_a, on_b);
     let (row_a, row_b, computers) = both_listed(&two, app);
     let client = two.app();
-    let (view, cx) = vault_on_a(cx, client.clone(), computers);
+    let (view, cx) = vault_on_a(cx, BoxClient::new(Held::legacy(&two)), computers);
     open_tokens(&view, cx, &row_a);
     click(cx, &row_a);
     click(cx, "settings-form-token-show");
@@ -309,6 +318,17 @@ struct Holding {
 }
 
 impl Held {
+    // Exercise the supported pre-menu page with real revisions, grants,
+    // value reads and sign-outs. Modern Vault no longer lists healthy tokens.
+    fn legacy(two: &TwoComputers) -> Self {
+        Self(Arc::new(Holding {
+            a: LocalServer::recorded(two.a.home.clone(), Speaker::App, "A"),
+            held: AtomicBool::default(),
+            waiting: Mutex::default(),
+            once_read: Mutex::default(),
+        }))
+    }
+
     fn hold(&self) {
         self.0.held.store(true, Ordering::SeqCst);
     }
@@ -317,7 +337,7 @@ impl Held {
     fn release(&self) {
         self.0.held.store(false, Ordering::SeqCst);
         for (request, answer) in std::mem::take(&mut *self.0.waiting.lock().unwrap()) {
-            let _ = answer.try_send(self.0.a.send(&request));
+            let _ = answer.try_send(self.send(&request));
         }
     }
 }
@@ -333,6 +353,20 @@ impl Transport for Held {
     }
 
     fn send(&self, request: &Request) -> kuvo_box::Result<Response> {
+        if request.route() == VAULT_TAB {
+            let mut read = request.clone();
+            read.path = "kuvo/settings/vault".into();
+            let mut answer = self.0.a.send(&read)?;
+            if answer.is_success() {
+                let mut page: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+                for row in kuvo_protocol::settings_pages::rows_mut(&mut page).filter(|r| r["id"] == "items") {
+                    row.as_object_mut().unwrap().remove("emptyActions");
+                    row["add"].as_object_mut().unwrap().remove("menu");
+                }
+                answer.body = serde_json::to_vec(&json!({"id":"vault","sections":[page],"retryAfter":2000})).unwrap();
+            }
+            return Ok(answer);
+        }
         let answer = self.0.a.send(request)?;
         if kuvo_box::settings_pages::is_values_route(request.route()) {
             let then = self.0.once_read.lock().unwrap().take();
@@ -369,7 +403,7 @@ fn a_token_on_its_way_never_lands_once_its_signed_out_from_another_computer(cx: 
     let (on_a, on_b) = ("dummy-a-5961-only-for-this-test", "dummy-b-5961-only-for-this-test");
     let app = two.integration_tokens(on_a, on_b);
     let (row_a, row_b, computers) = both_listed(&two, app);
-    let held = Held(Arc::new(Holding { a: LocalServer::recorded(two.a.home.clone(), Speaker::App, "A"), held: AtomicBool::default(), waiting: Mutex::default(), once_read: Mutex::default() }));
+    let held = Held::legacy(&two);
     let (view, cx) = vault_on_a(cx, BoxClient::new(held.clone()), computers);
     open_tokens(&view, cx, &row_a);
 
@@ -401,8 +435,7 @@ fn a_token_on_its_way_never_lands_once_its_signed_out_from_another_computer(cx: 
     show(cx, Box::new(move || {
         signs_out_from_b(&b, app, &a_key);
         harness::until("A's row gone from its tab", Duration::from_secs(90), || {
-            let tab = a.settings_tab("vault").ok()?;
-            tab.sections.iter().all(|page| page.row(&listed).is_none()).then_some(())
+            a.settings_page("vault").ok()?.row(&listed).is_none().then_some(())
         });
     }));
     // Everything that's left goes on, a step at a time: the token is in a sheet at none of them.
