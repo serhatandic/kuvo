@@ -432,7 +432,7 @@ for (const kind of early) {
       };
 
       const row = await now("1.0.0");
-      await shown((chip, offers) => !chip && offers.includes("earlyOn") && !offers.includes("goBack"));
+      await shown((chip, offers) => !chip && !offers.includes("goBack"));
       assert.deepEqual([row.earlyVersions, row.early, row.goBack], [false, undefined, undefined]);
       const offered = await box.press(kind.provider);
       assert.deepEqual([offered.action?.id, offered.action?.providers], ["getEarly", [kind.provider]], JSON.stringify(offered));
@@ -452,15 +452,20 @@ for (const kind of early) {
       assert.ok(conversations.length > 0 && conversations.every(line => line.fixed), JSON.stringify(used));
       assert.deepEqual(fs.readFileSync(installed), before, "The installed program was changed.");
 
-      // A restart keeps it. On, the next one is an update like any other.
+      // A restart keeps it. Chosen for the agents in Settings, the next one comes by itself.
       await agent.stop();
       const again = client(await agent.start(), agent.log);
       Object.assign(box, again);
       await now(first);
       npm.said[kind.tag] = second;
-      await choose("on");
-      const next = await until(async () => { const row = await box.row(kind.provider); return row.outdated && row; }, "The next early version was never offered.");
-      assert.deepEqual([next.earlyVersions, next.latestVersion], [true, second]);
+      const page = async (method, body) => {
+        const said = await box.ask(method, "kuvo/settings/updates", body);
+        return said.groups.flatMap(group => group.rows).find(row => row.id === "agent-versions");
+      };
+      const choice = await page("GET");
+      assert.equal(choice.value, "itself");
+      assert.equal((await page("PATCH", { row: choice.id, was: choice.revision, value: "early" })).value, "early");
+      assert.equal((await now(second)).earlyVersions, true);
 
       // Back to the installed one, which needs nothing from npm.
       npm.asked.length = 0;
@@ -468,7 +473,8 @@ for (const kind of early) {
       await choose("back");
       const normal = await now("1.0.0");
       assert.deepEqual([normal.earlyVersions, normal.early, normal.goBack], [false, undefined, undefined]);
-      await shown((chip, offers) => !chip && offers.includes("earlyOn") && !offers.includes("goBack"));
+      await shown((chip, offers) => !chip && !offers.includes("goBack"));
+      assert.equal((await page("GET")).value, "early", "The others still get theirs.");
       assert.ok(!npm.asked.some(url => url.endsWith(".tgz")), JSON.stringify(npm.asked));
       runs();
       await turn("ses_normal");
@@ -481,11 +487,11 @@ for (const kind of early) {
   });
 }
 
-test("an agent with no early versions has none to turn on", { timeout }, async () => {
+test("an agent with no early versions has none to take", { timeout }, async () => {
   const agent = await scriptedAcp({ names: ["agy"], grok: false });
   agent.env.KUVO_TEST_NPM_REGISTRY = offline;
   try {
-    const answer = await request(await agent.start(), "POST", "kuvo/agents/early-versions", { provider: acpProviders.agy, do: "on" }, headers);
+    const answer = await request(await agent.start(), "POST", "kuvo/agents/early-versions", { provider: acpProviders.agy, do: "get" }, headers);
     assert.equal(answer.status, 404, answer.text);
   } finally {
     await agent.close();

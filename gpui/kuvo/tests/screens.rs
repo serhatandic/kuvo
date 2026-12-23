@@ -627,6 +627,14 @@ fn open_asking(workspace: &Entity<Workspace>, session: &str, cx: &mut VisualTest
     (view, card)
 }
 
+/// What waits in `ses_limits` is `asks` now, and its card hears so, as its follow says it.
+fn tell_asks(stand_in: &StandIn, card: &Entity<kuvo::ask_card::AskCard>, asks: Vec<serde_json::Value>, cx: &mut VisualTestContext) {
+    stand_in.set_asks("ses_limits", asks);
+    let asks = BoxClient::new(stand_in.clone()).asks("ses_limits").unwrap();
+    card.update(cx, |card, cx| card.take(asks, cx));
+    cx.run_until_parked();
+}
+
 /// Whether the keyboard is on the card (or its line).
 fn card_has_keys(card: &Entity<kuvo::ask_card::AskCard>, cx: &mut VisualTestContext) -> bool {
     let focus = card.read_with(cx, |card, cx| gpui::Focusable::focus_handle(card, cx));
@@ -2983,6 +2991,269 @@ fn missing_api_key_is_saved_only_in_vault_and_given_once(cx: &mut TestAppContext
         "session":"ses_limits","ticket":receipts[2]["ticket"],"revision":null}));
     assert!(stand_in.seen().iter().all(|r| r.path == "kuvo/vault/items" || !format!("{:?}", r.body).contains("synthetic-secret")));
     assert_eq!(stand_in.messages_of("ses_limits"), history);
+    assert!(typed(&composer, cx).0.is_empty());
+    assert!(bounds(cx, "ask-card").is_none());
+}
+
+#[gpui::test]
+fn vault_save_only_without_new_fields_can_only_decline(cx: &mut TestAppContext) {
+    // Exactly the fields an earlier version can see.
+    let mut card = kuvo::stand_in::vault_ask_to_save(true);
+    let fields = card.as_object_mut().unwrap();
+    fields.remove("saveItem");
+    fields.remove("saveConflict");
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![card]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_limits", cx);
+    assert!(bounds(cx, "ask-note").is_some());
+    for control in ["ask-key-value", "ask-saved", "ask-choice-once", "ask-choice-always"] {
+        assert!(bounds(cx, control).is_none());
+    }
+    click(cx, "ask-choice-reject");
+    assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty());
+    assert!(bounds(cx, "ask-card").is_none());
+}
+
+#[gpui::test]
+fn vault_save_only_a_name_taken_while_typing_requires_a_new_choice(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_to_save(false)]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    open_asking(&workspace, "ses_limits", cx);
+    click(cx, "ask-key-value");
+    cx.simulate_input("private-fixture");
+    cx.run_until_parked();
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_to_save(true)]);
+    click(cx, "ask-key-save");
+    assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty());
+    assert!(bounds(cx, "ask-key-replace").is_some());
+    click(cx, "ask-key-save");
+    let writes = stand_in.seen_at("POST", "kuvo/vault/items");
+    assert_eq!(writes.len(), 1);
+    let item = writes[0].body.as_ref().unwrap();
+    assert!(item["name"] == "STAGING_API_KEY (2)" && item["values"]["value"] == "private-fixture");
+}
+
+/// The keyboard alone: Return saves from the field, ends a rename, and never decides about a name
+/// that's taken.
+#[gpui::test]
+fn vault_save_only_works_from_the_keyboard(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut second = kuvo::stand_in::vault_ask_to_save(true);
+    second["id"] = json!("q_second");
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_to_save(false), second]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    if bounds(cx, "ask-stack").is_some() { click(cx, "ask-stack"); }
+    let adds = || stand_in.seen_at("POST", "kuvo/vault/items").into_iter().map(|r| r.body.unwrap()).collect::<Vec<_>>();
+    cx.update(|window, cx| card.update(cx, |card, cx| card.open(window, cx)));
+    quiet(cx);
+    cx.simulate_keystrokes("enter");
+    assert!(adds().is_empty(), "nothing is pasted yet");
+    cx.simulate_input("private-fixture");
+    let press = |keys: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+        cx.run_until_parked();
+    };
+    // Tab to Rename, a new name, and Return back to the field.
+    press("tab enter", cx);
+    assert!(bounds(cx, "ask-key-name").is_some());
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("Deploy key");
+    cx.simulate_keystrokes("enter");
+    assert!(bounds(cx, "ask-key-name").is_none() && adds().is_empty());
+    cx.simulate_keystrokes("enter");
+    assert_eq!(adds().len(), 1);
+    assert!(adds()[0]["name"] == "Deploy key" && adds()[0]["values"]["value"] == "private-fixture");
+    // The next one's name is taken: Return leaves that to a choice.
+    quiet(cx);
+    cx.simulate_input("private-fixture");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(adds().len(), 1, "Return chose for them");
+    assert!(card_has_keys(&card, cx));
+    // Rename, Don’t Save, Replace, Keep Both.
+    press("tab tab tab tab enter", cx);
+    let last = adds().pop().unwrap();
+    assert!(adds().len() == 2 && last["name"] == "STAGING_API_KEY (2)" && last["replaceSaved"].is_null());
+}
+
+/// A wrong paste: why it wasn't saved is said, and it's put right in the same field.
+#[gpui::test]
+fn vault_save_only_says_what_is_wrong_with_a_paste_and_keeps_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_to_save(false)]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    let failed = |cx: &mut VisualTestContext| card.read_with(cx, |card, _| card.failed().map(str::to_owned));
+    let adds = || stand_in.seen_at("POST", "kuvo/vault/items").len();
+    quiet(cx);
+    click(cx, "ask-key-value");
+    cx.simulate_input("private-fixture");
+    stand_in.vault_refuses(Some("That isn’t a private key."));
+    click(cx, "ask-key-save");
+    assert_eq!(failed(cx).as_deref(), Some("That isn’t a private key."));
+    // The main computer can't be reached: it can be tried again from here.
+    stand_in.vault_unsure();
+    click(cx, "ask-key-save");
+    assert!(failed(cx).is_some());
+    stand_in.vault_refuses(None);
+    click(cx, "ask-key-save");
+    assert_eq!(adds(), 3);
+    let receipts: Vec<_> = stand_in.seen_at("POST", "kuvo/vault/asks/q_openai").into_iter().map(|r| r.body.unwrap()["answer"].clone()).collect();
+    assert_eq!(receipts, ["reserveSave", "releaseKey", "reserveSave", "releaseKey", "reserveSave", "saved"]);
+    assert!(bounds(cx, "ask-card").is_none());
+}
+
+/// This computer's Kuvo hasn't updated yet: said so, and nothing leaves the card.
+#[gpui::test]
+fn vault_save_only_waits_for_this_computers_update(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_lacks(&[kuvo_box::vault::REQUEST_SAVE]);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_to_save(false)]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    click(cx, "ask-key-value");
+    cx.simulate_input("private-fixture");
+    click(cx, "ask-key-save");
+    assert!(card.read_with(cx, |card, _| card.failed().is_some_and(|why| why.contains("updating"))));
+    assert!(stand_in.seen_at("POST", "kuvo/vault/items").is_empty() && stand_in.seen_at("POST", "kuvo/vault/asks/q_openai").is_empty());
+}
+
+/// Keep Both, and its answer was lost: it's tried again under the same name, never a further one,
+/// though that one counts as taken by now. And a paste stays while another request is looked at.
+#[gpui::test]
+fn vault_save_only_tries_an_unsure_save_again_under_the_same_name(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut second = kuvo::stand_in::vault_ask_to_save(false);
+    second["id"] = json!("q_second");
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_to_save(false), second.clone()]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    let names = || stand_in.seen_at("POST", "kuvo/vault/items").into_iter().map(|r| r.body.unwrap()["name"].clone()).collect::<Vec<_>>();
+    click(cx, "ask-key-value");
+    cx.simulate_input("private-fixture");
+    card.update(cx, |card, cx| card.show(1, cx));
+    cx.run_until_parked();
+    tell_asks(&stand_in, &card, vec![kuvo::stand_in::vault_ask_to_save(true), second.clone()], cx);
+    card.update(cx, |card, cx| card.show(0, cx));
+    cx.run_until_parked();
+    stand_in.vault_unsure();
+    click(cx, "ask-key-save");
+    let mut arrived = kuvo::stand_in::vault_ask_to_save(true);
+    arrived["saveConflict"]["copy"] = json!("STAGING_API_KEY (3)");
+    tell_asks(&stand_in, &card, vec![arrived, second], cx);
+    stand_in.vault_refuses(None);
+    click(cx, "ask-key-save");
+    assert_eq!(names(), ["STAGING_API_KEY (2)", "STAGING_API_KEY (2)"]);
+}
+
+/// The same where another request was looked at before the answer came: it's said when they're back.
+#[gpui::test]
+fn vault_save_only_keeps_an_unsure_save_that_ended_out_of_sight(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut second = kuvo::stand_in::vault_ask_to_save(false);
+    second["id"] = json!("q_second");
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_to_save(true), second]);
+    stand_in.vault_unsure();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    let names = || stand_in.seen_at("POST", "kuvo/vault/items").into_iter().map(|r| r.body.unwrap()["name"].clone()).collect::<Vec<_>>();
+    click(cx, "ask-key-value");
+    cx.simulate_input("private-fixture");
+    let at = bounds(cx, "ask-key-save").unwrap().center();
+    cx.update(|window, cx| {
+        use gpui::InputEvent;
+        let button = gpui::MouseButton::Left;
+        window.dispatch_event(gpui::MouseDownEvent { button, position: at, click_count: 1, ..Default::default() }.to_platform_input(), cx);
+        window.dispatch_event(gpui::MouseUpEvent { button, position: at, click_count: 1, ..Default::default() }.to_platform_input(), cx);
+        card.update(cx, |card, cx| card.show(1, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(names(), ["STAGING_API_KEY (2)"]);
+    card.update(cx, |card, cx| card.show(0, cx));
+    cx.run_until_parked();
+    assert!(card.read_with(cx, |card, _| card.failed().is_some()));
+    stand_in.vault_refuses(None);
+    click(cx, "ask-key-save");
+    assert_eq!(names(), ["STAGING_API_KEY (2)", "STAGING_API_KEY (2)"]);
+}
+
+/// Saved, but the agent couldn't be told: said so, and it can't be saved a second time from here.
+#[gpui::test]
+fn vault_save_only_is_never_saved_twice_when_its_agent_is_not_told(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_to_save(false)]);
+    stand_in.vault_untold();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    click(cx, "ask-key-value");
+    cx.simulate_input("private-fixture");
+    click(cx, "ask-key-save");
+    // Also once its computer says again what waits: it can only be closed, and stays closed.
+    let again = vec![kuvo::stand_in::vault_ask_to_save(false)];
+    tell_asks(&stand_in, &card, again.clone(), cx);
+    assert!(bounds(cx, "ask-key-save").is_none() && bounds(cx, "ask-choice-reject").is_none());
+    click(cx, "ask-close");
+    tell_asks(&stand_in, &card, again, cx);
+    assert!(bounds(cx, "ask-card").is_none());
+    assert_eq!(stand_in.seen_at("POST", "kuvo/vault/items").len(), 1);
+    assert!(stand_in.seen_at("POST", "kuvo/vault/asks/q_openai").iter().all(|r| r.body.as_ref().unwrap()["answer"] != "releaseKey"), "the request opened again");
+}
+
+#[gpui::test]
+fn vault_save_only_keeps_the_value_out_of_the_conversation(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    cx.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let asks = (0..4).map(|i| {
+        let mut card = kuvo::stand_in::vault_ask_to_save(i != 0);
+        card["id"] = json!(format!("q_save_{i}"));
+        card
+    }).collect();
+    stand_in.set_asks("ses_limits", asks);
+    let history = stand_in.messages_of("ses_limits");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_asking(&workspace, "ses_limits", cx);
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    let add = || stand_in.seen_at("POST", "kuvo/vault/items");
+    for (i, name) in ["Staging", "STAGING_API_KEY (2)", "STAGING_API_KEY"].iter().enumerate() {
+        if bounds(cx, "ask-stack").is_some() { click(cx, "ask-stack"); }
+        quiet(cx);
+        assert!(bounds(cx, "ask-saved").is_none());
+        assert_eq!(bounds(cx, "ask-key-replace").is_some(), i != 0);
+        click(cx, "ask-key-save");
+        assert_eq!(add().len(), i);
+        if i == 0 {
+            click(cx, "ask-key-rename");
+            cx.simulate_keystrokes("cmd-a backspace");
+            cx.simulate_input(name);
+            click(cx, "ask-key-done");
+        }
+        click(cx, "ask-key-value");
+        cx.simulate_input("private-fixture");
+        cx.run_until_parked();
+        cx.update(|_, cx| kuvo::unsent::write_now(cx).unwrap());
+        for file in std::fs::read_dir(folder.path()).unwrap() {
+            assert!(!std::fs::read_to_string(file.unwrap().path()).unwrap().contains("private-fixture"));
+        }
+        click(cx, if i == 2 { "ask-key-replace" } else { "ask-key-save" });
+        assert_eq!(add().len(), i + 1);
+        let body = add()[i].body.clone().unwrap();
+        assert!(body["name"] == *name && body["who"] == json!([]) && body["values"]["value"] == "private-fixture");
+        assert_eq!(body["replaceSaved"].is_string(), i == 2);
+        let replies = stand_in.seen_at("POST", &format!("kuvo/vault/asks/q_save_{i}"));
+        assert_eq!(replies.len(), 2);
+        assert!(replies[0].body.as_ref().unwrap()["answer"] == "reserveSave");
+        assert!(replies[1].body.as_ref().unwrap()["answer"] == "saved");
+    }
+    if bounds(cx, "ask-stack").is_some() { click(cx, "ask-stack"); }
+    quiet(cx);
+    click(cx, "ask-choice-reject");
+    assert_eq!(add().len(), 3);
+    assert!(stand_in.seen().iter().all(|r| r.path == "kuvo/vault/items" || !format!("{:?}", r.body).contains("private-fixture")));
+    assert!(stand_in.messages_of("ses_limits") == history);
     assert!(typed(&composer, cx).0.is_empty());
     assert!(bounds(cx, "ask-card").is_none());
 }

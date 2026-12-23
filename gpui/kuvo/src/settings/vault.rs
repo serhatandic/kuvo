@@ -171,6 +171,8 @@ impl SettingsView {
                     icon: None,
                     act: push.act,
                     divider: false,
+                    heading: None,
+                    detail: None,
                 });
             }
             if let Some(pause) = page.row("pause") {
@@ -185,6 +187,8 @@ impl SettingsView {
                             removes: false,
                             detail: None,
                             checked: false,
+                            divider: false,
+                            heading: None,
                         }]);
                         row.account_layout = Some(rows::AccountLayout::Banner);
                         top.push(card(vec![row]));
@@ -194,6 +198,8 @@ impl SettingsView {
                             icon: None,
                             act,
                             divider: true,
+                            heading: None,
+                            detail: None,
                         });
                     }
                 }
@@ -201,6 +207,7 @@ impl SettingsView {
             if !more.is_empty() && !items.items.is_empty() {
                 steps.push(Step {
                     label: "…".into(),
+                    icon: None,
                     act: None,
                     style: Style::Quiet,
                     picks: more,
@@ -253,6 +260,7 @@ impl SettingsView {
         let drawing = self.drawing("vault");
         let back = Step {
             label: "‹ Vault".into(),
+            icon: None,
             style: Style::Quiet,
             act: Some(Act::Expand(described::key(&item.id))),
             picks: vec![],

@@ -259,7 +259,7 @@ impl ToolServer {
         }
         let routes = bot.map(|bot| self.routes_for(bot)).unwrap_or_default();
         let mut note = format!(
-            "{}{routes}\n- A tool named here that isn't in your list: find_tools describes it, call_tool runs it.{}",
+            "{}{routes}\n- A named tool not in your list: find_tools describes it, call_tool runs it.{}",
             self.definitions.instructions, self.definitions.rules
         );
         if vault.is_empty() {

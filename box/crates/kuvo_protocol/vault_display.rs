@@ -25,8 +25,19 @@ fn add(shape: &mut Shape, name: &str, kind: &str) -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
+fn save_conflict() -> serde_json::Value {
+    serde_json::json!({"object":{
+        "name":"string", "notice":"string", "copy":"string", "keepBoth":"string",
+        "replace?":"string", "replaceTitle":"string"
+    }})
+}
+
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let mismatch = || "The exported vault display shape has changed";
+    let reply = answers.routes.iter_mut().find(|route| route.route == "POST kuvo/vault/asks/:id").ok_or_else(mismatch)?;
+    reply.answers.insert(409, serde_json::from_value(serde_json::json!({"object":{
+        "message":"string", "saveConflict?":save_conflict()
+    }}))?);
     let add_key = answers.routes.iter_mut().find(|route| route.route == "POST kuvo/vault/items").ok_or_else(mismatch)?;
     add(add_key.answers.get_mut(&200).ok_or_else(mismatch)?, "revision", "string")?;
     for name in ["GET kuvo/vault", "GET kuvo/vault/grants", "POST kuvo/vault/grants"] {
@@ -87,15 +98,22 @@ fn extend_vault_cards(shape: &mut Shape) -> Result<(), Box<dyn Error>> {
                 fields.0.to_mut().push(Field {
                     name: "addApiKey".into(), optional: true, shape: serde_json::from_value(form.clone())?,
                 });
+                // (Apart from addItem, so an app from before it never draws Add and Allow for a request to save.)
+                for name in ["addItem", "saveItem"] {
+                    fields.0.to_mut().push(Field {
+                        name: name.into(), optional: true,
+                        shape: serde_json::from_value(serde_json::json!({"object": {
+                            "form": form, "siteLabel?": "string", "usernameLabel?": "string",
+                            "kind": {"oneOf": [
+                                {"literal":"sign-in"}, {"literal":"ssh-key"}, {"literal":"file"},
+                                {"literal":"note"}, {"literal":"api-key"}
+                            ]}
+                        }}))?,
+                    });
+                }
                 fields.0.to_mut().push(Field {
-                    name: "addItem".into(), optional: true,
-                    shape: serde_json::from_value(serde_json::json!({"object": {
-                        "form": form, "siteLabel?": "string", "usernameLabel?": "string",
-                        "kind": {"oneOf": [
-                            {"literal":"sign-in"}, {"literal":"ssh-key"}, {"literal":"file"},
-                            {"literal":"note"}, {"literal":"api-key"}
-                        ]}
-                    }}))?,
+                    name: "saveConflict".into(), optional: true,
+                    shape: serde_json::from_value(save_conflict())?,
                 });
             }
             for f in fields.0.to_mut() { if let Child::Owned(child) = &mut f.shape { extend_vault_cards(child)?; } }

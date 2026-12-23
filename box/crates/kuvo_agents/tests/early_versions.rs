@@ -17,7 +17,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use kuvo_agents::{
     accounts::AgentKind,
     program_updates::{Build, Definition, Early, Maintenance, Newest, Program, ProgramUpdates, Target, UpdateResult, installed_version, store},
-    removed::AgentList,
+    removed::{EarlyVersions, Removed},
 };
 use sha2::{Digest, Sha512};
 
@@ -142,13 +142,13 @@ impl Here {
                 kind: AgentKind::Codex,
                 tags: &["alpha"],
                 build: Build { package: "stand".into(), suffix: "-here".into(), part: "package/vendor/here".into(), entry: "bin/stand".into() },
-                on: AgentList::early_versions(&self.home.join("agents")).has(AgentKind::Codex),
+                on: EarlyVersions::at(&self.home.join("agents")).has(AgentKind::Codex),
             }),
         }
     }
 
     fn turn(&self, on: bool) {
-        AgentList::early_versions(&self.home.join("agents")).set(AgentKind::Codex, on).unwrap();
+        EarlyVersions::at(&self.home.join("agents")).choose(on).unwrap();
     }
 
     async fn read(&self, newest: Newest) -> Maintenance {
@@ -283,7 +283,7 @@ fn an_early_version_is_kuvos_own_copy_until_its_left_or_the_installed_one_reache
 
         // Taken out of Kuvo while one was downloaded: it isn't on it when it's added back.
         registry.say(Some("1.0.0"), Some("1.1.0-alpha.10"));
-        let removed = AgentList::at(&home.join("agents"));
+        let removed = Removed::at(&home.join("agents"));
         removed.set(AgentKind::Codex, true).unwrap();
         assert!(!here.go(Target::Early).await.updated);
         assert_eq!(store::early(&home, PROGRAM), None);

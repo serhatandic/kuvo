@@ -20,13 +20,23 @@ fn unavailable(id: &str, title: &str, words: &str) -> Value {
     )
 }
 
-pub async fn accounts(ctx: &Context) -> Value {
+/// This computer's accounts as they are now, its agents' last confirmed ones kept through a restart.
+pub(super) async fn catalog(ctx: &Context) -> Result<Value, Refusal> {
     let route = if ctx.searching {
         "kuvo/accounts/catalog?layout=rows&passive=1"
     } else {
         "kuvo/accounts/catalog?layout=rows&deferVersions=1"
     };
-    let mut catalog = match ctx.primary(route).await {
+    let mut catalog = ctx.primary(route).await?;
+    if !ctx.searching {
+        let mut last = ctx.settings.last_agents.lock().expect("last agent accounts");
+        accounts::remember_agents(&mut catalog, &mut last);
+    }
+    Ok(catalog)
+}
+
+pub async fn accounts(ctx: &Context) -> Value {
+    let catalog = match catalog(ctx).await {
         Ok(catalog) => catalog,
         Err(e) => {
             return page(
@@ -40,10 +50,6 @@ pub async fn accounts(ctx: &Context) -> Value {
             );
         }
     };
-    if !ctx.searching {
-        let mut last = ctx.settings.last_agents.lock().expect("last agent accounts");
-        accounts::remember_agents(&mut catalog, &mut last);
-    }
     stamped(accounts::page(&catalog, super::pages::from_here(ctx)))
 }
 
@@ -428,14 +434,8 @@ pub async fn act_account(
         return Ok(());
     }
     let id = row["value"]["id"].as_str().ok_or_else(no_action)?;
-    let early = match action["id"].as_str() {
-        Some("earlyOn") => Some("on"),
-        Some("earlyOff") => Some("off"),
-        Some("goBack") => Some("back"),
-        _ => None,
-    };
-    if let Some(what) = early {
-        ctx.ask(Method::POST, "kuvo/agents/early-versions", Some(json!({ "provider": id, "do": what }))).await?;
+    if action["id"] == "goBack" {
+        ctx.ask(Method::POST, "kuvo/agents/early-versions", Some(json!({ "provider": id, "do": "back" }))).await?;
         return Ok(());
     }
     let id = percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC);
@@ -628,21 +628,15 @@ mod tests {
     #[test]
     fn an_early_version_is_marked_and_its_menu_has_the_way_back() {
         let entry = |card: &Value, id: &str| card["actions"].as_array().unwrap().iter().find(|action| action["id"] == id).cloned();
-        // An agent with none, or one not known to have any: nothing about them.
-        let (card, _) = after_check(json!({}));
-        assert!(entry(&card, "earlyOn").is_none() && entry(&card, "earlyOff").is_none() && entry(&card, "goBack").is_none());
-        let (card, _) = after_check(json!({"earlyVersions":false}));
-        let off = entry(&card, "earlyOn").unwrap();
-        assert_eq!((&off["checked"], &off["placement"]), (&json!(false), &json!("menu")));
-        assert!(entry(&card, "goBack").is_none() && card["value"]["chip"].is_null());
+        let (card, _) = after_check(json!({"earlyVersions":true}));
+        assert!(entry(&card, "goBack").is_none() && card["value"]["chip"].is_null(), "it isn't on one");
         let (card, _) = after_check(json!({"earlyVersions":true,"early":true,"goBack":"1.2.2"}));
-        assert_eq!(entry(&card, "earlyOff").unwrap()["checked"], true);
         assert!(entry(&card, "goBack").unwrap()["title"].as_str().unwrap().contains("1.2.2"));
         assert!(card["value"]["chip"].is_string());
         // (The installed one couldn't say its version: the way back is there all the same.)
         assert!(entry(&after_check(json!({"earlyVersions":true,"early":true})).0, "goBack").is_some());
         let (card, _) = after_check(json!({"earlyVersions":true,"early":true,"goBack":"1.2.2","programUpdate":{"state":"updating","at":1}}));
-        assert!(entry(&card, "earlyOff").is_none() && entry(&card, "goBack").is_none(), "one change at a time");
+        assert!(entry(&card, "goBack").is_none(), "one change at a time");
     }
 
     #[test]

@@ -107,7 +107,7 @@ fn the_topics_open_with_their_rows_and_nothing_says_its_coming(cx: &mut TestAppC
     click(cx, "setting-appearance");
     assert!(shown(cx, "row-theme"));
     click(cx, "setting-updates");
-    assert!(shown(cx, "row-version"));
+    assert!(shown(cx, "row-kuvo") && shown(cx, "row-kuvo-versions"));
     // Nothing says it isn't in the app yet.
     assert!(!shown(cx, "settings-later") && !shown(cx, "setting-voice"));
 }
@@ -610,7 +610,7 @@ fn update_row(id: &str, title: &str, (service, provider): (&str, &str), state: &
     let mut row = json!({ "id": id, "at": 1.0, "atWords": "2m ago", "atShort": "2m", "computer": "here", "computerName": "mini-local", "title": title, "detail": "mini-local",
                           "seen": false, "service": service, "provider": provider });
     let why = match state {
-        "failed" => Some("The update could not be installed. See Accounts for details."),
+        "failed" => Some("The update could not be installed. Look in Settings › Updates."),
         "interrupted" => Some("The update was interrupted. Try again."),
         "away" => Some("It may be asleep or offline."),
         _ => None,
@@ -1376,7 +1376,7 @@ fn an_update_row_says_where_its_computer_has_got_to_and_is_never_blank(cx: &mut 
     take("updating", &notifier, cx);
     assert!(shown(cx, "notice-updating-ntc_claude"));
     take("failed", &notifier, cx);
-    assert_eq!(row(&notifier, cx).1, "mini-local · The update could not be installed. See Accounts for details.");
+    assert_eq!(row(&notifier, cx).1, "mini-local · The update could not be installed. Look in Settings › Updates.");
     assert!(shown(cx, "notice-update-ntc_claude"), "Try Again");
 }
 
@@ -1399,7 +1399,7 @@ fn an_update_row_holds_only_what_this_app_said_and_ends_as_its_computer_says(cx:
         (each.act.clone(), each.detail(), each.words.button.clone().unwrap_or_default())
     });
     let offered = |detail: &str, button: &str| (Act::Update(Updating::Offered), detail.to_owned(), button.to_owned());
-    let failed = || offered("mini-local · The update could not be installed. See Accounts for details.", "Try Again");
+    let failed = || offered("mini-local · The update could not be installed. Look in Settings › Updates.", "Try Again");
     take("failed", &notifier, cx);
     click(cx, "notifications");
     assert_eq!(row(&notifier, cx), failed());
@@ -1915,13 +1915,13 @@ fn usage_notice_without_a_destination_has_no_open_button(cx: &mut TestAppContext
 
 #[gpui::test]
 fn usage_notice_for_a_plan_off_the_rail_opens_accounts(cx: &mut TestAppContext) {
-    // A computer's Settings tab answers on its own thread.
+    // Settings answers on its own thread.
     cx.executor().allow_parking();
     let (notifier, cx) = home_over(cx, StandIn::at(Replies::Never, NOW));
     notifier.update(cx, |notifier, cx| notifier.clicked("ntc_1|||usage:claude#gone||account-agents-claude-code", cx));
     cx.run_until_parked();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !shown(cx, "row-account-agents-claude-code") {
+    while !shown(cx, "row-account-claude-sam@example.com-plan") {
         assert!(std::time::Instant::now() < deadline, "Accounts never showed Claude");
         std::thread::sleep(std::time::Duration::from_millis(1));
         cx.run_until_parked();

@@ -18,7 +18,6 @@ fn main() {
         "box/help",
         "box/crates/kuvo_services/src/marketplace",
         "box/crates/kuvo_agents/src/account_rows.rs",
-        "box/crates/kuvo_work/src/accounts/account_facts.rs",
         "box/crates/kuvo_protocol/src/session_menu.rs",
         "box/crates/kuvo_peers/src/manage.rs",
         map::COMPUTER_WORDS,

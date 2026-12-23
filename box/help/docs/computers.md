@@ -36,7 +36,7 @@ A bot on a server that's always on keeps working while this computer sleeps or i
 
 ## Updates
 
-Kuvo updates itself on every computer.
+Kuvo updates itself on every computer. **Settings › Updates** shows which ones have the newest version, and says why where one couldn't get it, with **Try Again**. **Check Now** looks for new versions at once. There you also choose whether Kuvo's betas are installed too, and whether your coding agents update by themselves, get early versions too, or wait until you click **Update**.
 
 ## Remove a computer
 

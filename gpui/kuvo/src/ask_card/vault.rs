@@ -126,8 +126,9 @@ impl AskCard {
         }
         let (said, trouble) = self.with_trouble(frame);
         frame = said;
-        if !trouble && let Some(((_, offer), _)) = entering {
-            frame = frame.said(None, offer.form.storage.clone());
+        if !trouble && let Some(((fields, offer), _)) = entering {
+            let words = fields.conflict(vault, cx).map_or(&offer.form.storage, |conflict| &conflict.notice);
+            frame = frame.said(None, words.clone());
         }
         if !self.is_taken_back() && vault.choices.iter().any(|choice| choice.item.is_some()) {
             frame = frame.aside(self.saved_link(selected && entry.is_some(), cx));

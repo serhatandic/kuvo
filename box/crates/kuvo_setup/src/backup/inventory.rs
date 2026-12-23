@@ -96,7 +96,9 @@ pub(super) fn storage(name: &str) -> Option<(&'static DataDeclaration, &'static 
             .zip(&parts)
             .all(|(pattern, name)| matches(pattern, name))
             && (location.inventory == Some(PayloadInventory::Session)
-                || !parts[1..].iter().any(|part| temporary(part))
+                || !parts[1..if location.inventory == Some(PayloadInventory::Whole) { len } else { parts.len() }]
+                    .iter()
+                    .any(|part| temporary(part))
                 || (location.inventory == Some(PayloadInventory::Queue)
                     && parts.len() == 6
                     && item_id(parts[4])
@@ -208,7 +210,7 @@ pub(super) fn file_entries(
             root,
             &pattern,
             location.pattern.ends_with('/'),
-            location.inventory == Some(PayloadInventory::Session),
+            matches!(location.inventory, Some(PayloadInventory::Session | PayloadInventory::Whole)),
             &mut found,
         )?;
         entries.extend(found.into_iter().filter_map(|(name, path)| {

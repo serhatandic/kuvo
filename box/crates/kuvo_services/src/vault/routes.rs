@@ -233,6 +233,15 @@ impl Resident {
 
     pub(super) async fn add_item(self: &Arc<Self>, by: String, mut given: Map<String, Value>) -> Result<Value> {
         let chosen = chosen_who(given.remove("who"))?;
+        if given.contains_key("replaceSaved") && (given.get("inlineKey") != Some(&Value::Bool(true))
+            || !chosen.as_ref().is_some_and(Vec::is_empty)) {
+            return Err(Error::refused(400, "Replace an item only from a save request."));
+        }
+        if given.get("inlineKey") == Some(&Value::Bool(true))
+            && given.get("name").and_then(Value::as_str).zip(given.get("values")).is_some_and(|(name, values)| super::items::names_its_value(name, values))
+        {
+            return Err(Error::refused(400, "The name contains what you’re saving, and the agent is told the name. Rename it first."));
+        }
         self.add_chosen(by, given, chosen).await
     }
 

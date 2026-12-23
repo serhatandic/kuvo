@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{
     Error,
-    asks::{Answer, Decision, Question},
+    asks::{Answer, AskKind, Decision, Question, SaveTarget},
     routes::{Resident, VerifiedVaultClient, body, typed},
     store::missing,
 };
@@ -18,7 +18,10 @@ use super::{
 /// The requests waiting, and why those from before this start couldn't be read, where they
 /// couldn't: the list is then not all there is.
 fn waiting(asks: &[Question], unreadable: Option<&str>) -> Value {
-    let mut said = json!({ "asks": asks });
+    // (A save request is answered on its conversation's card only: an older app's Vault page would
+    // offer Give for one.)
+    let visible: Vec<_> = asks.iter().filter(|ask| ask.kind != AskKind::Save).collect();
+    let mut said = json!({ "asks": visible });
     if let Some(why) = unreadable {
         said["unreadable"] = json!(why);
     }
@@ -69,9 +72,14 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                 .param("id")
                 .and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok());
             let id = id.ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
+            if given.get("answer").and_then(Value::as_str) == Some("saved")
+                && given.get("ticket").and_then(Value::as_str).is_some_and(|ticket| resident.broker.asks.received(&id, ticket))
+            {
+                return typed::<_, 200>(json!({}));
+            }
             let ask = resident.broker.asks.list().into_iter().find(|ask| ask.id == &*id)
                 .ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
-            if let Some(action @ ("reserveKey" | "releaseKey" | "allowKey")) = given.get("answer").and_then(Value::as_str) {
+            if let Some(action @ ("reserveKey" | "releaseKey" | "allowKey" | "reserveSave" | "saved")) = given.get("answer").and_then(Value::as_str) {
                 inline_key(&resident, ask, by, action, &given).await?;
                 return typed::<_, 200>(json!({}));
             }
@@ -114,36 +122,65 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
 async fn inline_key(
     resident: &Arc<Resident>, ask: Question, by: String, action: &str,
     given: &serde_json::Map<String, Value>,
-) -> super::Result<()> {
+) -> Result<(), Refusal> {
     let invalid = || Error::refused(409, "Check the Vault request again.");
     let ticket = given.get("ticket").and_then(Value::as_str)
         .filter(|ticket| !ticket.is_empty() && ticket.len() <= 128).ok_or_else(invalid)?.to_owned();
     let book = resident.broker.asks.clone();
     let id = ask.id.clone();
     if action == "releaseKey" {
-        return resident.on_lane(move |_| book.release_key(&id, &ticket)).await;
+        resident.on_lane(move |_| book.release_key(&id, &ticket)).await?;
+        return Ok(());
     }
     let session = ask.session.as_deref().ok_or_else(invalid)?;
-    if ask.kind != super::asks::AskKind::Item || ask.wanted_words().is_none() {
-        return Err(invalid());
-    }
+    let save = match (ask.kind, action) {
+        (AskKind::Save, "reserveSave" | "saved") => true,
+        (AskKind::Item, "reserveKey" | "allowKey") => false,
+        _ => return Err(invalid().into()),
+    };
+    if ask.wanted_words().is_none() { return Err(invalid().into()); }
     let caller = resident.broker.reader.caller(session).await;
     if caller.root != session || caller.bot.as_ref().map(|bot| &bot.id) != ask.bot.as_ref()
         || caller.bot.as_ref().map(|bot| &bot.name) != ask.bot_name.as_ref()
         || caller.group.as_ref().is_some_and(|group| ask.group.as_ref() != Some(group))
     {
-        return Err(invalid());
+        return Err(invalid().into());
     }
-    if action == "reserveKey" {
-        if given.get("session").and_then(Value::as_str) != Some(session) { return Err(invalid()); }
+    if matches!(action, "reserveKey" | "reserveSave") {
+        if given.get("session").and_then(Value::as_str) != Some(session) { return Err(invalid().into()); }
         let runtime = tokio::runtime::Handle::current();
-        return resident.block(move |local| {
+        let name = given.get("name").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+        let replace = given.get("replaceSaved").and_then(Value::as_str).map(str::to_owned);
+        let asked = ask.clone();
+        let conflict = resident.block(move |local| {
             local.require_unlocked()?;
             local.vault.check_whole()?;
-            let existing = local.vault.fleet_items()?.into_iter().map(|item| item.id)
-                .chain(local.vault.listed_items().map(|(id, _)| id.to_owned())).collect();
-            book.reserve_key(&id, ticket, existing, runtime)
-        }).await;
+            let target = if save {
+                if name.is_empty() || name != super::items::one_line(&name, 120) {
+                    return Err(Error::refused(400, "Use a name of up to 120 characters."));
+                }
+                let (items, taken) = super::session_asks::entry_names(&mut local.vault)?;
+                let previous = if let Some(choice) = super::session_asks::save_collision(&asked, &name, &items, &taken) {
+                    if replace.is_none() || replace != choice.replace { return Ok(Some(choice)); }
+                    let old = items.iter().find(|item| Some(item.replacement_id()) == replace).ok_or_else(invalid)?;
+                    Some(old.version())
+                } else {
+                    if replace.is_some() { return Err(Error::refused(409, crate::config::CHANGED_SINCE)); }
+                    None
+                };
+                SaveTarget::Private { name, previous }
+            } else {
+                let ids = local.vault.fleet_items()?.into_iter().map(|item| item.id)
+                    .chain(local.vault.listed_items().map(|(id, _)| id.to_owned())).collect();
+                SaveTarget::GiveOnce(ids)
+            };
+            book.reserve_key(&id, ticket, target, runtime)?;
+            Ok(None)
+        }).await?;
+        if let Some(choice) = conflict {
+            return Err(Refusal::json(StatusCode::CONFLICT, json!({"message":"That name is taken.","saveConflict":choice})));
+        }
+        return Ok(());
     }
     let saved = super::items::ItemVersion {
         id: given.get("item").and_then(Value::as_str).ok_or_else(invalid)?.to_owned(),
@@ -155,11 +192,22 @@ async fn inline_key(
         // A catalogue entry isn't a copy. Until the item and its encrypted
         // value are installed, leave the reservation intact for a retry.
         let item = local.vault.item(&saved.id)?.ok_or_else(|| Error::refused(425, "Waiting for the saved item on this computer."))?;
+        // (A replaced item's previous copy can still be here while the new one is on its way.)
+        if save && saved.revision.is_some() && item.version() != saved && item.changed < saved.changed {
+            return Err(Error::refused(425, "Waiting for the saved item on this computer."));
+        }
         if !ask.accepts(&item) || !item.for_agents() || item.version() != saved { return Err(invalid()); }
+        if save {
+            if local.vault.grants()?.iter().any(|g| g.item == item.id) { return Err(invalid()); }
+            return book.reply_with_ticket(&id, ask.session.as_deref(), Answer {
+                saved_name: Some(item.name), saved: Some(saved), by: Some(by), ..Default::default()
+            }, Some(&ticket));
+        }
         drop(local.vault.values_for_use(&item)?);
         book.reply_with_ticket(&id, ask.session.as_deref(), Answer {
             decision: Decision::Once, item: Some(item.id), saved: Some(saved), by: Some(by), ..Default::default()
         }, Some(&ticket))
     }).await?;
-    resident.finish_reply(reply).await
+    resident.finish_reply(reply).await?;
+    Ok(())
 }

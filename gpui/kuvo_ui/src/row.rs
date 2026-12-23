@@ -661,6 +661,8 @@ impl RenderOnce for SectionHeader {
 
 /// As wide as a description cut to a few lines gets.
 pub const DESCRIPTION_WIDTH: Pixels = px(620.);
+/// The least room a row's words keep beside its end; with less, the end goes under them.
+const WORDS_BESIDE: Pixels = px(120.);
 
 /// How wide the labels of rows that say a value ([`ListRow::value`]) are.
 pub const LABEL_WIDTH: Pixels = px(108.);
@@ -689,6 +691,7 @@ pub struct ListRow {
     selector: Option<String>,
     title: SharedString,
     wrap_title: bool,
+    end_under: bool,
     title_extra: Vec<AnyElement>,
     description: Option<AnyElement>,
     below: Vec<AnyElement>,
@@ -723,6 +726,7 @@ impl ListRow {
             selector: None,
             title: title.into(),
             wrap_title: false,
+            end_under: false,
             title_extra: Vec::new(),
             description: None,
             below: Vec::new(),
@@ -769,6 +773,13 @@ impl ListRow {
     /// Keep instructions and warnings readable beside an action in a narrow window.
     pub fn wrap_title(mut self) -> Self {
         self.wrap_title = true;
+        self
+    }
+
+    /// Its end goes under its words where they'd have too little room beside it (a field or a long
+    /// choice in a narrow window).
+    pub fn end_under_when_narrow(mut self) -> Self {
+        self.end_under = true;
         self
     }
 
@@ -956,7 +967,7 @@ impl RenderOnce for ListRow {
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5).text_ui(TypeSize::Body).text_color(c.text).child(value).children(self.description).children(self.below)),
             (None, None) => div()
                 .flex_1()
-                .min_w_0()
+                .min_w(if self.end_under { WORDS_BESIDE } else { px(0.) })
                 .flex()
                 .flex_col()
                 .gap(space::S0_5)
@@ -1018,6 +1029,7 @@ impl RenderOnce for ListRow {
             .flex()
             .map(|d| if on_page { d.items_start() } else { d.items_center() })
             .gap(space::S3)
+            .when(self.end_under, |d| d.flex_wrap().gap_y(space::S2))
             .py(room)
             .when(on_page && !washed, |d| d.pb(space::S1))
             .when(ruled && leads.is_none(), |d| d.border_b_1().border_color(c.border))
