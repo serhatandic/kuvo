@@ -23,6 +23,7 @@ pub(super) struct Agents {
     /// One of their sessions can't be read.
     pub(super) unreadable: AtomicBool,
     pub(super) stalled: AtomicBool,
+    pub(super) inventories: std::sync::atomic::AtomicUsize,
 }
 
 impl AgentSessionSource for Agents {
@@ -42,6 +43,7 @@ impl AgentSessionSource for Agents {
         })
     }
     fn worktree_inventory(&self) -> AgentSessionRead<'_> {
+        self.inventories.fetch_add(1, Ordering::SeqCst);
         if self.stalled.load(Ordering::SeqCst) {
             return Box::pin(std::future::pending());
         }
@@ -131,6 +133,7 @@ impl Here {
             told: Mutex::default(),
             unreadable: AtomicBool::default(),
             stalled: AtomicBool::default(),
+            inventories: Default::default(),
         });
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
         let here = Self { owner: on(engine, home.path()), home, _base: base, project, root, agents };

@@ -230,19 +230,55 @@ pub(crate) struct Seen {
 struct Assessment {
     seen: Vec<Seen>,
     look: Vec<(usize, Tree)>,
+    next_unused: Option<SystemTime>,
 }
 
 /// A display read only. Putting a worktree away always asks for a fresh inventory.
 struct Check {
     trees: Vec<Tree>,
-    revision: Option<(String, u64)>,
+    catalog: kuvo_engine::SessionCatalog,
     job: Job,
-    result: tokio::sync::watch::Receiver<Option<(Instant, Option<Assessment>)>>,
+    result: tokio::sync::watch::Receiver<Reading>,
+}
+
+#[derive(Clone)]
+struct Reading {
+    finished: Option<tokio::time::Instant>,
+    /// Keep the last answer during a refresh. Empty before the first check,
+    /// None after a failed one, even if an earlier check succeeded.
+    answer: Option<Assessment>,
+}
+
+impl Check {
+    /// A turn elsewhere, or another thought from a running agent, doesn't change
+    /// which worktrees can go. Compare both folders in case a session moved.
+    fn changed(&self, catalog: &kuvo_engine::SessionCatalog) -> bool {
+        let (before, now) = (self.catalog.revision(), catalog.revision());
+        let since = match (before, now) {
+            (None, None) => return false,
+            (Some(old), Some(new)) if old.epoch == new.epoch && (new.floor..=new.seq).contains(&old.seq) => old.seq,
+            _ => return true,
+        };
+        let here = |row: &kuvo_engine::ListedRow<'_>| self.trees.iter().any(|tree|
+            Path::new(row.directory()).starts_with(&tree.root));
+        catalog.rows_since(Some(since)).any(|(id, row)| {
+            let old = self.catalog.row(id);
+            if !here(&row) && !old.as_ref().is_some_and(here) { return false; }
+            old.is_none_or(|old| old.directory() != row.directory() || old.kind() != row.kind()
+                || old.title() != row.title() || old.updated() != row.updated()
+                || ["running", "asked", "archived", "parent"].iter().any(|key| old.fact(key) != row.fact(key))
+                || is_merged_pull(old) != is_merged_pull(row))
+        }) || catalog.gone_since(Some(since)).any(|(id, _, _)| self.catalog.row(id).as_ref().is_some_and(here))
+    }
+}
+
+fn is_merged_pull(row: kuvo_engine::ListedRow<'_>) -> bool {
+    row.fact("pull").is_some_and(|pull| pull["state"] == "merged")
 }
 
 /// The sessions whose pull request is merged.
 pub(crate) fn merged(catalog: &kuvo_engine::SessionCatalog) -> BTreeSet<String> {
-    catalog.rows().filter(|(_, row)| row.fact("pull").is_some_and(|pull| pull["state"] == "merged"))
+    catalog.rows().filter(|(_, row)| is_merged_pull(*row))
         .map(|(id, _)| id.to_owned()).collect()
 }
 
@@ -256,50 +292,71 @@ impl Owner {
     /// are checked, even a worktree that looks unused stays.
     pub(crate) fn for_storage(&self, catalog: &kuvo_engine::SessionCatalog) -> std::io::Result<(Vec<Seen>, bool)> {
         let trees = self.present()?;
-        let revision = catalog.revision().map(|at| (at.epoch.to_owned(), at.seq));
         let job = self.job();
         let mut current = self.merges.check.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if trees.is_empty() {
             *current = None;
             return Ok((Vec::new(), true));
         }
-        let disabled = |why: &str, finished| {
-            let seen = trees.iter().map(|tree| Seen {
-                root: tree.root.clone(), project: tree.project.clone(), branch: tree.branch.clone(),
-                title: None, used: None, stands: Stands::Stays(why.to_owned()), unused: None,
-            }).collect();
-            Ok((seen, finished))
-        };
-        let checking = || disabled("Looking for worktrees you’re done with…", false);
-        if let Some(check) = current.as_ref() {
-            // A busy session list mustn't restart the wait on every change. Only
-            // use a successful answer for the trees and revision it checked.
-            match &*check.result.borrow() {
-                None => return checking(),
-                Some((at, None)) if at.elapsed() < Duration::from_secs(10) =>
-                    return disabled("The sessions here couldn’t be read.", true),
-                Some((at, Some(checked))) if at.elapsed() < Duration::from_secs(10)
-                    && check.trees == trees && check.revision == revision && check.job == job =>
-                    return Ok(self.with_merges(checked.clone())),
-                _ => {}
+        let previous = if let Some(check) = current.as_mut() {
+            let Reading { finished, answer } = check.result.borrow().clone();
+            let Some(at) = finished else { return Ok(self.show(&trees, answer)); };
+            let due = at.elapsed() >= Duration::from_secs(10);
+            if check.trees == trees && check.job == job {
+                if !due { return Ok(self.show(&trees, answer)); }
+                if answer.as_ref().is_some_and(|a| a.next_unused.is_none_or(|at| at > SystemTime::now()))
+                    && !check.changed(catalog)
+                {
+                    check.catalog = catalog.clone();
+                    return Ok(self.show(&trees, answer));
+                }
             }
-        }
-        let (send, result) = tokio::sync::watch::channel(None);
-        *current = Some(Check { trees: trees.clone(), revision, job, result });
+            answer
+        } else {
+            Some(Assessment::default())
+        };
+        let pending = self.show(&trees, previous.clone());
+        let (send, result) = tokio::sync::watch::channel(Reading { finished: None, answer: previous });
+        *current = Some(Check { trees: trees.clone(), catalog: catalog.clone(), job, result });
         let owner = self.clone();
-        let pending = checking();
         let merged = merged(catalog);
         tokio::spawn(async move {
             tokio::select! {
                 () = send.closed() => {}
                 checked = tokio::time::timeout(Duration::from_secs(30), owner.assess(trees, &merged)) => {
-                    if send.send(Some((Instant::now(), checked.ok().and_then(Result::ok)))).is_ok() {
+                    let reading = Reading {
+                        finished: Some(tokio::time::Instant::now()),
+                        answer: checked.ok().and_then(Result::ok),
+                    };
+                    if send.send(reading).is_ok() {
                         owner.merges.changed.send_replace(());
                     }
                 }
             }
         });
-        pending
+        Ok(pending)
+    }
+
+    fn show(&self, trees: &[Tree], answer: Option<Assessment>) -> (Vec<Seen>, bool) {
+        let failed = answer.is_none();
+        let (seen, mut ready) = self.with_merges(answer.unwrap_or_default());
+        if seen.len() == trees.len() && seen.iter().zip(trees).all(|(row, tree)| row.root == tree.root) {
+            return (seen, ready);
+        }
+        let mut known: BTreeMap<_, _> = seen.into_iter().map(|row| (row.root.clone(), row)).collect();
+        let rows = trees.iter().map(|tree| known.remove(&tree.root).unwrap_or_else(|| {
+            let why = if failed {
+                "The sessions here couldn’t be read."
+            } else {
+                ready = false;
+                "Looking for worktrees you’re done with…"
+            };
+            Seen {
+                root: tree.root.clone(), project: tree.project.clone(), branch: tree.branch.clone(),
+                title: None, used: None, stands: Stands::Stays(why.to_owned()), unused: None,
+            }
+        })).collect();
+        (rows, ready)
     }
 
     pub(crate) async fn seen(&self, merged: &BTreeSet<String>) -> std::io::Result<(Vec<Seen>, bool)> {
@@ -315,6 +372,7 @@ impl Owner {
         let now = SystemTime::now();
         let mut seen = Vec::with_capacity(trees.len());
         let mut look = Vec::new();
+        let mut next_unused = None;
         for tree in trees {
             let here = tree.among(&rows);
             let last = here.iter().filter(|row| row.independent).max_by_key(|row| row.used);
@@ -331,6 +389,9 @@ impl Owner {
                 }
                 None if unused_sessions(&here, AT_LEAST, now).is_ok() => Stands::Done,
                 None => {
+                    if let Some(at) = room::last_used(&here).and_then(|used| used.checked_add(AT_LEAST)) {
+                        next_unused = Some(at.min(next_unused.unwrap_or(at)));
+                    }
                     look.push((seen.len(), tree.clone()));
                     Stands::Lately
                 }
@@ -345,10 +406,10 @@ impl Owner {
                 unused,
             });
         }
-        Ok(Assessment { seen, look })
+        Ok(Assessment { seen, look, next_unused })
     }
 
-    fn with_merges(&self, Assessment { mut seen, look }: Assessment) -> (Vec<Seen>, bool) {
+    fn with_merges(&self, Assessment { mut seen, look, .. }: Assessment) -> (Vec<Seen>, bool) {
         let (at, trees): (Vec<_>, Vec<_>) = look.into_iter().unzip();
         let merged = self.merges.of(trees);
         for (at, merged) in at.into_iter().zip(merged.iter().flatten()) {
@@ -372,6 +433,7 @@ pub(crate) struct Merges {
 
 struct Scan {
     trees: Vec<Tree>,
+    last: Option<Vec<bool>>,
     result: tokio::sync::watch::Receiver<Option<(Instant, Vec<bool>)>>,
 }
 
@@ -386,12 +448,12 @@ impl Merges {
             match &*scan.result.borrow() {
                 Some((at, merged)) if at.elapsed() < Duration::from_secs(60) => return Some(merged.clone()),
                 Some((_, merged)) => last = Some(merged.clone()),
-                None => return None,
+                None => return scan.last.clone(),
             }
         }
         // (Asked about others, the scan before is dropped with its receiver, and stops.)
         let (send, result) = tokio::sync::watch::channel(None);
-        *current = Some(Scan { trees: trees.clone(), result });
+        *current = Some(Scan { trees: trees.clone(), last: last.clone(), result });
         let changed = self.changed.clone();
         tokio::spawn(async move {
             let look = async {

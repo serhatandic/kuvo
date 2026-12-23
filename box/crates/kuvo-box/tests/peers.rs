@@ -6257,6 +6257,46 @@ async fn storage_lists_every_worktree_before_it_knows_their_sizes() {
 }
 
 #[tokio::test]
+async fn storage_accepts_a_checked_pick_while_checking_a_new_worktree() {
+    let home = tempfile::tempdir().unwrap();
+    fixture(home.path(), "", 1, None);
+    let tree = |name: &str| {
+        let root = home.path().join("trees").join(name);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("work"), b"keep").unwrap();
+        json!({"project":home.path(),"root":root,"branch":format!("kuvo/{name}")})
+    };
+    let one = tree("one");
+    write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":[one]}));
+    seed_read_session(home.path(), "ses_one", None, one["root"].as_str().unwrap(), None);
+    let path = "agents/sessions/ses_one/session.json";
+    let mut header = read(home.path(), path);
+    header["time"]["activity"] = json!(system_clock());
+    write(home.path(), path, header);
+    let (_resident, record) = start(home.path()).await;
+    let (status, mut stream) = request_start(&record, "GET", "kuvo/settings/tabs/storage/events", None, true).await;
+    assert_eq!(status, 200);
+    let picked = time::timeout(Duration::from_secs(60), async {
+        loop {
+            let tab = next_line(&mut stream).await;
+            let row = tab["sections"][0]["groups"].as_array().unwrap().iter()
+                .flat_map(|group| group["rows"].as_array().unwrap())
+                .find(|row| row["id"] == "worktrees-in-use").unwrap();
+            let item = &row["pick"]["items"][0];
+            if item["can"] == true {
+                break json!({"was":row["revision"],"values":{"trees":[item["id"]]}});
+            }
+        }
+    }).await.expect("a recently used worktree can be picked");
+    drop(stream);
+    // The action reads the page again. The new worktree needs checking then,
+    // but the first one's pick still stands and gets a fresh safety check.
+    write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":[tree("two"),one]}));
+    let (status, reply) = request(&record, "POST", "kuvo/settings/storage/worktrees-in-use/put-away", Some(picked), true).await;
+    assert_eq!(status, 200, "{reply}");
+}
+
+#[tokio::test]
 async fn storage_keeps_worktrees_when_a_session_cannot_be_read() {
     let home = tempfile::tempdir().unwrap();
     fixture(home.path(), "", 1, None);
