@@ -27,7 +27,9 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// The files a header with no activity stamp of its own is told by.
 fn transcript(folder: &Path) -> Option<[Stamp; 3]> {
     let wal = format!("{TRANSCRIPT}-wal");
-    Some([stamp(&folder.join(TRANSCRIPT))?, stamp(&folder.join(wal))?, stamp(&folder.join("messages.json"))?])
+    // (Opening a transcript with no WAL leaves an empty one beside it: the same.)
+    let wal = stamp(&folder.join(wal))?.filter(|(_, _, size, _)| *size != 0);
+    Some([stamp(&folder.join(TRANSCRIPT))?, wal, stamp(&folder.join("messages.json"))?])
 }
 
 struct Kept {
