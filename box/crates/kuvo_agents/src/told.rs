@@ -5,7 +5,7 @@
 
 /// How every agent is told its instructions changed: then what holds now (whole, or what's new),
 /// and what no longer does.
-pub(crate) const CHANGED: &str =
+const CHANGED: &str =
     "Kuvo Code changed your instructions. Where they differ from what you were told before, these hold:";
 const PART: &str = "Only what changed follows; the rest still holds.";
 /// What was dropped is named by how it starts, not said again: the conversation has it already.
@@ -70,26 +70,50 @@ fn reminder(parts: &[String]) -> String {
 /// lines gone (a list) is named by those lines. One that `is` has a new version of, starting the
 /// same, isn't named: that it's replaced is said instead.
 fn dropped(was: &[&str], is: &[&str]) -> Option<String> {
-    let lines = |parts: &[&str]| parts.iter().flat_map(|part| part.lines()).map(flat).collect::<Vec<_>>();
-    let (lines_now, lines_before) = (lines(is), lines(was));
-    let starts = is.iter().map(|part| flat(part)).chain(lines_now.iter().cloned()).collect::<Vec<_>>();
-    let held = |start: &String| lines_before.contains(start) || was.iter().any(|part| flat(part) == *start);
-    let (kept, new): (Vec<_>, Vec<_>) = starts.into_iter().partition(held);
+    let (before, after) = (lines(was), lines(is));
+    let starts = is.iter().map(|part| flat(part)).chain(after.iter().map(|line| line.text.clone())).collect::<Vec<_>>();
+    let held = |start: &String| before.iter().any(|line| line.text == *start) || was.iter().any(|part| flat(part) == *start);
+    let (kept, new): (Vec<_>, Vec<_>) = starts.iter().cloned().partition(held);
+    let count = |parts: &[&str], part: &str| parts.iter().filter(|each| **each == part).count();
     let mut names: Vec<String> = Vec::new();
     let mut replaced = false;
-    for part in was.iter().filter(|part| !is.contains(part)) {
-        let gone = part.lines().map(flat).filter(|line| !line.is_empty() && !lines_now.contains(line)).collect::<Vec<_>>();
-        let some_stay = part.lines().map(flat).any(|line| !line.is_empty() && lines_now.contains(&line));
-        for each in if some_stay { gone } else { vec![flat(part)] } {
-            if each.is_empty() {
-                continue;
+    for (at, part) in was.iter().enumerate() {
+        let its = before.iter().filter(|line| line.part == at).collect::<Vec<_>>();
+        let Some(first) = its.first() else { continue };
+        let whole = Line { text: flat(part), ..(*first).clone() };
+        let gone = if is.contains(part) {
+            // (Said in several places, and in one fewer now: this is the one that's gone.)
+            let here = after.iter().any(|line| is[line.part] == *part && line.under == first.under);
+            if here || count(is, part) >= count(was, part) { continue }
+            vec![whole]
+        } else {
+            let stays = |line: &Line| after.iter().any(|now| now.text == line.text && now.under == line.under);
+            if its.iter().any(|line| stays(line)) {
+                its.into_iter().filter(|line| !stays(line)).cloned().collect()
+            } else {
+                vec![whole]
             }
-            let name = name(&each, &kept);
-            if name.len() < each.len() && new.iter().any(|new| new.starts_with(name)) {
-                replaced = true;
-                continue;
-            }
-            let name = if name.len() < each.len() { format!("“{}…”", name.trim_end()) } else { format!("“{name}”") };
+        };
+        for Line { text, under, .. } in gone {
+            let name = if starts.contains(&text) {
+                // The same words hold in another place.
+                match under {
+                    Some(under) => format!("{} under {}", quoted(&text, NAME), quoted(&under, NAME)),
+                    None => format!("{} where it's under no heading", quoted(&text, NAME)),
+                }
+            } else {
+                let name = name(&text, &kept);
+                if name.len() < text.len() && new.iter().any(|new| new.starts_with(name)) {
+                    replaced = true;
+                    continue;
+                }
+                let longer = starts.iter().filter(|start| start.starts_with(&text)).min_by_key(|start| start.len());
+                let name = quoted(&text, name.chars().count());
+                match longer {
+                    Some(longer) => format!("{name} ({} holds)", quoted(longer, text.chars().count() + NAME)),
+                    None => name,
+                }
+            };
             if !names.contains(&name) {
                 names.push(name);
             }
@@ -105,6 +129,32 @@ fn dropped(was: &[&str], is: &[&str]) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" "))
 }
 
+/// A line of the instructions, as it's named.
+#[derive(Clone)]
+struct Line {
+    text: String,
+    /// The heading it's under, in its paragraph or one before it (none for a heading).
+    under: Option<String>,
+    /// Which paragraph it's in.
+    part: usize,
+}
+
+fn lines(parts: &[&str]) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut heading: Option<String> = None;
+    for (part, words) in parts.iter().enumerate() {
+        for text in words.lines().map(flat).filter(|line| !line.is_empty()) {
+            let heads = text.starts_with('#') || (text.ends_with(':') && !text.starts_with(['-', '*']));
+            let under = if heads { None } else { heading.clone() };
+            if heads {
+                heading = Some(text.clone());
+            }
+            lines.push(Line { text, under, part });
+        }
+    }
+    lines
+}
+
 /// How `part` starts: `NAME` characters of it, or as many more as it takes to tell it from every
 /// one that still holds.
 fn name<'a>(part: &'a str, kept: &[String]) -> &'a str {
@@ -113,6 +163,14 @@ fn name<'a>(part: &'a str, kept: &[String]) -> &'a str {
         .map(|(at, _)| &part[..at])
         .find(|start| !kept.iter().any(|kept| kept.starts_with(start)))
         .unwrap_or(part)
+}
+
+/// `text` in quotation marks, its first `most` characters.
+fn quoted(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((at, _)) => format!("“{}…”", text[..at].trim_end()),
+        None => format!("“{text}”"),
+    }
 }
 
 /// On one line, as it's named, without the marks around a bot's memory.
@@ -205,6 +263,32 @@ mod tests {
         let note = instructions_note(Some(&format!("{stays}\n\n{goes}")), &stays).unwrap();
         let named = note.split('“').nth(1).unwrap().split('”').next().unwrap();
         assert!(!stays.starts_with(named.trim_end_matches('…')) && goes.starts_with(named.trim_end_matches('…')), "{named}");
+    }
+
+    #[test]
+    fn a_dropped_rule_that_starts_one_that_stays_is_told_from_it() {
+        let note = instructions_note(Some("Never push.\n\nNever push. Ask Sam first."), "Never push. Ask Sam first.").unwrap();
+        assert!(note.ends_with(&format!("{DROPPED} “Never push.” (“Never push. Ask Sam first.” holds).\n</system-reminder>")), "{note}");
+        // One of its lines, in a list.
+        let note = instructions_note(Some("- Never push.\n- Never push. Ask Sam first.\n- Be brief."), "- Never push. Ask Sam first.\n- Be brief.").unwrap();
+        assert!(note.ends_with(&format!("{DROPPED} “- Never push.” (“- Never push. Ask Sam first.” holds).\n</system-reminder>")), "{note}");
+    }
+
+    #[test]
+    fn a_rule_said_in_two_places_and_dropped_in_one_is_named_by_its_place() {
+        let named = format!("{DROPPED} “- Ask first.” under “## Staging”.\n</system-reminder>");
+        let one = |staging: &str| format!("## Staging\n{staging}- Log it.\n\n## Production\n- Ask first.");
+        let note = instructions_note(Some(&one("- Ask first.\n")), &one("")).unwrap();
+        assert!(note.ends_with(&named), "{note}");
+        // The headings apart from what's under them.
+        let apart = |staging: &str| format!("## Staging\n\n{staging}## Production\n\n- Ask first.");
+        let note = instructions_note(Some(&apart("- Ask first.\n\n")), &apart("")).unwrap();
+        assert!(note.ends_with(&named), "{note}");
+        // A list parted in two keeps all it said, and one said twice in one place is still said there.
+        for (before, now) in [("## Rules\n- One.\n- Two.", "## Rules\n- One.\n\n- Two."), ("- One.\n- One.\n- Two.", "- One.\n- Two.")] {
+            let note = instructions_note(Some(before), now).unwrap();
+            assert!(!note.contains(DROPPED), "{note}");
+        }
     }
 
     #[test]
