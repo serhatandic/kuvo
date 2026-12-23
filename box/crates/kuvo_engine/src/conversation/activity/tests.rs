@@ -1,5 +1,8 @@
+//! A running turn's line, told what each agent says as it comes: what it says and when, how often it
+//! nods, and that it costs nothing while nothing changes. The clock is the test's.
+
 use super::*;
-use pace::{BEHIND, HOLD};
+use pace::HOLD;
 
 /// One turn, told what its agent says at the times given (ms from its start), as a client sees it.
 struct Heard {
@@ -17,7 +20,7 @@ impl Heard {
         let lines = Activities::default();
         let changes = lines.changes.subscribe();
         let mut heard = Self { turns: Turns::default(), lines, changes, start: Instant::now(), seen: Vec::new() };
-        heard.say(0, "session.execution.started", json!({}));
+        heard.now("session.execution.started", json!({}));
         heard
     }
 
@@ -43,221 +46,256 @@ impl Heard {
         }
     }
 
-    fn say(&mut self, _ms: u64, kind: &str, data: Value) {
+    fn now(&mut self, kind: &str, data: Value) {
         self.turns.hear(SES, kind, &data, Instant::now());
         self.tell(None);
     }
 
     async fn then(&mut self, ms: u64, kind: &str, data: Value) {
         self.until(ms).await;
-        self.say(ms, kind, data);
+        self.now(kind, data);
     }
 
-    async fn tool(&mut self, from: u64, to: u64, id: &str, name: &str) {
-        self.then(from, "session.tool.input.started", json!({ "id": id, "name": name })).await;
-        self.then(from, "session.tool.called", json!({ "id": id, "input": {} })).await;
-        self.then(to, "session.tool.success", json!({ "id": id, "name": name })).await;
+    async fn runs(&mut self, ms: u64, id: &str, name: &str, input: Value) {
+        self.then(ms, "session.tool.input.started", json!({ "id": id, "name": name })).await;
+        self.now("session.tool.called", json!({ "id": id, "input": input }));
     }
 
-    /// The phases shown, each with when it came.
+    async fn ends(&mut self, ms: u64, id: &str) {
+        self.then(ms, "session.tool.success", json!({ "id": id })).await;
+    }
+
+    async fn command(&mut self, from: u64, to: u64, id: &str, command: &str) {
+        self.runs(from, id, "shell", json!({ "command": command })).await;
+        self.ends(to, id).await;
+    }
+
+    /// Each time the words changed: when, and to what.
     fn shown(&self) -> Vec<(u64, String)> {
         let mut shown: Vec<(u64, String)> = Vec::new();
         for (ms, said) in &self.seen {
-            let phase = said["phase"].as_str().unwrap_or_default().to_owned();
-            if shown.last().is_none_or(|(_, last)| *last != phase) {
-                shown.push((*ms, phase));
+            let words = words(said);
+            if shown.last().is_none_or(|(_, last)| *last != words) {
+                shown.push((*ms, words));
             }
         }
         shown
     }
 
+    fn said(&self) -> Vec<String> {
+        self.shown().into_iter().map(|(_, words)| words).collect()
+    }
+
     fn last(&self) -> &Value {
         &self.seen.last().expect("a line").1
     }
-}
 
-/// Each phase, from the event that proves it, with its words and its mark.
-#[tokio::test(start_paused = true)]
-async fn each_phase_comes_from_what_the_agent_said() {
-    let tool = |name: &str| vec![
-        ("session.tool.input.started", json!({ "id": "t", "name": name })),
-        ("session.tool.called", json!({ "id": "t", "input": {} })),
-    ];
-    let one = |kind: &'static str, data: Value| vec![(kind, data)];
-    for (events, phase, mark, title) in [
-        (vec![], "starting", "think", "Starting"),
-        (one("session.step.started", json!({})), "waiting", "think", "Waiting for Codex"),
-        (one("session.reasoning.started", json!({})), "reasoning", "think", "Reasoning"),
-        (one("session.text.started", json!({})), "writing", "make", "Writing"),
-        (one("session.tool.input.started", json!({ "id": "t", "name": "shell" })), "preparing", "make", "Preparing a tool"),
-        (tool("read"), "reading", "look", "Reading"),
-        (tool("grep"), "searching", "look", "Searching"),
-        (tool("edit"), "editing", "make", "Editing"),
-        (tool("shell"), "running", "make", "Running a command"),
-        (tool("mcp__linear__save_issue"), "using", "make", "Using a tool"),
-        (one("session.tool.input.started", json!({ "id": "t", "name": "task" })), "asking", "other", "Asking a subagent"),
-        (tool("task"), "subagent", "other", "Waiting for a subagent"),
-        (tool("wait_shell"), "command", "other", "Waiting for a command"),
-        (tool("mcp__kuvo__send_message"), "sending", "other", "Sending a message"),
-        (tool("kuvo_group_pass"), "passing", "other", "Passing the turn"),
-        (one("session.retry.scheduled", json!({ "error": {} })), "retrying", "think", "Retrying"),
-        (one("session.compaction.started", json!({})), "summarizing", "think", "Summarizing"),
-    ] {
-        let mut heard = Heard::new();
-        heard.turns.0.get_mut(SES).unwrap().evidence.agent = Some("Codex");
-        for (kind, data) in events {
-            heard.say(0, kind, data);
-        }
-        heard.until(5_000).await;
-        let last = heard.last();
-        assert_eq!((last["phase"].as_str(), last["mark"].as_str(), last["title"].as_str()), (Some(phase), Some(mark), Some(title)));
+    fn line(&self) -> &Value {
+        &self.last()["line"]
+    }
+
+    fn asks(&mut self, asks: Vec<AgentAsk>) {
+        let asks: Vec<_> = asks.into_iter().map(|ask| crate::AgentWaiting { id: "p".into(), session: SES.into(), at: 0, ask }).collect();
+        self.turns.asks(&asks, Instant::now());
+        self.tell(None);
     }
 }
 
-/// A tool of Kuvo's that `call_tool` runs is that tool.
-#[tokio::test(start_paused = true)]
-async fn a_wrapped_tool_is_the_one_it_runs() {
-    let mut heard = Heard::new();
-    heard.say(0, "session.tool.input.started", json!({ "id": "t", "name": "mcp__kuvo__call_tool" }));
-    heard.say(0, "session.tool.called", json!({ "id": "t", "input": { "name": "group_chat_read", "arguments": {} } }));
-    heard.until(3_000).await;
-    assert_eq!(heard.last()["phase"], "reading");
+fn words(said: &Value) -> String {
+    let part = |key: &str| said["line"][key].as_str().unwrap_or_default().to_owned();
+    format!("{} {}", part("verb"), part("object")).trim().to_owned()
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_word_stays_long_enough_to_read_and_a_quick_step_is_never_shown() {
+async fn what_was_done_stays_while_it_thinks() {
     let mut heard = Heard::new();
-    heard.then(100, "session.step.started", json!({})).await;
-    heard.then(1_500, "session.reasoning.started", json!({})).await;
-    heard.then(4_000, "session.reasoning.ended", json!({})).await;
-    heard.tool(4_000, 4_200, "quick", "read").await;
-    heard.tool(4_300, 9_000, "long", "shell").await;
-    heard.until(9_500).await;
+    assert_eq!(heard.said(), ["Starting"]);
+    assert_eq!(heard.line()["look"], "start");
+    heard.then(1_000, "session.step.started", json!({})).await;
+    heard.then(2_000, "session.reasoning.started", json!({})).await;
+    heard.until(2_500).await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["look"].as_str()), ("Thinking", Some("think")));
+    heard.runs(5_000, "t", "shell", json!({ "command": "npm test" })).await;
+    heard.until(5_300).await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["running"].as_bool(), heard.line()["look"].as_str()), ("Running the tests", Some(true), Some("work")));
+    heard.ends(40_000, "t").await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["running"].as_bool()), ("Ran the tests", Some(false)));
+    assert_eq!(heard.shown().last().unwrap().0, 40_000, "the same words in the past, at once");
+    let step = heard.line()["step"].clone();
+    // It thinks: its eyes go up once that lasts, and the words stay.
+    heard.then(40_100, "session.reasoning.started", json!({})).await;
+    assert_eq!(heard.line()["look"], "work");
+    heard.until(60_000).await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["look"].as_str(), heard.line()["timed"].as_str()), ("Ran the tests", Some("think"), Some("thinking {}")));
+    assert_eq!(heard.line()["step"], step);
+    assert_eq!(heard.said(), ["Starting", "Thinking", "Running the tests", "Ran the tests"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn words_stay_long_enough_to_read_and_a_quick_step_is_said_once_done() {
+    let mut heard = Heard::new();
+    heard.command(1_000, 1_100, "quick", "cat a.rs").await;
+    heard.command(1_200, 1_300, "quicker", "git status").await;
+    heard.command(1_400, 9_000, "long", "npm run build").await;
+    heard.until(20_000).await;
+    // (A running one is said rather than those that waited beside it.)
+    assert_eq!(heard.said(), ["Starting", "Read a.rs", "Building the project", "Built the project"]);
     let shown = heard.shown();
-    assert_eq!(shown.iter().map(|(_, phase)| phase.as_str()).collect::<Vec<_>>(), ["starting", "waiting", "reasoning", "running"]);
-    for pair in shown.windows(2) {
-        assert!(pair[1].0 - pair[0].0 >= HOLD.as_millis() as u64, "{shown:?}");
-    }
-    // (The command ran .4 s before it was said.)
-    assert_eq!(shown[3].0, 4_700);
+    assert_eq!((shown[1].0, shown[2].0, shown[3].0), (1_100, 1_100 + HOLD.as_millis() as u64, 9_000));
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_run_of_quick_steps_shows_the_last_one_rather_than_the_pause_between() {
-    let quick = |tools: &'static [&'static str]| async move {
-        let mut heard = Heard::new();
-        for n in 0..40 {
-            let from = 1_300 + n * 450;
-            heard.tool(from, from + 250, &format!("t{n}"), tools[n as usize % tools.len()]).await;
-        }
-        heard.shown()
-    };
-    // One that comes back every second stays: the line is still true, and calm.
-    let shown = quick(&["read", "grep"]).await;
-    assert_eq!(shown.len(), 2, "{shown:?}");
-
-    let shown = quick(&["read", "grep", "edit", "shell", "mcp__linear__save_issue", "mcp__kuvo__send_message"]).await;
-    assert!(shown.len() > 6, "{shown:?}");
-    assert!(shown.iter().skip(1).all(|(_, phase)| ["reading", "searching", "editing", "running", "using", "sending"].contains(&phase.as_str())), "{shown:?}");
-    // Never further behind than two seconds, and never quicker than it can be read.
-    for pair in shown[1..].windows(2) {
-        let gap = pair[1].0 - pair[0].0;
-        assert!((HOLD.as_millis() as u64..=(BEHIND + HOLD).as_millis() as u64).contains(&gap), "{shown:?}");
+async fn many_quick_steps_are_calm_counted_and_nod_as_they_are_said() {
+    let mut heard = Heard::new();
+    for n in 0..30 {
+        heard.runs(1_300 + n * 100, &format!("t{n}"), "read", json!({ "filePath": format!("/w/f{n}.rs") })).await;
+        heard.ends(1_350 + n * 100, &format!("t{n}")).await;
     }
+    // (A message sent stands on its own: it's no step.)
+    heard.runs(4_400, "sent", "mcp__kuvo__send_message", json!({ "to": "Mira" })).await;
+    heard.ends(4_450, "sent").await;
+    heard.until(20_000).await;
+    let shown = heard.shown();
+    assert!(shown.windows(2).skip(1).all(|pair| pair[1].0 - pair[0].0 >= HOLD.as_millis() as u64), "{shown:?}");
+    assert_eq!(heard.said()[..3], ["Starting", "Read f0.rs", "Read 11 files"]);
+    assert_eq!(heard.said().last().unwrap(), "Wrote to Mira");
+    assert_eq!(heard.last()["steps"], 30);
+    // One nod each time it says what was done, however many that is.
+    assert_eq!(heard.line()["nods"], heard.said().len() - 1);
+    assert!(heard.seen.len() <= 8, "{} told", heard.seen.len());
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_finished_step_nods_once_and_one_that_failed_doesnt() {
+    let mut heard = Heard::new();
+    let nods = |heard: &Heard| heard.line()["nods"].as_u64().unwrap();
+    heard.command(1_000, 5_000, "a", "npm test").await;
+    assert_eq!((nods(&heard), heard.last()["steps"].as_u64()), (1, Some(1)));
+    heard.runs(8_000, "b", "shell", json!({ "command": "npm test" })).await;
+    heard.then(12_000, "session.tool.success", json!({ "id": "b", "metadata": { "exit": 1 } })).await;
+    assert_eq!((nods(&heard), heard.line()["note"].as_str()), (1, Some("failed")));
+    assert_eq!(heard.last()["steps"], 2, "it's a step all the same");
+    heard.until(18_000).await;
+    assert_eq!((heard.line()["timed"].as_str(), heard.line()["elapsed"].as_u64()), (Some("failed, {} ago"), Some(5_000)));
+    // A search that found nothing ended as well as any.
+    heard.runs(18_500, "c", "shell", json!({ "command": "rg nothing src" })).await;
+    heard.then(19_500, "session.tool.failed", json!({ "id": "c", "error": { "message": "Exit code 1" } })).await;
+    assert_eq!((nods(&heard), heard.line().get("note")), (2, None));
+    // One you didn't allow was never done.
+    heard.runs(20_000, "d", "shell", json!({ "command": "git push" })).await;
+    heard.then(23_000, "session.tool.failed", json!({ "id": "d", "error": { "message": "The user declined this." } })).await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["note"].as_str(), nods(&heard)), ("Pushing the changes", Some("not allowed"), 2));
+    // And a file that couldn't be read wasn't.
+    heard.runs(26_000, "e", "read", json!({ "filePath": "/w/gone.rs" })).await;
+    heard.then(26_050, "session.tool.failed", json!({ "id": "e", "error": { "message": "File not found" } })).await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["note"].as_str(), nods(&heard)), ("Read gone.rs", Some("failed"), 2));
 }
 
 #[tokio::test(start_paused = true)]
 async fn what_needs_you_shows_at_once_and_goes_as_you_answer() {
     let mut heard = Heard::new();
-    heard.tool_starts("t", "shell").await;
-    let ask = |ask| crate::AgentWaiting { id: "p".into(), session: SES.into(), at: 0, ask };
+    heard.runs(100, "t", "shell", json!({ "command": "npm test" })).await;
+    heard.until(1_300).await;
     // (A question posted beside its work holds nothing up.)
-    heard.turns.asks(&[ask(AgentAsk::PostedQuestion)], Instant::now());
-    heard.tell(None);
-    assert_ne!(heard.last()["phase"], "you");
-    heard.turns.asks(&[ask(AgentAsk::Permission { action: "bash".into(), resources: vec![] })], Instant::now());
-    heard.tell(None);
-    assert_eq!((heard.last()["phase"].as_str(), heard.last()["title"].as_str()), (Some("you"), Some("Waiting on you")));
-    let asked = Instant::now().duration_since(heard.start).as_millis() as u64;
-    assert_eq!(heard.shown().last().unwrap().0, asked);
+    heard.asks(vec![AgentAsk::PostedQuestion]);
+    assert_eq!(words(heard.last()), "Running the tests");
+    heard.asks(vec![AgentAsk::Permission { action: "bash".into(), resources: vec![] }]);
+    assert_eq!((words(heard.last()).as_str(), heard.line()["look"].as_str(), heard.last()["mark"].as_str()), ("Needs your answer", Some("you"), Some("you")));
     // However long you take, it isn't the agent that's silent.
-    heard.until(asked + 600_000).await;
-    assert_eq!(heard.last()["phase"], "you");
-    heard.turns.asks(&[], Instant::now());
-    heard.tell(None);
-    heard.until(asked + 602_000).await;
-    assert_eq!(heard.last()["phase"], "running");
-}
-
-impl Heard {
-    async fn tool_starts(&mut self, id: &str, name: &str) {
-        self.say(0, "session.tool.input.started", json!({ "id": id, "name": name }));
-        self.say(0, "session.tool.called", json!({ "id": id, "input": {} }));
-        self.until(1_300).await;
-    }
+    let told = heard.seen.len();
+    heard.until(600_000).await;
+    assert_eq!(heard.seen.len(), told);
+    heard.asks(vec![]);
+    assert_eq!((words(heard.last()).as_str(), heard.line()["elapsed"].as_u64()), ("Running the tests", Some(0)), "the wait for you isn't the command's");
+    // A tool that waits for you does the same.
+    heard.ends(610_000, "t").await;
+    heard.runs(615_000, "code", "mcp__kuvo__browser_ask_code", json!({})).await;
+    assert_eq!(words(heard.last()), "Needs your answer");
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_agent_silent_for_two_minutes_is_said_so_and_a_command_never_is() {
     let mut heard = Heard::new();
     heard.turns.0.get_mut(SES).unwrap().evidence.agent = Some("Codex");
-    heard.say(0, "session.step.started", json!({}));
-    heard.until(119_000).await;
-    assert_eq!(heard.last()["phase"], "waiting");
-    heard.until(121_000).await;
-    assert_eq!((heard.last()["title"].as_str(), heard.last()["mark"].as_str()), (Some("No word from Codex for 2 min"), Some("none")));
-    assert!(heard.last().get("elapsed").is_none(), "its words say it");
-    heard.until(181_000).await;
-    assert_eq!(heard.last()["title"], "No word from Codex for 3 min");
+    heard.command(1_000, 5_000, "a", "npm test").await;
+    heard.until(124_000).await;
+    assert_eq!(heard.line()["look"], "work");
+    heard.until(126_000).await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["note"].as_str(), heard.line()["look"].as_str()), ("Ran the tests", Some("no word for 2 min"), Some("shut")));
+    assert_eq!((heard.last()["title"].as_str(), heard.last()["mark"].as_str()), (Some("No word from Codex for 2 min"), Some("none")), "as an older app says it");
+    heard.until(186_000).await;
+    assert_eq!(heard.line()["note"], "no word for 3 min");
     // Words that only stream are a word: said within a few seconds.
     heard.until(200_000).await;
     heard.tell(Some(Duration::from_millis(100)));
     heard.until(206_000).await;
-    assert_eq!(heard.last()["phase"], "waiting");
+    assert_eq!((heard.line()["look"].as_str(), heard.line().get("note")), (Some("work"), None));
 
     let mut heard = Heard::new();
-    heard.tool_starts("t", "shell").await;
+    heard.runs(1_000, "t", "shell", json!({ "command": "npm test" })).await;
     heard.until(3_600_000).await;
-    assert_eq!(heard.last()["phase"], "running");
+    assert_eq!(words(heard.last()), "Running the tests");
     // (And nothing was told again meanwhile: an hour's command costs nothing.)
-    assert!(heard.seen.len() <= 2, "{:?}", heard.seen);
-}
-
-#[tokio::test(start_paused = true)]
-async fn how_long_it_has_been_at_it_counts_from_when_the_agent_began() {
-    let mut heard = Heard::new();
-    heard.then(2_000, "session.tool.input.started", json!({ "id": "t", "name": "shell" })).await;
-    heard.then(2_000, "session.tool.called", json!({ "id": "t", "input": {} })).await;
-    heard.until(62_000).await;
+    assert_eq!(heard.seen.len(), 2, "{:?}", heard.seen);
     let line = heard.lines.now.lock().unwrap()[SES].json(Instant::now());
-    assert_eq!((line["phase"].as_str(), line["elapsed"].as_u64()), (Some("running"), Some(60_000)));
-    // The next command is another: its age starts again.
-    heard.tool(62_100, 63_000, "t", "shell").await;
-    heard.tool(63_100, 70_000, "u", "shell").await;
-    let line = heard.lines.now.lock().unwrap()[SES].json(heard.at(70_000));
-    assert_eq!(line["elapsed"], 6_900);
+    assert_eq!((line["line"]["elapsed"].as_u64(), line["elapsed"].as_u64()), (Some(3_599_000), Some(3_599_000)));
 }
 
 #[tokio::test(start_paused = true)]
-async fn steps_count_in_place_once_a_second_at_most() {
+async fn what_it_writes_to_you_gives_way_to_the_last_thing_done() {
     let mut heard = Heard::new();
-    for n in 0..30 {
-        heard.tool(1_300 + n * 100, 1_350 + n * 100, &format!("t{n}"), "read").await;
-    }
-    // (A message sent stands on its own.)
-    heard.tool(4_400, 4_450, "sent", "mcp__kuvo__send_message").await;
-    heard.until(8_000).await;
-    assert_eq!(heard.last()["steps"], 30);
-    let counts: Vec<u64> = heard.seen.iter().map(|(ms, _)| *ms).collect();
-    assert!(heard.seen.len() <= 8, "{counts:?}");
+    heard.command(1_000, 3_000, "a", "npm test").await;
+    heard.then(5_000, "session.text.started", json!({})).await;
+    heard.then(7_000, "session.text.ended", json!({})).await;
+    heard.then(7_100, "session.reasoning.started", json!({})).await;
+    heard.until(20_000).await;
+    assert_eq!(heard.said(), ["Starting", "Running the tests", "Ran the tests", "Writing", "Ran the tests"]);
+    assert_eq!((heard.line()["nods"].as_u64(), heard.last()["steps"].as_u64()), (Some(1), Some(1)), "going back to it isn't doing it again");
+    // Retrying and summarizing are said while they last.
+    heard.then(21_000, "session.retry.scheduled", json!({ "error": {} })).await;
+    heard.until(25_000).await;
+    assert_eq!(words(heard.last()), "Trying again");
+    heard.then(26_000, "session.compaction.started", json!({})).await;
+    heard.until(29_000).await;
+    assert_eq!(words(heard.last()), "Summarizing the conversation so far");
+    heard.then(30_000, "session.compaction.ended", json!({})).await;
+    assert_eq!((words(heard.last()).as_str(), heard.line()["nods"].as_u64()), ("Summarized the conversation so far", Some(1)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_command_beside_others_is_gone_back_to() {
+    let mut heard = Heard::new();
+    heard.runs(1_000, "build", "shell", json!({ "command": "npm run build" })).await;
+    heard.command(3_000, 3_100, "look", "cat a.rs").await;
+    heard.until(20_000).await;
+    assert_eq!(heard.said(), ["Starting", "Building the project", "Read a.rs", "Building the project"]);
+    assert_eq!(heard.line()["running"], true);
+    let line = heard.lines.now.lock().unwrap()[SES].json(Instant::now());
+    assert_eq!(line["line"]["elapsed"], 19_000, "from when it began");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subagent_that_comes_back_at_once_was_only_started() {
+    let mut heard = Heard::new();
+    let task = json!({ "description": "Audit the relay" });
+    heard.runs(1_000, "a", "subagent", task.clone()).await;
+    heard.ends(1_500, "a").await;
+    heard.until(4_000).await;
+    assert_eq!(words(heard.last()), "Started a subagent: Audit the relay");
+    heard.runs(5_000, "b", "subagent", task).await;
+    heard.until(6_000).await;
+    assert_eq!(words(heard.last()), "Waiting for a subagent: Audit the relay");
+    heard.ends(60_000, "b").await;
+    assert_eq!(words(heard.last()), "A subagent finished: Audit the relay");
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_turn_joined_midway_never_says_a_count() {
     let mut heard = Heard::new();
     heard.turns.0.clear();
-    heard.tool(500, 700, "t", "shell").await;
+    heard.command(500, 1_700, "t", "npm test").await;
     heard.until(3_000).await;
+    assert_eq!(words(heard.last()), "Ran the tests");
     assert!(heard.seen.iter().skip(1).all(|(_, said)| said.get("steps").is_none()), "{:?}", heard.seen);
 }
 
@@ -289,8 +327,23 @@ async fn a_turn_held_for_a_subagent_says_so_once_its_agent_finished_speaking() {
     assert!(!heard.turns.0[SES].evidence.finished);
     heard.then(3_000, "session.step.ended", json!({ "finish": "stop" })).await;
     assert!(heard.turns.0[SES].evidence.finished);
-    heard.turns.0.get_mut(SES).unwrap().evidence.held(Some(Phase::Subagent), Instant::now());
+    heard.turns.0.get_mut(SES).unwrap().evidence.held(Some("a subagent"), Instant::now());
     heard.tell(None);
     heard.until(400_000).await;
-    assert_eq!(heard.last()["phase"], "subagent");
+    assert_eq!((words(heard.last()).as_str(), heard.last()["mark"].as_str()), ("Waiting for a subagent", Some("other")));
+}
+
+/// An app from before the line's parts reads a whole sentence and a mark it knows.
+#[tokio::test(start_paused = true)]
+async fn an_older_app_reads_the_same_line_as_one_sentence() {
+    let mut heard = Heard::new();
+    heard.runs(1_000, "a", "read", json!({ "filePath": "/w/pace.rs" })).await;
+    heard.until(2_000).await;
+    let old = |heard: &Heard| (heard.last()["title"].as_str().unwrap().to_owned(), heard.last()["mark"].as_str().unwrap().to_owned(), heard.last()["elapsed"].as_u64());
+    assert_eq!(old(&heard), ("Reading pace.rs".into(), "look".into(), Some(250)));
+    heard.ends(3_000, "a").await;
+    // (No age: it would read as how long reading takes.)
+    assert_eq!(old(&heard), ("Read pace.rs".into(), "think".into(), None));
+    let orders: Vec<u64> = heard.seen.iter().map(|(_, said)| said["order"].as_u64().unwrap()).collect();
+    assert!(orders.windows(2).all(|pair| pair[1] > pair[0]), "{orders:?}");
 }

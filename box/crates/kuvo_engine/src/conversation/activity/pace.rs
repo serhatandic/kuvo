@@ -1,111 +1,246 @@
-//! When the line may change. A turn does something new many times a second, and a line that
-//! followed it all would only flicker:
+//! When the line changes, and what it says then. A turn does something new many times a second, and
+//! a line that followed it all would only flicker:
 //!
-//! - what's shown stays at least [`HOLD`];
-//! - something new is shown once it has lasted ([`settle`]), so a quick read never is;
-//! - behind for [`BEHIND`] (a run of quick steps), it shows the last thing really done rather than
-//!   the pause between two;
-//! - what needs you is shown at once. (So is a turn's end: its line goes with it.)
+//! - its words stay at least [`HOLD`];
+//! - a step under way is said once it has lasted [`LATE`]; a quicker one only as done;
+//! - of several waiting their turn, one still running is said, else the last, and several of a kind
+//!   as one ("Read 4 files");
+//! - a step that ends while the line says it turns to what was done, and stays so until the next;
+//! - a step counts, and nods, once the line has had its turn to say it: several at once nod once;
+//! - what needs you is said at once. (So is a turn's end: its line goes with it.)
 
 use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::Phase;
+use super::evidence::{End, Evidence, Of, Step};
+use crate::conversation::live_words::Words;
 
 pub(super) const HOLD: Duration = Duration::from_millis(1200);
-pub(super) const BEHIND: Duration = Duration::from_secs(2);
-/// How long ago the last real step may have ended to be shown.
-const RECENT: Duration = Duration::from_secs(1);
+pub(super) const LATE: Duration = Duration::from_millis(250);
+/// How long its eyes stay on a step that has just ended, and how long thinking lasts before it's
+/// said or they look up for it: a glance between two steps says nothing.
+const LOOKED: Duration = Duration::from_millis(550);
+const THINKS: Duration = Duration::from_millis(400);
+/// From when a time is said, and for what says itself how long it takes ("Waiting 30 s").
+const LONG: Duration = Duration::from_secs(10);
+const LONG_WAIT: Duration = Duration::from_secs(90);
+/// Between steps, what a time will say isn't told before it's nearly due: a turn of quick steps
+/// would tell it anew at every one.
+const NEARLY: Duration = Duration::from_secs(5);
 
-/// How long a phase has to last before it's shown. The pauses between steps take longer: they're
-/// nothing to read while the next is a moment away.
-fn settle(phase: Phase) -> Duration {
-    Duration::from_millis(if matches!(phase, Phase::Waiting | Phase::Preparing) { 1200 } else { 400 })
+/// Where a bot's eyes are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Look {
+    Start,
+    Work,
+    Think,
+    You,
+    Shut,
 }
 
-/// Whether the agent really did it, rather than paused or said nothing.
-fn real(phase: Phase) -> bool {
-    !matches!(phase, Phase::Waiting | Phase::Preparing | Phase::Quiet(_))
+impl Look {
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Work => "work",
+            Self::Think => "think",
+            Self::You => "you",
+            Self::Shut => "shut",
+        }
+    }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Step {
-    phase: Phase,
-    /// As the agent began it.
+/// What follows the words once it has been a while.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Timed {
+    /// "thinking {}", its time where the braces are.
+    pub(super) words: String,
+    pub(super) since: Instant,
+    /// How long it has to have been to be said.
+    pub(super) from: Duration,
+}
+
+/// The line, as it stands.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Line {
+    /// Which step it's about: the same one's words only turn from doing to done.
+    pub(super) step: String,
+    pub(super) verb: String,
+    pub(super) object: String,
+    pub(super) running: bool,
+    pub(super) phase: &'static str,
+    pub(super) look: Look,
+    /// What follows the words at once ("failed").
+    pub(super) note: Option<String>,
+    /// Said in the note's place.
+    pub(super) timed: Option<Timed>,
+    /// How often the turn has nodded.
+    pub(super) nods: u32,
+    pub(super) steps: u32,
+}
+
+#[derive(Clone, Debug)]
+struct Shown {
+    of: Of,
+    words: Words,
     began: Instant,
+    ended: Option<End>,
 }
 
-#[derive(Debug)]
+impl Shown {
+    fn of(step: &Step) -> Self {
+        Self { of: step.of.clone(), words: step.words.clone(), began: step.began, ended: step.ended }
+    }
+}
+
+#[derive(Debug, Default)]
 pub(super) struct Pace {
-    shown: Step,
-    shown_at: Instant,
-    /// When what's shown was last what's done; none while it is.
-    was_true: Option<Instant>,
-    now: Step,
-    now_at: Instant,
-    /// The last thing really done, and when it ended.
-    real: Option<(Step, Instant)>,
+    shown: Option<Shown>,
+    /// The last thing done that was said: what only passes gives way to it.
+    last: Option<Shown>,
+    /// When its words last changed.
+    at: Option<Instant>,
+    /// When its eyes were last sent to it.
+    looked: Option<Instant>,
+    nods: u32,
+    steps: u32,
 }
 
 impl Pace {
-    pub(super) fn new(phase: Phase, began: Instant, now: Instant) -> Self {
-        let step = Step { phase, began };
-        Self { shown: step, shown_at: now, was_true: None, now: step, now_at: now, real: None }
-    }
-
-    pub(super) fn shown(&self) -> (Phase, Instant) {
-        (self.shown.phase, self.shown.began)
-    }
-
-    /// What's done now.
-    pub(super) fn tell(&mut self, phase: Phase, began: Instant, now: Instant) {
-        if phase != self.now.phase {
-            if real(self.now.phase) {
-                self.real = Some((self.now, now));
+    /// Moves on to what's to be said `now`.
+    pub(super) fn step(&mut self, evidence: &mut Evidence, now: Instant) {
+        let mut over = false;
+        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.ended.is_none()) {
+            match evidence.steps.iter().find(|step| step.of == shown.of) {
+                Some(step) => *shown = Shown::of(step),
+                // (Its turn went on in another without it.)
+                None => over = true,
             }
-            if self.now.phase == self.shown.phase {
-                self.was_true = Some(now);
+            if shown.of.passes() {
+                over |= shown.ended.take().is_some();
+            } else if shown.ended.is_some() {
+                self.last = Some(shown.clone());
+                (self.at, self.looked) = (Some(now), Some(now));
             }
-            self.now_at = now;
         }
-        self.now = Step { phase, began };
-        if phase == self.shown.phase {
-            self.shown = self.now;
-            self.was_true = None;
-        } else if phase == Phase::You {
-            self.show(self.now, None, now);
+        let running = self.shown.as_ref().is_some_and(|shown| shown.ended.is_none()) && !over;
+        let waits: Vec<usize> = (0..evidence.steps.len())
+            .filter(|at| {
+                let step = &evidence.steps[*at];
+                !step.seen && (step.ended.is_some() || now >= step.began + LATE)
+            })
+            .collect();
+        let open = |at: &usize| evidence.steps[*at].ended.is_none();
+        let back = || (0..evidence.steps.len()).rev().filter(|_| !running && waits.is_empty()).find(|at| evidence.steps[*at].seen && open(at));
+        let next = waits.iter().copied().rev().find(open).or_else(back);
+        if self.at.is_none_or(|at| now >= at + HOLD) && (next.is_some() || !waits.is_empty() || over) {
+            self.at = Some(now);
+            if let Some(next) = next {
+                self.shown = Some(Shown::of(&evidence.steps[next]));
+            } else if let Some(last) = waits.last() {
+                let mut shown = Shown::of(&evidence.steps[*last]);
+                let all: Vec<&Words> = waits.iter().map(|at| &evidence.steps[*at]).filter(|step| step.ended == shown.ended).map(|step| &step.words).collect();
+                if let Some(together) = Words::together(&all) {
+                    shown.words = together;
+                }
+                self.looked = Some(now);
+                self.last = Some(shown.clone());
+                self.shown = Some(shown);
+            } else {
+                self.shown = self.last.clone();
+            }
+            waits.into_iter().for_each(|at| evidence.steps[at].seen = true);
         }
+        let mut nods = false;
+        evidence.steps.retain(|step| {
+            let told = step.seen && step.ended.is_some();
+            if told {
+                self.steps += u32::from(step.counts);
+                nods |= matches!(step.of, Of::Tool(_)) && step.went_well();
+            }
+            !told
+        });
+        self.nods += u32::from(nods);
     }
 
-    /// `ended`: when `step` ended, where it isn't what's done now.
-    fn show(&mut self, step: Step, ended: Option<Instant>, now: Instant) {
-        if step.phase != self.shown.phase {
-            self.shown_at = now;
+    pub(super) fn line(&self, evidence: &Evidence, now: Instant) -> Line {
+        let timed = |words: &str, since, from| Some(Timed { words: words.to_owned(), since, from });
+        let line = |step: &str, verb: &str, object: &str| Line {
+            step: step.to_owned(),
+            verb: verb.to_owned(),
+            object: object.to_owned(),
+            running: false,
+            phase: "did",
+            look: Look::Work,
+            note: None,
+            timed: None,
+            nods: self.nods,
+            steps: self.steps,
+        };
+        if evidence.waits_for_you() {
+            return Line { phase: "you", look: Look::You, ..line("ask", "", "Needs your answer") };
         }
-        self.shown = step;
-        self.was_true = ended;
+        let quiet = evidence.quiet(now);
+        let running = quiet.is_none() && self.shown.as_ref().is_some_and(|shown| shown.ended.is_none());
+        let idle = !evidence.steps.iter().any(|step| step.ended.is_none());
+        let mut said = match &self.shown {
+            None => {
+                let (word, phase) = if evidence.woke.is_some_and(|at| now >= at + THINKS) || !evidence.whole { ("Thinking", "thinking") } else { ("Starting", "starting") };
+                let look = if evidence.thinks.is_some() { Look::Think } else { Look::Start };
+                Line { phase, look, timed: timed("{}", evidence.since, LONG), ..line(phase, word, "") }
+            }
+            Some(shown) => {
+                // (What was never let run wasn't done.)
+                let done = shown.ended.is_some_and(|end| !matches!(end, End::Not("not allowed")));
+                let (verb, object) = shown.words.parts(done);
+                let bad = match shown.ended {
+                    Some(End::Failed) if shown.words.can_fail() => Some("failed"),
+                    Some(End::Not(why)) => Some(why),
+                    _ => None,
+                };
+                let mut said = line(shown.of.key(), verb, object);
+                if running {
+                    let counts_itself = verb == "Waiting" && object.starts_with(|c: char| c.is_ascii_digit());
+                    said.running = true;
+                    said.phase = if shown.of == Of::Text { "writing" } else { "running" };
+                    said.timed = timed("{}", shown.began, if counts_itself { LONG_WAIT } else { LONG });
+                } else {
+                    let ago = if evidence.flows { "thinking {}" } else { "{} ago" };
+                    said.note = bad.map(str::to_owned);
+                    if idle && now >= evidence.since + NEARLY {
+                        said.timed = timed(&bad.map_or_else(|| ago.to_owned(), |bad| format!("{bad}, {ago}")), evidence.since, LONG);
+                    }
+                    let up = evidence.thinks.is_some_and(|at| now >= at + THINKS) && self.looked.is_none_or(|at| now >= at + LOOKED);
+                    said.look = if up { Look::Think } else { Look::Work };
+                }
+                said
+            }
+        };
+        if let Some(minutes) = quiet {
+            said.phase = "quiet";
+            said.look = Look::Shut;
+            said.note = Some(format!("no word for {minutes} min"));
+            said.timed = None;
+        }
+        said
     }
 
-    pub(super) fn step(&mut self, now: Instant) {
-        if self.due().is_none_or(|at| at > now) {
-            return;
-        }
-        let recent = self.real
-            .filter(|_| now < self.settled())
-            .filter(|(_, ended)| now.saturating_duration_since(*ended) < RECENT);
-        match recent {
-            Some((step, ended)) => self.show(step, Some(ended), now),
-            None => self.show(self.now, None, now),
-        }
-    }
-
-    fn settled(&self) -> Instant {
-        self.now_at + settle(self.now.phase)
-    }
-
-    /// When the line may change next, with nothing new to tell.
-    pub(super) fn due(&self) -> Option<Instant> {
-        Some((self.shown_at + HOLD).max(self.settled().min(self.was_true? + BEHIND)))
+    /// When the line may change next, with nothing new heard.
+    pub(super) fn due(&self, evidence: &Evidence, now: Instant) -> Option<Instant> {
+        let free = self.at.map_or(now, |at| at + HOLD);
+        let running = self.shown.as_ref().is_some_and(|shown| shown.ended.is_none() && evidence.steps.iter().any(|step| step.of == shown.of && step.ended.is_none()));
+        let steps = evidence.steps.iter().filter_map(|step| match (step.seen, step.ended) {
+            (false, Some(_)) => Some(free),
+            (false, None) => Some(free.max(step.began + LATE)),
+            // (One it goes back to.)
+            (true, None) => (!running).then_some(free),
+            (true, Some(_)) => None,
+        });
+        let over = self.shown.as_ref().is_some_and(|shown| shown.ended.is_none()) && !running;
+        let eyes = evidence.thinks.filter(|_| !running).map(|at| (at + THINKS).max(self.looked.map_or(now, |at| at + LOOKED)));
+        let thinks = evidence.woke.filter(|_| self.shown.is_none()).map(|at| at + THINKS);
+        let nearly = self.shown.is_some().then_some(evidence.since + NEARLY);
+        steps.chain(over.then_some(free)).chain(eyes.into_iter().chain(thinks).chain(nearly).filter(|at| *at > now)).min()
     }
 }

@@ -159,6 +159,22 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    /// A client of any age reads the step itself; `line` says it in the words its own chat says it in.
+    #[test]
+    fn who_speaks_says_its_last_step_in_words() {
+        let step = |status: &str| {
+            let input = json!({ "filePath": "/work/pace.rs" });
+            json!([{ "type": "assistant", "content": [
+                { "type": "text", "text": "Let me look." },
+                { "type": "tool", "id": "t", "name": "read", "state": { "status": status, "input": input, "content": ["a long file"] } },
+            ] }])
+        };
+        let said = |status| latest_activity(step(status).as_array().unwrap()).unwrap();
+        assert_eq!(said("running")["call"]["line"], "Reading pace.rs");
+        let done = said("completed");
+        assert_eq!((&done["call"]["line"], &done["call"]["name"], &done["call"]["state"]["content"]), (&json!("Read pace.rs"), &json!("read"), &json!([])));
+    }
+
     #[test]
     fn existing_discussion_vectors() {
         let vectors: Value =
@@ -666,6 +682,10 @@ pub fn latest_activity(recent: &[serde_json::Value]) -> Option<serde_json::Value
                     {
                         state.remove("content");
                     }
+                    // (In the words a conversation's own line says it.)
+                    let done = matches!(call["state"]["status"].as_str(), Some("completed" | "error"));
+                    let words = kuvo_engine::step_words(call["name"].as_str().unwrap_or_default(), &call["state"]["input"], done);
+                    call["line"] = words.into();
                     return Some(json!({"kind":"tool","call":call}));
                 }
                 Some("reasoning") => {

@@ -2,8 +2,6 @@
 
 use serde_json::Value;
 
-use crate::conversation::activity::Phase;
-
 // A more specific description can use structured facts supplied by the agent,
 // rather than interpreting its arguments. The ordinary name catalogue is the fallback.
 struct Variant {
@@ -642,30 +640,3 @@ pub(super) const MCP: &[(&str, &str)] = &[
     ("asana", "Asana"),
     ("zoom", "Zoom"),
 ];
-
-/// What an agent does as it runs a tool (its bare name, in lower case), as the line under its
-/// conversation says it. Only a tool known here says more than that one is used: a command that
-/// reads a file is a command.
-pub(super) fn phase(name: &str) -> Phase {
-    match name {
-        "read" | "webfetch" | "read_file" | "view_image" | "open_image" | "listmcpresourcestool"
-        | "readmcpresourcetool" | "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource"
-        | "read_conversation" | "group_chat_read" | "queue_show" | "queue_read" | "read_thread" | "read_post"
-        | "browser_snapshot" | "browser_text" | "browser_screenshot" => Phase::Reading,
-        "grep" | "glob" | "list" | "ls" | "websearch" | "codesearch" | "lsp" | "lints" | "list_dir"
-        | "grep_files" | "search_query" | "file_search" | "web_search" | "search_posts" | "toolsearch"
-        | "tool_search" | "find_tools" => Phase::Searching,
-        "edit" | "multiedit" | "patch" | "apply_patch" | "write" => Phase::Editing,
-        "shell" | "bash" | "powershell" | "execute" | "exec" | "repl" | "shell_command" | "exec_command" => Phase::Running,
-        // (Its call lasts for as long as the subagent works, where the turn waits for it.)
-        "task" | "subagent" | "spawn_agent" | "spawn_agents_on_csv" | "wait_agent" | "agent_wait" => Phase::Subagent,
-        "followup_task" | "send_input" | "resume_agent" | "agent_sendinput" | "agent_resumeagent" => Phase::Asking,
-        "wait_shell" | "functions.wait" | "taskoutput" | "monitor" => Phase::Command,
-        "send_message" | "sendmessage" | "send_message_to_user_async" | "start_session" | "answer_ask"
-        | "notify_user" | "pushnotification" | "group_chat_say" | "post" => Phase::Sending,
-        "group_pass" | "group_hand_out" | "group_chat_pass" | "group_chat_floor" => Phase::Passing,
-        // (Both wait for you.)
-        "browser_ask_code" | "browser_ask_user" => Phase::You,
-        _ => Phase::Using,
-    }
-}
