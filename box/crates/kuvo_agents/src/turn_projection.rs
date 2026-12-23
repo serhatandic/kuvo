@@ -93,8 +93,11 @@ pub(crate) struct Projection {
     read: BTreeSet<String>,
     /// What its agent keeps past this turn's end (`MessageRead::NextTurn`).
     kept: Vec<String>,
-    /// Rows of messages read, not out of the line yet: ID, row, and whether its agent has it.
-    recorded: Vec<(String, Value, bool)>,
+    /// Rows of messages read, or unread at its end, not out of the line yet: ID, row, and how each
+    /// leaves it.
+    recorded: Vec<(String, Value, crate::inbox::Left)>,
+    /// What's said now happens now, rather than while no box heard it.
+    live: bool,
     /// The steps of `prior` a message stands right after: its replay breaks there too, so each
     /// row it writes again is the one it was.
     breaks: BTreeSet<String>,
@@ -299,6 +302,7 @@ impl Projection {
             read: BTreeSet::new(),
             kept: Vec::new(),
             recorded: Vec::new(),
+            live: true,
             breaks,
         };
         let mut projection = projection;
@@ -1254,6 +1258,7 @@ impl TurnWriter for Projection {
     fn apply<'a>(&'a mut self, event: &'a EventEnvelope) -> AdapterCall<'a, ()> {
         Box::pin(async move {
             let finished = matches!(event.event, TurnEvent::Finished(_));
+            self.live = event.delivery == crate::session::Delivery::Live;
             if let TurnEvent::Message { id, read } = &event.event {
                 return self.message(id, *read).await;
             }
@@ -1263,6 +1268,11 @@ impl TurnWriter for Projection {
             }
             if self.opens_output(&event.event) {
                 self.read_by_now().await?;
+            }
+            if let (TurnEvent::Tool { state, .. }, Some(snapshots)) = (&event.event, &mut self.snapshots)
+                && !matches!(state, ToolState::Streaming(_))
+            {
+                snapshots.tool_runs();
             }
             let accepted = match &event.event {
                 TurnEvent::TextDelta { delta, .. } => !delta.is_empty(),
@@ -1449,16 +1459,31 @@ impl Projection {
     async fn record_read(&mut self, ids: Vec<String>) -> io::Result<()> {
         self.unread.retain(|unread| !ids.contains(&unread.id));
         self.read.extend(ids.iter().cloned());
+        let read = self.handed_over(|input| ids.contains(&input.id)).await?;
+        let sure = self.live && !self.steps.iter().any(runs_a_tool);
+        self.keep_files(&read, sure).await;
         let mut rows: Vec<Value> = self.finish_step(None, None, None).into_iter().collect();
-        for input in self.handed_over(|input| ids.contains(&input.id)).await? {
+        for input in read {
             let row = input.row();
-            self.recorded.push((input.id, row.clone(), true));
+            self.recorded.push((input.id, row.clone(), crate::inbox::Left::Read(self.model.provider.clone())));
             rows.push(row);
+        }
+        if self.child && let Err(error) = self.store.child_read(&self.session, &ids).await {
+            eprintln!("Kuvo could not note what a subagent read in {}: {error}", self.session);
         }
         self.last_notice = None;
         self.write_checkpointed(rows, Held::Settling).await?;
         self.leave_recorded().await;
         Ok(())
+    }
+
+    /// The files as they are where these messages stand, for Undo.
+    async fn keep_files(&mut self, messages: &[crate::inbox::Input], sure: bool) {
+        let Some(snapshots) = &mut self.snapshots else { return };
+        let messages = messages.iter().filter(|input| input.synthetic.is_none()).map(|input| input.id.clone()).collect();
+        if let Err(error) = snapshots.read(&self.store, &self.session, messages, sure).await {
+            eprintln!("Kuvo could not note the repository snapshot: {error}");
+        }
     }
 
     async fn handed_over(&self, wanted: impl Fn(&crate::inbox::Input) -> bool) -> io::Result<Vec<crate::inbox::Input>> {
@@ -1469,27 +1494,27 @@ impl Projection {
             .collect())
     }
 
-    /// Its agent is done, or gone, with messages it never read: they stand at the end of what it
-    /// did, and its next turn is told them, unless it keeps them itself.
+    /// Its agent is done, or gone, with messages it never said it read: they stand at the end of
+    /// what it did, and its next turn is told them, unless it keeps them for that one itself.
     async fn record_unread(&mut self, result: &TurnResult) -> io::Result<TurnResult> {
         let mut result = result.clone();
         let unread: Vec<_> = std::mem::take(&mut self.unread).into_iter().map(|unread| unread.id).collect();
         let left = self.handed_over(|input| {
             input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken)
-                || unread.contains(&input.id) || result.missed.contains(&input.id)
+                || unread.contains(&input.id) || self.kept.contains(&input.id) || result.missed.contains(&input.id)
         }).await?;
         if !left.is_empty() {
+            self.keep_files(&left, self.live).await;
             let mut rows = Vec::new();
             for input in left {
                 let row = input.row();
-                // (One it took and ended its turn well with is one it read, or it would have said.)
                 let missed = result.missed.contains(&input.id);
-                let kept = !missed && (self.kept.contains(&input.id)
-                    || matches!(result.outcome, Outcome::Succeeded) && unread.contains(&input.id));
+                let kept = !missed && self.kept.contains(&input.id);
                 if !kept && !missed {
                     result.missed.push(input.id.clone());
                 }
-                self.recorded.push((input.id, row.clone(), kept));
+                let how = if kept { crate::inbox::Left::Read(self.model.provider.clone()) } else { crate::inbox::Left::Unread };
+                self.recorded.push((input.id, row.clone(), how));
                 rows.push(row);
             }
             // (On disk before the cursor of what the agent saw looks for them.)
@@ -1506,10 +1531,11 @@ impl Projection {
         if !self.unsaved.is_empty() && self.recorded.iter().any(|(id, ..)| self.unsaved.iter().any(|row| row["id"] == id.as_str())) {
             return;
         }
-        for (id, row, has_it) in std::mem::take(&mut self.recorded) {
-            let agent = has_it.then(|| self.model.provider.clone());
-            if let Err(error) = self.store.leave_read(&self.session, &id, row, agent).await {
-                eprintln!("Kuvo could not take a read message out of the line in {}: {error}", self.session);
+        for (id, row, how) in std::mem::take(&mut self.recorded) {
+            if let Err(error) = self.store.leave_line(&self.session, &id, row.clone(), how.clone()).await {
+                eprintln!("Kuvo could not take a message out of the line in {}: {error}", self.session);
+                // (Tried again with what's written next.)
+                self.recorded.push((id, row, how));
             }
         }
     }

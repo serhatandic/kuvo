@@ -67,6 +67,8 @@ struct Script {
     /// Its turns say their first words only once this says so, and say so back once they're
     /// answered (saved, or kept to be).
     words: Option<Arc<Notify>>,
+    /// How many of its turns have said their first words.
+    spoke: usize,
     resolve: Option<bool>,
     signed_out: bool,
     fails_to_open: bool,
@@ -104,6 +106,7 @@ fn script() -> Shared {
         gate: None,
         opening: None,
         words: None,
+        spoke: 0,
         resolve: None,
         signed_out: false,
         fails_to_open: false,
@@ -331,6 +334,7 @@ async fn run(
             delta: words,
         }))
         .await;
+    script.lock().unwrap().spoke += 1;
     if let Some(gate) = &words_gate {
         gate.notify_one();
     }

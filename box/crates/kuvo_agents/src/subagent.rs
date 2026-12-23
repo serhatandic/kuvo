@@ -116,6 +116,13 @@ impl ChildTurn {
     pub fn id(&self) -> &str {
         &self.id
     }
+    /// What its turns took and never read, but for what its native turn `turn` was given again.
+    pub(crate) async fn unread(&self, turn: &str) -> io::Result<Vec<crate::inbox::Input>> {
+        self.store.unread_by_child(&self.id, turn).await
+    }
+    pub(crate) async fn given_again(&self, message: &str, turn: &str) -> io::Result<()> {
+        self.store.give_child_again(&self.id, message, turn).await
+    }
     pub(crate) fn running_turn(&self) -> Option<&str> {
         self.writes
             .as_ref()
@@ -591,7 +598,7 @@ impl ResumeChild {
         if let Some(input) = self.store.line(&self.id).await?.unwrap_or_default().into_iter().find(|input| input.id == turn) {
             let row = input.row();
             self.store.write_messages(&self.id, vec![row.clone()]).await?;
-            self.store.leave_read(&self.id, &turn, row, None).await?;
+            self.store.leave_line(&self.id, &turn, row, crate::inbox::Left::Began).await?;
         }
         let child = Self::start_for(
             self.store.clone(),

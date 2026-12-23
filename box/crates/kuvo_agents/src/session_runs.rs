@@ -150,6 +150,8 @@ enum Command {
     },
     /// What follows a turn's end (`Service::after_end`), unless a later end's replaced it.
     AfterEnd { session: String, wait: u64 },
+    /// Uncertain handoffs are due to be looked at again (`Service::check_steers_soon`).
+    CheckSteers { session: String },
     /// Uncertain handoffs looked at again.
     Reconciled {
         session: String,
@@ -215,6 +217,7 @@ impl Command {
             | Self::RetryAnswer { session, .. }
             | Self::StepBoundary { session, .. }
             | Self::AfterEnd { session, .. }
+            | Self::CheckSteers { session }
             | Self::Reconciled { session, .. }
             | Self::Stopped { session }
             | Self::Revoked { session }
@@ -287,8 +290,6 @@ struct Live {
     _inside: Option<Arc<kuvo_store::folders::Inside>>,
     turn: RunningTurn,
     id: String,
-    directory: PathBuf,
-    snapshots: crate::session_store::TurnSnapshots,
     /// A summary you asked for, not a turn of its own work.
     compacting: bool,
     /// A native follow-up, with no user prompt to retry.
@@ -2576,6 +2577,7 @@ impl Service {
                     self.follow_end(state, &session).await;
                 }
             }
+            Command::CheckSteers { session } => self.check_steers(state, session).await,
             Command::Reconciled {
                 session,
                 retry,
@@ -2720,7 +2722,7 @@ impl Service {
                 && !line.iter().any(|input| input.id == id && input.start_state.is_some()) {
                 // (Its row was written as its turn failed to start: it's in its conversation.)
                 let row = line.iter().find(|input| input.id == id).map_or(Value::Null, |input| input.row());
-                let _ = self.leave_line(session, &id, row, None).await;
+                let _ = self.leave_line(session, &id, row, crate::inbox::Left::Began).await;
             } else {
                 let _ = self
                     .store
@@ -3222,7 +3224,7 @@ impl Service {
             }
             _ => vec![],
         };
-        crate::session_store::TurnSnapshots::new(marks)
+        crate::session_store::TurnSnapshots::new(directory.to_owned(), marks)
     }
 
     async fn begin(
@@ -3428,12 +3430,12 @@ impl Service {
         let immediate_start = !retry && pending_start.is_some() && matches!(input.kind, TurnKind::Prompt(_));
         match input.kind {
             TurnKind::Prompt(_) | TurnKind::Compact { .. } if !immediate_start && !retry => {
-                self.leave_line(session, &input.id, row.clone(), None).await?;
+                self.leave_line(session, &input.id, row.clone(), crate::inbox::Left::Began).await?;
             }
             TurnKind::AgentStarted => self.delivered(session, &input.id, row.clone()).await,
             _ => {}
         }
-        let mut writer = writer.with_snapshots(snapshots.clone());
+        let mut writer = writer.with_snapshots(snapshots);
         let id = input.id.clone();
         let compacting = matches!(input.kind, TurnKind::Compact { .. });
         let agent_started = matches!(input.kind, TurnKind::AgentStarted);
@@ -3499,7 +3501,7 @@ impl Service {
             writer = writer.on_accepted_start(Arc::new(move || {
                 let (service, session, id, row) = (service.clone(), session.clone(), id.clone(), row.clone());
                 Box::pin(async move {
-                    service.leave_line(&session, &id, row, None).await.map(drop)
+                    service.leave_line(&session, &id, row, crate::inbox::Left::Began).await.map(drop)
                 })
             }));
         }
@@ -3516,8 +3518,6 @@ impl Service {
             _inside: inside,
             turn,
             id,
-            directory,
-            snapshots,
             compacting,
             agent_started,
         })

@@ -2299,7 +2299,7 @@ mod tests {
                 .unwrap()
         );
         std::fs::write(&file, "after").unwrap();
-        TurnSnapshots::new(vec!["msg_remove".into()])
+        TurnSnapshots::new(project.clone(), vec!["msg_remove".into()])
             .finish(&store, id)
             .await
             .unwrap();

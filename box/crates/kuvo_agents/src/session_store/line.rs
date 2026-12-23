@@ -1,7 +1,7 @@
 //! The conversation's line of waiting messages, kept in `agent.json`.
 
 use super::{SessionStore, read_agent, read_header, slots};
-use crate::inbox::{Delivery, Input};
+use crate::inbox::{Delivery, Input, Left};
 use kuvo_store::files;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -23,6 +23,10 @@ pub struct Line {
     seen: Vec<(String, String)>,
     /// Stable native completions admitted by this line, even if already selected or canceled.
     completion_admissions: BTreeSet<String>,
+    /// What a subagent's turns took and never read (`unreadInputs`): in its conversation, and
+    /// given again to its next turn, which nothing else tells what came before.
+    unread: Vec<Input>,
+    child: bool,
 }
 
 impl Line {
@@ -43,6 +47,18 @@ impl Line {
     /// a handover later doesn't give it the message again.
     pub(crate) fn note_seen_steer(&mut self, provider: &str, id: &str) {
         self.seen.push((crate::accounts::Provider::slot(provider), id.to_owned()));
+    }
+
+    /// `id` leaves the line, noted as it left. Whether it was still in it.
+    pub(crate) fn leave(&mut self, id: &str, how: &Left) -> bool {
+        let Some(input) = self.take(id) else { return false };
+        match how {
+            Left::Read(agent) => self.note_seen_steer(agent, id),
+            // (Any other conversation's agent is told what came after its last reply.)
+            Left::Unread if self.child => self.unread.push(input),
+            Left::Unread | Left::Began => {}
+        }
+        true
     }
 }
 
@@ -160,22 +176,50 @@ impl SessionStore {
             .unwrap_or(false))
     }
 
-    /// A message its agent has read leaves the line, its row in the conversation by now.
-    pub(crate) async fn leave_read(&self, session: &str, id: &str, row: Value, agent: Option<String>) -> io::Result<()> {
+    /// A message leaves the line, its row in the conversation by now.
+    pub(crate) async fn leave_line(&self, session: &str, id: &str, row: Value, how: Left) -> io::Result<()> {
         let reads = self.reads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         if let Some(reads) = reads {
-            return reads(session.to_owned(), id.to_owned(), row, agent).await;
+            return reads(session.to_owned(), id.to_owned(), row, how).await;
         }
         let id = id.to_owned();
-        self.edit_line(session, move |line| {
-            let left = line.take(&id).is_some();
-            if let Some(agent) = agent.filter(|_| left) {
-                line.note_seen_steer(&agent, &id);
+        self.edit_line(session, move |line| ((), line.leave(&id, &how)))
+            .await
+            .map(drop)
+    }
+
+    /// What the subagent's turns took and never read, but for what its turn `turn` was given
+    /// again already.
+    pub(crate) async fn unread_by_child(&self, child: &str, turn: &str) -> io::Result<Vec<Input>> {
+        let turn = turn.to_owned();
+        Ok(self.edit_line(child, move |line| {
+            let given = |input: &Input| input.steer_receipt.as_ref().is_some_and(|saved| saved.receipt.turn == turn);
+            (line.unread.iter().filter(|input| !given(input)).cloned().collect(), false)
+        }).await?.unwrap_or_default())
+    }
+
+    /// The subagent's turn `turn` was given `id` again. (Until it reads it, its next one is too.)
+    pub(crate) async fn give_child_again(&self, child: &str, id: &str, turn: &str) -> io::Result<()> {
+        let (id, turn) = (id.to_owned(), turn.to_owned());
+        self.edit_line(child, move |line| {
+            let receipt = line.unread.iter_mut().find(|input| input.id == id)
+                .and_then(|input| input.steer_receipt.as_mut());
+            let found = receipt.is_some();
+            if let Some(saved) = receipt {
+                saved.receipt.turn = turn;
             }
-            ((), left)
-        })
-        .await
-        .map(drop)
+            ((), found)
+        }).await.map(drop)
+    }
+
+    /// The subagent read `ids`, now if not in the turn it was sent them in.
+    pub(crate) async fn child_read(&self, child: &str, ids: &[String]) -> io::Result<()> {
+        let ids = ids.to_vec();
+        self.edit_line(child, move |line| {
+            let before = line.unread.len();
+            line.unread.retain(|input| !ids.contains(&input.id));
+            ((), line.unread.len() != before)
+        }).await.map(drop)
     }
 
     /// Each saved change to a conversation's line, as it's on disk.
@@ -294,7 +338,11 @@ impl SessionStore {
             let in_turn = agent.get("inboxInTurn") == Some(&Value::Bool(true));
             let completion_admissions = agent.get("nativeCompletionAdmissions")
                 .cloned().map(serde_json::from_value).transpose()?.unwrap_or_default();
+            let unread = agent.get("unreadInputs")
+                .cloned().map(serde_json::from_value).transpose()?.unwrap_or_default();
             let mut line = Line {
+                unread,
+                child: header.parent().is_some(),
                 inputs,
                 held,
                 in_turn,
@@ -307,6 +355,11 @@ impl SessionStore {
                 agent.insert("inbox".into(), serde_json::to_value(&line.inputs)?);
                 if !line.completion_admissions.is_empty() {
                     agent.insert("nativeCompletionAdmissions".into(), serde_json::to_value(&line.completion_admissions)?);
+                }
+                if line.unread.is_empty() {
+                    agent.remove("unreadInputs");
+                } else {
+                    agent.insert("unreadInputs".into(), serde_json::to_value(&line.unread)?);
                 }
                 if line.held.is_empty() {
                     agent.remove("inboxHeld");

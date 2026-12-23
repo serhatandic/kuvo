@@ -562,21 +562,6 @@ impl Service {
         });
     }
 
-    /// What an agent took that nobody could ask it about later (its receipt names no thread) goes
-    /// in the conversation as this resident makes way: the next one, also an older version, finds
-    /// it settled. `goes_on`: whether its agent does, with the message.
-    async fn settle_unsaid(&self, session: &str, goes_on: bool) {
-        let line = self.store.line(session).await.ok().flatten().unwrap_or_default();
-        for input in line {
-            let Some(receipt) = input.steer_receipt.filter(|receipt| receipt.taken && receipt.receipt.thread.is_empty()) else {
-                continue;
-            };
-            if !self.record_taken(session, &input.id, goes_on.then_some(receipt.provider)).await {
-                eprintln!("Kuvo could not settle a message its agent has in {session} before the update.");
-            }
-        }
-    }
-
     /// The resident making way for the next: no new turn starts here, what
     /// waits behind a turn its agent won't go on with is kept for the next
     /// resident (`held`, steered: it goes once, in order, as that one
@@ -634,7 +619,6 @@ impl Service {
             if handover.retries.contains_key(&session) {
                 continue;
             }
-            self.settle_unsaid(&session, held.contains(&session)).await;
             if let Some(turn) = turn.filter(|_| held.contains(&session)) {
                 let asks = pending
                     .keys()

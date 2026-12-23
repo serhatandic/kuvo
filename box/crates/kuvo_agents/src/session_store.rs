@@ -138,11 +138,10 @@ impl SessionHeader {
     }
 }
 
-/// Takes a message its agent has read out of a conversation's line, its row in the conversation by
-/// now, and says it was delivered: the session, the message, that row, and the agent that has it
-/// (none where its next turn is to be told of it).
+/// Takes a message out of a conversation's line, its row in the conversation by now, and says it
+/// was delivered: the session, the message, that row, and how it left.
 pub(crate) type ReadMessages = std::sync::Arc<
-    dyn Fn(String, String, Value, Option<String>) -> crate::runtime::AdapterCall<'static, ()> + Send + Sync,
+    dyn Fn(String, String, Value, crate::inbox::Left) -> crate::runtime::AdapterCall<'static, ()> + Send + Sync,
 >;
 
 #[derive(Clone)]

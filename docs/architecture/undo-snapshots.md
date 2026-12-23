@@ -7,6 +7,15 @@ staged cut. The repository's worktrees use one bare object store in
 `agents/snapshots`, with separate indexes. The real repository's index and refs
 are never changed.
 
+Undo and Edit never take back what stands above the message. So a message sent
+during a turn gets its before-tree where its row is written, when its agent read
+it, and not when it was sent (`TurnSnapshots::read`). One never read gets it as the
+turn ends. The turn doesn't wait for Git: if a tool starts before the tree is kept,
+if one still ran as the agent read the message, or if the read was only heard
+later (a turn taken up after a restart), the note is `unsure`. Such a message
+isn't offered for Edit, and Undo takes back only the conversation and says why.
+Messages before it still can be: their notes cover what changed after them.
+
 The store's `kuvo-snapshot-roots.json` records the latest time each distinct tree
 was captured, including before/after and Redo trees; a reused tree need only be
 kept once. Per-message time is checked separately, even when a newer message

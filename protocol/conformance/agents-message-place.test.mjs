@@ -192,6 +192,49 @@ test("Codex: a message to a subagent stands where the subagent reads it", { time
   assert.equal(all.filter(row => row.id === sent).length, 1);
 });
 
+test("Codex: a message a subagent never read is given to its next turn", { timeout: 90000 }, async t => {
+  const codex = await scriptedCodex();
+  t.after(() => codex.close());
+  codex.seed(id, folder(codex));
+  const native = "native-unread-child", turn = "child-unread-turn", lane = { threadId: native, turnId: turn };
+  const call = { type: "collabAgentToolCall", id: "spawn-unread", tool: "spawnAgent", prompt: "Read it", receiverThreadIds: [native], status: "inProgress" };
+  codex.script("Delegate it", [
+    ["item/started", { item: call }], { spawn: native, direct: true, turn }, ["turn/started", { threadId: native, turn: { id: turn } }],
+    ["item/started", { ...lane, item: { type: "userMessage", id: "child-own", clientId: "its-own", content: [] } }],
+    ["item/completed", { ...lane, item: { type: "agentMessage", id: "child-working", text: "Working." } }],
+    // It's stopped with the message in hand.
+    { background: [["turn/completed", { threadId: native, turn: { id: turn, status: "interrupted" } }]], afterFile: "stopped" },
+    ["item/completed", { item: { ...call, status: "completed" } }],
+    ["item/completed", { item: { type: "agentMessage", id: "parent-finished", text: "Reader started." } }],
+  ]);
+  codex.script("Go on", [{ names: true }, { untilTold: true }, { reads: true }, ["item/completed", { item: { type: "agentMessage", id: "child-both", text: "Both then." } }]]);
+  codex.script("Once more", [{ names: true }, ["item/completed", { item: { type: "agentMessage", id: "child-more", text: "Again." } }]]);
+  await codex.start();
+  await codex.prompt(id, "Delegate it");
+  const child = toolCalls(await codex.idles(id)).find(tool => tool.name === "subagent")?.state?.metadata?.sessionID;
+  assert.ok(child);
+  const post = async (message, words) => {
+    const answered = await request(codex.listener, "POST", `kuvo/sessions/${child}/send`, { id: message, words, delivery: "steer" }, headers);
+    assert.equal(answered.status, 200, answered.text);
+  };
+  const steers = () => codex.sent("turn/steer").filter(each => each.params.threadId === native && each.params.clientUserMessageId === sent);
+  await until(async () => texts(await codex.rows(child)).join("").includes("Working."), "The subagent never spoke");
+  await post(sent, question);
+  await until(() => steers().length === 1, "It never went to the subagent");
+  codex.go("stopped");
+  const stopped = ["> Read it", "Working.", "> " + question, "interrupted"];
+  assert.deepEqual(shape(await codex.idles(child)), stopped);
+  await post("msg_goOn", "Go on");
+  const all = await codex.idles(child, 2);
+  assert.deepEqual(shape(all), [...stopped, "> Go on", "Both then.", "succeeded"]);
+  assert.equal(steers().length, 2, "Its next turn never had it");
+  assert.match(JSON.stringify(steers()[1].params.input), new RegExp(question.replace("?", "\\?")));
+  // It read it then: the one after isn't given it.
+  await post("msg_onceMore", "Once more");
+  assert.deepEqual(shape(await codex.idles(child, 3)), [...stopped, "> Go on", "Both then.", "succeeded", "> Once more", "Again.", "succeeded"]);
+  assert.equal(steers().length, 2);
+});
+
 test("Cursor: a message stands where its turn has it, and one held for a long step goes once", { timeout: 120000 }, async t => {
   const cursor = await scriptedCursor({ signedIn: true });
   t.after(() => cursor.close());

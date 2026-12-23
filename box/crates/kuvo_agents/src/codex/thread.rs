@@ -2460,6 +2460,26 @@ impl Actor {
         result
     }
 
+    /// Its subagent works again: what its turns before took and never read goes into this one.
+    async fn give_unread(&mut self, native: &str) -> io::Result<()> {
+        let (Some(server), Some(child)) = (self.server.clone(), self.children.get(native)) else { return Ok(()) };
+        let Some(turn) = child.turn_id.clone() else { return Ok(()) };
+        for input in child.handle.unread(&turn).await? {
+            let prompt = input.prompt();
+            let text = format!("You didn't get to this message before your last turn ended:\n\n{}", prompt.text);
+            let params = json!({"threadId":native,"expectedTurnId":turn,"input":codex_input(&text,&prompt.files),"clientUserMessageId":prompt.id});
+            // (Not taken: its next turn is given it.)
+            if server.rpc.request("turn/steer", Some(params), Some(STEER)).await.is_err() {
+                break;
+            }
+            child.handle.given_again(&prompt.id, &turn).await?;
+            if !self.names_messages {
+                child.handle.event(TurnEvent::Message { id: prompt.id, read: MessageRead::AfterStep }).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// What Codex's thread for its subagent `native` says of the answer `message` sent before.
     async fn heard_before(&self, server: &Server, native: &str, message: &str) -> Heard {
         match server
@@ -2533,6 +2553,9 @@ impl Actor {
         }
         for event in child.lane.take() {
             child.handle.event(event).await?;
+        }
+        if method == "turn/started" {
+            self.give_unread(native).await?;
         }
         if method == "turn/completed" {
             let outcome = match params["turn"]["status"].as_str() {

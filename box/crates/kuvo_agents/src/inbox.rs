@@ -410,6 +410,17 @@ impl Input {
     }
 }
 
+/// How a message leaves its conversation's line.
+#[derive(Clone, Debug)]
+pub(crate) enum Left {
+    /// This agent read it, in a turn it was sent into.
+    Read(String),
+    /// No agent said it read it: the agent's next turn is told it.
+    Unread,
+    /// It began a turn, or needs no agent.
+    Began,
+}
+
 /// What a client sees change in a conversation's line.
 #[derive(Clone, Debug)]
 pub enum InboxEvent {

@@ -68,20 +68,62 @@ impl Case {
     /// `reads` as it does.
     pub(super) async fn under_way(&mut self, id: &str, reads: Option<MessageRead>) -> String {
         let id = self.create(id);
+        self.works(&id, reads).await;
+        id
+    }
+
+    /// One in a Git project of its own, whose `notes.txt` says "start".
+    async fn in_project(&mut self, id: &str, reads: Option<MessageRead>) -> (String, PathBuf) {
+        let id = self.create(id);
+        let project = self.root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&project).status().unwrap().success());
+        std::fs::write(project.join("notes.txt"), "start").unwrap();
+        let header = self.root.join("agents/sessions").join(&id).join("session.json");
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&header).unwrap()).unwrap();
+        saved["location"]["directory"] = json!(project);
+        std::fs::write(header, saved.to_string()).unwrap();
+        self.works(&id, reads).await;
+        (id, project)
+    }
+
+    /// The messages offered to be edited, once `wanted` are.
+    async fn offers(&self, id: &str, wanted: &[&str]) {
+        let mut offered = Vec::new();
+        for _ in 0..500 {
+            let mut rows = self.rows(id).await;
+            self.store.mark_editable(id, &mut rows, MessageOrder::OldestFirst).await;
+            offered = rows.iter().filter(|row| row["canEdit"] == true)
+                .map(|row| row["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+            if offered == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("offered {offered:?}, not {wanted:?}");
+    }
+
+    /// `message` edited and sent again.
+    async fn edits(&mut self, id: &str, message: &str) {
+        self.with(|script| script.mode = Mode::Replies);
+        let words = Input::new(format!("{message}_edited"), "other words".into(), vec![], Delivery::Queue);
+        self.runs.edit_resend(id.into(), message.into(), words, Arc::new(|text, _| (Vec::new(), text.into()))).await.unwrap();
+    }
+
+    async fn works(&mut self, id: &str, reads: Option<MessageRead>) {
         self.with(|script| {
             script.mode = Mode::Works;
             script.steering = Steering::Takes;
             script.reads = reads;
             script.continuity = true;
         });
-        self.send(&id, "first", Delivery::Steer).await;
+        self.send(id, "first", Delivery::Steer).await;
         let mut tries = 0;
-        while !shape(&self.rows(&id).await).contains(&"working".to_owned()) {
+        while !shape(&self.rows(id).await).contains(&"working".to_owned()) {
             tries += 1;
             assert!(tries < 500, "the turn never spoke");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        id
     }
 
     /// Sends one into the turn, which takes it.
@@ -181,6 +223,8 @@ async fn one_never_read_stands_at_the_end_once_and_the_next_turn_is_told_it() {
         (None, Some(failed("limit"))),
         (None, Some(Outcome::Succeeded)),
         (Some(MessageRead::AfterStep), Some(failed("engine"))),
+        // (No step came after the one it took it in: nothing says it read it.)
+        (Some(MessageRead::AfterStep), Some(Outcome::Succeeded)),
         (None, None),
         (Some(MessageRead::AfterStep), None),
     ].into_iter().enumerate() {
@@ -201,18 +245,61 @@ async fn one_never_read_stands_at_the_end_once_and_the_next_turn_is_told_it() {
     }
 }
 
-// An agent that said it took it and ended its turn well has read it: it isn't told again.
+// An agent that keeps it for its own next turn isn't told it by Kuvo too.
 #[tokio::test]
-async fn one_taken_by_a_turn_that_ended_well_isnt_told_again() {
-    for says in [MessageRead::AfterStep, MessageRead::NextTurn] {
+async fn one_its_agent_keeps_for_its_next_turn_isnt_told_again() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_keeps", Some(MessageRead::NextTurn)).await;
+    case.taken(&id, "also this").await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.shape(&id).await, ["> first", "working", "> also this", "succeeded"]);
+    assert!(!case.told_next(&id, "also this").await, "told twice");
+}
+
+// Its agent answers that it took it only once its turn is over: nothing says it read it, so its
+// next turn is told it.
+#[tokio::test]
+async fn one_taken_as_its_turn_ends_is_told_with_the_next() {
+    let failed = Outcome::Failed(TurnError { kind: "limit".into(), message: "The limit.".into(), status: None, limit: None });
+    for (n, end) in [Some(failed), Some(Outcome::Succeeded), None].into_iter().enumerate() {
         let mut case = Case::new().await;
-        let id = case.under_way("ses_well", Some(says)).await;
-        case.taken(&id, "also this").await;
-        case.release(Outcome::Succeeded);
+        let id = case.under_way(&format!("ses_late{n}"), None).await;
+        let gate = Arc::new(Notify::new());
+        case.with(|script| script.gate = Some(gate.clone()));
+        case.send(&id, "also this", Delivery::Steer).await;
+        until("the handoff", || case.with(|script| script.asked) == 1).await;
+        match end {
+            Some(end) => case.release(end),
+            None => { case.runs.interrupt(id.clone()).await.unwrap(); }
+        }
         case.settled(&id, 1).await;
-        assert_eq!(case.shape(&id).await, ["> first", "working", "> also this", "succeeded"], "{says:?}");
-        assert!(!case.told_next(&id, "also this").await, "told twice ({says:?})");
+        gate.notify_one();
+        line_until(&case, &id, "it's settled", |line| line.is_empty()).await;
+        assert!(case.told_next(&id, "also this").await, "{n}: its agent never heard it");
+        assert_eq!(case.shape(&id).await.iter().filter(|row| *row == "> also this").count(), 1, "{n}");
     }
+}
+
+// The same with the next turn under way by then: that one never read it either.
+#[tokio::test]
+async fn one_taken_after_the_next_turn_began_is_told_with_the_one_after() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_later", None).await;
+    let gate = Arc::new(Notify::new());
+    case.with(|script| script.gate = Some(gate.clone()));
+    let late = case.send(&id, "also this", Delivery::Steer).await;
+    until("the handoff", || case.with(|script| script.asked) == 1).await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    case.send(&id, "second", Delivery::Steer).await;
+    until("the second turn", || case.runs().len() == 2).await;
+    gate.notify_one();
+    case.is_taken(&id, &late).await;
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 2).await;
+    assert!(case.inbox(&id).await.is_empty());
+    assert!(case.told_next(&id, "also this").await);
 }
 
 // Its process goes with the message unread and is started again: the message is in the
@@ -327,16 +414,135 @@ async fn one_written_but_not_out_of_the_line_as_kuvo_goes_is_told() {
     assert!(case.told_next(&id, "also this").await);
 }
 
-// Making way for another version: what an agent has and nobody could ask it about is in the
-// conversation already, so the next one, also an older one, has nothing left it can't settle.
+// Making way for another version, its turn over with it: the next one settles it, and it's told.
 #[tokio::test]
-async fn one_nobody_could_ask_about_is_settled_before_kuvo_makes_way() {
+async fn one_unread_as_kuvo_makes_way_is_settled_by_the_next_and_told() {
     let mut case = Case::new().await;
     let id = case.under_way("ses_makes_way", None).await;
     case.taken(&id, "also this").await;
-    case.hands_over().await;
-    assert!(case.store.line(&id).await.unwrap().unwrap_or_default().is_empty());
+    let handover = case.hands_over().await;
+    let _before = case.next(handover).await;
+    line_until(&case, &id, "it's settled", |line| line.is_empty()).await;
     assert_eq!(case.shape(&id).await.iter().filter(|row| *row == "> also this").count(), 1);
+    assert!(case.told_next(&id, "also this").await);
+}
+
+// Kuvo restarts and the turn goes on, its agent a while in getting there: the message waits for
+// it, and stands where it's read, below what the agent did before.
+#[tokio::test]
+async fn one_unread_as_its_turn_is_taken_up_again_stands_where_its_read() {
+    for ends_unread in [false, true] {
+        let mut case = Case::new().await;
+        let id = case.under_way("ses_goes_on", None).await;
+        let sent = case.taken(&id, "also this").await;
+        let turn = case.with(|script| script.turns[0].0.clone());
+        let handover = case.runs.hand_over([id.clone()].into_iter().collect()).await.unwrap();
+        let opening = Arc::new(Notify::new());
+        case.with(|script| script.opening = Some(opening.clone()));
+        let note = serde_json::from_value::<TurnNote>(json!({"session": id, "from": 0, "turn": turn})).unwrap();
+        let provider = kuvo_agents::accounts::Provider::parse("codex-cli").unwrap();
+        let adopted = vec![kuvo_agents::runtime::AdoptedTurn { provider, note }];
+        case.store = SessionStore::new(case.root.join("agents/sessions"));
+        let next = start_after(&case.root, &case.store, &case.script, AgentKind::Codex, Update { adopted, handover: Some(handover) }).await;
+        let _before = std::mem::replace(&mut case.runs, next);
+        // (Kept, so that the turn ends only here: the process before is gone by then.)
+        let _its_end = case.with(|script| std::mem::take(&mut script.release));
+        case.events = case.runs.events();
+        // (What waits is looked at again a second after a start.)
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(case.shape(&id).await, ["> first", "working"], "settled before its turn went on");
+        assert_eq!(case.inbox(&id).await.len(), 1);
+        opening.notify_one();
+        until("the turn goes on", || case.with(|script| script.spoke) == 2).await;
+        case.says([tool("make", false), tool("make", true)]).await;
+        if ends_unread {
+            case.release(Outcome::Succeeded);
+            case.settled(&id, 1).await;
+            assert_eq!(case.shape(&id).await, ["> first", "working [shell]", "> also this", "succeeded"]);
+        } else {
+            case.says([read(&sent, MessageRead::Now), step(), text("On it.")]).await;
+            case.release(Outcome::Succeeded);
+            case.settled(&id, 1).await;
+            assert_eq!(case.shape(&id).await, ["> first", "working [shell]", "> also this", "On it.", "succeeded"]);
+        }
+        case.with(|script| script.opening = None);
+        assert_eq!(case.told_next(&id, "also this").await, ends_unread);
+    }
+}
+
+// Editing a message sent during a turn takes back what its agent did once it read it, and nothing
+// that stands above it: not what it changed between your sending it and its reading it.
+#[tokio::test]
+async fn editing_one_takes_back_only_what_came_after_it_was_read() {
+    for says in [None, Some(MessageRead::AfterStep)] {
+        let mut case = Case::new().await;
+        let (id, project) = case.in_project("ses_edits", says).await;
+        let notes = project.join("notes.txt");
+        case.says([tool("one", false)]).await;
+        let sent = case.taken(&id, "also this").await;
+        std::fs::write(&notes, "above").unwrap();
+        case.says([tool("one", true)]).await;
+        match says {
+            None => case.says([read(&sent, MessageRead::Now), step()]).await,
+            Some(_) => case.says([step(), thinks("And that.")]).await,
+        }
+        case.offers(&id, &["first", "also this"]).await;
+        case.says([tool("two", false)]).await;
+        std::fs::write(&notes, "below").unwrap();
+        std::fs::write(project.join("new.txt"), "below").unwrap();
+        case.says([tool("two", true), text("Done.")]).await;
+        case.release(Outcome::Succeeded);
+        case.settled(&id, 1).await;
+        case.offers(&id, &["first", "also this"]).await;
+        let status = case.runs.revert_status(&id, &sent).await.unwrap();
+        assert_eq!((&status["canRestoreFiles"], &status["paths"]), (&json!(true), &json!(["new.txt", "notes.txt"])), "{says:?}: {status}");
+        case.edits(&id, &sent).await;
+        case.settled(&id, 1).await;
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "above", "{says:?}");
+        assert!(!project.join("new.txt").exists());
+        assert_eq!(case.shape(&id).await[..3], ["> first", "working [shell]", "> other words"]);
+    }
+}
+
+// One never read has nothing of its own to take back, and those before it can still be undone to.
+#[tokio::test]
+async fn editing_one_never_read_takes_nothing_back() {
+    for late in [false, true] {
+        let mut case = Case::new().await;
+        let (id, project) = case.in_project("ses_edits_unread", None).await;
+        let notes = project.join("notes.txt");
+        let gate = Arc::new(Notify::new());
+        let sent = if late {
+            case.with(|script| script.gate = Some(gate.clone()));
+            let sent = case.send(&id, "also this", Delivery::Steer).await;
+            until("the handoff", || case.with(|script| script.asked) == 1).await;
+            sent
+        } else {
+            case.taken(&id, "also this").await
+        };
+        case.says([tool("one", false)]).await;
+        std::fs::write(&notes, "above").unwrap();
+        case.says([tool("one", true)]).await;
+        case.runs.interrupt(id.clone()).await.unwrap();
+        case.settled(&id, 1).await;
+        if late {
+            // (Its row came with its turn over: nobody can say what the files were.)
+            gate.notify_one();
+            line_until(&case, &id, "it's settled", |line| line.is_empty()).await;
+            case.offers(&id, &["first"]).await;
+            let status = case.runs.revert_status(&id, &sent).await.unwrap();
+            assert_eq!(status["canRestoreFiles"], false);
+            assert!(status["warning"].as_str().unwrap().starts_with("Kuvo can't tell what the files were"), "{status}");
+        } else {
+            case.offers(&id, &["first", "also this"]).await;
+            case.edits(&id, &sent).await;
+            case.settled(&id, 1).await;
+        }
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "above");
+        case.edits(&id, "msg_test00000001").await;
+        turn_idle(&mut case.events, &id).await;
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "start");
+    }
 }
 
 // One left in the line that nobody can settle any more is yours to take out.
