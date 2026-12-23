@@ -30,7 +30,7 @@ use crate::session_menu::{PopoverAnchor, row_anchored_popover};
 use crate::time;
 use crate::workspace::{Lists, Workspace};
 
-actions!(sidebar, [WalkNext, WalkPrevious, WalkOpen, WalkLeave, FocusSearch]);
+actions!(sidebar, [WalkNext, WalkPrevious, WalkOpen, WalkLeave, WalkUnfold, WalkFold, FocusSearch]);
 
 /// Default width of an area's sidebar.
 pub const WIDTH: f32 = 272.;
@@ -56,7 +56,8 @@ pub(crate) fn visible_width(width: Pixels) -> Pixels {
     if compact_bots(width) { px(COMPACT_WIDTH) } else { width }
 }
 
-/// How many of a project's sessions show before "Show more".
+/// How many of a project's sessions show before "Show more", and of a session's sub-sessions
+/// before "Show all".
 pub const SHOWN: usize = 6;
 /// What Chats' fold and "Show all" go by, beside the projects' folders (never a folder's path).
 pub const CHATS: &str = "chats";
@@ -83,6 +84,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", WalkPrevious, list),
         KeyBinding::new("enter", WalkOpen, list),
         KeyBinding::new("escape", WalkLeave, list),
+        KeyBinding::new("right", WalkUnfold, list),
+        KeyBinding::new("left", WalkFold, list),
         KeyBinding::new("down", WalkNext, search),
         KeyBinding::new("up", WalkPrevious, search),
         KeyBinding::new("enter", WalkOpen, search),
@@ -108,10 +111,13 @@ pub enum Line {
     /// A project header in the archived filter list (folder + name, non-collapsible).
     ArchivedProject { directory: String, title: String },
     /// A session; `section` tells apart the section where it shows (`project`, `chat`, `found`,
-    /// `archived-project`, `archived-chat`), `nested`: under its project.
+    /// `archived-project`, `archived-chat`, `sub`: under the session it's a sub-session of),
+    /// `nested`: under its project.
     Session { id: String, section: &'static str, nested: bool },
     /// "Show N more" under a project or Chats.
     More(String),
+    /// "Show all N" under a session's first sub-sessions.
+    AllSubs(String),
     /// "Show fewer" under a list "Show more" opened.
     Fewer(String),
     /// Why a list's next sessions couldn't be shown, under it.
@@ -128,7 +134,7 @@ impl Line {
     /// Whether the keyboard stops on it.
     pub fn walkable(&self) -> bool {
         // (Chats' header folds them, as a project's row does.)
-        matches!(self, Line::Project(_) | Line::Header("Chats") | Line::Session { .. } | Line::More(_) | Line::Fewer(_) | Line::Found { .. } | Line::Needs { .. })
+        matches!(self, Line::Project(_) | Line::Header("Chats") | Line::Session { .. } | Line::AllSubs(_) | Line::More(_) | Line::Fewer(_) | Line::Found { .. } | Line::Needs { .. })
     }
 
     /// What it's known by while the list changes under it.
@@ -137,6 +143,7 @@ impl Line {
             Line::Project(directory) => format!("project:{directory}"),
             Line::ArchivedProject { directory, .. } => format!("archived-project:{directory}"),
             Line::Session { id, section, .. } => format!("session-{section}:{id}"),
+            Line::AllSubs(id) => format!("all-subs:{id}"),
             Line::More(directory) => format!("more:{directory}"),
             Line::Fewer(directory) => format!("fewer:{directory}"),
             Line::PageFailed { directory, .. } => format!("page-failed:{directory}"),
@@ -179,19 +186,40 @@ fn unread_hidden_under(workspace: &Workspace, key: &str) -> bool {
     let sidebar = workspace.listing().sidebar();
     let all = if key == CHATS { sidebar.chats.clone() } else { sidebar.projects.iter().find(|group| group.directory == key).map(|group| group.sessions.clone()).unwrap_or_default() };
     let shown = listed_roots(workspace, key, &all);
-    targets.any(|target| !shown.contains(&target.root))
+    // (One listed under a session that shows is there, or said by that one's own mark.)
+    let listing = workspace.listing();
+    targets.any(|target| !shown.iter().any(|root| *root == target.root || listing.sub_sessions(root).contains(&target.root)))
 }
 
-/// Whether a shown conversation's subagent is unread but not listed under it (one at work or
-/// waiting on you is): the conversation's own row carries the mark.
-fn unread_subagent_hidden(workspace: &Workspace, id: &str) -> bool {
-    let opened = workspace.opened();
-    let mut targets = workspace.listing().unread_sessions().iter().filter(|target| target.root == id && target.session != id && opened != Some(target.session.as_str())).peekable();
-    if targets.peek().is_none() {
-        return false;
+/// What `subs`, sub-sessions of `lead` that aren't listed under it now, have to say: one waiting on
+/// you (unless that's said on top already), one at work, or a new reply. The row over them carries
+/// it.
+fn unlisted_mark(workspace: &Workspace, lead: &str, subs: &[String]) -> Option<(Dot, &'static str)> {
+    let listing = workspace.listing();
+    let any = |holds: &dyn Fn(&str, &Facts) -> bool| subs.iter().any(|id| listing.facts(id).is_some_and(|facts| holds(id, facts)));
+    if !needs_you(workspace, lead) && any(&|id, facts| facts.asked.is_some() && !needs_you(workspace, id)) {
+        Some((Dot::NeedsYou, "A sub-session is waiting on you"))
+    } else if any(&|_, facts| facts.is_at_work() && facts.asked.is_none()) {
+        Some((Dot::AtWork, "A sub-session is at work"))
+    } else if any(&|id, _| listing.session_unread(id) && workspace.opened() != Some(id)) {
+        Some((Dot::New, "A sub-session has a new reply"))
+    } else {
+        None
     }
-    let listed = subagent_lines(workspace, id);
-    targets.any(|target| !listed.iter().any(|line| matches!(line, Line::Session { id, .. } if *id == target.session)))
+}
+
+/// Session `id`'s sub-sessions that aren't listed under it now: all of them while it's folded, and
+/// those past "Show all" where it isn't.
+fn unlisted_subs(workspace: &Workspace, id: &str) -> Vec<String> {
+    let listing = workspace.listing();
+    if !workspace.lists_sub_sessions() {
+        let listed = subagent_lines(workspace, id);
+        let subagents = listing.facts(id).and_then(|facts| facts.subagents.as_deref()).unwrap_or_default();
+        return subagents.iter().filter(|sub| !listed.iter().any(|line| matches!(line, Line::Session { id, .. } if id == *sub))).cloned().collect();
+    }
+    let subs = listing.sub_sessions(id);
+    let listed = if !workspace.is_unfolded(id) { 0 } else if workspace.shows_all_subs(id) { subs.len() } else { subs.len().min(SHOWN) };
+    subs[listed..].to_vec()
 }
 
 /// The mark on a row that holds an unread conversation out of sight, as a session's own is drawn.
@@ -242,7 +270,8 @@ fn waiting_hidden_under(workspace: &Workspace, directory: &str, asking: usize) -
     let shown = listed_roots(workspace, directory, &all);
     let seen = listing.needs_you().iter().map(|needs| needs.session.as_str())
         .filter(|id| listing.facts(id).is_some_and(|facts| facts.project.as_deref() == Some(directory)))
-        .filter(|id| needs_you(workspace, id) || shown.iter().any(|root| root == id || subagent_lines(workspace, root).iter().any(|line| matches!(line, Line::Session { id: sub, .. } if sub == id))))
+        // (A sub-session's is on its session's row while it's folded.)
+        .filter(|id| needs_you(workspace, id) || shown.iter().any(|root| root == id || listing.sub_sessions(root).iter().any(|sub| sub == id)))
         .count();
     asking > seen
 }
@@ -284,7 +313,11 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
         let shown = listed_roots(workspace, &group.directory, &group.sessions);
         for id in &shown {
             lines.push(Line::Session { id: id.clone(), section: "project", nested: true });
-            lines.extend(subagent_lines(workspace, id));
+            if workspace.lists_sub_sessions() {
+                lines.extend(sub_lines(workspace, id));
+            } else {
+                lines.extend(subagent_lines(workspace, id));
+            }
         }
         lines.extend(list_end(workspace, &group.directory));
     }
@@ -293,7 +326,11 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
     {
         lines.push(Line::Header("Chats"));
         if !workspace.is_collapsed(CHATS) {
-            lines.extend(listed_roots(workspace, CHATS, &sidebar.chats).into_iter().map(|id| Line::Session { id, section: "chat", nested: false }));
+            for id in listed_roots(workspace, CHATS, &sidebar.chats) {
+                let subs = sub_lines(workspace, &id);
+                lines.push(Line::Session { id, section: "chat", nested: false });
+                lines.extend(subs);
+            }
             if workspace.project_list(CHATS).is_some() {
                 lines.extend(list_end(workspace, CHATS));
             } else if sidebar.chats.len() > SHOWN {
@@ -320,8 +357,31 @@ fn list_end(workspace: &Workspace, key: &str) -> Vec<Line> {
     lines
 }
 
-/// A session's subagents, under it: while it or one of them is open, each of them; else those at
-/// work or waiting on you. In its box's order.
+/// An unfolded session's sub-sessions, under it in its box's order: the first few, then "Show all".
+fn sub_lines(workspace: &Workspace, id: &str) -> Vec<Line> {
+    if !workspace.is_unfolded(id) {
+        return Vec::new();
+    }
+    let subs = workspace.listing().sub_sessions(id);
+    let all = workspace.shows_all_subs(id) || subs.len() <= SHOWN;
+    let shown = if all { subs.len() } else { SHOWN };
+    let mut lines: Vec<Line> = subs[..shown].iter().map(|sub| Line::Session { id: sub.clone(), section: "sub", nested: true }).collect();
+    if !all {
+        lines.push(Line::AllSubs(id.to_owned()));
+    }
+    lines
+}
+
+/// Where the session is that the sub-session (or "Show all") at `at` is under.
+pub(crate) fn lead_line(lines: &[Line], at: usize) -> Option<usize> {
+    let under = |line: &Line| matches!(line, Line::Session { section: "sub", .. } | Line::AllSubs(_));
+    under(lines.get(at)?).then(|| lines[..at].iter().rposition(|line| !under(line))).flatten()
+}
+
+/// COMPAT(2027-06-22): A box before `sessions.sub-sessions` says only a session's subagents. They
+/// show under it by themselves, as before: while it or one of them is open, each of them; else
+/// those at work or waiting on you.
+/// Goes when every supported box has `sessions.sub-sessions`.
 fn subagent_lines(workspace: &Workspace, id: &str) -> Vec<Line> {
     let listing = workspace.listing();
     let Some(subagents) = listing.facts(id).and_then(|facts| facts.subagents.as_ref()) else { return Vec::new() };
@@ -330,7 +390,7 @@ fn subagent_lines(workspace: &Workspace, id: &str) -> Vec<Line> {
     subagents
         .iter()
         .filter(|sub| open || listing.facts(sub).is_some_and(Facts::is_ongoing))
-        .map(|sub| Line::Session { id: sub.clone(), section: "subagent", nested: true })
+        .map(|sub| Line::Session { id: sub.clone(), section: "sub", nested: true })
         .collect()
 }
 
@@ -419,6 +479,8 @@ pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         .on_action(cx.listener(|this, _: &WalkPrevious, window, cx| this.walk(-1, window, cx)))
         .on_action(cx.listener(|this, _: &WalkOpen, window, cx| this.open_walked(window, cx)))
         .on_action(cx.listener(|this, _: &WalkLeave, window, cx| this.leave_walk(window, cx)))
+        .on_action(cx.listener(|this, _: &WalkUnfold, _, cx| this.unfold_walked(cx)))
+        .on_action(cx.listener(|this, _: &WalkFold, _, cx| this.fold_walked(cx)))
         .flex()
         .flex_col()
         .size_full()
@@ -724,6 +786,21 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             crate::shot_points::capture(selector.clone(), div().debug_selector(move || selector).child(header)).into_any_element()
         }
         Line::Session { id, section, .. } => session_row(workspace, id, section, cursor, cx),
+        Line::AllSubs(lead) => {
+            let label = format!("Show all {}", workspace.listing().sub_sessions(lead).len());
+            let mark = unlisted_mark(workspace, lead, &unlisted_subs(workspace, lead)).map(|(dot, words)| dot.mark(format!("all-subs-mark-{lead}"), Some(words.into()), cx));
+            let selector = format!("all-subs-{lead}");
+            let all = lead.clone();
+            let mut row = NavRow::new(SharedString::from(selector.clone()), label)
+                .leading(div())
+                .muted(true)
+                .cursor(cursor)
+                .on_click(cx.listener(move |this, _, _, cx| this.show_all_subs(&all, cx)));
+            if let Some(mark) = mark {
+                row = row.trailing(mark);
+            }
+            div().debug_selector(move || selector).child(row).into_any_element()
+        }
         Line::More(key) | Line::Fewer(key) if key == NEEDS => {
             let more = workspace.listing().needs_you().len().saturating_sub(NEEDS_SHOWN);
             let (selector, label) = match line {
@@ -785,11 +862,11 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
     };
     // Under a project, a row's mark sits below the folder and its words below the project's name.
     let words_only = matches!(line, Line::Empty(_) | Line::PageFailed { .. });
-    // (A subagent sits under the session that started it, a step further in.)
-    let subagent = matches!(line, Line::Session { section: "subagent", .. });
+    // (A sub-session sits under its session, a step further in.)
+    let sub = matches!(line, Line::Session { section: "sub", .. } | Line::AllSubs(_));
     div()
         .pb(space::S0_5)
-        .child(div().when(subagent, |d| d.pl(space::S4)).when(words_only, |d| d.pl(PAST_MARK)).child(row))
+        .child(div().when(sub, |d| d.pl(space::S4)).when(words_only, |d| d.pl(PAST_MARK)).child(row))
         .into_any_element()
 }
 
@@ -935,8 +1012,17 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     });
     let stalled = stalled.filter(|stalled| stalled.warning);
     let asked = facts.as_ref().is_some_and(|facts| facts.asked.is_some());
-    // (Its own reply, or one of its subagents' not listed under it.)
-    let unread = workspace.listing().session_unread(id) || (section != "subagent" && unread_subagent_hidden(workspace, id));
+    // Its sub-sessions, where it lists them under it (one level: never a sub-session's own), and
+    // what those out of sight have to say.
+    let folds = matches!(section, "project" | "chat");
+    let subs = if folds { workspace.listing().sub_sessions(id).len() } else { 0 };
+    let unfolded = subs > 0 && workspace.is_unfolded(id);
+    let under = if folds { unlisted_mark(workspace, id, &unlisted_subs(workspace, id)) } else { None };
+    // (What only a sub-session does is said by that one's own mark, or in `under`'s words.)
+    let any_sub = |holds: fn(&Facts) -> bool| subs > 0 && workspace.listing().sub_sessions(id).iter().any(|sub| workspace.listing().facts(sub).is_some_and(holds));
+    let asks = asked && !(facts.as_ref().is_some_and(|facts| facts.child_ask == Some(true)) && any_sub(|sub| sub.asked.is_some()));
+    let works = running && !(facts.as_ref().is_some_and(|facts| facts.child_only == Some(true)) && any_sub(Facts::is_at_work));
+    let unread = workspace.listing().session_unread(id);
     let pinned = facts.as_ref().is_some_and(Facts::is_pinned);
     let archived = facts.as_ref().is_some_and(Facts::is_archived);
     let unsent = workspace.is_unsent(id);
@@ -970,6 +1056,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         None => fg,
     };
 
+    let dot = |dot: Dot, cx: &App| row_bg.map_or_else(|| dot.row(cx), |bg| dot.row_on(bg, cx));
     // (Each mark says what it means on hover, in the words the bots' marks use.)
     let (leading, means): (AnyElement, Option<SharedString>) = if unsent {
         (status_dot(on_row(c.danger, APCA_MARK)).into_any_element(), Some("Not sent yet".into()))
@@ -978,23 +1065,42 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
             Icon::new(IconName::Warning).size(IconSize::Nav).color(on_row(c.warning, APCA_MARK)).into_any_element(),
             Some(SharedString::from(stalled.words().to_owned())),
         )
-    } else if asked && !on_top {
-        (row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx)), Some(Dot::NeedsYou.words().into()))
-    } else if running && !asked {
+    } else if asks && !on_top {
+        (dot(Dot::NeedsYou, cx), Some(Dot::NeedsYou.words().into()))
+    } else if let Some((_, words)) = under.filter(|(under, _)| *under == Dot::NeedsYou) {
+        (dot(Dot::NeedsYou, cx), Some(words.into()))
+    } else if works && !asked {
         let means = quiet.map_or_else(|| SharedString::from(Dot::AtWork.words()), SharedString::from);
         let selector = format!("at-work-{section}-{id}");
-        let dot = row_bg.map_or_else(|| Dot::AtWork.row(cx), |bg| Dot::AtWork.row_on(bg, cx));
-        (div().debug_selector(move || selector).child(dot).into_any_element(), Some(means))
+        (div().debug_selector(move || selector).child(dot(Dot::AtWork, cx)).into_any_element(), Some(means))
+    } else if let Some((_, words)) = under.filter(|(under, _)| *under == Dot::AtWork) {
+        (dot(Dot::AtWork, cx), Some(words.into()))
     } else if unread && !selected && !asked {
-        (row_bg.map_or_else(|| Dot::New.row(cx), |bg| Dot::New.row_on(bg, cx)), Some("New reply".into()))
+        (dot(Dot::New, cx), Some("New reply".into()))
+    } else if let Some((_, words)) = under {
+        (dot(Dot::New, cx), Some(words.into()))
     } else if pinned {
         (Icon::new(IconName::Pin).size(IconSize::Nav).color(on_row(if selected { c.icon_on } else { c.text_faint }, APCA_FAINT)).into_any_element(), Some("Pinned".into()))
     } else {
         (div().into_any_element(), None)
     };
+    // The arrow that folds its sub-sessions takes the mark's place under the pointer or the
+    // keyboard. With no mark there, it rests on the open session's row and on an unfolded one.
+    let pointed = is_hovered || menu_open || popover.is_some() || cursor;
+    let fold = (subs > 0 && (pointed || (means.is_none() && (unfolded || workspace.opened() == Some(id))))).then(|| {
+        let label = format!("{} {subs} sub-session{}", if unfolded { "Hide" } else { "Show" }, if subs == 1 { "" } else { "s" });
+        // (The mark can't be pointed at while the arrow covers it: the arrow says it too.)
+        let tooltip = match &means {
+            Some(means) if means.as_ref() != "Pinned" => format!("{label} · {means}"),
+            _ => label.clone(),
+        };
+        (label, tooltip)
+    });
+    let marked = under.filter(|(_, words)| fold.is_none() && means.as_ref().is_some_and(|means| means.as_ref() == *words)).map(|(dot, _)| format!("under-{dot:?}-{id}"));
     let leading: AnyElement = match means {
         Some(words) => div()
             .id(SharedString::from(format!("mark-{section}-{id}")))
+            .when_some(marked, |d, selector| d.debug_selector(move || selector))
             .flex()
             .items_center()
             .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx))
@@ -1090,14 +1196,20 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
             }
         }))
         .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)));
+    let row = match fold {
+        Some((label, tooltip)) => {
+            let lead = id.to_owned();
+            row.fold(unfolded, label, tooltip, cx.listener(move |this, _, _, cx| this.toggle_subs(&lead, cx)))
+        }
+        None => row,
+    };
 
     let with_menu = ContextMenuArea::new(SharedString::from(format!("ctx-{row_key}")), row, move |window, cx| {
         workspace_handle.update(cx, |workspace, cx| workspace.open_row_menu(&menu_session, &menu_key, window, cx))
     })
     .with_handle(menu_handle);
 
-    div()
-        .relative()
+    crate::shot_points::capture(row_key, div().relative())
         .debug_selector(move || row_key_id)
         .child(with_menu)
         .children(popover)
