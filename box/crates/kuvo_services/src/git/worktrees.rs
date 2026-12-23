@@ -67,6 +67,16 @@ impl Tree {
         view
     }
 
+    /// Its record as clients read it: only what their routes know, whatever else is kept of it.
+    fn as_told(&self) -> Value {
+        let mut record = json!(self);
+        if let Some(fields) = record.as_object_mut() {
+            const KNOWN: [&str; 9] = ["project", "root", "folder", "branch", "base", "made", "prefix", "used", "restored"];
+            fields.retain(|name, _| KNOWN.contains(&name.as_str()));
+        }
+        record
+    }
+
     fn folder(&self) -> &Path {
         self.folder.as_deref().unwrap_or(&self.root)
     }
@@ -601,7 +611,7 @@ impl Owner {
         let mut worktrees = Vec::new();
         for tree in records.worktrees {
             if raw {
-                worktrees.push(json!(tree));
+                worktrees.push(tree.as_told());
                 continue;
             }
             let mut view = tree.view(&rows);
@@ -725,7 +735,7 @@ impl Owner {
         let _inside = self.engine.folders().enter(&folder).await.map_err(|error| conflict(error.to_string()))?;
         let place = Place::of(&folder);
         let back = read(&self.home)?.worktrees.into_iter().find(|tree| Place::of(&tree.root) == place || Place::of(tree.folder()) == place);
-        back.map(|tree| json!(tree)).ok_or_else(not_restorable)
+        back.map(|tree| tree.as_told()).ok_or_else(not_restorable)
     }
 
     /// Names the branches Kuvo made after what their sessions are about.

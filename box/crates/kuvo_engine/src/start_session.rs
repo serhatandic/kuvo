@@ -1706,7 +1706,10 @@ struct Tree {
     project: PathBuf,
     root: PathBuf,
     folder: PathBuf,
+    /// As clients are told of it.
     record: Value,
+    /// Kuvo's own mark in it, only kept.
+    mark: String,
 }
 
 async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<Tree, Refusal> {
@@ -1796,6 +1799,7 @@ async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<
         root,
         folder,
         record: Value::Null,
+        mark: String::new(),
     };
     if engine
         .worktree_git(
@@ -1897,7 +1901,8 @@ async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<
         undo_tree(engine, &tree).await;
         return Err(failed("Kuvo couldn't mark it as its own.".into()));
     };
-    tree.record = json!({ "project": project, "mark": mark, "root": tree.root, "folder": tree.folder,
+    tree.mark = mark;
+    tree.record = json!({ "project": project, "root": tree.root, "folder": tree.folder,
         "branch": branch, "made": branch, "prefix": prefix });
     if let Some(base) = base {
         tree.record["base"] = json!(base);
@@ -1931,7 +1936,12 @@ fn clean_branch_prefix(given: &str) -> String {
 }
 
 async fn store_tree(engine: &Engine, tree: &Tree, keep: bool) -> std::io::Result<()> {
-    let (root, new) = (tree.root.clone(), keep.then(|| tree.record.clone()));
+    let root = tree.root.clone();
+    let new = keep.then(|| {
+        let mut kept = tree.record.clone();
+        kept["mark"] = json!(tree.mark);
+        kept
+    });
     change_records(engine, move |record| {
         if record.is_object() && record.get("worktrees").is_none() {
             record["worktrees"] = json!([]);

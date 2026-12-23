@@ -124,6 +124,9 @@ test("the first worktree leaves staged files alone, followers see it and its las
     here.agents.seed(id, { directory: tree.folder });
     const records = () => JSON.parse(fs.readFileSync(path.join(here.home, "box", "worktrees.json"), "utf8"));
     await until(() => records().worktrees.some(row => row.root === tree.root && row.used), "the worktree to be used");
+    // (Kuvo's own mark is kept with it, and told to no one.)
+    assert.ok(records().worktrees[0].mark);
+    for (const told of [tree, visible.worktrees[0]]) assert.equal("mark" in told, false);
     write(path.join(tree.root, "draft.txt"), "No session will use this\n");
     const removed = await request(record, "DELETE", "kuvo/sessions/" + id, undefined, { "x-kuvo-from": "app" }, 30000);
     assert.equal(removed.status, 200, removed.text);
