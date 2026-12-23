@@ -475,7 +475,18 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         ));
         note
     };
+    let suggested_title = suggested.map(|item| format!("Let {who} use {}?", item.name));
+    let form = add_api_key.as_ref().or(add_item.as_ref().map(|offer| &offer.form));
+    let asks = match ask.kind {
+        AskKind::Use if ask.command.is_some() => format!("Let {who} use {} for this command?", quoted(&ask.item_names)),
+        AskKind::Use => format!("Let {who} use {}?", ask.item_name.as_ref().map_or_else(|| "an item".into(), |name| format!("“{name}”"))),
+        AskKind::Item => suggested_title.clone().or_else(|| form.map(|form| form.title.clone())).unwrap_or_else(|| title.clone()),
+    };
+    // (What's typed into the form is kept or not: nothing is allowed that was there before.)
+    let shown = serde_json::json!({ "title": asks, "about": "vault", "waits": !ask.posted(), "why": ask.why.as_deref().unwrap_or_default(),
+        "no": if form.is_some() { "Don’t Add" } else { "Don’t Allow" } });
     VaultCard {
+        shown: serde_json::from_value(shown).ok(),
         id: ask.id.clone(),
         kind: vault_kind(),
         session,
@@ -487,7 +498,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
         note: nullable(note),
         posted: ask.posted().then_some(true),
         suggested_item: suggested.map(|item| item.id.clone()),
-        suggested_title: suggested.map(|item| format!("Let {who} use {}?", item.name)),
+        suggested_title,
         add_api_key,
         add_item,
         choices,
@@ -518,18 +529,18 @@ fn inline_offer(ask: &Question, who: &str, taken: &HashSet<String>) -> Option<Ad
         username_label: (kind == Input::SignIn).then(|| "Username (optional)".into()),
         form: Form {
             name,
-            title: format!("Let {who} use {need} once?"),
+            title: format!("Add {need} for {who}?"),
             placeholder: placeholder.into(),
             save_as: "Save in Vault as".into(),
             rename: "Rename".into(),
             done: "Done".into(),
             only_here: super::ADD_ONLY_HERE,
             storage: if super::ADD_ONLY_HERE {
-                "Kuvo will keep this item only on this computer."
+                "Goes into this computer’s Vault, never into the chat."
             } else {
-                "Kuvo will keep this item on all your computers."
+                "Goes into your Vault, never into the chat."
             }.into(),
-            save: "Save and Allow Once".into(),
+            save: "Add and Allow".into(),
             save_failed: "Kuvo couldn’t confirm the save. Check Vault before trying again.".into(),
             answer_failed: "The item is saved. Check the request in Vault to see if it still needs an answer.".into(),
         },

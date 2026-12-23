@@ -78,12 +78,15 @@ impl AskCard {
         let offer = self.key_offer();
         let entry = self.key.as_ref().zip(offer.as_ref());
         let selected = self.saved.selected(vault).is_some();
+        let mut shown = self.says();
         let title = match &self.saved {
-            Saved::Initial if selected => vault.suggested_title.as_ref().unwrap_or(&vault.title),
+            // (With no Vault on this computer, there are no fields here to add it with.)
+            Saved::Initial if selected || entry.is_some() || offer.is_none() => &shown.title,
             Saved::Search { .. } | Saved::Picked(_) => &vault.title,
             _ => entry.map_or(&vault.title, |(_, offer)| &offer.form.title),
         };
-        let mut frame = self.frame(SharedString::from(title.clone()), vault.message.clone(), window, cx);
+        shown.title = title.clone();
+        let mut frame = self.frame(&shown, window, cx);
         // The command it would run with them, its long lines wrapped (nothing to scroll to), folded
         // to its first lines as drawn with a button that shows it whole.
         if let Some(command) = &vault.command {
@@ -120,16 +123,17 @@ impl AskCard {
         }
         if let Some(((fields, offer), _)) = entering {
             frame = frame.part(fields.draw(&offer.form, self.answering.is_some(), cx));
-            if self.failure().is_none() {
-                frame = frame.said(None, offer.form.storage.clone());
-            }
         }
-        frame = self.with_failure(frame);
-        if vault.choices.iter().any(|choice| choice.item.is_some()) {
+        let (said, trouble) = self.with_trouble(frame);
+        frame = said;
+        if !trouble && let Some(((_, offer), _)) = entering {
+            frame = frame.said(None, offer.form.storage.clone());
+        }
+        if !self.is_taken_back() && vault.choices.iter().any(|choice| choice.item.is_some()) {
             frame = frame.aside(self.saved_link(selected && entry.is_some(), cx));
         }
         match entering {
-            Some(((fields, offer), reject)) => self.save_buttons(frame, fields, &offer.form, &reject.title, cx),
+            Some(((fields, offer), reject)) => self.save_buttons(frame, fields, &offer.form, shown.no.as_deref().unwrap_or(&reject.title), cx),
             None => self.answers(frame, &choices, cx),
         }
     }
@@ -161,7 +165,7 @@ impl AskCard {
         let presentation = self.presentation;
         let label = if change { "Use a Different Item or Add a New One…" } else { "Use a Saved Item…" };
         self.button("ask-saved", label).ghost().label_color(cx.theme().colors.text_muted)
-            .disabled(self.answering.is_some())
+            .disabled(self.still())
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.presentation != presentation { return; }
                 if change {

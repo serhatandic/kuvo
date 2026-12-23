@@ -159,8 +159,9 @@ impl AskCard {
     }
 
     pub fn accept_proposal(&mut self, cx: &mut Context<Self>) {
+        if self.still() { return; }
         let (Some(proposal), Some(proposing)) = (self.proposal().cloned(), &mut self.proposing) else { return };
-        if proposal.accept.is_none() || self.answering.is_some() {
+        if proposal.accept.is_none() {
             return;
         }
         let edited = proposing.edited(cx);
@@ -173,10 +174,8 @@ impl AskCard {
     }
 
     pub fn turn_down_proposal(&mut self, cx: &mut Context<Self>) {
+        if self.still() { return; }
         let (Some(version), Some(proposing)) = (self.proposal().map(|proposal| proposal.version.clone()), &mut self.proposing) else { return };
-        if self.answering.is_some() {
-            return;
-        }
         proposing.yes = false;
         self.answer(Answer::turn_down(&version), cx);
         self.proposal_answering(cx);
@@ -195,7 +194,7 @@ impl AskCard {
     pub(super) fn proposal_refused(&mut self, error: &kuvo_box::Error, cx: &mut Context<Self>) {
         self.proposal_answering(cx);
         let Some(refusal) = error.refusal() else { return };
-        self.failed = Some(refusal.message.clone());
+        self.failed = Some(refusal.message.clone().into());
         let Some(proposing) = &mut self.proposing else { return };
         let Some(key) = refusal.field.clone() else { return };
         let Some(field) = proposing.field(&key).cloned() else { return };
@@ -210,12 +209,10 @@ impl AskCard {
 
     pub(super) fn proposal_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let proposal = self.proposal()?.clone();
-        let title = match self.shown()? {
-            Ask::Other { title, .. } => title.clone(),
-            _ => return None,
-        };
-        let failed = self.failure();
-        let busy = self.answering.is_some();
+        let says = self.says();
+        let title = says.title.clone();
+        let failed = self.failure().is_some();
+        let (busy, rests) = (self.answering.is_some(), self.rests());
         let presentation = self.presentation;
         let proposing = self.proposing.as_mut()?;
         if let Some(wanted) = proposing.focus.take() {
@@ -237,7 +234,7 @@ impl AskCard {
             Some(div().w_full().debug_selector(move || selector).child(field).into_any_element())
         };
         let head = proposal.changes.iter().find(|change| change.style == ProposedStyle::Title).and_then(field_of).unwrap_or_else(|| div().child(title).into_any_element());
-        let mut card = self.framed("proposal", head, proposal.line.clone(), window, cx);
+        let mut card = self.framed("proposal", head, &says, window, cx);
         let shown: Vec<&Proposed> = proposal.changes.iter().filter(|change| whole || !change.same).collect();
         let bands = shown.iter().filter(|change| change.style == ProposedStyle::Diff).count();
         for change in shown {
@@ -270,10 +267,10 @@ impl AskCard {
         }
 
         // What went wrong comes first, then what has changed, then what a yes means.
-        let went_wrong = failed.is_some();
-        if let Some(why) = failed {
-            card = card.said(Some(kuvo_ui::Tone::Error), why);
-        } else {
+        let trouble;
+        (card, trouble) = self.with_trouble(card);
+        if self.is_taken_back() { return Some(self.closes(card, cx).into_any_element()); }
+        if !trouble {
             if let Some(note) = proposal.note.clone() {
                 card = card.said(Some(kuvo_ui::Tone::Warning), note);
             }
@@ -281,6 +278,8 @@ impl AskCard {
                 card = card.said(None, warning);
             } else if let Some(by_hand) = proposal.by_hand.clone().filter(|_| edited) {
                 card = card.said(None, by_hand);
+            } else if let Some(note) = says.note.clone() {
+                card = card.said(None, note);
             }
         }
         let button = |id: &str, label: String| self.button(id, label);
@@ -289,7 +288,7 @@ impl AskCard {
             div().debug_selector(move || selector).child(button)
         };
         if let Some(reject) = proposal.reject.clone() {
-            card = card.action(placed("proposal-reject", button("proposal-reject", reject).ghost().loading(busy && !proposing.yes).in_place().disabled(busy && proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
+            card = card.action(placed("proposal-reject", button("proposal-reject", reject).ghost().loading(busy && !proposing.yes).in_place().disabled(rests || busy && proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
                 if this.presentation == presentation { this.turn_down_proposal(cx); }
             }))));
         }
@@ -297,10 +296,10 @@ impl AskCard {
             card = card.action(placed("proposal-edit", button("proposal-edit", edit).outlined().disabled(busy).on_click(cx.listener(|this, _, _, cx| this.edit_proposal(cx)))));
         }
         if let Some(accept) = proposal.accept.clone().filter(|_| proposal.by_hand.is_none() || edited || busy) {
-            let label = if went_wrong && proposing.refused.is_none() { "Try Again".to_owned() } else { accept };
+            let label = if failed && proposing.yes && proposing.refused.is_none() { "Try Again".to_owned() } else { accept };
             let yes = button("proposal-accept", label);
             let yes = if proposal.destructive { yes.destructive() } else { yes.primary() };
-            card = card.action(placed("proposal-accept", yes.loading(busy && proposing.yes).in_place().disabled(busy && !proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
+            card = card.action(placed("proposal-accept", yes.loading(busy && proposing.yes).in_place().disabled(rests || busy && !proposing.yes).on_click(cx.listener(move |this, _, _, cx| {
                 if this.presentation == presentation { this.accept_proposal(cx); }
             }))));
         }

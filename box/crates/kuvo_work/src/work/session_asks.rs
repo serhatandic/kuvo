@@ -132,6 +132,7 @@ impl WorkAsks {
         let mut card = json!({
             "id":ask["id"], "session":ask["session"], "kind":"permission", "posted":true,
             "title":title, "message":message, "command":null, "files":[], "resources":[],
+            "shown":{"title":title,"line":message,"about":if is_reset(ask) { "reset" } else { "folder" },"waits":false},
         });
         card["choices"] = if is_reset(ask) {
             json!([choice("once", "Use Reset"), choice("reject", "Don't Allow")])

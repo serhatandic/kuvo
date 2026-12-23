@@ -479,7 +479,7 @@ export async function answerSessionAsk(listener, id, ask, body) {
 
 /** The app's card for a command it asks to run, with Always for this conversation. */
 export function assertCommandCard(card, command) {
-  assertMatch(card, { kind: "permission", title: "Allow running this command?", resources: [command] });
+  assertMatch(card, { kind: "permission", title: "Run this command?", resources: [command] });
   assert.deepEqual(card.choices.map(choice => choice.answer), ["once", "always", "reject", "instead"]);
   assert.match(card.choices[1].help, /in this conversation$/, JSON.stringify(card.choices[1]));
 }

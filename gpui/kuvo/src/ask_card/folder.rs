@@ -29,7 +29,7 @@ impl AskCard {
         }
         let folder = field.read(cx).text().trim().to_owned();
         if folder.is_empty() {
-            self.failed = Some("Pick a folder first.".into());
+            self.failed = Some("Pick a folder first.".to_owned().into());
             self.failed_for = self.place.shown().map(str::to_owned);
             cx.notify();
             return None;
@@ -45,7 +45,7 @@ impl AskCard {
             input = input.trailing(
                 Button::new(SharedString::from(self.named("ask-folder-choose")), "Choose…")
                     .size(ButtonSize::Small)
-                    .disabled(self.answering.is_some())
+                    .disabled(self.answering.is_some() || self.is_taken_back())
                     .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
             );
         }

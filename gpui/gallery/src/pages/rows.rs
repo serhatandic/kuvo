@@ -38,37 +38,45 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
 
 /// The one card for everything that asks: every part it can have, answered and folded.
 fn asks(cx: &App) -> impl IntoElement {
-    use kuvo_ui::{AskFact, AskFold, AskFrame, AskOption, AskRow, AvatarFrame, ask::{LEAD, changed}, output::{DiffView, OutputWell, parse_patch}};
+    use kuvo_ui::{AskFact, AskFold, AskFrame, AskLead, AskOption, AskRow, AvatarFrame, ask::{LEAD, changed}, output::{DiffView, OutputWell, parse_patch}};
     let small = |id: &'static str, label: &'static str| Button::new(id, label).size(ButtonSize::Small);
     let fold = |id: &'static str| Button::icon_only(id, IconName::ChevronDown, "Fold").size(ButtonSize::Small);
     let face = |icon: IconName, size: Pixels| AvatarFrame::new(size).tile().child(Icon::new(icon).size(IconSize::Nav));
-    let skill = |id: &'static str, line: &'static str| AskFrame::new(id, IconName::Pencil, "Release checklist").line(Some(line));
+    let skill = |id: &'static str, line: &'static str| AskFrame::new(id, IconName::Library, "Release checklist").line(Some(line));
     let used = "Someone asks for a release.";
     let text = "1. Read the changelog from the last tag on.\n2. Run the tests on a clean checkout.";
     let column = || div().flex_1().min_w_0().flex().flex_col().gap(space::S4);
-    let bot = |id: &'static str| AskFrame::new(id, kuvo_ui::AskLead::face(face(IconName::Bot, px(40.))), "Digest").line(Some("New bot"));
+    let bot = |id: &'static str| AskFrame::new(id, AskLead::face(face(IconName::Bot, px(40.))), "Digest").line(Some("New bot"));
     let folded = |fold: AskFold| div().child(fold).child(div().relative().h(px(44.)).rounded(radius::CARD).border_1().border_color(cx.theme().colors.border_strong).bg(cx.theme().colors.surface));
     div()
         .flex()
         .items_start()
         .gap(space::S6)
         .child(column()
-            .child(AskFrame::new("a-command", IconName::Terminal, "Run this command?").line(Some("It needs it to talk to Redis")).waits(true).end(fold("a-command-fold")).lifted()
+            .child(AskFrame::new("a-command", AskLead::agent("claude-code").expect("its mark"), "Run this command?").line(Some("Claude Code says: “It needs it to talk to Redis”")).waits(true).end(fold("a-command-fold")).lifted()
                 .part(OutputWell::new("a-command-well", "npm install ioredis@5 --save"))
                 .aside(small("a-command-else", "Something Else…").ghost())
                 .action(small("a-command-no", "Don’t Allow").ghost()).action(small("a-command-always", "Always Allow npm install").outlined()).action(small("a-command-yes", "Allow Once").primary()))
-            .child(AskFrame::new("a-question", IconName::Question, "Where should the rate limits live?").line(Some("Rate limits")).end(fold("a-question-fold")).lifted()
+            .child(AskFrame::new("a-question", IconName::Question, "Where should the rate limits live?").line(Some("Codex asks")).end(fold("a-question-fold")).lifted()
                 .part(div().mx(-space::S1_5).flex().flex_col().gap(space::S0_5)
                     .child(AskOption::new("a-o-1", "In Redis").detail(Some("Shared by every server")).number(Some(1)))
                     .child(AskOption::new("a-o-2", "In memory").detail(Some("Each server counts on its own")).number(Some(2)).picked(true))
-                    .child(AskOption::new("a-o-3", "Something else…").number(Some(3)).quiet()))
+                    .child(AskOption::new("a-o-3", "Something Else…").number(Some(3)).quiet()))
+                .said(None, "Press one to answer.")
                 .action(small("a-question-skip", "Skip").ghost()))
+            .child(AskFrame::new("a-unsent", IconName::Pencil, "Edit limits.ts?").line(Some("Claude Code asks")).waits(true).end(fold("a-unsent-fold")).lifted()
+                .failed("Studio can’t be reached, so your answer didn’t go.", Some("connection refused (os error 61)"))
+                .aside(small("a-unsent-else", "Something Else…").ghost())
+                .action(small("a-unsent-no", "Don’t Allow").ghost()).action(small("a-unsent-yes", "Try Again").primary()))
+            .child(AskFrame::new("a-away", IconName::Lock, "Let Scout use “Search API key”?").line(Some("Scout asks")).end(fold("a-away-fold")).lifted()
+                .said(Some(Tone::Warning), "Studio hasn’t answered since 12:03. You can answer once it’s back.")
+                .action(small("a-away-no", "Don’t Allow").ghost().disabled(true)).action(small("a-away-yes", "Allow Once").primary().disabled(true)))
             .child(AskFrame::new("a-several", IconName::Question, "Two things about the export").end(fold("a-several-fold")).lifted()
                 .asked("Which formats?", div().mx(-space::S1_5).flex().flex_col().gap(space::S0_5)
                     .child(AskOption::new("a-m-1", "CSV").many(true).picked(true)).child(AskOption::new("a-m-2", "PDF").many(true)))
                 .said(None, "1 of 2 answered")
                 .action(small("a-several-skip", "Skip").ghost()).action(small("a-several-yes", "Answer").primary()))
-            .child(folded(AskFold::new("a-fold", IconName::Terminal, "Run this command?").waits(true).more(2))))
+            .child(folded(AskFold::new("a-fold", IconName::Terminal, "Run this command?").detail(Some("npm install ioredis@5")).waits(true).more(2))))
         .child(column()
             .child(bot("a-bot").end(fold("a-bot-fold")).lifted()
                 .part("Read what was merged since the last summary, and sum it up in ten lines or fewer.")
@@ -85,7 +93,7 @@ fn asks(cx: &App) -> impl IntoElement {
                 .said(None, "Saves as your own copy. Updates by anthropics stop.")
                 .action(small("p-change-no", "Not Now").ghost()).action(small("p-change-edit", "Edit Text").outlined()).action(small("p-change-yes", "Save").primary()))
             .child(skill("p-failed", "New skill").labelled("Used when", used)
-                .said(Some(Tone::Error), "You already have a skill called Release checklist. Give this one another name.")
+                .failed("You already have a skill called Release checklist. Give this one another name.", None::<&str>)
                 .action(small("p-failed-no", "Not Now").ghost()).action(small("p-failed-yes", "Add Skill").primary()))
             .child(skill("p-added", "New skill").labelled("Used when", used).text(text)
                 .said(Some(Tone::Success), "Added. Every agent uses it from its next message.").action(small("p-open", "Open").outlined()))
