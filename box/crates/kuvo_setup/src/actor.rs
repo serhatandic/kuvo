@@ -597,7 +597,7 @@ pub(crate) enum PersonalityProblem {
     Unreadable,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct View {
     pub setup: Value,
     pub personalities: Result<Value, PersonalityProblem>,

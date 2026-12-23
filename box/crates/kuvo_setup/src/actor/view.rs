@@ -19,30 +19,9 @@ impl Owner {
             self.welcomed,
         ) {
             if self.subagents_dirty && let Some((_, revision)) = view.subagents_revision.as_mut() { *revision = 0; }
+            // (Whole: a part left out here would change without its followers hearing of it.)
             self.views.send_if_modified(|old| {
-                if old.setup == view.setup
-                    && old.personalities == view.personalities
-                    && old.clock == view.clock
-                    && old.work_queue == view.work_queue
-                    && old.marketplace == view.marketplace
-                    && old.vault_catalog == view.vault_catalog
-                    && old.usage == view.usage
-                    && old.access == view.access
-                    && old.pending_wipes == view.pending_wipes
-                    && old.manage == view.manage
-                    && old.local_wipe == view.local_wipe
-                    && old.model_stars == view.model_stars
-                    && old.secret == view.secret
-                    && old.analytics == view.analytics
-                    && old.queue_use_revision == view.queue_use_revision
-                    && old.subagents_revision == view.subagents_revision
-                    && old.whats_new_seen == view.whats_new_seen
-                    && old.primary_bot_adoption == view.primary_bot_adoption
-                    && old.ownership.id == view.ownership.id
-                    && old.ownership.replacements == view.ownership.replacements
-                    && old.ownership.grants_current == view.ownership.grants_current
-                    && old.ownership.grants_disabled == view.ownership.grants_disabled
-                {
+                if *old == view {
                     return false;
                 }
                 *old = view;
