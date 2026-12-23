@@ -36,10 +36,13 @@ pub(crate) fn nothing_for_you(rows: &[Value], whole: bool, viewed: f64) -> bool 
         if summary == Some("failed") {
             return false;
         }
-        // (One you stopped is no news to you, and a summary alone says nothing.)
+        // (One you stopped is no news to you, and a summary alone says nothing. What you asked for
+        // and a restart cut short is.)
+        let cut = matches!(row["reason"].as_str(), Some("restart" | "agent-exit")) && bot_turns::asked_for(rows, index);
+        let stopped = row["outcome"] == "interrupted" && !cut;
         let end = rest[1..].iter().position(|each| each["type"] == "idle").map(|at| at + 1);
         let worked = rest[1..end.unwrap_or(rest.len())].iter().any(turns::of_turn);
-        if worked && row["outcome"] != "interrupted" && bot_turns::says(rows, index, whole) == Says::Message {
+        if worked && !stopped && bot_turns::says(rows, index, whole) == Says::Message {
             return false;
         }
     }
@@ -142,6 +145,13 @@ mod tests {
         assert!(!nothing_for_you(&failed, true, 20.0));
         let stopped = [idle(20, "interrupted"), reply("Looking"), user("[Wake-up] check"), idle(10, "succeeded")];
         assert!(nothing_for_you(&stopped, true, 10.0));
+        // Cut short by a restart, one you wrote in stays new, whatever quiet work follows it.
+        for (asked, new) in [("Fix it", true), ("[Wake-up] check", false)] {
+            let mut cut = idle(20, "interrupted");
+            cut["reason"] = json!("restart");
+            let rows = [idle(30, "succeeded"), note(), user("[Wake-up] again"), cut, reply("Looking"), user(asked), idle(10, "succeeded")];
+            assert_eq!(!nothing_for_you(&rows, true, 10.0), new, "{asked}");
+        }
     }
 
     #[test]

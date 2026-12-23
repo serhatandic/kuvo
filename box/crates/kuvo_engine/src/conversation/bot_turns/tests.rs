@@ -99,6 +99,11 @@ fn text(words: &str) -> Value {
 fn tool(name: &str, input: Value) -> Value {
     json!({ "type": "tool", "id": "t", "name": name, "state": { "status": "completed", "input": input } })
 }
+fn told(name: &str, words: &str) -> Value {
+    let mut tool = tool(name, json!({}));
+    tool["state"]["content"] = json!([text(words)]);
+    tool
+}
 fn shell() -> Value {
     tool("shell", json!({ "command": "make" }))
 }
@@ -149,6 +154,13 @@ async fn a_note_that_holds_more_is_a_message() {
         ("a bold question", vec![wake(), wrote(&[text("[note] **Revert it?**\nIt broke at noon.")]), ended("succeeded")]),
         ("a card", vec![wake(), wrote(&[tool("mcp__kuvo__browser_ask_code", json!({}))]), note(), ended("succeeded")]),
         ("a question card", vec![wake(), wrote(&[tool("question", json!({}))]), note(), ended("succeeded")]),
+        ("a card for a setting", vec![wake(), wrote(&[told("settings_change", "It's for the user to decide: asked them, on a card in this conversation.")]), note(), ended("succeeded")]),
+        ("a card for a limit", vec![wake(), wrote(&[tool("use_limit_reset", json!({ "account": "a" }))]), note(), ended("succeeded")]),
+        ("a question answered since", vec![wake(), json!({ "type": "assistant", "content": [text("[note] Done.")], "metadata": { "kuvo": { "asked": [{ "answer": "m", "line": "Asked you" }] } } }), ended("succeeded")]),
+        ("a picture it made", vec![wake(), wrote(&[tool("generate_image", json!({}))]), note(), ended("succeeded")]),
+        ("a screenshot it shows", vec![wake(), wrote(&[tool("kuvo_browser_screenshot", json!({ "show": true }))]), note(), ended("succeeded")]),
+        ("a question without a space after it", vec![wake(), wrote(&[text("[note] 要回滚吗？中午坏了。")]), ended("succeeded")]),
+        ("a loud question", vec![wake(), wrote(&[text("[note] It's red (revert it?). Or not.")]), ended("succeeded")]),
         ("a file", vec![wake(), wrote(&[tool("kuvo_show_file", json!({ "path": "/tmp/report.pdf" }))]), note(), ended("succeeded")]),
         ("a picture", vec![wake(), wrote(&[text("[note] ![The chart](chart.png)")]), ended("succeeded")]),
         ("it failed", vec![wake(), note(), ended("failed")]),
@@ -169,6 +181,24 @@ async fn a_note_that_holds_more_is_a_message() {
     ] {
         let chat = chat(true, vec![wake(), wrote(&[text(words)]), ended("succeeded")]);
         assert_eq!(chat.last().await.0, Says::Quiet, "{why}");
+    }
+}
+
+/// A note after something it said that's more than one doesn't make that quiet: the turn is a
+/// message, and that's what it tells.
+#[tokio::test]
+async fn a_note_after_a_report_hides_nothing() {
+    let report = "The build is red:\n- the login test\n- the search test";
+    for (said, words) in [(report, report), ("It broke at noon. Should I revert it?", "It broke at noon. Should I revert it?")] {
+        let chat = chat(true, vec![wake(), wrote(&[shell()]), wrote(&[text(said), shell()]), wrote(&[text("[note] Memory updated.")]), ended("succeeded")]);
+        assert_eq!(chat.last().await, (Says::Message, false, words.to_owned()));
+        assert_eq!(quiet(&chat.whole().await[4]), None);
+    }
+    // What it says to itself on the way is no report; nor is one that's a note itself.
+    for said in ["Why does it fail? I'm looking at the log.", "[note] Checked:\n- the login test\n- the search test"] {
+        let chat = chat(true, vec![wake(), wrote(&[text(said), shell()]), wrote(&[text("[note] All good.")]), ended("succeeded")]);
+        assert_eq!(chat.last().await.0, Says::Quiet, "{said}");
+        assert_eq!(quiet(&chat.whole().await[3]), Some("All good."));
     }
 }
 
@@ -214,6 +244,22 @@ async fn a_page_cut_in_a_group_chats_turn_names_it() {
     assert_eq!(named(&chat.page(1, all).await[1]), Value::Null, "what began it is there");
 }
 
+/// One that went on after a usage limit is the group chat's still: what has it go on names it.
+#[tokio::test]
+async fn a_group_chats_turn_that_went_on_after_a_limit_names_it() {
+    let posted = json!([{ "groupChat": { "host": "k", "id": "group_chat_1" }, "sequence": 4 }]);
+    let turn = json!({ "groupChat": { "host": "k", "id": "group_chat_1" }, "name": "Launch", "kind": "speak" });
+    let grant = json!({ "type": "user", "text": "[Group Chat] Answer", "metadata": { "kuvo": { "groupChatGrant": { "prompt": "p" }, "groupTurn": turn, "groupChatPosted": posted, "person": false } } });
+    let on = json!({ "type": "user", "text": "Go on", "metadata": { "kuvo": { "goesOn": true, "person": false } } });
+    let chat = chat(true, vec![ended("succeeded"), grant, wrote(&[shell()]), ended("failed"), on, wrote(&[shell()]), ended("succeeded")]);
+    for from in [0, 4] {
+        assert_eq!(chat.page(from, 7).await[4 - from]["metadata"]["kuvo"]["groupTurn"], turn, "from {from}");
+    }
+    let steps = chat.engine.group_steps(CHAT, "group_chat_1", &GroupPost::Message(4)).await.unwrap().unwrap();
+    assert_eq!(steps.len(), 2, "from before it and after");
+    assert_eq!(chat.last().await.0, Says::Private);
+}
+
 /// The steps behind one of its messages in a group chat are those of the turn that posted it.
 #[tokio::test]
 async fn a_message_in_a_group_chat_has_the_steps_of_its_turn() {
@@ -226,6 +272,7 @@ async fn a_message_in_a_group_chat_has_the_steps_of_its_turn() {
     let chat = chat(true, rows);
     let ids = async |group: &str, sequence: u64| {
         let steps = chat.engine.group_steps(CHAT, group, &GroupPost::Message(sequence)).await.unwrap()?;
+        assert!(steps.iter().all(|row| row["metadata"]["kuvo"]["groupTurn"].is_null()), "a client would leave them out");
         Some(steps.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>())
     };
     assert_eq!(ids("group_chat_1", 4).await.unwrap(), ["m002", "m001"], "far back");

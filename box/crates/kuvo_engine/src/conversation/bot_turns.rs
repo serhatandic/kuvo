@@ -6,7 +6,7 @@
 //! (`metadata.kuvo.quiet` on its end). A group chat's turn is the group's: a page that starts in
 //! the middle of one names it (`metadata.kuvo.groupTurn`), as the message that began it does.
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 use kuvo_store::{
     bot_note,
@@ -26,6 +26,8 @@ const MORE: u32 = 100;
 const MOST: usize = 2_000;
 /// The rows a live turn's words are looked for in.
 const LIVE: u32 = 120;
+/// How long a live event waits for its marks: without them, the read that follows brings them.
+const WAIT: Duration = Duration::from_millis(500);
 
 /// What a turn that ended is to the person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,12 +48,14 @@ pub fn says(rows: &[Value], end: usize, whole: bool) -> Says {
     said(&rows[from..=end], begun || whole)
 }
 
-/// The words of the last message of the turn that ended at `end` in `rows` (newest first).
+/// What the turn that ended at `end` in `rows` (newest first) tells: its last message, or, where
+/// that's a note, what it said before it that is more than one.
 pub fn last_words(rows: &[Value], end: usize) -> String {
     let rows: Vec<&Value> = rows.iter().rev().collect();
     let end = rows.len() - 1 - end;
     let (from, _) = start_of(&rows, end);
-    last(&words(&rows[from..=end])).iter().map(|words| words.text).collect::<Vec<_>>().join("\n\n")
+    let words = words(&rows[from..=end]);
+    telling(&words).unwrap_or_else(|| last(&words)).iter().map(|words| words.text).collect::<Vec<_>>().join("\n\n")
 }
 
 /// Whether the person asked for what the turn that ended at `end` in `rows` (newest first) says:
@@ -77,7 +81,7 @@ fn persons(row: &Value) -> bool {
 /// Where the turn that ends at `end` begins in `rows` (oldest first), and whether that's its
 /// start. One that went on after a usage limit is the same turn still.
 fn start_of(rows: &[&Value], end: usize) -> (usize, bool) {
-    let mut went_on = false;
+    let mut went_on = went_on_at(rows[end]);
     for at in (0..end).rev() {
         let row = rows[at];
         if row["type"] == "idle" {
@@ -94,6 +98,30 @@ fn start_of(rows: &[&Value], end: usize) -> (usize, bool) {
     (0, false)
 }
 
+/// The message that has a turn go on after a usage limit.
+fn went_on_at(row: &Value) -> bool {
+    row["type"] == "user" && !waits(row) && goes_on(row)
+}
+
+/// Where the turn that `rows[at]` began ends in `rows` (newest first): the newest row of it, past a
+/// usage limit it went on after, and before anything the person wrote of their own.
+pub(super) fn newest_of(rows: &[Value], at: usize) -> usize {
+    let mut newest = at;
+    while let Some(row) = newest.checked_sub(1).map(|next| &rows[next]) {
+        let went_on = || rows[..newest - 1].iter().rev().find(|row| row["type"] == "user" && !waits(row)).is_some_and(goes_on);
+        if row["type"] == "idle" && !(row["outcome"] == "failed" && went_on()) || yours(row) {
+            break;
+        }
+        newest -= 1;
+    }
+    newest
+}
+
+/// Something the person wrote of their own, not their answer to a group chat.
+fn yours(row: &Value) -> bool {
+    !waits(row) && persons_word(row) && !groups_answer(row)
+}
+
 /// A message that waits its turn hasn't begun or joined anything yet.
 fn waits(row: &Value) -> bool {
     row["delivery"] == "queue"
@@ -105,24 +133,32 @@ fn said(turn: &[&Value], begun: bool) -> Says {
         return Says::Message;
     }
     let mut asked = turn.iter().filter(|row| row["type"] == "user" && !waits(row));
-    if asked.next().is_some_and(|row| groups_turn(row)) && !asked.clone().any(|row| persons_word(row) && !groups_answer(row)) {
+    if asked.next().is_some_and(|row| groups_turn(row)) && !asked.clone().any(|row| yours(row)) {
         return Says::Private;
     }
-    if turn.iter().any(|row| persons(row)) {
+    // (A question that's answered has left its step for its record, `asked`.)
+    let asked = |row: &Value| row["metadata"]["kuvo"]["asked"].as_array().is_some_and(|asked| !asked.is_empty());
+    if turn.iter().any(|row| persons(row) || asked(row)) {
         return Says::Message;
     }
     let parts = turn.iter().filter(|row| row["type"] == "assistant").flat_map(|row| row["content"].as_array()).flatten();
-    if parts.into_iter().any(|part| part["type"] == "tool" && (shown_in_flow(part) || asks(part))) {
+    if parts.into_iter().any(|part| part["type"] == "tool" && (shown_in_flow(part) || pictured(part) || asks(part))) {
         return Says::Message;
     }
-    let words = words(turn);
-    let last = last(&words);
-    if !last.is_empty()
-        && (!(last[0].noted || last[last.len() - 1].noted) || last.iter().any(|words| more_than_a_note(words.text)))
-    {
-        return Says::Message;
+    if telling(&words(turn)).is_some() || !begun { Says::Message } else { Says::Quiet }
+}
+
+/// The message among a turn's `words` that is more than a note: its last one, or an earlier one
+/// that stays in the chat or ends by asking something, which a note after it takes back nothing of.
+fn telling<'a, 'b>(words: &'b [Words<'a>]) -> Option<&'b [Words<'a>]> {
+    let last = last(words);
+    let noted = |message: &[Words]| message.first().is_some_and(|words| words.noted) || message.last().is_some_and(|words| words.noted);
+    if !last.is_empty() && (!noted(last) || last.iter().any(|words| more_than_a_note(words.text))) {
+        return Some(last);
     }
-    if begun { Says::Quiet } else { Says::Message }
+    words[..words.len() - last.len()].chunk_by(|one, next| one.message == next.message).rev().find(|message| {
+        message.iter().any(|words| pictures(words.text) || ends_asking(words.text) || !noted(message) && stays(words.text))
+    })
 }
 
 /// The group chat whose turn row `at` of a turn's `rows` is in, as the message that began it names
@@ -130,7 +166,7 @@ fn said(turn: &[&Value], begun: bool) -> Says {
 fn group_at(rows: &[&Value], at: usize) -> Option<Value> {
     let mut asked = rows[..=at].iter().filter(|row| row["type"] == "user" && !waits(row));
     let group = &asked.next().filter(|row| groups_word(row))?["metadata"]["kuvo"]["groupTurn"];
-    (group.is_object() && !asked.any(|row| persons_word(row) && !groups_answer(row))).then(|| group.clone())
+    (group.is_object() && !asked.any(|row| yours(row))).then(|| group.clone())
 }
 
 fn groups_turn(row: &Value) -> bool {
@@ -143,23 +179,43 @@ fn groups_answer(row: &Value) -> bool {
     kuvo["groupCard"].is_string() || kuvo["questionAnswer"]["turn"].is_string()
 }
 
+/// What `settings_change` answers where it's the person's to decide.
+pub const ON_A_CARD: &str = "on a card in this conversation";
+
 /// A tool that puts a card before the person.
 fn asks(part: &Value) -> bool {
+    let answered = |words: &str| part["state"]["content"].as_array().into_iter().flatten().any(|each| each["text"].as_str().is_some_and(|text| text.contains(words)));
     let name = super::tool_words::bare_tool(part["name"].as_str().unwrap_or_default(), &part["state"]["input"]);
     matches!(
         name.as_str(),
         "question" | "request_user_input" | "request_user_input_async" | "ask_user_question" | "askuserquestion"
             | "vault_ask" | "browser_ask_code" | "browser_ask_user" | "make_project" | "skill_propose" | "bot_propose"
-            | "bot_delete" | "group_chat_plan"
-    ) && !matches!(part["state"]["status"].as_str(), Some("error" | "failed"))
+            | "bot_delete" | "group_chat_plan" | "use_limit_reset" | "settings_change"
+    ) && (name != "settings_change" || answered(ON_A_CARD))
+        && (name != "use_limit_reset" || part["state"]["input"]["withdraw"] != true)
+        && !matches!(part["state"]["status"].as_str(), Some("error" | "failed"))
+}
+
+/// A tool that made a picture the chat shows, or took a screenshot to show.
+fn pictured(part: &Value) -> bool {
+    let name = part["name"].as_str().unwrap_or_default();
+    part["state"]["status"] == "completed"
+        && (name == "generate_image" || super::tool_words::own(name, "browser_screenshot") && part["state"]["input"]["show"] == true)
 }
 
 /// Words that ask something, or hold a picture.
 fn more_than_a_note(text: &str) -> bool {
     static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)```.*?(?:```|$)|`[^`\n]*`").expect("a pattern"));
-    static ASKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[?？؟]["'”’»)\]*_]*(?:\s|$)"#).expect("a pattern"));
+    // (`？` and `؟` are in no address, and what follows them often has no space.)
+    static ASKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\?["'”’»)\]*_?!.,]*(?:\s|$)|[？؟]"#).expect("a pattern"));
     let text = CODE.replace_all(text, " ");
     ASKS.is_match(&text) || pictures(&text)
+}
+
+/// Whether the words come to a question at their end. (Said along the way, one in the middle is
+/// what the bot asks itself.)
+fn ends_asking(text: &str) -> bool {
+    text.trim_end().trim_end_matches(|c: char| "\"'”’»)]*_!.".contains(c)).ends_with(['?', '？', '؟'])
 }
 
 fn pictures(text: &str) -> bool {
@@ -281,12 +337,15 @@ fn mark(rows: &mut [Value], before: &[Value], after: &[Value], whole: bool) {
     let all: Vec<&Value> = before.iter().chain(order.iter().map(|at| &rows[*at])).chain(after).collect();
     let on_page = |at: usize| at.checked_sub(before.len()).and_then(|at| order.get(at)).copied();
     let mut marks: Vec<(usize, &str, Value)> = Vec::new();
-    // (Its first row says whose turn it's in the middle of.)
-    if let Some(first) = order.first() {
-        let at = before.len();
+    // (Its first row says whose turn it's in the middle of, and so does what has one go on.)
+    for (n, row) in order.iter().enumerate() {
+        let at = before.len() + n;
+        if !(n == 0 && all[at]["type"] != "user" || went_on_at(all[at])) {
+            continue;
+        }
         let (start, _) = start_of(&all, at);
-        if start < at && all[at]["type"] != "user" && let Some(group) = group_at(&all[start..=at], at - start) {
-            marks.push((*first, "groupTurn", group));
+        if start < at && let Some(group) = group_at(&all[start..=at], at - start) {
+            marks.push((*row, "groupTurn", group));
         }
     }
     for (from, end) in turns(&all) {
@@ -347,6 +406,10 @@ impl Engine {
     /// The words of the running turn that go with its steps as its next message starts in row
     /// `row`, by row: a client folds them before the page is read again.
     pub async fn live_folded(&self, session: &str, row: &str) -> Option<Value> {
+        tokio::time::timeout(WAIT, self.folded_at(session, row)).await.ok().flatten()
+    }
+
+    async fn folded_at(&self, session: &str, row: &str) -> Option<Value> {
         if !self.is_bots(session).await {
             return None;
         }
@@ -379,9 +442,15 @@ async fn before(source: &dyn AgentSessionSource, session: &str, rows: &[Value]) 
             !begun && said(&all[from..=*end], true) == Says::Quiet
         }).is_some()
     };
-    // (Its first row may be in a group chat's turn, which only what began it says.)
-    let inside = page[0]["type"] == "assistant";
-    let unbegun = |found: &[Value]| inside && !found.iter().any(|row| row["type"] == "idle" || row["type"] == "user" && !waits(row) && !goes_on(row));
+    // (Its first row, or what has a turn go on after a limit, may be in a group chat's turn, which
+    // only what began it says.)
+    let inside = if page[0]["type"] == "assistant" { Some(0) } else { page.iter().position(|row| went_on_at(row)) };
+    let unbegun = |found: &[Value]| inside.is_some_and(|inside| {
+        let all: Vec<&Value> = found.iter().chain(page.iter().copied()).collect();
+        let at = found.len() + inside;
+        let (from, begun) = start_of(&all, at);
+        !begun && !all[from..at].iter().any(|row| yours(row) || groups_word(row))
+    });
     loop {
         if !(quiet(&found) || unbegun(&found) || asked && found.is_empty()) || found.len() >= MOST {
             let whole = !quiet(&found);

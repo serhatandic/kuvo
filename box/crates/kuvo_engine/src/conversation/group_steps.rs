@@ -1,10 +1,10 @@
 //! What an agent did for one of its messages in a group chat: the steps of the turn that posted it,
 //! read from its own conversation. The message that gave it the turn names what it posted
 //! (`metadata.kuvo.groupChatPosted`).
-use kuvo_store::message_origin::persons_word;
 use serde_json::Value;
 use std::io;
 
+use super::bot_turns::newest_of;
 use crate::Engine;
 
 /// How many rows are read at a time, and how far back it's looked for.
@@ -48,9 +48,15 @@ impl Engine {
             from = rows.len();
             rows.extend(source.before(session, &last, READ).await?.unwrap_or_default());
         };
-        let end = rows[..at].iter().rposition(|row| row["type"] == "idle" || persons_word(row)).map_or(0, |end| end + 1);
-        let turn: Vec<Value> = rows.drain(end..at).collect();
-        let shown = self.shown_rows(session, turn).await;
-        Ok(Some(shown.into_iter().filter(|row| row["type"] == "assistant").collect()))
+        let turn: Vec<Value> = rows.drain(newest_of(&rows, at)..at).collect();
+        let mut steps = self.shown_rows(session, turn).await;
+        steps.retain(|row| row["type"] == "assistant");
+        // (In the bot's own chat that has its rows left out: here they're what's asked for.)
+        for row in &mut steps {
+            if let Some(kuvo) = row["metadata"]["kuvo"].as_object_mut() {
+                kuvo.remove("groupTurn");
+            }
+        }
+        Ok(Some(steps))
     }
 }
