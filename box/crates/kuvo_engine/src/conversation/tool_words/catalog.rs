@@ -514,6 +514,11 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
         "Canceled a wake-up",
         "Canceling a wake-up",
     ),
+    (
+        "user_at_computer",
+        "Checked whether you’re at a computer",
+        "Checking whether you’re at a computer",
+    ),
     ("set_job", "Updated its job", "Updating its job"),
     ("start_session", "Started a session", "Starting a session"),
     (

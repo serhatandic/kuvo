@@ -1421,11 +1421,13 @@ impl Service {
         let store = self.store.clone();
         let control = live.turn.control();
         let commands = self.commands.clone();
+        let service = self.clone();
         let session = session.to_owned();
         tokio::spawn(async move {
             let mut prompt = input.prompt();
             // An automatic result is never a person's answer to an open question.
             prompt.synthetic |= input.is_background_result();
+            service.say_of_the_person(&input, &mut prompt);
             let mut receipt = None;
             let mut handed = !cancelled.load(Ordering::SeqCst);
             if handed {
@@ -3210,13 +3212,18 @@ impl Service {
             self.queue_choice(session, before_routine_news(&input.text, original)).await;
         }
         let note = input.row_details();
+        let child = header.parent().is_some();
         let fields = header.into_fields();
+        let mut prompt = input.prompt();
+        if !child {
+            self.say_of_the_person(&input, &mut prompt);
+        }
         let setup = turn_setup(
             &self.settings.home,
             folder,
             &fields,
             &input.id,
-            TurnKind::Prompt(input.prompt()),
+            TurnKind::Prompt(prompt),
         );
         let (mut turn, policy) = match setup {
             Ok(setup) => setup,

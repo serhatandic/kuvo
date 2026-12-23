@@ -33,6 +33,7 @@ use tokio::{
 };
 
 mod line;
+mod person;
 mod routine;
 mod update;
 
@@ -446,6 +447,7 @@ pub struct SessionRuns {
     turn_ends: crate::sequence::NotedEnds,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
     folders: Arc<std::sync::OnceLock<kuvo_store::folders::Folders>>,
+    person: Arc<std::sync::OnceLock<person::Person>>,
 }
 
 impl SessionRuns {
@@ -582,11 +584,13 @@ impl SessionRuns {
         let restoring = Arc::new(watch::channel(update::expected_asks(&update, &store)).0);
         let line_gate = Arc::new(std::sync::OnceLock::new());
         let folders = Arc::new(std::sync::OnceLock::new());
+        let person = Arc::new(std::sync::OnceLock::new());
         let service = Service {
             computer,
             limits,
             line_gate: line_gate.clone(),
             folders: folders.clone(),
+            person: person.clone(),
             idle_close: idle_close(),
             restoring: restoring.clone(),
             agents: agents.clone(),
@@ -619,6 +623,7 @@ impl SessionRuns {
             turn_ends,
             line_gate,
             folders,
+            person,
         }
     }
 
@@ -631,6 +636,12 @@ impl SessionRuns {
     /// worktree that was put away, and keeps it until it ends.
     pub fn use_folders(&self, folders: kuvo_store::folders::Folders) {
         let _ = self.folders.set(folders);
+    }
+
+    /// Whether the person is at one of their computers: said to an agent as a message comes to it
+    /// without them.
+    pub fn use_person(&self, person: tokio::sync::watch::Receiver<kuvo_store::at_computer::Presence>) {
+        let _ = self.person.set(person);
     }
 
     /// The box's answer to a line that asked: its next message goes (`goes`), or waits. False if
@@ -1629,6 +1640,7 @@ struct Service {
     limits: Arc<dyn crate::PlanLimits>,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
     folders: Arc<std::sync::OnceLock<kuvo_store::folders::Folders>>,
+    person: Arc<std::sync::OnceLock<person::Person>>,
     agents: ResidentAgents,
     store: SessionStore,
     asks: LiveAsks,

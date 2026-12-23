@@ -561,6 +561,23 @@ sent to the box that lists `to`.
   most 18 parts and 512 KiB together); each resend sends every part again. To any other box, its
   text and a note's words are cut to fit, and the cut is said in the text itself.
 
+### Whether you're at a computer
+
+`person.at-computer`. One answer for the setup: here, away since, or not known.
+
+- **The app and its own box.** The app follows `kuvo/at-computer/app/events?app=<id>` for as long as
+  it's open. Each time the line says `{idleAfter}`, it posts how it stands to `kuvo/at-computer/app`,
+  and again only when that changes: here, away since the last input (locked, asleep, or unused for
+  `idleAfter` ms), or unknown where the system doesn't say. What it said counts only while it
+  follows; `left` marks a session or computer that's ending, which stands with the app closed. Post
+  "away" before the computer sleeps, and wait for the answer: it comes once the others were sent it
+  (`told`), or after a moment.
+- **Between computers.** `atComputer: {state, for?, offset?, left?, ask?}` goes on a change, and once as
+  two computers connect (`ask` wants the other's back). `for` is how long ago in ms, never a clock's time.
+- **The answer.** One computer in use is enough. One lost while in use, or whose app closed, makes it
+  not known for a day; one that said away stays away while it's gone. Nothing else is sent or kept:
+  never which app is used, what for or where.
+
 ### Calls, starts and rows
 
 - **Calls** (`work.elsewhere`). A call runs `list_sessions`, `stop_session`, `compact_session` or

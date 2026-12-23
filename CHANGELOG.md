@@ -8,6 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - A dash, accented letter or emoji near a colon no longer stops a Codex reply. If Kuvo stops reading a reply, your next message can continue the same conversation.
 - If Kuvo restarts as Codex accepts an answer, the question and your answer stay together in the conversation.
+- Agents now know whether you’re at one of your computers, away since when, or that Kuvo can’t tell. While you’re away they carry on with what doesn’t need you and collect their questions. An agent can also ask to be woken once when you’re back, shown among its wake-ups as “When you’re back”. Kuvo looks only at when a computer was last used and whether it’s locked, never at which app you use or what for, and that stays between your own computers.
 - If adding a Linux computer stops during sign-in, Kuvo can clean up the keys it copied there.
 - On Linux, Kuvo now notices when a session arrives with its whole folder and marks its worktree in use.
 - Settings lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.

@@ -31,6 +31,11 @@ pub enum Verb {
         summary: Option<String>,
         note: String,
     },
+    /// Once, when the person is back at one of their computers.
+    WhenBack {
+        summary: Option<String>,
+        note: String,
+    },
     List,
     Cancel {
         id: String,
@@ -174,6 +179,10 @@ fn listed(folder: &Path, zone: &TimeZone) -> String {
             let every = every
                 .map(|every| format!(" (every {})", every.split('@').next().unwrap_or_default()))
                 .unwrap_or_default();
+            if super::back::waits(&id) {
+                lines.push(format!("{id}  once the user is back  {}", first_line(&file)));
+                continue;
+            }
             let due = readable(zone, due.parse().unwrap_or_default());
             lines.push(format!("{id}  {due}{every}  {}", first_line(&file)));
         }
@@ -260,6 +269,7 @@ impl Wakes {
         let said = verb_in(folder, fresh, verb, result, || self.folder_for(session)).await;
         if said.is_ok() {
             self.changed();
+            self.inner.waiting.send_modify(|count| *count += 1);
         }
         said
     }
@@ -287,6 +297,19 @@ pub(crate) async fn verb_in<F: Future<Output = Option<PathBuf>>>(
         Verb::List if fresh => Ok("No wake-ups scheduled.".into()),
         Verb::List => Ok(listed(&folder, &zone)),
         Verb::Cancel { id } => canceled(&folder, &id, result).await,
+        Verb::WhenBack { summary, note } => {
+            let summary = summed(summary.as_deref())?;
+            if note.is_empty() {
+                return Err("Add a note for yourself: what to do when they're back.".into());
+            }
+            let folder = made().await?;
+            let (id, again) = super::back::add(&folder, summary.as_deref(), &note).await.map_err(|Said(words)| words)?;
+            Ok(if again {
+                format!("Your note was added to the wake-up you already have for that ({id}).")
+            } else {
+                format!("You'll be woken once, when they're back after a real absence ({id}). Cancel it with cancel_wake_up.")
+            })
+        }
         Verb::Add {
             when,
             every,

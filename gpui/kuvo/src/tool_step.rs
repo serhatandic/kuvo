@@ -265,6 +265,7 @@ pub fn note(name: &str, state: &Value) -> Option<Note> {
         "queue_remove" | "queue_show" | "queue_list" => None,
         "schedule_wake_up" => note_schedule_wake_up(input),
         "cancel_wake_up" => None,
+        "user_at_computer" => note_from_fields(input, &["wake_when_back"]),
         "watch_for_change" => note_watch(input),
         "settings_change" => note_from_fields(input, &["reason"]),
         "notify_user" => note_from_fields(input, &["body", "message", "text", "note"]),
