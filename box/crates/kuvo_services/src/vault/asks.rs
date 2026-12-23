@@ -19,7 +19,19 @@ use super::{
     session_asks::{VaultNeed, VaultWaiting},
 };
 
-const PATIENCE: Duration = Duration::from_secs(15 * 60);
+/// How long a call waits for an answer, in case the person is right there. Then its agent goes on,
+/// and the answer comes to the conversation as a message.
+fn patience() -> Duration {
+    let given = cfg!(debug_assertions)
+        .then(|| std::env::var("KUVO_TEST_VAULT_PATIENCE_MS").ok()?.parse().ok())
+        .flatten();
+    given.map_or(Duration::from_secs(60), Duration::from_millis)
+}
+
+/// The journal while it holds only bots' requests, which every version before read.
+const BOTS_ONLY: u32 = 1;
+/// One that holds a conversation's own too: `bot` can be missing.
+const VERSION: u32 = 2;
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -148,7 +160,7 @@ struct Disk {
 impl Question {
     /// As `save` writes them: one that isn't is damaged, and never left out in silence.
     fn valid_record(&self) -> bool {
-        self.bot.as_deref().is_some_and(|id| !id.trim().is_empty())
+        self.bot.as_deref().is_none_or(|id| !id.trim().is_empty())
             && self.session.as_deref().is_some_and(|id| !id.trim().is_empty())
             && self.id.strip_prefix("q_").is_some_and(|id| {
                 id.len() == 10 && id.bytes().all(|ch| ch.is_ascii_alphanumeric())
@@ -169,7 +181,7 @@ fn decode(bytes: &[u8]) -> Result<(Vec<Kept>, Revision)> {
     // Serde also accepts positional arrays for structs. Check the object shapes
     // separately, never using this lossy map as the input to Disk.
     let shape: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| damaged())?;
-    if shape["version"].as_u64().is_some_and(|version| version > 1) {
+    if shape["version"].as_u64().is_some_and(|version| version > u64::from(VERSION)) {
         return Err(Error::refused(
             503,
             "The vault's requests belong to a newer version.",
@@ -182,7 +194,9 @@ fn decode(bytes: &[u8]) -> Result<(Vec<Kept>, Revision)> {
     }
     drop(shape);
     let disk: Disk = serde_json::from_slice(bytes).map_err(|_| damaged())?;
-    if disk.version != 1 {
+    if !(BOTS_ONLY..=VERSION).contains(&disk.version)
+        || disk.version == BOTS_ONLY && disk.entries.iter().any(|entry| entry.question.bot.is_none())
+    {
         return Err(damaged());
     }
     let mut ids = BTreeSet::new();
@@ -296,12 +310,14 @@ impl Default for Book {
 }
 
 impl Question {
+    /// Whether its agent went on: nothing stands still for the answer.
     pub(super) fn posted(&self) -> bool {
-        self.kind == AskKind::Item && self.detached
+        self.detached
     }
 
+    /// Whether the answer has a conversation to come to once the call is over.
     pub(super) fn durable(&self) -> bool {
-        self.bot.is_some() && self.session.is_some()
+        self.session.is_some()
     }
 
     /// Whether `item` is of the kind it asked for (any, where it named none): an API key asked
@@ -334,8 +350,11 @@ impl Question {
         one.id = other.id.clone();
         one.at = other.at;
         one.detached = other.detached;
+        // (A conversation is often named only after it asked.)
         one.group_name = other.group_name.clone();
-        // A child and its owning conversation share the same bot request.
+        one.session_name = other.session_name.clone();
+        one.bot_name = other.bot_name.clone();
+        // A child and its owning conversation share the same request.
         one.caller_session = other.caller_session.clone();
         // What the agent wrote is compared by its mark, never by what's shown of it: whether a
         // call finds an earlier request mustn't tell that something in it was hidden.
@@ -401,16 +420,21 @@ impl Book {
         self.unreadable.as_deref()
     }
 
-    fn save(&self, open: &BTreeMap<String, Open>) -> Result<()> {
+    /// Keeps `open` after `changed` did. Where the file can't be read, a conversation's own request
+    /// is only in memory, and a bot's is refused.
+    fn save(&self, open: &BTreeMap<String, Open>, changed: &Question) -> Result<()> {
         let Some(file) = &self.file else {
             return Ok(());
         };
         // Don't overwrite damaged or future records. (Nor ones that read again since the start:
         // this book never had them.)
         if let Some(why) = &self.unreadable {
+            if changed.bot.is_none() {
+                return Ok(());
+            }
             return Err(Error::refused(503, why.clone()));
         }
-        let entries = open
+        let entries: Vec<_> = open
             .values()
             .filter(|entry| entry.question.durable())
             .map(|entry| Kept {
@@ -426,7 +450,7 @@ impl Book {
             })
             .collect();
         let bytes = serde_json::to_vec(&Disk {
-            version: 1,
+            version: if entries.iter().all(|entry| entry.question.bot.is_some()) { BOTS_ONLY } else { VERSION },
             entries,
         })
         .expect("vault asks serialize");
@@ -458,7 +482,7 @@ impl Book {
         self.waiting.subscribe()
     }
 
-    /// Publish directly into the durable, detached reply path. A bot gets
+    /// Publish directly into the durable, detached reply path. The agent gets
     /// the request ID now and the existing Vault delivery when answered.
     pub(super) fn post_item(&self, question: Question, cancel: &CancellationToken) -> Result<String> {
         if cancel.is_cancelled() || !question.durable() || question.kind != AskKind::Item {
@@ -501,7 +525,7 @@ impl Book {
             open.insert(
                 id.clone(),
                 Open {
-                    question,
+                    question: question.clone(),
                     sender,
                     answering: false,
                     live_receipt: false,
@@ -509,7 +533,7 @@ impl Book {
                     told: None,
                 },
             );
-            if durable && let Err(error) = self.save(&open) {
+            if durable && let Err(error) = self.save(&open, &question) {
                 open.remove(&id);
                 return Err(error);
             }
@@ -554,13 +578,13 @@ impl Book {
                     waiting.armed = false;
                     Ok(answer)
                 }
-                // Withdrawn (by the agent, or its bot deleted): the card's gone with it. One
+                // Withdrawn (by the agent, or its bot or conversation deleted): the card's gone with it. One
                 // still open is still waiting for the person, whatever let its waiter go.
                 Err(_) if self.still_open(&id) => Err(if durable { pending(&id) } else { unanswered() }),
                 Err(_) => Ok(Answer::default()),
             },
             _ = cancel.cancelled() => Err(if durable { pending(&id) } else { unanswered() }),
-            _ = tokio::time::sleep(PATIENCE), if durable => Err(pending(&id)),
+            _ = tokio::time::sleep(patience()), if durable => Err(pending(&id)),
         }
     }
 
@@ -571,7 +595,8 @@ impl Book {
         let entry = open.get_mut(id).filter(|e| !e.answering && e.told.is_none()).ok_or_else(gone)?;
         entry.answering = true;
         entry.saving = Some(Reservation { ticket: ticket.clone(), existing });
-        if let Err(error) = self.save(&open) {
+        let question = entry.question.clone();
+        if let Err(error) = self.save(&open, &question) {
             if let Some(entry) = open.get_mut(id) {
                 entry.answering = false;
                 entry.saving = None;
@@ -605,7 +630,8 @@ impl Book {
         let mut open = self.open.lock().map_err(|_| stopped())?;
         let entry = open.get_mut(id).filter(|e| e.saving.as_ref().map(|save| save.ticket.as_str()) == Some(ticket)).ok_or_else(gone)?;
         let saving = entry.saving.take();
-        if let Err(error) = self.save(&open) {
+        let question = entry.question.clone();
+        if let Err(error) = self.save(&open, &question) {
             if let Some(entry) = open.get_mut(id) { entry.saving = saving; }
             return Err(error);
         }
@@ -683,7 +709,8 @@ impl Book {
         let mut open = self.open.lock().map_err(|_| stopped())?;
         let entry = open.get_mut(id).ok_or_else(gone)?;
         entry.told = Some(text);
-        if let Err(error) = self.save(&open) {
+        let question = entry.question.clone();
+        if let Err(error) = self.save(&open, &question) {
             if let Some(entry) = open.get_mut(id) {
                 entry.told = None;
             }
@@ -742,28 +769,30 @@ impl Book {
     /// Called by the bot deletion journal, not by a turn's cancellation or
     /// an uncertain directory reading (a bot may also be moving between computers).
     pub fn withdraw_bot(&self, bot: &str) -> Result<()> {
+        self.withdraw(|question| question.bot.as_deref() == Some(bot))
+    }
+
+    /// The same for a deleted conversation's own. (A bot's outlive one of its conversations: it can
+    /// be moving, and `withdraw_bot` ends them.)
+    pub fn withdraw_session(&self, session: &str) -> Result<()> {
+        self.withdraw(|question| question.bot.is_none() && question.session.as_deref() == Some(session))
+    }
+
+    fn withdraw(&self, theirs: impl Fn(&Question) -> bool) -> Result<()> {
         let mut open = self.open.lock().map_err(|_| stopped())?;
-        if open.values().any(|entry| entry.question.bot.as_deref() == Some(bot) && entry.saving.is_some()) {
+        if open.values().any(|entry| theirs(&entry.question) && entry.saving.is_some()) {
             return Err(Error::refused(409, "A Vault save is in progress. Try again in a moment."));
         }
-        let ids: Vec<_> = open
-            .iter()
-            .filter(|(_, entry)| entry.question.bot.as_deref() == Some(bot))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let removed: Vec<_> = ids
-            .into_iter()
-            .filter_map(|id| open.remove_entry(&id))
-            .collect();
-        if !removed.is_empty() {
-            if let Err(error) = self.save(&open) {
+        let removed: Vec<_> = open.extract_if(.., |_, entry| theirs(&entry.question)).collect();
+        if let Some(question) = removed.first().map(|(_, entry)| entry.question.clone()) {
+            if let Err(error) = self.save(&open, &question) {
                 open.extend(removed);
                 return Err(error);
             }
             self.publish(&open);
         }
         if let Ok(mut approved) = self.approved.lock() {
-            approved.retain(|(question, _)| question.bot.as_deref() != Some(bot));
+            approved.retain(|(question, _)| !theirs(question));
         }
         Ok(())
     }
@@ -785,7 +814,7 @@ impl Book {
         }
         let entry = open.remove(id).expect("checked");
         if entry.question.durable()
-            && let Err(error) = self.save(&open)
+            && let Err(error) = self.save(&open, &entry.question)
         {
             open.insert(id.into(), entry);
             return Err(error);
@@ -885,12 +914,24 @@ fn unanswered() -> Error {
         "The request stopped before the user answered it: nothing was given or refused. Ask again if you still need it.",
     )
 }
+/// How what's said of a request that stays open begins. (Its step says by it that it asked, not that
+/// it did it: `tool_words::asked_words`.)
+const ASKED: &str = "Asked the user";
+
+/// Whether a refusal says that its call only stopped waiting: its agent goes on, nothing failed.
+pub(crate) fn asked_and_open(refusal: &str) -> bool {
+    refusal.starts_with(ASKED)
+}
+
+/// What a call that waited its while is told.
 fn pending(id: &str) -> Error {
-    Error::refused(
-        409,
-        format!(
-            "Still waiting for the user (request {id}). You can carry on with other work; if you no longer need this, use vault_withdraw."
-        ),
+    Error::refused(409, format!("{ASKED}, who hasn't answered yet: nothing was done. {}", go_on(id)))
+}
+
+/// What an agent does while request `id` is open.
+pub(super) fn go_on(id: &str) -> String {
+    format!(
+        "Request {id} stays open, and the answer comes to this conversation as a message. Go on with other work until then, and don't repeat the call. If nothing else is left to do, say what you're waiting for and end your turn. If you no longer need it, use vault_withdraw."
     )
 }
 
@@ -927,6 +968,93 @@ mod tests {
             notice.await.unwrap();
         }
         assert_eq!(reader.ids.get().unwrap(), &[waiting.borrow()[0].id.clone()]);
+    }
+
+    /// #6621: a call waits a minute for the person, a bot's or a conversation's own. Then its agent
+    /// goes on, and the request stays: found again by the same call, answerable late, kept over a
+    /// restart, and gone with its conversation.
+    #[tokio::test(start_paused = true)]
+    async fn a_use_lets_its_agent_go_on_after_a_minute_and_stays_asked() {
+        for bot in [None, Some("bot_scout")] {
+            let home = tempfile::tempdir().unwrap();
+            let book = Arc::new(Book::new(home.path()));
+            let question = |title: &str| Question {
+                session: Some("ses_root".into()),
+                session_name: Some(title.into()),
+                bot: bot.map(str::to_owned),
+                item: Some("item_1".into()),
+                context: Some("the same command".into()),
+                ..Question::default()
+            };
+            let asks = |title: &str| tokio::spawn({
+                let (book, question) = (book.clone(), question(title));
+                async move { book.ask(question, &CancellationToken::new()).await }
+            });
+            let mut changes = book.events();
+            let first = asks("New session");
+            changes.wait_for(|list| !list.is_empty()).await.unwrap();
+            let id = book.list()[0].id.clone();
+            tokio::time::sleep(Duration::from_secs(59)).await;
+            assert!(!first.is_finished() && !book.list()[0].posted(), "someone may be right there");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert!(first.is_finished(), "its agent still stands still");
+            let Err(open) = first.await.unwrap() else { panic!("answered by nobody") };
+            assert!(asked_and_open(&open.message) && open.message.contains(&id));
+            assert!(book.list()[0].posted(), "nothing waits for the answer now");
+
+            // The same call again, its conversation named meanwhile: its own request, not a second.
+            let again = asks("Check the limits");
+            changes.wait_for(|list| list.iter().any(|ask| !ask.detached)).await.unwrap();
+            assert_eq!(book.list().iter().map(|ask| &ask.id).collect::<Vec<_>>(), [&id]);
+            again.abort();
+            let _ = again.await;
+
+            // A yes after a restart is the conversation's, for that one call.
+            let book = Arc::new(Book::new(home.path()));
+            assert_eq!(book.list()[0].id, id);
+            let yes = Answer { decision: Decision::Once, ..Answer::default() };
+            let Ok(Reply::Detached(asked, yes, _claim)) = book.reply(&id, Some("ses_root"), yes) else { panic!("it isn't waiting") };
+            book.finish(&id, "Allowed.".into(), || book.approve_retry(asked, yes)).unwrap();
+            assert_eq!(book.deliveries().len(), 1);
+            book.remove(&id, None).unwrap();
+            let used = book.ask(question("Check the limits"), &CancellationToken::new()).await.unwrap();
+            assert!(used.decision == Decision::Once && book.list().is_empty());
+
+            // One left open when its conversation is deleted: a bot's stays, it may only be moving.
+            let cancel = CancellationToken::new();
+            let (left, ()) = tokio::join!(book.ask(question("Check the limits"), &cancel), async {
+                book.events().wait_for(|list| !list.is_empty()).await.unwrap();
+                cancel.cancel();
+            });
+            assert!(left.is_err());
+            book.withdraw_session("ses_other").unwrap();
+            assert_eq!(book.list().len(), 1);
+            book.withdraw_session("ses_root").unwrap();
+            assert_eq!(book.list().len(), usize::from(bot.is_some()));
+            assert_eq!(Book::new(home.path()).list().len(), usize::from(bot.is_some()));
+        }
+    }
+
+    /// The journal keeps the version older boxes read for as long as only bots have asked.
+    #[tokio::test(start_paused = true)]
+    async fn the_journal_is_a_newer_version_only_while_a_conversations_own_request_is_in_it() {
+        let home = tempfile::tempdir().unwrap();
+        let version = || {
+            let bytes = std::fs::read(home.path().join("run/vault-asks.json")).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["version"].clone()
+        };
+        let book = Book::new(home.path());
+        let post = |bot: Option<&str>, session: &str| {
+            let question = Question { kind: AskKind::Item, bot: bot.map(str::to_owned), session: Some(session.into()), ..Question::default() };
+            book.post_item(question, &CancellationToken::new()).unwrap()
+        };
+        post(Some("bot_scout"), "ses_scout");
+        assert_eq!(version(), 1);
+        let own = post(None, "ses_root");
+        assert_eq!(version(), 2);
+        assert_eq!(Book::new(home.path()).list().len(), 2);
+        assert!(book.cancel_for("ses_root", &own));
+        assert_eq!(version(), 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -970,17 +1098,17 @@ mod tests {
     }
 
     /// #5845: only the person's answer answers a request. A call that stops before one (before it
-    /// asked, or while a conversation's request waits) is told that, never that nothing was given;
-    /// a bot's request stays on its card, kept across a restart, until it's answered once.
+    /// asked, or while one asked outside any conversation waits) is told that, never that nothing was
+    /// given; a conversation's request stays on its card, kept across a restart, until it's answered
+    /// once.
     #[tokio::test(start_paused = true)]
     async fn a_request_is_answered_only_by_the_persons_answer() {
         let home = tempfile::tempdir().unwrap();
         let book = Arc::new(Book::new(home.path()));
         let mut changes = book.events();
-        let item = |bot: Option<&str>| Question {
+        let item = |session: Option<&str>| Question {
             kind: AskKind::Item,
-            session: Some("ses_root".into()),
-            bot: bot.map(str::to_owned),
+            session: session.map(str::to_owned),
             want_kind: Some("api-key".into()),
             need: Some("a key".into()),
             ..Question::default()
@@ -994,10 +1122,10 @@ mod tests {
         // Already stopped: nobody is asked, and it isn't told it was refused.
         let cancel = CancellationToken::new();
         cancel.cancel();
-        assert!(stopped(book.ask(item(Some("bot_scout")), &cancel).await).contains("before the user answered"));
+        assert!(stopped(book.ask(item(Some("ses_root")), &cancel).await).contains("before the user answered"));
         assert!(book.list().is_empty());
 
-        // A conversation's request (no bot) whose call stops: its card goes, and it's told so.
+        // One asked outside any conversation, whose call stops: it goes, and it's told so.
         let cancel = CancellationToken::new();
         let task = tokio::spawn({
             let (book, cancel) = (book.clone(), cancel.clone());
@@ -1008,16 +1136,16 @@ mod tests {
         assert!(stopped(task.await.unwrap()).contains("before the user answered"));
         assert!(book.list().is_empty());
 
-        // A bot's request whose call stops: still waiting, on its card and after a restart.
+        // A conversation's request whose call stops: still waiting, on its card and after a restart.
         let cancel = CancellationToken::new();
         let task = tokio::spawn({
             let (book, cancel) = (book.clone(), cancel.clone());
-            async move { book.ask(item(Some("bot_scout")), &cancel).await }
+            async move { book.ask(item(Some("ses_root")), &cancel).await }
         });
         changes.wait_for(|list| !list.is_empty()).await.unwrap();
         let id = book.list()[0].id.clone();
         cancel.cancel();
-        assert!(stopped(task.await.unwrap()).contains("Still waiting for the user"));
+        assert!(stopped(task.await.unwrap()).contains("hasn't answered yet"));
         drop(changes);
         drop(book);
         let book = Arc::new(Book::new(home.path()));
@@ -1061,14 +1189,14 @@ mod tests {
             (journal(&format!("{whole},{}", kept("q_bcdefghijk", ""))), DAMAGED),
             // Read the bytes directly: a JSON map would keep only the last occurrence.
             (format!(r#"{{"version":1,"entries":[{whole}],"entries":[]}}"#), DAMAGED),
-            (r#"{"version":2,"version":1,"entries":[]}"#.to_owned(), DAMAGED),
+            (r#"{"version":3,"version":1,"entries":[]}"#.to_owned(), DAMAGED),
             (journal(&whole.replace(r#""at":1"#, r#""at":2,"at":1"#)), DAMAGED),
             (journal(&whole.replace("ses_root", "")), DAMAGED),
             (journal(&whole.replace("bot_scout", " ")), DAMAGED),
             (journal(&whole.replace(r#""at":1"#, r#""at":1,"unknown":true"#)), DAMAGED),
             (journal(&whole.replacen('{', r#"{"words":"a1","words":"b2","#, 1)), DAMAGED),
             (journal(&format!("{whole},{}", whole.replace("ses_root", "ses_other"))), DAMAGED),
-            (r#"{"version":2,"entries":{"newer":"shape"}}"#.to_owned(), "The vault's requests belong to a newer version."),
+            (r#"{"version":3,"entries":{"newer":"shape"}}"#.to_owned(), "The vault's requests belong to a newer version."),
         ] {
             std::fs::write(&file, &bytes).unwrap();
             let book = Arc::new(Book::new(home.path()));
@@ -1085,7 +1213,7 @@ mod tests {
             assert!(book.ask(question(Some("bot_scout")), &CancellationToken::new()).await.is_err());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), mended);
 
-            // A conversation's own request is never kept on disk: it's asked as ever.
+            // A conversation's own request is asked as ever, only in memory.
             let mut changes = book.events();
             changes.borrow_and_update();
             let asked = tokio::spawn({
@@ -1312,7 +1440,7 @@ mod tests {
         // Failed durable closure must not publish transient consent or hide the request.
         let file = home.path().join("run/vault-asks.json");
         let before = std::fs::read(&file).unwrap();
-        kuvo_store::files::write_secret(&file, br#"{"version":2,"entries":[]}"#).unwrap();
+        kuvo_store::files::write_secret(&file, br#"{"version":3,"entries":[]}"#).unwrap();
         let installed = std::cell::Cell::new(false);
         assert!(
             book.finish(&id, "Not saved".into(), || installed.set(true))

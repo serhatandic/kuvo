@@ -518,6 +518,7 @@ impl super::Resident {
         self.broker.reader.attach_engine(engine.clone());
         let resident = self.me.clone();
         let mut changes = self.broker.asks.events();
+        let mut sessions = engine.agent_events();
         // No task holds the resident alive between rounds. A late answer survives
         // another restart as an informational message, until the engine accepts it.
         tokio::spawn(async move {
@@ -527,9 +528,24 @@ impl super::Resident {
                 here.deliver_vault_answers(&engine).await;
                 let pending = !here.broker.asks.deliveries().is_empty();
                 drop(here);
-                tokio::select! {
-                    changed = changes.changed() => if changed.is_err() { return; },
-                    _ = tokio::time::sleep(Duration::from_secs(2)), if pending => {},
+                let mut again = std::pin::pin!(tokio::time::sleep(Duration::from_secs(2)));
+                loop {
+                    tokio::select! {
+                        changed = changes.changed() => if changed.is_err() { return; } else { break; },
+                        event = async {
+                            match &mut sessions { Some(events) => events.recv().await, None => std::future::pending().await }
+                        } => match event {
+                            Ok(event) if event.kind == "session.deleted" => {
+                                let Some(here) = resident.upgrade() else { return; };
+                                if let Err(error) = here.withdraw_session(&event.session) {
+                                    eprintln!("Kuvo could not take back a deleted conversation's Vault requests: {error}");
+                                }
+                            }
+                            Ok(_) | Err(kuvo_engine::NotHeard::Missed) => {}
+                            Err(kuvo_engine::NotHeard::Closed) => sessions = None,
+                        },
+                        () = &mut again, if pending => break,
+                    }
                 }
             }
         });
@@ -546,7 +562,7 @@ impl super::Resident {
                 metadata: Some(answered_marks(&ask, book.landed(&ask))),
                 from: "Vault",
                 words: &text,
-                steer: ask.kind == super::asks::AskKind::Item,
+                steer: true,
             }).await.is_ok() {
                 let _ = book.remove(&ask.id, None);
             }

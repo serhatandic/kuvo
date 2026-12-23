@@ -942,6 +942,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking-vault-key", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-no-key", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-vault-run-on", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-vault-run-on-narrow", width: 760., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-long", width: 1280., height: 900., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-vault-run-mode", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "questions-folded", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -6765,6 +6767,19 @@ fn main() -> anyhow::Result<()> {
                     stand_in.set_asks("ses_release", vec![ours(kuvo::stand_in::redis_permission(), "ses_release")]);
                 }
             },
+            // Its agent waited a minute and goes on: the step says that it asked, and nothing waits.
+            _ if screen.slug.starts_with("asking-vault-run-on") => {
+                let mut ask = kuvo::stand_in::vault_run_ask(false, true);
+                (ask["posted"], ask["shown"]["waits"]) = (true.into(), false.into());
+                stand_in.add_message("ses_limits", serde_json::json!({
+                    "type": "assistant", "id": "msg_asked", "time": { "created": NOW - 60_000., "completed": NOW - 50_000. },
+                    "content": [
+                        { "type": "tool", "id": "asked", "name": "kuvo_vault_run", "title": "Asked to run a command with vault values", "state": { "status": "completed", "input": { "command": ask["command"] }, "content": [{ "type": "text", "text": "Asked the user, who hasn't answered yet: nothing was done." }] } },
+                        { "type": "text", "text": "The staging index still needs its key, so I asked you for it. Meanwhile I'll write the load test's report." }
+                    ]
+                }));
+                stand_in.set_asks("ses_limits", vec![ask]);
+            }
             _ if screen.slug.starts_with("asking-vault-run") => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_run_ask(screen.slug.ends_with("-long"), !screen.slug.ends_with("-mode"))]),
             // One computer turned down a change held for it, in its words.
             // A queue with many more labels than a menu shows at once.

@@ -764,7 +764,7 @@ fn waiting_elsewhere(engine: &Engine, session: &str) -> Vec<(String, u64)> {
         all.extend(asks.borrow().iter().map(|ask| (ask.session.clone(), ask.at)));
     }
     if let Some(asks) = engine.external_asks.as_ref().map(|source| source.waiting()) {
-        all.extend(asks.borrow().iter().filter(|ask| !ask.posted).map(|ask| (ask.session.clone(), ask.at)));
+        all.extend(asks.borrow().iter().filter(|ask| !ask.posted || ask.kind == ExternalAskKind::Vault).map(|ask| (ask.session.clone(), ask.at)));
     }
     all.retain(|(asker, _)| asker != session);
     all
@@ -867,9 +867,10 @@ async fn found_on(
             });
         }
     }
-    // (What nobody waits for stays with the session it's about.)
+    // (What nobody waits for stays with the session it's about. Work does depend on a question and
+    // on the Vault, though their agent goes on meanwhile.)
     found.retain(|ask| ask.session == session || !started.iter().any(|each| each.session == ask.session)
-        || ask.card["posted"] != true || matches!(ask.answer, Answer::Questions(..)));
+        || ask.card["posted"] != true || matches!(ask.answer, Answer::Questions(..) | Answer::External(ExternalAskKind::Vault)));
     // (Asked in a turn a group chat began: that group's, shown and answered there too.)
     // Group identity is part of a question's draft key. Never publish it as an
     // ungrouped replacement when its turn couldn't be read.
@@ -1264,8 +1265,9 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                         return Err(invalid(message));
                     }
                 };
-                // (Its step runs only until it's answered.)
-                let step = running_step(&here, kind, &found.session).await;
+                // (Its step runs only until it's answered. One its agent went on from has none: what
+                // runs now is something else.)
+                let step = if found.card["posted"] == true { None } else { running_step(&here, kind, &found.session).await };
                 source.reply(ExternalReply { kind, session: &found.session, id: &ask, decision, item, folder: given.get("folder"), given: &given,
                     sign_in: private.then_some(&given["answers"]),
                     request: &call.request, cancel: &call.cancel }).await?;

@@ -326,3 +326,47 @@ test("a late Vault command permission lets the bot repeat just that invocation o
   assert.match((await again).json.text, /didn't let you use/);
   await box.agents.finishTurn(session.id);
 });
+
+test("a session goes on after a minute without an answer, and the late yes wakes it to repeat the command", { timeout: 90000, skip: process.platform === "win32" }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Studio");
+  const directory = path.join(box.home, "work");
+  fs.mkdirSync(directory, { recursive: true });
+  const session = { ...sessionOf({ id: "ses_limits", title: "Check the limits", directory }), metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } };
+  box.engine.sessions.push(session);
+  seedAcpSession(box.home, session.id, providers.grok, { title: session.title, directory });
+  const ask = box.connect(await box.start(undefined, { KUVO_TEST_VAULT_PATIENCE_MS: "2000" }).ready());
+  const added = await ask("POST", VAULT + "/items", { kind: "key", name: "LIMITS_KEY", values: { value: "fixture-limits-" + randomBytes(12).toString("base64url") }, who: [] }, header);
+  assert.equal(added.status, 200, added.text);
+  const args = { command: "echo checked", variables: { KEY: "LIMITS_KEY" }, why: "Read the current limits." };
+  const cards = async () => (await ask("GET", `kuvo/sessions/${session.id}/asks`, undefined, header)).json.asks;
+  const run = async callId => {
+    await box.agents.holdTurn(session.id, { name: "vault_run", args, callId });
+    return ask("POST", VAULT + "/tools", { session: session.id, name: "vault_run", arguments: args });
+  };
+
+  const waiting = run("call_first");
+  const card = await until(async () => (await cards())[0], "The command permission didn't arrive.");
+  assert.equal(card.shown.waits, true);
+  const open = (await waiting).json;
+  assert.equal(open.isError, false, open.text);
+  assert.ok(open.text.startsWith("Asked the user") && open.text.includes(card.id), open.text);
+  const [left] = await cards();
+  assert.deepEqual([left.id, left.posted, left.shown.waits], [card.id, true, false]);
+  await box.agents.finishTurn(session.id);
+
+  assert.equal((await ask("POST", `kuvo/sessions/${session.id}/asks/${card.id}`, { answer: "once" }, header)).status, 200);
+  await until(() => box.agents.prompts().some(prompt => prompt.includes(card.id) && prompt.includes("Repeat the identical invocation")), "The yes didn't wake the session.", 20000);
+  assert.deepEqual(await cards(), []);
+  const ran = (await run("call_again")).json;
+  assert.ok(!ran.isError && ran.text.includes("checked"), ran.text);
+  await box.agents.finishTurn(session.id);
+
+  // One nobody answered goes with its conversation.
+  assert.ok((await run("call_last")).json.text.startsWith("Asked the user"));
+  await box.agents.finishTurn(session.id);
+  const kept = async () => (await ask("GET", VAULT + "/asks", undefined, header)).json.asks;
+  assert.equal((await kept()).length, 1);
+  assert.equal((await ask("DELETE", `kuvo/sessions/${session.id}`, {}, header)).status, 200);
+  await until(async () => (await kept()).length === 0, "A deleted conversation's request stayed.", 10000);
+});

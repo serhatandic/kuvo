@@ -172,7 +172,11 @@ impl Resident {
         match name {
             "vault_items" => self.list_tool(&caller).await,
             "vault_ask" => self.ask_for_item(&caller, &args, cancel).await,
-            "vault_run" => self.run_tool(&caller, &args, cancel).await,
+            "vault_run" => match self.run_tool(&caller, &args, cancel).await {
+                // (It asked, and its agent goes on: nothing went wrong.)
+                Err(open) if super::asks::asked_and_open(&open.message) => Ok(Answer::spoken(open.message)),
+                ran => ran,
+            },
             "vault_withdraw" => {
                 let Some(id) = text(&args, "id") else { return Ok(Answer::failure("Name the request to withdraw.")); };
                 let owns = self.broker.asks.list().iter().any(|ask| ask.id == id
@@ -310,11 +314,9 @@ impl Resident {
         question.site = site;
         if question.durable() {
             let id = self.broker.asks.post_item(question, cancel)?;
-            return Ok(Answer::spoken(format!(
-                "Vault request {id} is open. Carry on with other work. The answer will arrive in this conversation. Use vault_withdraw if you no longer need it."
-            )));
+            return Ok(Answer::spoken(super::asks::go_on(&id)));
         }
-        // Only bots have a durable return address for later Vault answers.
+        // (Asked outside any conversation: there's nowhere for a later answer to go.)
         let given = self.broker.wait(question, cancel).await?;
         let (answer, once, _) = self.give_item(caller, given).await?;
         if let Some(item) = once { self.broker.allow_once(caller, &item); }
@@ -436,7 +438,7 @@ fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "vault_ask", "title": "Ask for a vault item",
-            "description": "Ask for a sign-in, SSH key, API key, file or note. Kuvo checks the Vault automatically for a matching name or site and kind. The user can give an existing item, add one or decline. Bots can keep working while the request is open and get the answer in their conversation. Withdraw it with vault_withdraw if you no longer need it.",
+            "description": "Ask for a sign-in, SSH key, API key, file or note. Kuvo checks the Vault automatically for a matching name or site and kind. The user can give an existing item, add one or decline. This returns at once: go on with other work, and the answer comes to your conversation as a message. Withdraw it with vault_withdraw if you no longer need it.",
             "inputSchema": { "type": "object", "properties": {
               "need": { "type": "string", "description": "What you need, in a few words, like “a sign-in for play.google.com” or “an OpenAI API key”." },
               "why": { "type": "string", "description": "Why you need it, in one sentence the user reads." },
@@ -454,7 +456,7 @@ fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "vault_run", "title": "Run with vault items",
-            "description": "Run one command in the user's shell (Git Bash on Windows) in your project's folder with vault items in its environment, never on its command line. In `variables`, each variable gets an item by name (or `Item.field`): an API key's or note's text, or for a file the path of a private copy with the file's own name, removed when the command ends. In `files`, a key's or note's text comes as a file (`<variable>.txt`) instead. The command can read these values; Kuvo hides them in its output so they don't land in the conversation by accident, so don't print them. The user may be asked first.",
+            "description": "Run one command in the user's shell (Git Bash on Windows) in your project's folder with vault items in its environment, never on its command line. In `variables`, each variable gets an item by name (or `Item.field`): an API key's or note's text, or for a file the path of a private copy with the file's own name, removed when the command ends. In `files`, a key's or note's text comes as a file (`<variable>.txt`) instead. The command can read these values; Kuvo hides them in its output so they don't land in the conversation by accident, so don't print them. The user may be asked first. If they don't answer within a minute, this returns without running the command: go on with other work, and their answer comes to your conversation as a message.",
             "inputSchema": { "type": "object", "properties": {
               "command": { "type": "string", "description": "Shell source, using the variables (`curl -H \"Authorization: Bearer $OPENAI_API_KEY\" …`)." },
               "variables": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Each variable, and the item (or `Item.field`) it gets." },

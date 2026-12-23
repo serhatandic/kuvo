@@ -147,15 +147,7 @@ impl Resident {
     }
 
     /// Why some of what `session` asks of the vault may be missing from its cards: the requests kept
-    /// before this start couldn't be read. Only a bot's are kept, so only for its conversations
-    /// (and one whose owner isn't known for sure).
-    pub async fn asks_unreadable(&self, session: &str) -> Option<String> {
-        let why = self.broker.asks.unreadable()?;
-        let caller = self.broker.reader.caller(session).await;
-        (caller.bot.is_some() || caller.seat).then(|| why.to_owned())
-    }
-
-    /// The same for this computer as a whole, for its bell.
+    /// before this start couldn't be read. Whose they were isn't known, so it's said of each.
     pub fn requests_unreadable(&self) -> Option<String> {
         self.broker.asks.unreadable().map(str::to_owned)
     }
@@ -308,6 +300,11 @@ impl Resident {
     /// A completed bot deletion also withdraws its requests and pending replies.
     pub fn withdraw_bot(&self, id: &str) -> Result<(), Error> {
         self.broker.asks.withdraw_bot(id)
+    }
+
+    /// A deleted conversation's own requests go with it.
+    pub fn withdraw_session(&self, session: &str) -> Result<(), Error> {
+        self.broker.asks.withdraw_session(session)
     }
 
     /// A watch snapshot lets consumers compute additions and removals even if
