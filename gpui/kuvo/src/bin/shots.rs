@@ -923,6 +923,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "proposal-added", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-saved", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-not-added", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-left", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "proposal-left-narrow", width: 760., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting-delete", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Where what you answered lands.
@@ -1409,6 +1411,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5534_states) },
     // A bot's Vault request in the bell, as its computer words it, and the bell once it's answered.
     Screen { slug: "bell-vault-ask", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_vault_ask) },
+    Screen { slug: "bell-offer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_offer) },
     Screen { slug: "bell-night-request", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell_night_request) },
     // The bell a box words, with each row's time and Update All; and after Clear All, the ask and
     // the update at work left.
@@ -3481,6 +3484,13 @@ fn bell5534_states(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Wor
 /// each row as its box words it (the notice and the row a box gives); `answered`: Scout's
 /// answered on another computer, gone.
 fn bell_vault(w: &mut Workspace, cx: &mut Context<Workspace>, answered: bool) {
+    bell_asks(w, cx, if answered { &["permission"] } else { &["vault", "permission"] });
+}
+/// An offer nobody's work depends on, above a permission that waits.
+fn bell_offer(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    bell_asks(w, cx, &["offer", "permission"]);
+}
+fn bell_asks(w: &mut Workspace, cx: &mut Context<Workspace>, asks: &[&str]) {
     use kuvo::notifications::{Effects, Notifier, Shared};
     let client = w.client().clone();
     let notifier = cx.new(|cx| {
@@ -3499,7 +3509,11 @@ fn bell_vault(w: &mut Workspace, cx: &mut Context<Workspace>, answered: bool) {
         serde_json::json!({ "id": "ntc_perm", "at": 1, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Rate limits per API key", "subtitle": "API", "body": "May it run npm install?", "category": "permission", "thread": "ses_limits", "data": { "session": "ses_limits", "request": "per_1", "analyticsKind": "ask" } } }),
         serde_json::json!({ "id": "ntc_perm", "at": 1, "computer": "here", "session": "ses_limits", "title": "Rate limits per API key · API", "detail": "May it run npm install?", "seen": false, "action": open }),
     );
-    let rows: Vec<_> = if answered { vec![permission] } else { vec![vault, permission] };
+    let offer = (
+        serde_json::json!({ "id": "ntc_offer", "at": 2, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Dark mode for settings", "body": "Add the skill Release checklist?", "category": "permission", "thread": "ses_dark", "data": { "session": "ses_dark", "request": "prp_release", "quiet": "1", "analyticsKind": "ask" } } }),
+        serde_json::json!({ "id": "ntc_offer", "at": 2, "computer": "here", "session": "ses_dark", "title": "Dark mode for settings", "detail": "Add the skill Release checklist?", "seen": false, "action": open }),
+    );
+    let rows: Vec<_> = asks.iter().map(|ask| match *ask { "vault" => vault.clone(), "offer" => offer.clone(), _ => permission.clone() }).collect();
     let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
         "origins": [
             { "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false },
@@ -6668,6 +6682,7 @@ fn main() -> anyhow::Result<()> {
                     "setting-gone" => Proposal::SettingGone,
                     _ => Proposal::New,
                 }, NOW);
+                if screen.slug.starts_with("proposal-left") { stand_in.offer_left("ses_dark", NOW); }
             },
             "asking-folded" => {
                 let mut behind = [kuvo::stand_in::redis_permission(), kuvo::stand_in::redis_permission()];

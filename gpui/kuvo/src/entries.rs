@@ -369,8 +369,8 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
     // One opened again has a later answer: only the last is its record.
     let mut answered: HashMap<String, String> = HashMap::new();
     for message in &conversation.messages {
-        if let Message::User(user) = message && let Some(record) = user.proposal() {
-            answered.insert(record.id, user.id.clone());
+        if let Some(record) = message.proposal() {
+            answered.insert(record.id, message.id().to_owned());
         }
     }
     for message in std::mem::take(&mut conversation.messages) {
@@ -417,8 +417,9 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
             turn.close(false, &mut rows, &mut revisions);
         }
         let row = match &message {
-            Message::User(user) if let Some(record) = user.proposal() => {
-                (answered.get(&record.id) == Some(&user.id)).then(|| Entry::Proposed { id: user.id.clone(), record: Box::new(record) })
+            // (Answered, or left until it ended by itself.)
+            Message::User(_) | Message::Synthetic(_) if let Some(record) = message.proposal() => {
+                (answered.get(&record.id).map(String::as_str) == Some(message.id())).then(|| Entry::Proposed { id: message.id().to_owned(), record: Box::new(record) })
             }
             // Your answer is a message of yours, in the words you know it by.
             Message::User(user) if let Some(answer) = user.your_answer() => {
@@ -3647,6 +3648,22 @@ mod tests {
         ));
         assert_eq!(keys(&rows), ["u1", "a1", "a2", "a3"]);
         assert_eq!(reply_ends(&rows), [None, Some(2), Some(2), Some(3)]);
+    }
+
+    /// An offer that ended by itself leaves its line where it ended, until it's answered after all.
+    #[test]
+    fn an_offer_nobody_answered_leaves_a_line_until_its_answered() {
+        let record = |words: &str| json!({ "kuvo": { "notice": true, "proposal": { "id": "prp_1", "kind": "skill", "title": "Release checklist", "words": words, "again": "Show Again" } } });
+        let mut messages = json!([
+            { "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Ship it" },
+            step("a1", 2.0, json!([{ "type": "text", "text": "Done." }])),
+            { "type": "synthetic", "id": "s1", "time": { "created": 3 }, "text": "Release checklist: not added, no answer in 3 days.", "metadata": record("Not added: no answer in 3 days") },
+        ]);
+        let (rows, _) = entries(conversation(messages.clone(), false, None));
+        assert_eq!(keys(&rows), ["u1", "a1", "s1"]);
+        assert!(matches!(&rows[2], Entry::Proposed { record, .. } if record.words == "Not added: no answer in 3 days" && record.again.is_some()));
+        messages.as_array_mut().unwrap().push(json!({ "type": "user", "id": "u2", "time": { "created": 4 }, "text": "Added.", "metadata": record("Added.") }));
+        assert_eq!(keys(&entries(conversation(messages, false, None)).0), ["u1", "a1", "u2"]);
     }
 
     #[test]

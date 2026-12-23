@@ -205,12 +205,6 @@ impl UserMessage {
         serde_json::from_value(wake).ok()
     }
 
-    /// The proposal it answers, as its card was then (`kuvo.proposal`).
-    pub fn proposal(&self) -> Option<crate::asks::ProposalRecord> {
-        let kept = self.metadata.as_ref()?.get("kuvo")?.get("proposal")?.clone();
-        serde_json::from_value(kept).ok()
-    }
-
     /// Your answer to a question (`kuvo.yourAnswer`): drawn as a message of yours.
     pub fn your_answer(&self) -> Option<YourAnswer> {
         let kept = self.metadata.as_ref()?.get("kuvo")?.get("yourAnswer")?.clone();
@@ -586,6 +580,16 @@ impl<'de> Deserialize<'de> for Message {
 }
 
 impl Message {
+    /// The card it's the record of, as it was answered, or left unanswered (`kuvo.proposal`).
+    pub fn proposal(&self) -> Option<crate::asks::ProposalRecord> {
+        let metadata = match self {
+            Message::User(user) => user.metadata.as_ref(),
+            Message::Synthetic(note) => note.metadata.as_ref(),
+            _ => None,
+        };
+        serde_json::from_value(metadata?.get("kuvo")?.get("proposal")?.clone()).ok()
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Message::User(m) => &m.id,
