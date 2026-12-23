@@ -1585,11 +1585,11 @@ What a client must know that the routes don't say.
   box describes its own settings pages (`kuvo/settings`): its sections, rows by kind, and every word
   and icon by name. A client shows them under that computer, never one computer's under another's
   name. Changes are checked against the revision read, and go through the box's own routes.
-  With `settings.tabs`, GET `kuvo/settings/tabs/:tab` and its `/events` give the same complete
-  `{id, sections, retryAfter}` shape. Replace the tab atomically on each event; do not construct
-  it from concurrent section calls. Sections retain their own IDs for row changes, and a
-  `timedOut` section has no usable controls. A client without streaming reads again after
-  `retryAfter` milliseconds. A cached tab from an unreachable computer is read-only.
+  With `settings.tabs`, GET `kuvo/settings/tabs/:tab` and its `/events` give ordered snapshots
+  `{id, sections, retryAfter}`. Each event replaces the snapshot as independent reads finish.
+  A busy status marks work in progress. Section IDs and action revisions still govern changes.
+  Treat an older computer’s `timedOut` section as pending and ask again. Without streaming,
+  read again after `retryAfter` milliseconds. A cached tab from an unreachable computer is read-only.
   With `settings.room`, Storage is one page: a meter (`whole`, `parts`), then what can go. A row
   may be `measuring` (its size isn't known yet, or not all of it), in a `state` (`going`, `done`),
   or open a list to `pick` several from, whose items say `can` or why not. A form's choices may

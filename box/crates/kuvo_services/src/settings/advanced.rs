@@ -17,10 +17,10 @@ pub(super) fn from_here(ctx: &Context) -> bool {
     )
 }
 
-async fn diagnostics(ctx: &Context) -> String {
-    let info = ctx.ask(Method::GET, "kuvo/info", None).await.unwrap_or_default();
-    let update = ctx.ask(Method::GET, "kuvo/update", None).await.unwrap_or_default();
-    let setup = ctx.ask(Method::GET, "kuvo/setup", None).await.unwrap_or_default();
+async fn diagnostics(ctx: &Context) -> Result<Value, Refusal> {
+    let info = ctx.ask(Method::GET, "kuvo/info", None).await?;
+    let update = ctx.ask(Method::GET, "kuvo/update", None).await?;
+    let setup = ctx.ask(Method::GET, "kuvo/setup", None).await?;
     let engine = std::fs::read(ctx.settings.home.join("run/engine.json"))
         .ok()
         .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
@@ -32,14 +32,16 @@ async fn diagnostics(ctx: &Context) -> String {
         _ => "on its own".to_owned(),
     };
     let features = info["features"].as_array().map_or(0, Vec::len);
-    [
-        format!("Kuvo {}", update["version"].as_str().unwrap_or("(version not known)")),
-        format!("{} · {} {}", if info["kind"] == "mac" { "Mac" } else { "Machine" }, std::env::consts::OS, std::env::consts::ARCH),
-        format!("Box: Rust, {features} features"),
-        format!("Engine: {}", if engine { "running" } else { "not running" }),
-        format!("Setup: {role}"),
-    ]
-    .join("\n")
+    Ok(Value::String(
+        [
+            format!("Kuvo {}", update["version"].as_str().unwrap_or("(version not known)")),
+            format!("{} · {} {}", if info["kind"] == "mac" { "Mac" } else { "Machine" }, std::env::consts::OS, std::env::consts::ARCH),
+            format!("Box: Rust, {features} features"),
+            format!("Engine: {}", if engine { "running" } else { "not running" }),
+            format!("Setup: {role}"),
+        ]
+        .join("\n"),
+    ))
 }
 
 const DENIED: &str = "Only the Kuvo desktop app on this computer or a paired computer can read these logs.";
@@ -103,8 +105,16 @@ pub(super) async fn logs(ctx: &Context) -> Result<String, Refusal> {
 }
 
 pub async fn read(ctx: &Context) -> Value {
-    stamped(advanced::page(&advanced::Advanced {
-        diagnostics: &diagnostics(ctx).await,
+    let read = ctx.deferred("diagnostics", |ctx| async move { diagnostics(&ctx).await }).await;
+    let mut page = advanced::page(&advanced::Advanced {
+        diagnostics: read.as_ref().and_then(|a| a.as_ref().ok()).and_then(Value::as_str).unwrap_or_default(),
         logs_denied: (!may_read_logs(ctx)).then_some(DENIED),
-    }))
+    });
+    if !matches!(read, Some(Ok(_)))
+        && let Some(row) = kuvo_protocol::settings_pages::rows_mut(&mut page).find(|row| row["id"] == "diagnostics")
+    {
+        let problem = read.and_then(Result::err);
+        *row = tabs::status("diagnostics", "Diagnostics", problem.as_deref());
+    }
+    stamped(page)
 }

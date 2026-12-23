@@ -90,7 +90,7 @@ pub fn page(state: Storage, computer: &str, here: bool) -> Value {
             Yours { id: "bot-scout".into(), title: "Scout’s files".into(), icon: "bot", bytes: 8_400 * MB, opens: here.then(|| "file:///Users/sam/.kuvo-code/bots/scout".into()) },
             Yours { id: "folder-build".into(), title: "“build”, a folder Kuvo didn’t make".into(), icon: "folder", bytes: 30_400 * MB, opens: here.then(|| "file:///Users/sam/.kuvo-code/build".into()) },
         ],
-        place: Ok(Place { shown: "~/.kuvo-code/data/opencode/worktree".into(), ..Default::default() }),
+        place: Some(Ok(Place { shown: "~/.kuvo-code/data/opencode/worktree".into(), ..Default::default() })),
     };
     let left = |read: &mut Read| {
         read.disk = Some(Disk { free: 89 * GB, total: 494 * GB, almost_full: false });
