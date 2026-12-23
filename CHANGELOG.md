@@ -29,6 +29,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When an agent reads a message you sent while it worked, the line that says what it’s doing starts over with that message: it no longer shows words, steps or time from the work before.
 - What Kuvo or another agent sends to a conversation never shows as your own message, also not for a moment while it’s on its way: it’s one line from whoever sent it.
 - A bot’s chat reads as a conversation now. Each message starts at the bot’s face, and a line over it says what started it: a wake-up, a command that ended, a session’s report. No line means it answers you. While a bot works there’s only the one line saying what it’s doing. What it did is under Steps, beside a message’s time, Copy and Quote. Sessions keep their steps line.
+- A bot decides what’s worth a message. What it does by itself that needs nobody is one quiet line in its chat, several in a row are one line like “4 updates”, and each opens where it is. A quiet line gives no dot and no notification. An answer to you, a question, something that failed and a file or picture it shows are always messages.
+- What a bot says on the way to its answer is now among its steps, unless it’s long, a list or a table. Its first words after a message you send while it works stay right under that message.
+- A bot’s messages notify you by themselves, up to 3 an hour and 12 a day for what it does on its own. Answers to you and what needs you always do. Bots no longer have a separate way to send you a notification.
 - Your message also starts a new part of the chat: what the agent did before it folds into its own steps line, and what it does after goes into the next.
 - A message sent to Cursor during a long step is no longer sent twice.
 - If Kuvo can’t read a saved conversation, opening it no longer says it’s gone. Other conversations can still be found or confirmed missing.

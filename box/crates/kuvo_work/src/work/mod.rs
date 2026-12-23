@@ -439,12 +439,13 @@ impl Work {
                 home: &work.home,
                 names: &work.names,
             };
-            let notice = news.notice_for(&kind, &data, &location).await;
+            let heard = news.notice_for(&kind, &data, &location).await;
             if let Some(failure) = failure {
-                let told = notice.is_some_and(|notice| work.notices.tell(notice));
+                let told = heard.is_some_and(|heard| work.notices.hear(heard));
                 work.failures.told(&session, &failure, told);
-            } else if let Some(notice) = notice {
-                work.notices.tell(notice);
+            } else if let Some(heard) = heard {
+                // (Past its limits, a bot's message keeps its dot.)
+                work.notices.hear(heard);
             } else if kind == "session.execution.succeeded"
                 && let Some(id) = data["sessionID"].as_str()
             {

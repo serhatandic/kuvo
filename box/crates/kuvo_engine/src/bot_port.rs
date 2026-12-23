@@ -156,20 +156,25 @@ impl BotEngine {
     /// A conversation's last `limit` rows, newest first; none where it isn't here.
     pub async fn agent_recent(&self, session: &str, limit: u32) -> Option<Vec<Value>> {
         let (source, _) = self.engine.agent_session(session).await.ok()??;
-        source.recent(session, limit).await.ok()
+        let mut rows = source.recent(session, limit).await.ok()?;
+        self.engine.read_notes(session, &mut rows).await;
+        Some(rows)
     }
 
     /// Up to `limit` of a conversation's rows before `message`, newest first; none where it
     /// isn't here, or can't be read a page at a time.
     pub async fn agent_before(&self, session: &str, message: &str, limit: u32) -> Option<Vec<Value>> {
         let (source, _) = self.engine.agent_session(session).await.ok()??;
-        source.before(session, message, limit).await.ok()?
+        let mut rows = source.before(session, message, limit).await.ok()??;
+        self.engine.read_notes(session, &mut rows).await;
+        Some(rows)
     }
 
     /// A conversation's whole transcript, newest first; none where it isn't here.
     pub async fn agent_transcript(&self, session: &str) -> Option<Vec<Value>> {
         let (source, _) = self.engine.agent_session(session).await.ok()??;
         let mut rows = source.transcript(session).await.ok()??;
+        self.engine.read_notes(session, &mut rows).await;
         rows.reverse();
         Some(rows)
     }

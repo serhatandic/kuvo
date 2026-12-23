@@ -1,15 +1,14 @@
 //! READ_RULE: a conversation's turns that hold nothing for you are read for you as they end, so no
 //! client marks them new. This covers a bot's own conversation (its wake-ups, its letters, its
 //! work coming back). Work another agent started is quiet as the session list publishes it, so
-//! it needs no reading here. News for you, as its notification is,
-//! leaves it unread: a turn that answers you (NOTIFY_RULE), a turn that failed, what its agent sent
-//! you with notify_user since, and what it still asks you.
+//! it needs no reading here. A turn that is a message to you, as its page and its notification have
+//! it (`kuvo_engine::bot_turns`), leaves it unread, and so does what it still asks you.
 
 use serde_json::Value;
 
-use kuvo_engine::BotEngine;
+use kuvo_engine::{BotEngine, bot_turns::{self, Says}};
 
-use crate::notices::news::{answers_you, hidden_run, is_bot, turn_for};
+use crate::notices::news::{hidden_run, is_bot};
 use crate::work::watch::turns;
 
 /// Whether the session is one whose turns are read for you when they hold nothing for you.
@@ -23,8 +22,8 @@ fn created(row: &Value) -> Option<f64> {
 }
 
 /// Whether the turns that ended after `viewed` in `rows` (newest first, `whole`: back to before
-/// it) can be read for you: at least one ended, and none failed or answers you.
-pub(crate) fn nothing_for_you(rows: &[Value], whole: bool, session: &Value, viewed: f64) -> bool {
+/// it) can be read for you: at least one ended, and none is a message to you.
+pub(crate) fn nothing_for_you(rows: &[Value], whole: bool, viewed: f64) -> bool {
     let mut ended = 0;
     for (index, row) in rows.iter().enumerate() {
         if row["type"] != "idle" || created(row).is_none_or(|at| at <= viewed) {
@@ -34,14 +33,13 @@ pub(crate) fn nothing_for_you(rows: &[Value], whole: bool, session: &Value, view
         let rest = &rows[index..];
         // (A summary that failed ends as one that succeeded: its own row says so.)
         let summary = turns::summary_row_at_end(rest).and_then(|row| row["status"].as_str());
-        if row["outcome"] == "failed" || summary == Some("failed") {
+        if summary == Some("failed") {
             return false;
         }
-        // (A turn nothing began, a summary, say, answers no one.)
+        // (One you stopped is no news to you, and a summary alone says nothing.)
         let end = rest[1..].iter().position(|each| each["type"] == "idle").map(|at| at + 1);
-        let turn = &rest[1..end.unwrap_or(rest.len())];
-        let began = turn.iter().any(|each| each["type"] == "user" || each["type"] == "synthetic");
-        if began && answers_you(turn_for(rest, whole), session) {
+        let worked = rest[1..end.unwrap_or(rest.len())].iter().any(turns::of_turn);
+        if worked && row["outcome"] != "interrupted" && bot_turns::says(rows, index, whole) == Says::Message {
             return false;
         }
     }
@@ -78,17 +76,11 @@ impl super::Work {
         let Some((rows, whole)) = since(engine, id, viewed).await else {
             return;
         };
-        if !nothing_for_you(&rows, whole, &session, viewed) {
+        if !nothing_for_you(&rows, whole, viewed) {
             return;
         }
-        // (Looked at last, just before it's read: what was sent or asked meanwhile stays new.)
-        let sent = self.notices.read().into_iter().any(|told| {
-            told.by.as_deref() == Some("agent")
-                && told.notice.data.get("session").and_then(Value::as_str) == Some(id)
-                && told.at as f64 > viewed
-        });
-        let asks = self.sessions.catalog().row(id).is_some_and(|row| row.fact("asked").is_some());
-        if sent || asks {
+        // (Looked at last, just before it's read: what was asked meanwhile stays new.)
+        if self.sessions.catalog().row(id).is_some_and(|row| row.fact("asked").is_some()) {
             return;
         }
         let _ = self.list.engine().mark_read(id, Some(idle as u64)).await;
@@ -108,8 +100,10 @@ mod tests {
         json!({ "type": "user", "text": text })
     }
 
-    fn reply() -> Value {
-        json!({ "type": "assistant", "content": [{ "type": "text", "text": "Done." }] })
+    fn reply(text: &str) -> Value {
+        let mut rows = [json!({ "type": "assistant", "time": { "completed": 1 }, "content": [{ "type": "text", "text": text }] })];
+        kuvo_store::bot_note::read(&mut rows);
+        rows.into_iter().next().unwrap()
     }
 
     fn bot() -> Value {
@@ -117,29 +111,37 @@ mod tests {
     }
 
     #[test]
-    fn a_bots_own_wake_up_and_letters_are_read_for_you() {
-        let rows = [
+    fn a_bots_quiet_work_is_read_for_you_and_its_messages_stay_new() {
+        let quiet = [
             idle(30, "succeeded"),
-            reply(),
+            reply("[note] Told Mira."),
             user("[Message from Mira · ses_1] all set"),
             idle(20, "succeeded"),
-            reply(),
+            reply("[note] The build is green."),
             user("[Wake-up] check the build"),
             idle(10, "succeeded"),
             user("old, already read"),
         ];
         assert!(read_for_you(&bot()));
-        assert!(nothing_for_you(&rows, true, &bot(), 10.0));
+        assert!(nothing_for_you(&quiet, true, 10.0));
+        // (One it forgot to mark, among them.)
+        let mut message = quiet.clone();
+        message[4] = reply("The build is red.");
+        assert!(!nothing_for_you(&message, true, 10.0));
+        assert!(nothing_for_you(&message, true, 20.0));
     }
 
     #[test]
-    fn a_turn_you_began_or_one_that_failed_stays_new() {
-        let yours = [idle(30, "succeeded"), reply(), user("[Wake-up] again"), idle(20, "succeeded"), reply(), user("Fix it"), idle(10, "succeeded")];
-        assert!(!nothing_for_you(&yours, true, &bot(), 10.0));
-        let failed = [idle(20, "failed"), reply(), user("[Wake-up] check"), idle(10, "succeeded")];
-        assert!(!nothing_for_you(&failed, true, &bot(), 10.0));
+    fn a_turn_you_wrote_in_or_one_that_failed_stays_new() {
+        let note = || reply("[note] Done.");
+        let yours = [idle(30, "succeeded"), note(), user("[Wake-up] again"), idle(20, "succeeded"), note(), user("Fix it"), idle(10, "succeeded")];
+        assert!(!nothing_for_you(&yours, true, 10.0));
+        let failed = [idle(20, "failed"), note(), user("[Wake-up] check"), idle(10, "succeeded")];
+        assert!(!nothing_for_you(&failed, true, 10.0));
         // (Nothing ended since it was read: nothing to read.)
-        assert!(!nothing_for_you(&failed, true, &bot(), 20.0));
+        assert!(!nothing_for_you(&failed, true, 20.0));
+        let stopped = [idle(20, "interrupted"), reply("Looking"), user("[Wake-up] check"), idle(10, "succeeded")];
+        assert!(nothing_for_you(&stopped, true, 10.0));
     }
 
     #[test]
