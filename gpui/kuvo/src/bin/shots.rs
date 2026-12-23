@@ -1920,6 +1920,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "subagents-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
     Screen { slug: "activity-list-commands", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_commands) },
     Screen { slug: "activity-list-wake-ups", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_wake_ups) },
+    Screen { slug: "activity-list-when-back", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_when_back) },
     Screen { slug: "activity-list-files", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_files) },
     Screen { slug: "activity-list-pictures", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_pictures) },
     Screen { slug: "activity-list-side-chats", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_side_chats) },
@@ -2443,6 +2444,11 @@ fn activity_list_wake_ups(workspace: &mut Workspace, window: &mut Window, cx: &m
         card.ask_to_cancel(kuvo_box::wakes::Cancel::Wake("case1".into()), cx);
         card.point_at("watch-c1", cx);
     });
+}
+
+/// One that waits until you're back at a computer, after those with a time.
+fn activity_list_when_back(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::WakeUps, window, cx));
 }
 
 fn activity_list_customize(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -7392,6 +7398,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.older_rows_fail(screen.slug.ends_with("failed"));
                 if screen.slug.ends_with("behind") { stand_in.set_lacks(&[kuvo_box::background::PAGES]); }
             },
+            "activity-list-when-back" => kuvo::stand_in::activity_cases::set(&stand_in, "when-back", NOW),
             _ if screen.slug.starts_with("activity-list-") || screen.slug.starts_with("activity-point-") => kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW),
             _ if screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW),
             _ if screen.slug.starts_with("activity-many") && !screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW),
