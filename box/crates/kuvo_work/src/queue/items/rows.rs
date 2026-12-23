@@ -36,10 +36,6 @@ impl Rows {
         Self(rows.iter().cloned().map(Slot::Kept).collect())
     }
 
-    pub(in crate::queue) fn iter(&self) -> impl Iterator<Item = &Value> {
-        self.0.iter().map(Slot::value)
-    }
-
     /// The first row `found` picks, to change.
     pub(in crate::queue) fn find_mut(&mut self, found: impl Fn(&Value) -> bool) -> Option<&mut Value> {
         self.0.iter_mut().find(|slot| found(slot.value())).map(Slot::take)

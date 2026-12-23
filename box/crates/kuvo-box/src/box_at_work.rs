@@ -248,6 +248,7 @@ impl Menu {
             let hub = kuvo_os::watch::WatchHub::default();
             let mut files = kuvo_os::watch::FileSet::new(hub.clone());
             files.set_targets(WATCHED.iter().filter(|name| **name != "work-queue/queues").map(|name| run.join(name)).collect(), vec![(run.join("work-queue/queues"), false)]);
+            let mut queue_edits = kuvo_work::queue::outside_changes();
             let mut bots = kuvo_os::watch::FileSet::new(hub);
             bots.set_child_files(menu.home.join("bots"), ["bot.json", "session"]);
             loop {
@@ -266,6 +267,7 @@ impl Menu {
                     changed = peers.changed() => if changed.is_err() { break; },
                     changed = limits.changed() => if changed.is_err() { break; },
                     _ = files.changed() => {},
+                    _ = queue_edits.changed() => {},
                     _ = bots.changed() => {},
                     () = cancel.cancelled() => break,
                     _ = async { match due {

@@ -5753,7 +5753,9 @@ async fn a_member_left_at_a_restarted_mains_count_follows_it(restarted: Restarte
         let (_b_process, b) = start(&member).await;
         shown_on(b.clone(), "Missed changes").await;
         let (_a_process, a) = start(&main).await;
-        shown_on(b.clone(), expected).await;
+        // (Though it may have asked just before the main counted on, not only when the main says a
+        // minute later where it is.)
+        time::timeout(Duration::from_secs(40), shown_on(b.clone(), expected)).await.expect("asked again soon");
         // Past the member's position, once.
         assert_eq!(read(&main, "run/work-queue/main.json")["seq"], left_at + 1);
         assert_eq!(committed_copy_mark(&member).await["seq"], left_at + 1);

@@ -8,7 +8,26 @@ impl SetupRuntime {
         mac: bool,
         relay: Option<String>,
     ) -> Result<PreparedSetup, Error> {
-        let files = Files::new(home.to_owned());
+        Self::prepare_from(Files::new(home.to_owned()), name, mac, relay).await
+    }
+
+    /// `prepare` for the resident, whose lease carries the Work Queue's numbers.
+    pub async fn prepare_with_queue(
+        home: &Path,
+        name: String,
+        mac: bool,
+        relay: Option<String>,
+        numbers: crate::QueueNumbers,
+    ) -> Result<PreparedSetup, Error> {
+        Self::prepare_from(Files::new(home.to_owned()).with_queue_numbers(numbers), name, mac, relay).await
+    }
+
+    async fn prepare_from(
+        files: Files,
+        name: String,
+        mac: bool,
+        relay: Option<String>,
+    ) -> Result<PreparedSetup, Error> {
         let kind = if mac {
             ComputerKind::Mac
         } else {
@@ -28,7 +47,7 @@ impl SetupRuntime {
             predecessor::convert(&files, overlay, test_clock).await?;
         }
         let (link, identity) = tokio::task::spawn_blocking({
-            let (home, files, name) = (home.to_owned(), files.clone(), name.clone());
+            let (home, files, name) = (files.root().to_owned(), files.clone(), name.clone());
             move || {
                 let (link, identity) = open(&home, &files, &name, kind, relay, overlay)?;
                 // Only the resident starts here, before uploads or downloads can run.

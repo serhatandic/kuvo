@@ -4,7 +4,7 @@
 //! it, in order, while the main's writes, and the mail coming in, never wait on the mailing.
 
 use super::{PAGE_BYTES, files};
-use crate::queue::store::Item;
+use crate::queue::store::Items;
 use kuvo_peers::{
     directory::ComputerKey,
     relay::{RelayHandle, Sender},
@@ -25,7 +25,7 @@ pub(super) enum Post {
     One(Value),
     /// The whole queue as counted at (`term`, `seq`), sent in pages; `sent` is set once the last
     /// page has gone (or couldn't).
-    Whole { setup: String, term: u64, seq: u64, items: Arc<Vec<Item>>, sent: Arc<OnceLock<Instant>> },
+    Whole { setup: String, term: u64, seq: u64, items: Items, sent: Arc<OnceLock<Instant>> },
 }
 
 /// Whether `value` goes in mail (not too big).
@@ -125,7 +125,7 @@ async fn send(sender: &Sender, to: Host, post: Post) {
 }
 
 /// The whole queue, a page at a time: only the page being sent is written out.
-async fn send_whole(sender: &Sender, to: &Host, setup: String, term: u64, seq: u64, items: Arc<Vec<Item>>) {
+async fn send_whole(sender: &Sender, to: &Host, setup: String, term: u64, seq: u64, items: Items) {
     // (Writing out a large queue takes a while: not on the async workers.)
     let measured = items.clone();
     let ends = match tokio::task::spawn_blocking(move || files::item_page_ends(&measured, PAGE_BYTES)).await {

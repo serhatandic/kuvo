@@ -6,6 +6,7 @@
 use super::store::{self, Error, Item, Store};
 use kuvo_store::format::{Fields, ObjectFormat};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 const OPENED: ObjectFormat = ObjectFormat::additive("Work Queue opened");
 
@@ -19,7 +20,7 @@ pub(super) fn opened(store: &Store) -> Result<f64, Error> {
 }
 
 /// When each Needs you item here last changed: what the count is of.
-pub(super) fn needs_you(items: &[Item]) -> Vec<i64> {
+pub(super) fn needs_you(items: &[Arc<Item>]) -> Vec<i64> {
     items.iter().filter(|item| item.removed.is_none() && item.status == "needs-you").map(|item| item.updated.at as i64).collect()
 }
 
