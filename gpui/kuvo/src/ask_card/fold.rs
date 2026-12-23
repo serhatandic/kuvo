@@ -32,6 +32,10 @@ impl AskCard {
         }
         // (What nobody waits for any more has no line to fold to.)
         self.close_taken_back(cx);
+        // (Nor has an answer you were changing: it stays as it was.)
+        if self.answering.is_none() && let Some(changing) = self.changing.clone() {
+            self.drop_ask(&changing.id, cx);
+        }
         self.folded = self.is_asking();
         let keys: Vec<_> = self.asks.iter().map(|ask| self.key(ask.id())).collect();
         cx.default_global::<Folded>().0.extend(keys);
@@ -115,6 +119,8 @@ impl AskCard {
         let own = matches!(ask, Ask::Vault(_) | Ask::Browser(_) | Ask::Elicitation(_)) || shown.about == "page";
         match &self.asker {
             _ if own => icon(&shown.about).into(),
+            // (Another session's: the agent that works there.)
+            _ if shown.place.is_some() => shown.from.as_ref().and_then(|from| AskLead::agent(from.provider.as_deref()?)).unwrap_or_else(|| icon(&shown.about).into()),
             Some(asker) if !proposed || asker.name.is_some() => AskLead::Face((asker.face)(size)),
             _ if proposed => icon(&shown.about).into(),
             _ => shown.from.as_ref().and_then(|from| AskLead::agent(from.provider.as_deref()?)).unwrap_or_else(|| icon(&shown.about).into()),

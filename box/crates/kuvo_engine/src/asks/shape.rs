@@ -13,6 +13,8 @@ pub(super) struct Asker {
     name: String,
     provider: Option<String>,
     bot: Option<String>,
+    /// The conversation it asks in, where its ask shows in the one that started it.
+    place: Option<(String, String)>,
 }
 
 impl Asker {
@@ -26,14 +28,28 @@ impl Asker {
         let name = name
             .or_else(|| provider.as_deref().and_then(crate::conversation::turn_words::agent_title).map(str::to_owned))
             .unwrap_or_else(|| "The agent".into());
-        Self { name, provider, bot }
+        Self { name, provider, bot, place: None }
+    }
+
+    /// As it's shown in the conversation that started `session`, called `title`.
+    pub(super) fn asking_in(self, session: &str, title: &str) -> Self {
+        Self { place: Some((session.to_owned(), title.to_owned())), ..self }
     }
 
     /// The line under the ask: the agent's own reason, always as its words, else only who asks.
     fn line(&self, why: Option<&str>) -> String {
-        match why {
+        let said = match why {
             Some(why) => format!("{} says: “{why}”", self.name),
             None => format!("{} asks", self.name),
+        };
+        self.placed(&said)
+    }
+
+    /// `line` with where it's asked, where that's somewhere else.
+    fn placed(&self, line: &str) -> String {
+        match &self.place {
+            Some((_, title)) => format!("In {title}: {line}"),
+            None => line.to_owned(),
         }
     }
 }
@@ -66,6 +82,11 @@ pub(super) fn complete(card: &mut Value, at: u64, asker: &Asker) {
     };
     if !shown.contains_key("line") {
         shown.insert("line".into(), json!(asker.line(why.as_deref())));
+    } else if let Some(line) = shown["line"].as_str().map(|line| asker.placed(line)) {
+        shown.insert("line".into(), json!(line));
+    }
+    if let Some((session, title)) = &asker.place {
+        shown.insert("in".into(), json!({ "session": session, "title": title }));
     }
     shown.entry("waits").or_insert_with(|| json!(card["posted"] != true));
     shown.insert("at".into(), json!(at));
@@ -114,7 +135,20 @@ mod tests {
     use super::*;
 
     fn asker(name: &str) -> Asker {
-        Asker { name: name.into(), provider: Some("claude-code".into()), bot: None }
+        Asker { name: name.into(), provider: Some("claude-code".into()), bot: None, place: None }
+    }
+
+    #[test]
+    fn an_ask_of_a_session_it_started_says_where_it_was_asked() {
+        let mut card = json!({ "kind": "permission", "command": "git push", "resources": [],
+            "shown": { "title": "Run this command?", "about": "command", "why": "The fix is ready." } });
+        complete(&mut card, 7, &asker("Claude Code").asking_in("ses_fix", "Fix the upload tests"));
+        assert_eq!(card["shown"]["line"], "In Fix the upload tests: Claude Code says: “The fix is ready.”");
+        assert_eq!(card["shown"]["in"], json!({ "session": "ses_fix", "title": "Fix the upload tests" }));
+        // Here, nothing says so.
+        let mut card = json!({ "kind": "question", "questions": [{ "question": "Ship it?", "options": [] }] });
+        complete(&mut card, 7, &asker("Claude Code"));
+        assert!(card["shown"].get("in").is_none());
     }
 
     #[test]

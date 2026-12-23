@@ -579,7 +579,8 @@ fn shown(changes: &[Change]) -> Vec<Value> {
 /// what came of it.
 fn kept_card(record: &Record, view: &View, came: Value) -> Value {
     let mut card = filled(json!({
-        "id": record.id, "kind": record.kind, "title": record.title, "line": view.line,
+        "id": record.id, "kind": record.kind, "title": view.asks.as_ref().map_or(&record.title, |(asks, _)| asks),
+        "line": view.asks.as_ref().map(|(_, line)| line).or(view.line.as_ref()),
         "changes": shown(&view.changes).into_iter().filter(|change| change["same"] != true).collect::<Vec<_>>(),
     }));
     if let (Some(card), Value::Object(came)) = (card.as_object_mut(), came) {

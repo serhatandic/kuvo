@@ -97,8 +97,14 @@ pub(crate) fn register(runs: SessionRuns, store: SessionStore, routes: &mut Regi
         let runs = ask_runs.clone();
         async move {
             runs.asks().restored().await.map_err(refuse)?;
-            let (key, _) = pending(&runs, call.param("id"), call.param("request"), true)?;
             let fields = call.body["answer"].as_object().cloned().ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Send the answers by field name."))?;
+            // (An answer given already, by its message: the person changes it.)
+            if let Some(message) = call.param("request").filter(|request| request.starts_with("msg_ask_")) {
+                let id = super::turns::session_id(call.param("id"))?;
+                runs.change_answer(&id, message, &fields).await.map_err(super::refuse)?;
+                return Ok(RouteReply::json::<200>(answer_form::Status200 {}));
+            }
+            let (key, _) = pending(&runs, call.param("id"), call.param("request"), true)?;
             runs.reply_question(key, Answer::Submitted(fields))
                 .await
                 .map_err(refuse)?;

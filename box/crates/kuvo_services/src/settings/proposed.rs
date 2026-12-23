@@ -24,10 +24,10 @@ impl Wanted {
             key: self.key(),
             // (A new value's card names the setting beside what it was and would be: only where
             // it is stands above.)
-            title: match (&self.action, self.title.rsplit_once(" › ")) {
+            title: self.asked.clone().unwrap_or_else(|| match (&self.action, self.title.rsplit_once(" › ")) {
                 (None, Some((place, _))) => place.to_owned(),
                 _ => self.title.trim_end_matches('…').to_owned(),
-            },
+            }),
             declined: format!("You left {} as it was.", self.title),
             declined_words: "Not changed".into(),
             quiet: false,
@@ -117,7 +117,10 @@ impl AgentSettings {
         view.destructive = action["style"] == "destructive";
         view.warning = action["confirm"]["body"].as_str().filter(|body| !body.is_empty()).map(str::to_owned);
         match why_not(&action).or_else(|| action["id"].as_str().and_then(|id| kit::why_not_its_menu(&row, id))) {
-            Some(why) => view.stale = Some(not_now(why)),
+            Some(why) => {
+                view.stale = Some(none_left(&wanted, why).map_or_else(|| not_now(why), str::to_owned));
+                view.line = Some(format!("On {where_}"));
+            }
             None => view.verb = Some(action["confirm"]["button"].as_str().or(action["form"]["submit"].as_str()).unwrap_or(title).into()),
         }
         // (What its page asks says what it's about, and often how many and where.)
@@ -188,8 +191,47 @@ impl AgentSettings {
     }
 }
 
+/// Why an action that ran out of what it was about can't be done: what happened, in a sentence.
+/// (Its page's own note is a word or two, for its button. Any other reason is said as it is.)
+fn none_left(wanted: &Wanted, why: &str) -> Option<&'static str> {
+    if !matches!(why, "None now." | "None kept.") {
+        return None;
+    }
+    Some(match (wanted.row.as_str(), wanted.action.as_deref()?) {
+        ("archived-sessions", "delete-archived") => "There are no archived sessions left to delete.",
+        ("worktrees-safe", "remove-safe") => "There are no worktrees left that are safe to remove.",
+        ("unused-worktrees", "remove-unused") => "There are no unused worktrees left to remove.",
+        ("older-copies", "clear") => "There are no older versions left to clear.",
+        ("logs", "delete") => "There are no logs left to delete.",
+        _ => return None,
+    })
+}
+
 fn not_now(why: &str) -> String {
     format!("This can’t be done now. {why}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every action whose page only notes "None now." says on its card what there's none of, and
+    /// one that's stopped by anything else keeps its own reason.
+    #[test]
+    fn an_action_with_nothing_left_says_what_ran_out() {
+        let wanted = |row: &str, action: &str| Wanted {
+            section: "storage".into(), row: row.into(), action: Some(action.into()),
+            value: Value::Null, values: Value::Null, title: String::new(), asked: None,
+        };
+        for (row, action, note) in [
+            ("archived-sessions", "delete-archived", "None now."), ("worktrees-safe", "remove-safe", "None now."),
+            ("unused-worktrees", "remove-unused", "None now."), ("logs", "delete", "None now."), ("older-copies", "clear", "None kept."),
+        ] {
+            let said = none_left(&wanted(row, action), note).unwrap_or_else(|| panic!("{row} only says {note}"));
+            assert!(said.starts_with("There are no ") && said.contains(" left"), "{said}");
+        }
+        assert_eq!(none_left(&wanted("unused-worktrees", "remove-unused"), "The coding agents aren't ready."), None);
+    }
 }
 
 fn style(field: &Value, values: [&Value; 2]) -> Style {

@@ -122,10 +122,10 @@ pub struct OpenVault;
 
 impl gpui::EventEmitter<OpenVault> for ConversationView {}
 
-/// A skill's page, from the record of the card that made it.
-pub struct OpenSkill(pub String);
+/// What the record of an answered card made.
+pub struct OpenMade(pub crate::proposal::Opens);
 
-impl gpui::EventEmitter<OpenSkill> for ConversationView {}
+impl gpui::EventEmitter<OpenMade> for ConversationView {}
 
 pub struct ConversationView {
     session: String,
@@ -1640,7 +1640,9 @@ impl ConversationView {
         });
         let name = self.away.as_ref().map(|away| away.computer.name.clone()).or_else(|| self.computer_name.clone());
         let (id, look) = (self.session.clone(), self.bot.clone());
+        let bars = self.bars.clone();
         self.asks.update(cx, |card, cx| {
+            card.opens(move |session, window, cx| bars.update(cx, |bars, cx| bars.open(session, None, window, cx)));
             card.on_computer(name, away, cx);
             card.set_asker(look.map(|look| crate::ask_card::Asker { name: None, face: Rc::new(move |size| crate::areas::bot_face(&id, &look, size)) }));
         });
@@ -1686,6 +1688,20 @@ impl ConversationView {
                 cx.notify();
             }).ok();
         }));
+        cx.notify();
+    }
+
+    /// Your answer in message `id`, asked again over the message box with what you picked.
+    pub fn change_answer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let question = self.entries.iter().find_map(|entry| match entry {
+            Entry::Message(message) if message.id() == id => match &**message {
+                Message::User(user) => user.your_answer()?.change,
+                _ => None,
+            },
+            _ => None,
+        });
+        let Some(question) = question else { return };
+        self.asks.update(cx, |card, cx| card.change(*question, window, cx));
         cx.notify();
     }
 
@@ -3029,9 +3045,17 @@ impl Render for ConversationView {
                         show: Rc::new({
                             let view = list_view.downgrade();
                             move |what: &str, _: &mut Window, cx: &mut App| {
-                                let Some(name) = crate::proposal::opens(what).map(str::to_owned) else { return };
-                                view.update(cx, |_, cx| cx.emit(OpenSkill(name))).ok();
+                                let Some(made) = crate::proposal::opens(what) else { return };
+                                view.update(cx, |_, cx| cx.emit(OpenMade(made))).ok();
                             }
+                        }),
+                        change: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, window: &mut Window, cx: &mut App| { view.update(cx, |this, cx| this.change_answer(id, window, cx)).ok(); }
+                        }),
+                        reveal: Rc::new({
+                            let view = list_view.downgrade();
+                            move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.reveal_message(id, cx)).ok(); }
                         }),
                     }),
                     start: match (&this.away, &this.earlier_failed) {

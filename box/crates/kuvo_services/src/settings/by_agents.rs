@@ -39,6 +39,10 @@ pub struct Wanted {
     /// What it's called, said when it's turned down.
     #[serde(default)]
     pub title: String,
+    /// What its page asks for it ("Delete 14 archived sessions?"): its card's title, whatever its
+    /// page says later.
+    #[serde(skip)]
+    pub(super) asked: Option<String>,
 }
 
 impl Wanted {
@@ -464,6 +468,7 @@ impl AgentSettings {
                     value: given.value.clone(),
                     values: given_values,
                     title,
+                    asked: action.and_then(|action| action["confirm"]["title"].as_str()).filter(|asks| !asks.is_empty()).map(str::to_owned),
                 })))
             }
         }

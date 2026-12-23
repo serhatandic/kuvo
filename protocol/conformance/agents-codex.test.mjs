@@ -727,6 +727,59 @@ describe("Codex, more of what it does", () => {
     assert.equal(answer.metadata.kuvo.questionAnswer.by, null);
   });
 
+  test("an answer is the person's own message, and another choice later is a new answer that wakes it", { timeout: 60000 }, async () => {
+    const { id } = await box.begin([
+      item("item/completed", { type: "agentMessage", id: "c1", text: "Which cache?\n- Redis\n- Memory", questions: [{ title: "Which cache?", options: ["Redis", "Memory"] }] }),
+      { until: "cache-answered" },
+      item("item/completed", { type: "agentMessage", id: "c2", text: "Redis it is." }),
+    ]);
+    const answer = (ask, body) => request(box.codex.listener, "POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask)}`, body, headers);
+    const yours = (rows) => rows.filter((row) => row.metadata?.kuvo?.yourAnswer).map((row) => ({ id: row.id, ...row.metadata.kuvo.yourAnswer }));
+    const [ask] = await until(async () => { const asks = await sessionAsks(box.codex.listener, id); return asks.length && asks; }, "No question.");
+    const { key } = ask.questions[0];
+    assert.equal((await answer(ask.id, { answers: { [key]: "Redis" } })).status, 200);
+    await until(async () => yours(await box.codex.rows(id)).length === 1, "The answer isn't in the chat.");
+    box.codex.go("cache-answered");
+    let rows = await box.codex.idles(id);
+    const [first] = yours(rows);
+    assertMatch(first, { title: "Which cache?", words: "Redis", change: { id: first.id, questions: [{ key, question: "Which cache?", picked: "Redis", options: [{ value: "Redis" }, { value: "Memory" }] }] } });
+    // Where it was asked says so, and which message answers it.
+    assert.deepEqual(rows.flatMap((row) => row.metadata?.kuvo?.asked ?? []), [{ line: "Asked: Which cache?", answer: first.id }]);
+
+    // Nothing isn't an answer, and the same choice again says nothing new.
+    assert.equal((await answer(first.id, { answers: { [key]: " " } })).status, 400);
+    assert.equal((await answer(first.id, { answers: { [key]: "Redis" } })).status, 200);
+    assert.equal(yours(await box.codex.rows(id)).length, 1);
+
+    assert.equal((await answer(first.id, { answers: { [key]: "Memory" } })).status, 200);
+    const told = await until(() => [...box.codex.sent("turn/start"), ...box.codex.sent("turn/steer")]
+      .map((message) => message.params.input[0].text).find((text) => text.startsWith("[Decision changed]") && text.includes("Which cache?")), "It never heard the new answer.");
+    assert.ok(told.includes("Memory") && told.includes("Redis"), told);
+    rows = await until(async () => { const now = await box.codex.rows(id); return yours(now).length === 2 && now; }, "The new answer isn't in the chat.");
+    const [old, changed] = yours(rows);
+    assert.equal(old.change, undefined);
+    assertMatch(changed, { title: "Changed: Which cache?", words: "Memory", change: { questions: [{ picked: "Memory" }] } });
+    const late = await answer(first.id, { answers: { [key]: "Memory" } });
+    assert.equal(late.status, 409, late.text);
+  });
+
+  test("a question the person skips leaves one line in the chat", { timeout: 60000 }, async () => {
+    const { id } = await box.begin([
+      item("item/completed", { type: "agentMessage", id: "s1", text: "Which font?\n- Serif\n- Sans", questions: [{ title: "Which font?", options: ["Serif", "Sans"] }] }),
+      { until: "font-skipped" },
+      item("item/completed", { type: "agentMessage", id: "s2", text: "I'll pick one." }),
+    ]);
+    const [ask] = await until(async () => { const asks = await sessionAsks(box.codex.listener, id); return asks.length && asks; }, "No question.");
+    assert.equal((await request(box.codex.listener, "POST", `kuvo/sessions/${id}/asks/${encodeURIComponent(ask.id)}`, { dismiss: true }, headers)).status, 200);
+    box.codex.go("font-skipped");
+    const kept = await until(async () => {
+      const found = (await box.codex.rows(id)).map((row) => row.metadata?.kuvo?.proposal).filter(Boolean);
+      return found.length && found;
+    }, "Skipping it left nothing in the chat.");
+    assert.equal(kept.length, 1);
+    assertMatch(kept[0], { kind: "question", title: "Which font?", words: "Skipped", changes: [] });
+  });
+
   for (const [what, after] of [
     ["thinking", (n) => ["item/reasoning/summaryTextDelta", { itemId: `r-go${n}`, delta: "Thinking it over." }]],
     ["a step", (n) => item("item/started", { type: "commandExecution", id: `c-go${n}`, command: "ls" })],
