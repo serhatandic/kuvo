@@ -124,6 +124,7 @@ impl ToolWords {
             let answers = row["metadata"]["kuvo"]["answeredSessions"].clone();
             let results = row["metadata"]["kuvo"]["toolResults"].clone();
             let sends = row["metadata"]["kuvo"]["sendResults"].clone();
+            let asks = row["metadata"]["kuvo"]["answeredAsks"].clone();
             let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) else {
                 continue;
             };
@@ -181,6 +182,9 @@ impl ToolWords {
                 if let Some((said, doing)) = words {
                     step["title"] = Value::String(said.into_owned());
                     step["doing"] = Value::String(doing.into_owned());
+                }
+                if let Some(said) = step["id"].as_str().and_then(|id| you_answered(asks[id].as_str()?)) {
+                    step["youAnswered"] = Value::String(said.to_owned());
                 }
                 if let Some(started) = started {
                     step["startedSession"] = started;
@@ -525,6 +529,25 @@ fn printed(state: &Value) -> String {
         .join("\n")
 }
 
+/// What a step says of what the person answered for it.
+fn you_answered(answer: &str) -> Option<&'static str> {
+    Some(match answer {
+        "once" => "You allowed it once",
+        "always" => "You allowed it from now on",
+        "reject" => "You didn’t allow it",
+        "instead" => "You told it what to do instead",
+        "item" => "You picked one from your Vault",
+        "typed" => "You typed it in",
+        "code" => "You entered the code",
+        "page" => "You did it on the page",
+        "cannot" => "You couldn’t do it then",
+        "form" => "You filled in its form",
+        "link" => "You opened its page",
+        "declined" => "You turned it down",
+        _ => return None,
+    })
+}
+
 /// What a tool that asks you and goes on is called once it asked, as it says so itself.
 fn asked_words(name: &str, state: &Value) -> Option<String> {
     if state["status"] != "completed" || !printed(state).starts_with("Asked the user") {
@@ -545,6 +568,15 @@ fn asked_words(name: &str, state: &Value) -> Option<String> {
             (None, Some(name)) => format!("Proposed the skill {name}"),
             _ => "Proposed a skill".to_owned(),
         });
+    }
+    for (tool, said) in [
+        ("vault_run", "Asked to run a command with vault values"),
+        ("browser_sign_in", "Asked to sign in"),
+        ("browser_fill", "Asked to fill a field from the vault"),
+    ] {
+        if own(name, tool) {
+            return Some(said.to_owned());
+        }
     }
     own(name, "use_limit_reset").then(|| "Asked to use a limit reset".to_owned())
 }
@@ -1100,10 +1132,12 @@ mod send_result_tests {
                 step("call_1", "mcp__kuvo__make_project", "Asked the user, on a card in this conversation."),
                 step("call_2", "mcp__kuvo__make_project", "Made Tidepool at ~/Projects/tidepool."),
                 step("call_3", "kuvo_use_limit_reset", "Asked the user to use one of Codex's resets."),
+                step("call_4", "kuvo_vault_run", "Asked the user, who hasn't answered yet: nothing was done."),
+                step("call_5", "browser_sign_in", "Asked the user, who hasn't answered yet: nothing was done."),
             ]
         })]).await;
         let titles: Vec<_> = rows[0]["content"].as_array().unwrap().iter().map(|step| step["title"].as_str().unwrap()).collect();
-        assert_eq!(titles, ["Asked to make the project Tidepool", "Made the project Tidepool", "Asked to use a limit reset"]);
+        assert_eq!(titles, ["Asked to make the project Tidepool", "Made the project Tidepool", "Asked to use a limit reset", "Asked to run a command with vault values", "Asked to sign in"]);
     }
 
     #[tokio::test]

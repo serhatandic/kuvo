@@ -34,6 +34,13 @@ impl AskCard {
             .scroll(&self.scroll)
             .lifted()
             .focused(self.focus.is_focused(window) && window.last_input_was_keyboard());
+        if let (Some(place), Some(open)) = (shown.place.clone(), self.opens.clone()) {
+            let name = format!("Open {}", place.title);
+            frame = frame.end(Button::icon_only(SharedString::from(self.named("ask-place")), IconName::ArrowRight, "Open Session")
+                .accessible_name(name)
+                .size(ButtonSize::Small)
+                .on_click(move |_, window, cx| open(&place.session, window, cx)));
+        }
         if let Some(pager) = self.pager(cx) {
             frame = frame.end(pager);
         }

@@ -180,6 +180,22 @@ const kept = (box, settings) => write(path.join(box.home, "box", "opencode.json"
 const serversOf = async ask => (await ask("GET", "kuvo/config", undefined, app)).json.mcp?.servers ?? {};
 const cards = async (ask, session) => ((await ask("GET", `kuvo/sessions/${session}/asks`, undefined, app)).json?.asks ?? []).filter(each => each.proposal);
 
+test("a deletion with nothing left to delete keeps its question and says what happened", { timeout: 90000 }, async t => {
+  const { ask, page, change } = await lab(t, box => box.agents.seed("ses_old", { title: "Old plans", directory: path.join(box.home, "..", "work") }));
+  const archive = archived => ask("POST", "kuvo/sessions/ses_old/archive", { archived }, app);
+  assert.equal((await archive(true)).status, 200);
+  await until(async () => row(await page("storage"), "archived-sessions")?.actions[0].can === true, "The archived session never counted.", 20000);
+  const asked = await change({ page: "storage", row: "archived-sessions", action: "delete-archived" });
+  assert.equal(asked.isError, false, asked.text);
+  const card = await proposal(ask, "ses_full");
+  assert.match(card.shown.title, /^Delete .*\?$/);
+  assert.equal((await archive(false)).status, 200);
+  const now = await until(async () => { const now = await proposal(ask, "ses_full"); return !now.proposal.accept && now; }, "The card still offers it.", 20000);
+  assert.equal(now.shown.title, card.shown.title);
+  assert.equal(now.proposal.note, "There are no archived sessions left to delete.");
+  assert.equal((await ask("POST", ...seen("ses_full", now, "reject"))).status, 200);
+});
+
 /** Studio, the main computer, and Lab in its setup, each with a conversation in Full Access. */
 async function two(t, before = () => {}, asking = "Lab") {
   const { computer, leases, relay } = await bench(t, { agents: true });

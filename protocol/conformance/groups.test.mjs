@@ -641,6 +641,12 @@ test("the lead can hand out a plan without speaking and a member cannot start wo
     {bot:"bot_ada",task:"Write the notes",state:"proposed",after:undefined},
     {bot:"bot_ben",task:"Review the notes",state:"proposed",after:["bot_ada"]},
   ]);
+  // What waits for the yes is an ask of the chat's own, as every ask is.
+  const [split,...more]=first.asks;
+  assert.deepEqual(more,[]);
+  assert.equal(split.id,"split:"+first.messages[1].id);
+  assert.deepEqual([split.shown.title,split.shown.waits,split.proposal.accept],["Start with this split?",true,"Start"]);
+  assert.deepEqual(split.proposal.changes.map(({bot,now,small})=>[bot,now,small]),[["bot_ada","Write the notes",undefined],["bot_ben","Review the notes","After Ada"]]);
   const calls=here.agents.heard().flatMap(line=>line.mcp??[]);
   for(const name of ["send_message","start_session"]){
     assert.deepEqual(calls.filter(call=>call.name===name).map(call=>call.isError),[true]);

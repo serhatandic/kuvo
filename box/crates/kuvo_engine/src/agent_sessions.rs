@@ -791,6 +791,12 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Whether something the conversation left running ended, and its agent is still to go on with
+    /// it in a turn of its own.
+    fn completion_waits(&self, _id: &str) -> bool {
+        false
+    }
+
     /// Told as what any conversation left running changes.
     fn left_running_changes(&self) -> Option<watch::Receiver<u64>> {
         None

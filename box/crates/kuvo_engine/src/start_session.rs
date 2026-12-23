@@ -1111,7 +1111,7 @@ pub fn started_instructions(name: &str, address: &str, provider: &str) -> String
         "end your turn with the question"
     };
     format!(
-        "{name} (address {address}) started you and can hand you work. Your last message reaches {name} by itself, once for each of {name}'s requests: when your turn ends. Kuvo includes what is still running. So report once, after your checks finish: no progress updates, and not with send_message, which doesn't reach {name}. To ask {name} something, {asks}."
+        "{name} (address {address}) started you and can hand you work. Your last message reaches {name} by itself, once for each of {name}'s requests: when your turn ends. Kuvo includes what is still running, and if something is, sends what you say after that once it has ended. So report once, after your checks finish: no progress updates, and not with send_message, which doesn't reach {name}. To ask {name} something, {asks}."
     )
 }
 

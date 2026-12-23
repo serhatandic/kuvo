@@ -248,9 +248,51 @@ fn two_bots_cards_stay_after_their_turns_and_each_is_answered_on_its_own_compute
     assert_eq!(devbox.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").len(), 1);
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_mira/asks/q_redis").is_empty());
     assert!(!shown(cx, "group-ask-bot_release-ask-pager"), "the only one now");
+    // (The second of two quick presses was Mira's.)
+    click(cx, "group-ask-bot_release-ask-choice-reject");
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").is_empty());
+    cx.executor().advance_clock(kuvo::ask_card::SETTLES);
     click(cx, "group-ask-bot_release-ask-choice-reject");
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").len(), 1);
     assert!(devbox.seen_at("POST", "kuvo/sessions/ses_release/asks/per_redis").is_empty());
+}
+
+/// Who does what is asked where everything is, over the message box, each part with its bot's face.
+/// Started, it lands in the chat as it goes.
+#[gpui::test]
+fn a_split_is_asked_over_the_message_box_and_lands_in_the_chat(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_release", vec![of_launch(kuvo::stand_in::redis_permission(), "ses_release")]);
+    stand_in.group_splits(true);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let chat = chat(&workspace, cx, "grp_launch");
+    let started = || stand_in.seen_at("POST", "kuvo/groups/grp_launch/start").into_iter().map(|seen| seen.body.unwrap()).collect::<Vec<_>>();
+    if !shown(cx, "group-ask-split-ask-card") {
+        click(cx, "group-ask-bot_release-ask-after");
+    }
+    assert!(shown(cx, "group-ask-split-ask-card") && shown(cx, "group-ask-split-ask-pager"), "one card with what its bots ask");
+    for part in ["tk_l1", "tk_l2", "tk_l3"] {
+        assert!(shown(cx, &format!("group-ask-split-proposal-{part}")));
+    }
+    assert!(!shown(cx, "tasks") && !shown(cx, "group-ask-split-proposal-reject"));
+    click(cx, "group-ask-split-proposal-accept");
+    let message = chat.read_with(cx, |chat, _| chat.chat().messages.iter().flatten().rev().find(|said| !said.tasks.is_empty()).unwrap().id.clone());
+    assert_eq!(started(), vec![json!({ "message": message })]);
+    chat.update(cx, |chat, cx| chat.refresh(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "group-ask-split-ask-card") && shown(cx, "tasks") && !shown(cx, "start-work"));
+}
+
+/// A chat on an older computer says no ask: its split asks where it stands.
+#[gpui::test]
+fn a_split_from_an_older_computer_asks_in_the_chat(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.group_splits(false);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    chat(&workspace, cx, "grp_launch");
+    assert!(shown(cx, "tasks") && !shown(cx, "group-ask-split-ask-card"));
+    click(cx, "start-work");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/groups/grp_launch/start").len(), 1);
 }
 
 /// Older group lists give only the computer name. The bot list still names its key.

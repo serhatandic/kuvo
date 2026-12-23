@@ -404,6 +404,17 @@ pub async fn make_project(
     })
 }
 
+/// What came of making a project, for the person, on the card they answered.
+pub fn made_line(made: &Made, home: &Path, here: &str) -> String {
+    let shown = shown_path(made.project["directory"].as_str().unwrap_or_default(), home);
+    match made.kind {
+        Kind::Existing => format!("Added from {shown} on {here}."),
+        Kind::Cloned => format!("Cloned into {shown} on {here}."),
+        Kind::NoGit => format!("Made at {shown} on {here}, without git: it isn't installed there."),
+        Kind::Git | Kind::Plain => format!("Made at {shown} on {here}."),
+    }
+}
+
 /// What a made project is, in the words its maker reads.
 pub fn made_words(made: &Made, home: &Path, here: &str) -> String {
     let directory = made.project["directory"].as_str().unwrap_or_default();

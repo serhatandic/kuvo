@@ -20,6 +20,11 @@ pub(crate) fn icon(kind: &str) -> IconName {
         "bot" => IconName::Bot,
         "skill" => IconName::Library,
         "delete" => IconName::Trash,
+        "project" => IconName::Folder,
+        "reset" => IconName::Refresh,
+        "vault" => IconName::Lock,
+        "question" => IconName::Question,
+        "split" => IconName::Bots,
         _ => IconName::Pencil,
     }
 }
@@ -90,11 +95,28 @@ pub struct Records {
     pub again: Rc<dyn Fn(&str, &mut App)>,
     /// Opens what one made ("skill:release-checklist").
     pub show: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// Asks again what you answered in a message, to answer it differently.
+    pub change: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// Shows a message.
+    pub reveal: Rc<dyn Fn(&str, &mut App)>,
 }
 
-/// Whether this app can open what a record names.
-pub fn opens(what: &str) -> Option<&str> {
-    what.strip_prefix("skill:").filter(|name| !name.is_empty())
+/// What a record's Open opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opens {
+    Skill(String),
+    /// A project, by its folder on the conversation's computer.
+    Project(String),
+}
+
+/// What a record names, where this app can open it.
+pub fn opens(what: &str) -> Option<Opens> {
+    let (kind, which) = what.split_once(':').filter(|(_, which)| !which.is_empty())?;
+    match kind {
+        "skill" => Some(Opens::Skill(which.to_owned())),
+        "project" => Some(Opens::Project(which.to_owned())),
+        _ => None,
+    }
 }
 
 /// A proposal as it was answered: turned down, one line; else the card, with what came of it.
@@ -118,6 +140,10 @@ pub(crate) fn record(record: &ProposalRecord, records: Option<&Records>, whole: 
             }
         }
         return card.into_any_element();
+    }
+    // Nothing to read or open: what came of it is all there is.
+    if record.changes.is_empty() && record.open.is_none() && record.line.is_none() {
+        return card.line(Some(record.words.clone())).into_any_element();
     }
     let mut card = card.line(record.line.clone());
     let bands = record.changes.iter().filter(|change| change.style == ProposedStyle::Diff).count();

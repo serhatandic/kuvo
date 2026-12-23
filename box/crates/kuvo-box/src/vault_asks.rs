@@ -151,9 +151,9 @@ impl ExternalAsks for VaultAsks {
 
     fn unreadable<'a>(
         &'a self,
-        session: &'a str,
+        _: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
-        Box::pin(self.vault.asks_unreadable(session))
+        Box::pin(std::future::ready(self.vault.requests_unreadable()))
     }
 
     fn item_refusal<'a>(

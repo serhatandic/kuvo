@@ -598,6 +598,11 @@ sent to the box that lists `to`.
   group, with no `session`); `kuvo/groups` says `asking: true` while the bell has one. Once one is
   answered, the box adds the group one `note` saying what was chosen (never what was typed), which
   the group's bots don't read; a host from before this leaves none.
+- **A split that waits for your yes** is the group's own ask: `asks` on `kuvo/groups/:id` has it as
+  `split:<message id>`, a card with `proposal` whose `changes` are the bots' parts (`bot` for the face,
+  `small` for whose part comes first). `POST kuvo/groups/:id/start {message}` answers it. Show it with
+  the bots' asks, and the message's `tasks` in the chat once it isn't asked any more. A host from
+  before this says no `asks`: offer the start at the message's `tasks`.
 - **Posted answers.** A bot is never told its own lines again: its conversation has them. Once
   the host posts a bot's answer it marks the rows the words came from (`metadata.kuvo.posted`,
   `{group, title}`) where the bot lives, by word (`posted`, once, to a home that knows it) for a
@@ -744,6 +749,9 @@ who asks, never a reason of Kuvo's. What's special to a kind (a command, fields,
 kind's own fields. `asks` come sorted: those that can be answered, what something waits for, then the
 oldest. A box before `shown` sends none: draw the same from the kind's own fields, whose `title` and
 `message` stay for clients from before it.
+A session's asks also have what the sessions it started on the same computer wait for, once their
+starter had a minute to answer: `shown.in: {session, title}` is where one is asked, and its answer goes
+to the conversation it's shown in, as any other's. An offer nobody waits for stays with its own session.
 A code or a step a page needs (`browser_ask_code`, `browser_ask_user`) is asked here too: the code as a
 `browser` card with one field, `code`, and `until`; the step as a permission, `once` for done and `reject`
 for not now.
@@ -757,8 +765,10 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 message box: it gives no answer.
 `unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
 rest, but isn't all there is, so an empty one never means nothing waits.
-A Vault item request or a permission with `posted: true` (a project, a limit reset) leaves the agent
-working like a posted question. The message box stays usable beside every ask; only what isn't
+A Vault request or a permission with `posted: true` (a project, a limit reset) leaves the agent
+working like a posted question. A request for an item is posted at once. One to use an item becomes it
+after a minute without an answer: the call returns without having used anything, the card stays, and
+the answer is told to the conversation, for the identical call to use once. The message box stays usable beside every ask; only what isn't
 `posted` is drawn as waiting for the person.
 A permission with `folder: {label, path}` takes a folder with its answer: show a field filled in with
 `path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
@@ -774,6 +784,18 @@ the conversation carries the answered card as `metadata.kuvo.proposal` (`{id, ki
 changes, words, open?, again?}`): draw it where that message is. `again` offers to open it again with
 `{answer:"again"}`. A client that doesn't know `proposal` shows the card's title and message, and
 dismissing it means not now.
+A project, a limit reset, a Vault request answered after its agent went on and a question that was
+skipped leave the same record, with no `changes`: draw one as a line with its title and `words`. `open`
+is what it made, `skill:<name>` or `project:<folder>` on the conversation's computer; offer Open only
+for one the client knows.
+
+**Your answer** to a posted question is a message of the person's own. It carries
+`metadata.kuvo.yourAnswer: {title, words, change?}`: draw `words` as theirs, under `title` (its `news`,
+for clients from before it, says the same as a card). `change` is the question again with what was
+`picked`: another answer to it goes to `kuvo/sessions/:id/asks/<the message's id>` with `{answers}`, comes
+as a new message and wakes the agent, and the old one stays without `change`. A 404 or 409 says why it
+can't be changed. The message that asked carries `metadata.kuvo.asked: [{line, answer}]`: a line that
+shows the message `answer`.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys
@@ -866,6 +888,8 @@ A completed `send_message` step from a release when it could wait for an answer 
 `sendReply: {from, text}`, who answered and what they wrote. A completed `schedule_wake_up` step
 carries `wakeAt`, when the wake-up is due in milliseconds since the epoch. Clients never read
 either from the step's text; from older boxes they show no answer and no time.
+A step the person was asked about carries `youAnswered`, what they answered in words ("You allowed it
+once"): show it on the step. Without it nobody was asked, or an older computer didn't keep it.
 Completed `cancel_wake_up` and `queue_add` steps optionally carry `cancelSummary` (the
 wake-up's summary) and `queueNumber` (the new item's number). Missing fields mean no summary
 or number is known; clients never extract them from reply text.
@@ -1139,19 +1163,31 @@ no such association; never substitute earlier news. The message may still be in 
 and another ask names its own news. Other computers receive the same Activity facts.
 
 - A bot's session and everything under it carry `kuvo: {startedBy, by: {bot, name}, depth}`, and a
-  client marks rows by `kuvo.by`. A session's finish is told to its starter once, however it's heard.
+  client marks rows by `kuvo.by`. Each report of a session is told to its starter once, however it's
+  heard.
 - **One channel.** Where a session's starter is told of its finish (`wake` has `finished`), each
-  request of the starter's (its task, or its `send_message` to the session) is answered once: a
-  `[Session finished]` with the request's last reply of 200 characters or more (a shorter last
-  word after it is added; with none that long, its last), kept in `run/work/wakes.json` until
-  it's sent. A message that waited for the session's turn to end is a separate request
+  request of the starter's (its task, or its `send_message` to the session) is told of as its first
+  turn ends, in a `[Session finished]` that names what still runs, kept in `run/work/wakes.json`
+  until it's sent. With nothing running, that answers it. Otherwise the request stays open (`open`
+  in `run/work/told.json`, whose `through` says up to which turn's end all was dealt with: only what
+  came after it is news), and the first turn that ends with nothing left running, whoever began
+  it, sends the final report and answers it. What still ran can also end with no turn after it: the
+  final report then goes once the session had time to go on by itself. A report carries the last
+  message of each turn since the one before, in order. While an open request's session says more
+  with something still running, that waits for the final report; after 30 minutes with no turn it's
+  sent as it is, and the request stays open. A message of the starter's to an open request is told
+  of at once as its own turn ends, and one final report answers both. What runs past the background
+  work limit no longer holds a request open: a turn that begins after that is none of it. A message that waited for the session's turn to end is a separate request
   with its own report. When a usage limit pauses work that Kuvo will resume automatically,
   the starter hears `[Session paused]` with the reset time if known. The request stays open
   through retries. Continuing after the reset belongs to that request and its finish answers
-  it once. A limit without automatic resume, another failure or a stop answers the request.
+  it once. A limit without automatic resume or another failure is told once and leaves the request
+  open: the next end with nothing left running finishes it. A stop answers it.
   Kuvo begins no turn for what ended that Claude Code already handed its model: one that
-  ended in a turn under way before Claude Code asked the model again (`status: requesting`). Turns the session begins by itself (what it left
-  running ending, a timer), the user's own and other agents' messages never wake the starter; a `send_message` from the session to its starter isn't
+  ended in a turn under way before Claude Code asked the model again (`status: requesting`). Once a request is answered, turns the session begins by itself (what it left
+  running ending, a timer), the user's own and other agents' messages never wake the starter; the
+  user's own turn isn't told of as it ends with something still running (it waits for the final
+  report, or those 30 minutes), nor when it fails. A `send_message` from the session to its starter isn't
   delivered (the tool says why), and the session is told so in its own instructions
   (`kuvo.started`). A question from its question tool reaches the starter at once, every part, and
   `answer_ask` answers every part (`answer`: words for one part, else JSON by part number).
@@ -1161,6 +1197,8 @@ and another ask names its own news. Other computers receive the same Activity fa
   then it's taken back, so the queue holds one entry of news. News already on its way to the agent
   is left to it. Queued news waits behind every other message queued: the user's go ahead of it,
   unless you placed it yourself. An ask is steered, so it's read at the next step.
+- **A starter on another computer** gets the same news as a note letter, kept in the outbox until
+  its computer has it, and sent on where the starter has moved since.
 - **Homes.** The box remembers where each departed conversation lives now, by the newest word: its
   own moves, peers' `moved`, a letter's `lives`. A conversation the box still has always beats a
   home.
@@ -1184,7 +1222,8 @@ and another ask names its own news. Other computers receive the same Activity fa
 - **Background work.** The conversation follows its own turn through the owner's runtime
   and execution events. A lead's count also includes sessions at work under it.
   `[Session finished]` names any commands and helpers still running when the turn ends.
-  Their completion alone sends no further report. A one-off wake-up that the session
+  Their end sends the final report (above, "One channel"); one that ended as the turn did, and that
+  its agent is still to go on with in a turn of its own, holds the report until that turn ends. A one-off wake-up that the session
   scheduled for itself within the request, due within the background work limit of it,
   continues the request and holds its report until that turn ends. Repeating wake-ups
   and watches do not. The user's late answer (`[The user answered]`) to what the session
