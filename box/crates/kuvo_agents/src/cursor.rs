@@ -498,8 +498,9 @@ impl Agent for Cursor {
         &'a self,
         prompt: &'a str,
         model: Option<&'a ModelRef>,
-    ) -> AdapterCall<'a, String> {
-        Box::pin(generate::answer(self.shared.clone(), prompt, model))
+    ) -> AdapterCall<'a, crate::generate::OneOff> {
+        let (shared, prompt, model) = (self.shared.clone(), prompt.to_owned(), model.cloned());
+        Box::pin(crate::generate::stoppable(move |stop| generate::answer(shared, prompt, model, stop)))
     }
 
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {

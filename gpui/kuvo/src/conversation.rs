@@ -2986,7 +2986,15 @@ impl Render for ConversationView {
         // (Words in the list's place sit centred above the composer.)
         let dock = self.dock(banner, gone, window, cx);
         let chat = if self.read && !self.entries.is_empty() {
-            self.list.docked(body, dock).into_any_element()
+            // (A long suggestion makes the box taller by itself, while the answer is being read:
+            // the answer stays where it is, the box taking the gap under it. Not with the pointer
+            // on the answer, whose Copy is in that gap.)
+            let field = self.composer.read(cx).field().clone();
+            let holds = self.hovered_row.is_none();
+            self.list.docked_holding(body, dock, move |window, cx| {
+                let room = field.update(cx, |field, _| field.offer_room(window));
+                if holds { room.min(entries::ACTIONS) } else { px(0.) }
+            }).into_any_element()
         } else {
             div().size_full().child(div().size_full().pb(self.list.bottom_inset()).child(body)).child(dock).into_any_element()
         };
@@ -3125,6 +3133,7 @@ impl ConversationView {
         } else {
             let card = self.asks.read(cx);
             let (asking, beside) = (card.is_asking(), card.leaves_composer());
+            self.composer.update(cx, |composer, cx| composer.set_asking(asking, cx));
             // Questions and Vault item requests sit above the usable composer.
             if asking && beside {
                 over.push(div().min_h_0().flex().flex_col().pb(space::S2).child(self.asks.clone()).into_any_element());

@@ -4,14 +4,19 @@ use super::{
     citations,
     server::{Event, Route, Shared},
 };
-use crate::{rpc::RpcError, session::ModelRef};
-use serde_json::json;
+use crate::{
+    generate::{OneOff, stopped},
+    rpc::RpcError,
+    session::{ModelRef, Usage},
+};
+use serde_json::{Value, json};
 use std::{
     io,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 const OPEN: Duration = Duration::from_secs(60);
 const ANSWER: Duration = Duration::from_secs(120);
@@ -30,16 +35,17 @@ impl Drop for Routed {
 
 pub(super) async fn answer(
     shared: Arc<Shared>,
-    prompt: &str,
-    model: Option<&ModelRef>,
-) -> io::Result<String> {
+    prompt: String,
+    model: Option<ModelRef>,
+    stop: CancellationToken,
+) -> io::Result<OneOff> {
     let scratch = shared.program.home.run().join("agents/tmp");
     kuvo_store::files::private_folder(&scratch)?;
     let folder = tempfile::tempdir_in(scratch)?;
     let _used = shared.using();
     let server = shared.server().await?;
     let mut params = json!({"ephemeral":true,"cwd":folder.path(),"approvalPolicy":"never","sandbox":"read-only"});
-    if let Some(model) = model.filter(|model| model.id != "default") {
+    if let Some(model) = model.as_ref().filter(|model| model.id != "default") {
         params["model"] = json!(model.id);
     }
     let started = server
@@ -67,6 +73,7 @@ pub(super) async fn answer(
     };
     shared.note_activity();
     let effort = model
+        .as_ref()
         .and_then(|model| model.variant.as_deref())
         .unwrap_or("low");
     let mut turn_id = None::<String>;
@@ -75,8 +82,9 @@ pub(super) async fn answer(
             "threadId":native,"input":[{"type":"text","text":prompt,"text_elements":[]}],"effort":effort,
         })), Some(OPEN)).await?;
         turn_id = started["turn"]["id"].as_str().map(str::to_owned);
-        tokio::time::timeout(ANSWER, async {
+        stop.run_until_cancelled(tokio::time::timeout(ANSWER, async {
             let mut text = String::new();
+            let mut usage = None;
             while let Some(event) = heard.recv().await {
                 match event {
                     Event::Notification { method, params, .. } if method == "item/completed"
@@ -84,9 +92,12 @@ pub(super) async fn answer(
                     {
                         if let Some(words) = params["item"]["text"].as_str() { text = citations::plain(words); }
                     }
+                    Event::Notification { method, params, .. } if method == "thread/tokenUsage/updated" => {
+                        usage = used(&params["tokenUsage"]["total"]).or(usage);
+                    }
                     Event::Notification { method, params, .. } if method == "turn/completed" => {
                         return if params["turn"]["status"] == "completed" {
-                            Ok(text.trim().to_owned())
+                            Ok(OneOff { text: text.trim().to_owned(), usage })
                         } else {
                             Err(io::Error::other(params["turn"]["error"]["message"].as_str().unwrap_or("Codex couldn't answer.").to_owned()))
                         };
@@ -99,11 +110,11 @@ pub(super) async fn answer(
                 }
             }
             Err(io::Error::other("Codex stopped before it answered."))
-        }).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Codex took too long to answer."))?
+        })).await.ok_or_else(stopped)?.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Codex took too long to answer."))?
     }.await;
     if result
         .as_ref()
-        .is_err_and(|error| error.kind() == io::ErrorKind::TimedOut)
+        .is_err_and(|error| matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::Interrupted))
         && let Some(turn_id) = turn_id
     {
         let _ = server
@@ -124,4 +135,22 @@ pub(super) async fn answer(
         )
         .await;
     result
+}
+
+/// What the thread used, by Codex's count of it. (Its cached tokens are among its input, and what
+/// it reasoned among its output.)
+fn used(total: &Value) -> Option<Usage> {
+    let count = |key: &str| total[key].as_u64();
+    let (input, output) = (count("inputTokens")?, count("outputTokens")?);
+    let cached = count("cachedInputTokens").unwrap_or(0);
+    let reasoning = count("reasoningOutputTokens").unwrap_or(0);
+    Some(Usage {
+        input: input.saturating_sub(cached),
+        output: output.saturating_sub(reasoning),
+        reasoning,
+        cache_read: cached,
+        cache_write: count("cacheWriteInputTokens").unwrap_or(0),
+        cost: None,
+        model: None,
+    })
 }

@@ -422,6 +422,14 @@ impl DeliveryBox {
         follow_lines(&self.client, self.path(session, "/events"))
     }
 
+    /// Follows the next prompt `session`'s own computer suggests.
+    pub fn follow_suggestion(&self, session: &str) -> Follow<Followed<crate::suggestion::Now>> {
+        match &self.computer {
+            Some(computer) => self.client.follow_peer_suggestion(session, computer),
+            None => self.client.follow_suggestion(session),
+        }
+    }
+
     pub fn queue(&self, session: &str) -> Result<Queue> {
         self.client.get(&self.path(session, ""))
     }

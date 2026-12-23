@@ -475,6 +475,8 @@ pub struct Row {
     pub badge: Option<(String, BadgeTone)>,
     /// One more line under it, set apart.
     pub notice: Option<(String, Tone)>,
+    /// What to do about it, in the notice (a choice whose account is signed out).
+    pub notice_act: Option<Push>,
     pub flow: Option<FlowDrawn>,
     pub layout: Layout,
     /// Words before its control (an `actions` row's size), quieter.
@@ -489,7 +491,7 @@ pub struct Row {
 
 impl Row {
     pub fn new(key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, control: Control) -> Row {
-        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, flow: None, layout: Layout::Beside, aside: None, tags: Vec::new(), standing: None, chips: Vec::new() }
+        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), tone: Tone::Quiet, why: None, control, badge: None, notice: None, notice_act: None, flow: None, layout: Layout::Beside, aside: None, tags: Vec::new(), standing: None, chips: Vec::new() }
     }
 
     pub(super) fn leading(mut self, leading: Leading) -> Row {
@@ -525,6 +527,9 @@ impl Row {
         }
         fn pushes(pushes: &mut [Push]) {
             pushes.iter_mut().for_each(|push| off(&mut push.act));
+        }
+        if let Some(push) = &mut self.notice_act {
+            off(&mut push.act);
         }
         self.control = match self.control {
             Control::Switch { on, mut act } => {

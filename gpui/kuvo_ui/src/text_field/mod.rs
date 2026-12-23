@@ -310,6 +310,11 @@ pub struct TextField {
     within: Option<SharedString>,
     content: String,
     placeholder: SharedString,
+    /// Words offered in the placeholder's place, whole ([`TextField::set_offer`]).
+    offer: Option<SharedString>,
+    /// Its text as it's laid out in this frame, and the room an offer opened ([`TextField::offer_room`]).
+    laid: Option<gpui::LayoutId>,
+    offer_room: Pixels,
     selection: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -438,6 +443,9 @@ impl TextField {
             focus: cx.focus_handle(),
             content: String::new(),
             placeholder: SharedString::default(),
+            offer: None,
+            laid: None,
+            offer_room: px(0.),
             selection: 0..0,
             reversed: false,
             marked: None,
@@ -516,6 +524,37 @@ impl TextField {
 
     pub fn placeholder_text(&self) -> &str {
         &self.placeholder
+    }
+
+    /// Words offered to be written, drawn in the placeholder's place while the field is empty: all of
+    /// them, wrapped as they would be once written, so taking them moves nothing. They aren't the
+    /// field's text until its owner writes them.
+    pub fn set_offer(&mut self, words: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.offer != words {
+            self.offer = words;
+            cx.notify();
+        }
+    }
+
+    /// The offer, while it's what the field shows.
+    pub fn offered(&self) -> Option<&SharedString> {
+        self.offer.as_ref().filter(|_| self.content.is_empty() && self.marked.is_none())
+    }
+
+    /// How much taller than one line an offer made the field, for what's laid out over it to stay
+    /// where it was. Kept once the offer is written, for as long as the text is that tall. Asked in
+    /// a frame that lays the field out, after its layout and before what's over it.
+    pub fn offer_room(&mut self, window: &mut Window) -> Pixels {
+        let Some(laid) = self.laid.take() else { return px(0.) };
+        let more = (window.layout_bounds(laid).size.height - self.kind.size.line_height()).max(px(0.));
+        self.offer_room = if self.offered().is_some() {
+            more
+        } else if self.content.is_empty() {
+            px(0.)
+        } else {
+            self.offer_room.min(more)
+        };
+        self.offer_room
     }
 
     /// What it's in, as a person is told that what's written there would be lost ("New Item").

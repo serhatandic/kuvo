@@ -502,6 +502,10 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
         drawn.aside = described.version_words.clone().or_else(|| described.aside.clone());
     }
     drawn.notice = described.notice.as_ref().map(|notice| (notice.words.clone(), if notice.tone == Said::Warning { Tone::Warning } else { Tone::Quiet }));
+    // (A choice draws no buttons of its own: what its notice asks for is in the notice.)
+    if drawn.notice.is_some() && described.kind == Kind::Choice {
+        drawn.notice_act = described.actions.first().map(|action| push(described, action, drawing));
+    }
     drawn.flow = described.flow.as_ref().map(|flow| {
         let at = At::of(drawing.section, described);
         // (The action that takes a pasted address is drawn beside its field, not as a button.)

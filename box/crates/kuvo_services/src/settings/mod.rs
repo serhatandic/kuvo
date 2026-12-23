@@ -139,6 +139,8 @@ struct Settings {
     engine: kuvo_engine::Engine,
     sessions: kuvo_engine::LocalSessions,
     agent_feed: Option<kuvo_agents::feed::Feed>,
+    /// The next prompts suggested here; none where no coding agents run.
+    suggestions: Option<kuvo_agents::suggestions::Suggestions>,
     watches: WatchHub,
     archive_forward: Arc<dyn ArchiveForward>,
     turns: [Mutex<()>; Section::ALL.len()],
@@ -755,6 +757,7 @@ pub fn register(
     engine: kuvo_engine::Engine,
     sessions: kuvo_engine::LocalSessions,
     agent_feed: Option<kuvo_agents::feed::Feed>,
+    suggestions: Option<kuvo_agents::suggestions::Suggestions>,
     archive_forward: Arc<dyn ArchiveForward>,
 ) -> ArchiveHandle {
     claude::register(routes, home.clone(), account.clone(), is_mac);
@@ -770,6 +773,7 @@ pub fn register(
         engine,
         sessions,
         agent_feed,
+        suggestions,
         watches: WatchHub::default(),
         archive_forward,
         turns: std::array::from_fn(|_| Mutex::new(())),

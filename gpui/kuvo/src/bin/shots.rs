@@ -690,6 +690,22 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "held-box", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "conversation", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // #5269: the composer as approved, in a session and in a bot's conversation.
+    Screen { slug: "suggest-short", width: 1280., height: 640., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
+    Screen { slug: "suggest-long", width: 1280., height: 640., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
+    Screen { slug: "suggest-taken", width: 1280., height: 640., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
+    Screen { slug: "suggest-taken-long", width: 1280., height: 640., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
+    Screen { slug: "suggest-dismissed", width: 1280., height: 640., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
+    Screen { slug: "suggest-file", width: 1280., height: 640., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
+    Screen { slug: "suggest-question", width: 1280., height: 640., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
+    Screen { slug: "suggest-narrow-short", width: 720., height: 480., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
+    Screen { slug: "suggest-narrow-long", width: 720., height: 480., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
+    Screen { slug: "suggest-wide-long", width: 1720., height: 640., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(next_prompt) },
+    Screen { slug: "suggest-settings-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "suggest-settings-picked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "suggest-settings-signed-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "suggest-settings-quota", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "suggest-settings-narrow-signed-out", width: 720., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "suggest-settings-narrow-quota", width: 720., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "composer5269-session-empty", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_empty) },
     Screen { slug: "composer5269-session-typed", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_typed) },
     Screen { slug: "composer5269-session-attachments", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_attachments) },
@@ -2274,6 +2290,54 @@ fn composer_5269(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
     }
     if state != "typed" && state != "attachments" {
         window.focus(&field.focus_handle(cx), cx);
+    }
+}
+
+/// The next prompt suggested in the message box, in the state its screen is named for (which the
+/// stand-in was given: `next_prompt_said`).
+fn next_prompt(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(composer) = workspace.conversation().map(|view| view.read(cx).composer().clone()) else { return };
+    let state = NEXT_PROMPT.with(|state| state.get());
+    let words = if state.contains("long") {
+        "Swap the risotto for something without rice, then write one shopping list for all three, sorted by aisle."
+    } else {
+        "Make a shopping list for the risotto."
+    };
+    composer.update(cx, |composer, cx| {
+        composer.set_suggestion(Some(kuvo_box::suggestion::Suggestion { id: "msg_r1".into(), text: words.into() }), cx);
+        if state.contains("taken") {
+            composer.take_suggestion(window, cx);
+        }
+        if state.contains("dismissed") {
+            composer.dismiss_suggestion(cx);
+        }
+        if state.contains("file") {
+            composer.attach(vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/marks/kuvo-light.png")], cx);
+        }
+    });
+    window.focus(&composer.focus_handle(cx), cx);
+}
+
+thread_local! {
+    static NEXT_PROMPT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+/// What the stand-in says for a "suggest-*" screen.
+fn next_prompt_said(stand_in: &StandIn, slug: &'static str) {
+    NEXT_PROMPT.with(|state| state.set(slug));
+    if slug == "suggest-question" {
+        stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission()]);
+    }
+    if slug.starts_with("suggest-settings-") && !slug.ends_with("-off") {
+        use kuvo_box::transport::{Request, Transport as _};
+        let body = serde_json::json!({ "row": "suggestion-model", "value": "openai/gpt-6" });
+        stand_in.send(&Request { method: "PATCH".into(), path: "kuvo/settings/models".into(), headers: Vec::new(), body: Some(body) }).expect("a model picked");
+    }
+    if slug.ends_with("-signed-out") {
+        stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so nothing is suggested.", Some(("codex-cli", "Codex")));
+    }
+    if slug.ends_with("-quota") {
+        stand_in.stop_suggestions("Codex’s weekly limit is used up. Suggestions start again Thursday at 09:00.", None);
     }
 }
 
@@ -5778,7 +5842,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1019);
+    assert_eq!(screens(&[]).count(), 1035);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -5867,6 +5931,7 @@ fn main() -> anyhow::Result<()> {
                 // (As it's read: its answer held back until the picture is taken.)
                 stand_in.hold_settings_tabs(screen.slug.ends_with("-reading"));
             },
+            _ if screen.slug.starts_with("suggest-") => next_prompt_said(&stand_in, screen.slug),
             "thinking-replies" => thinking_replies(&stand_in),
             _ if screen.slug.starts_with("chief-") => chief_setup(&stand_in, screen.slug),
             "tooltip-rail-dot" => stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. })),

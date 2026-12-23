@@ -75,7 +75,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `QuoteChip`: what's quoted in a message being written, above its field.
 - `count_badge`: a count in a pill.
 - `status_words`: a status line where only what waits on you is coloured.
-- `KeyCap`, `Keystrokes`: keys and shortcuts as caps.
+- `KeyCap`, `Keystrokes`: keys and shortcuts as caps. `KeyButton`: a key's cap that can be pressed too, for what the key does right here (Tab in the message box).
 - `PathLine`, `middle_cut`: a path on one line, cut in its middle; `middle_cut_to_fit` cuts a name once to the width it has (a tile's caption).
 - `EndKept`: a name said "plan · login" on one line, its first part cut before the rest (an account beside its agent's mark); `PickerItem::end_kept` for a picker's.
 - `picture`: a picture people bring (pasted, sent, an agent's, the Library's, a file's preview), never GPUI's `img`: it gives its memory back once off screen and over the budget, and shows a quiet tile while it's decoded again. `img` is only for the app's own marks and icons.

@@ -77,6 +77,7 @@ enum Followed {
     OutputPictures,
     Asks,
     Queue,
+    Suggestion,
 }
 
 /// The stand-in box. Cheap to clone: clones share it.
@@ -245,6 +246,12 @@ struct State {
     look_pressed: Option<Value>,
     /// What each conversation waits on you for, as the box words it (`kuvo/sessions/<id>/asks`).
     asks: HashMap<String, Vec<Value>>,
+    /// The next prompt it suggests in each conversation: the answer it's for, and its words.
+    suggestions: HashMap<String, (String, String)>,
+    /// It's from before there were any (`sessions.suggestion`).
+    no_suggestions: bool,
+    /// Why nothing is suggested, in Settings: its words, and its Sign In.
+    suggestions_stopped: Option<(String, Option<Value>)>,
     /// Each conversation's queue, in the order the box shows it (`kuvo/sessions/<id>/queue`).
     queues: HashMap<String, Vec<Value>>,
     /// Each session's project being put on another computer, as its page carries it (`project`).
@@ -2749,6 +2756,33 @@ impl StandIn {
         state.told(session, Followed::Asks);
     }
 
+    /// The next prompt suggested in `session` after the answer `id`, or none.
+    pub fn suggest(&self, session: &str, suggestion: Option<(&str, &str)>) {
+        let mut state = self.state();
+        match suggestion {
+            Some((id, text)) => state.suggestions.insert(session.to_owned(), (id.to_owned(), text.to_owned())),
+            None => state.suggestions.remove(session),
+        };
+        state.told(session, Followed::Suggestion);
+    }
+
+    /// Those following what's suggested in `session` now.
+    pub fn follows_suggestions(&self, session: &str) -> usize {
+        self.state().followers.values().filter(|(followed, what, _)| followed == session && *what == Followed::Suggestion).count()
+    }
+
+    /// A box from before it suggested anything: no such route, and no row in Settings.
+    pub fn without_suggestions(&self) {
+        self.state().no_suggestions = true;
+    }
+
+    /// Settings says why nothing is suggested, with `sign_in`'s Sign In where that helps.
+    pub fn stop_suggestions(&self, why: &str, sign_in: Option<(&str, &str)>) {
+        let sign_in = sign_in.map(|(account, name)| json!({ "id": "signIn", "title": "Sign In", "placement": "button", "style": "default", "busyWords": "Signing in…",
+            "accountAction": { "kind": "signIn", "account": account, "side": "agents", "name": name, "label": name } }));
+        self.state().suggestions_stopped = Some((why.to_owned(), sign_in));
+    }
+
     /// `session`'s queue held by a Stop (`true`) until Resume, or going on.
     pub fn pause_queue(&self, session: &str, paused: bool) {
         let mut state = self.state();
@@ -3668,6 +3702,7 @@ impl State {
             Followed::OutputPictures => self.outputs_of(session, true, None),
             Followed::Asks => self.ask_list(session),
             Followed::Queue => self.queue_said(session),
+            Followed::Suggestion => self.suggestions.get(session).map_or_else(|| json!({}), |(id, text)| json!({ "suggestion": { "id": id, "text": text } })),
         }
         .to_string()
     }
@@ -6072,7 +6107,7 @@ impl StandIn {
         // A conversation's asks or queue, followed: as it is now, then a line as it changes.
         let parts: Vec<&str> = route.split('/').collect();
         // Another computer's conversation followed through this box: as that computer says it.
-        if let ["kuvo", "peer-session", computer, session, what @ ("events" | "asks" | "queue"), rest @ ..] = parts.as_slice()
+        if let ["kuvo", "peer-session", computer, session, what @ ("events" | "asks" | "queue" | "suggestion"), rest @ ..] = parts.as_slice()
             && (*what == "events" && rest.is_empty() || *what != "events" && rest == ["events"])
             && let Some(peer) = self.peer_box(computer)
         {
@@ -6083,6 +6118,7 @@ impl StandIn {
         let output_session = (route == "kuvo/setup/outputs/events").then(|| query(&request.path, "session").map(decoded)).flatten();
         let followed = match parts.as_slice() {
             ["kuvo", "sessions", session, "asks", "events"] => Some((*session, Followed::Asks)),
+            ["kuvo", "sessions", session, "suggestion", "events"] if !self.state().no_suggestions => Some((*session, Followed::Suggestion)),
             ["kuvo", "sessions", session, "queue" | "delivery", "events"] => Some((*session, Followed::Queue)),
             ["kuvo", "setup", "outputs", "events"] => output_session.as_deref().map(|session| (session, if query(&request.path, "kind") == Some("picture") { Followed::OutputPictures } else { Followed::Outputs })),
             ["kuvo", "wakes", session, "events"] => {

@@ -208,7 +208,7 @@ test("a newly joined computer can read and change its own model defaults", { tim
   assert.equal(tab.status, 200, tab.text);
   const models = tab.json.sections.find(section => section.id === "models");
   assert.deepEqual(models.groups.flatMap(group => group.rows.map(item => item.id)),
-    ["new-model", "title-model", "subagent-model"]);
+    ["new-model", "title-model", "suggestion-model", "subagent-model"]);
   assert.equal(row(models, "new-model").value, "automatic");
   assert.equal(existsSync(path.join(lab.home, settingsFile)), false);
   const changed = await member("PATCH", "kuvo/config", {

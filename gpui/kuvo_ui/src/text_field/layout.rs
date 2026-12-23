@@ -453,7 +453,7 @@ impl Element for TextElement {
             style.size.height = line_height.into();
             return (window.request_layout(style, [], cx), ());
         };
-        let text = field.content.clone();
+        let text = field.offered().map_or_else(|| field.content.clone(), ToString::to_string);
         let block_sizes = field.blocks().iter().map(|block| (block.range.clone(), block.height.clone())).collect::<Vec<_>>();
         let height_limit = field.height_limit();
         let layout_id = window.request_measured_layout(style, move |known, available, window, _cx| {
@@ -481,6 +481,7 @@ impl Element for TextElement {
             };
             Size { width: width.unwrap_or_default(), height }
         });
+        self.field.update(cx, |field, _| field.laid = Some(layout_id));
         (layout_id, ())
     }
 
@@ -501,7 +502,7 @@ impl Element for TextElement {
             let showing_placeholder = field.content.is_empty() && field.marked.is_none();
             let atoms = if showing_placeholder { Vec::new() } else { field.atoms() };
             let (text, color) = if showing_placeholder {
-                (field.placeholder.to_string(), colors.text_faint)
+                (field.offered().unwrap_or(&field.placeholder).to_string(), colors.text_faint)
             } else {
                 (if field.masked { dots(&field.content) } else { field.shown_text(&atoms) }, if field.disabled { colors.text_faint } else { colors.text })
             };
@@ -526,7 +527,8 @@ impl Element for TextElement {
                 kind,
                 wrap,
                 origin: bounds.origin,
-                content_height: if showing_placeholder { line_height } else { content_height },
+                // (An offer is as tall as its words; a placeholder is one line.)
+                content_height: if showing_placeholder && field.offered().is_none() { line_height } else { content_height },
                 masked: field.masked,
             };
             let caret_at = if showing_placeholder {
@@ -613,6 +615,8 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let colors = cx.theme().colors.clone();
+        // (Where it was laid out is this frame's only.)
+        self.field.update(cx, |field, _| field.laid = None);
         let focus = self.field.read(cx).focus.clone();
         // A field that isn't focused keeps its selection, greyed, as macOS does.
         let selection_color = if focus.is_focused(window) { colors.selection } else { colors.pressed };

@@ -1,8 +1,9 @@
 //! The computer describes its accounts, model defaults, and usage notice settings.
 use kuvo_protocol::settings_pages::accounts;
 
-use super::pages::{computer_title, said};
+use super::pages::{computer_title, in_words, said};
 use super::*;
+use kuvo_agents::suggestions::{self, Standing};
 
 fn card(id: &str, title: &str, rows: Vec<Value>) -> Value {
     let mut result = group(id, rows);
@@ -46,6 +47,9 @@ pub async fn accounts(ctx: &Context) -> Value {
     stamped(accounts::page(&catalog, super::pages::from_here(ctx)))
 }
 
+/// Only where this computer makes them.
+const SUGGESTIONS: &str = "suggestion-model";
+
 const MODELS: &[(&str, &[&str], &str, &str, &str)] = &[
     (
         "new-model",
@@ -62,6 +66,13 @@ const MODELS: &[(&str, &[&str], &str, &str, &str)] = &[
         "The session’s model",
     ),
     (
+        SUGGESTIONS,
+        &[suggestions::SETTING],
+        "Next prompt suggestions",
+        "Recent messages go to the model you pick. Each suggestion uses a little of its plan.",
+        "Off",
+    ),
+    (
         "subagent-model",
         &["subagent_model"],
         "Subagents use",
@@ -69,6 +80,38 @@ const MODELS: &[(&str, &[&str], &str, &str, &str)] = &[
         "Same as the conversation",
     ),
 ];
+
+/// Why nothing is suggested although a model is picked, and the way out where there's one. The
+/// model stays picked: another is never taken in its place.
+fn suggestions_stopped(standing: &Standing, computer: &str, when: impl Fn(u64) -> String) -> Option<(String, Option<Value>)> {
+    match standing {
+        Standing::Off | Standing::Ready => None,
+        Standing::Missing { name } => Some((format!("{name} isn’t on {computer}, so nothing is suggested."), None)),
+        Standing::SignedOut { provider, name } => Some((
+            format!("{name} isn’t signed in on {computer}, so nothing is suggested."),
+            Some(json!({"id":"signIn","title":"Sign In","placement":"button","style":"default","busyWords":"Signing in…",
+                "accountAction":{"kind":"signIn","account":provider,"side":"agents","name":name,"label":name}})),
+        )),
+        Standing::Held { name, held } => {
+            let limit = match held.window.as_str() {
+                "Limit" => "limit".to_owned(),
+                "Session" => "5-hour limit".to_owned(),
+                "Weekly" | "Monthly" => format!("{} limit", held.window.to_lowercase()),
+                window => format!("{window} limit"),
+            };
+            let stopped = match held.cap {
+                Some(cap) => format!("{name}’s {limit} reached your {cap}% cap."),
+                None => format!("{name}’s {limit} is used up."),
+            };
+            let again = match held.until.map(when).filter(|when| !when.is_empty()) {
+                Some(when) => format!("Suggestions start again {when}."),
+                None => "Suggestions start again when it resets.".to_owned(),
+            };
+            Some((format!("{stopped} {again}"), None))
+        }
+    }
+}
+
 fn at_path<'a>(config: &'a Value, path: &[&str]) -> &'a Value {
     path.iter().fold(config, |value, key| &value[*key])
 }
@@ -123,7 +166,23 @@ pub async fn models(ctx: &Context) -> Value {
         Err(e) => return unread("models", "Models", said(e, "Model defaults couldn’t be read.").await),
     };
     let thinking = kuvo_store::new_sessions::read(&ctx.settings.home).thinking.map(|level| kuvo_protocol::settings_pages::new_sessions::thinking_title(&level).to_owned());
-    let rows = model_rows(&config, offered.as_ref().ok(), thinking);
+    let mut rows = model_rows(&config, offered.as_ref().ok(), thinking);
+    match &ctx.settings.suggestions {
+        Some(suggestions) => {
+            let (standing, computer) = tokio::join!(suggestions.standing(), computer_title(ctx));
+            let now = kuvo_store::now_ms_u64();
+            let when = |at| kuvo_engine::moment_words(&ctx.settings.home, at, now);
+            if let Some((words, action)) = suggestions_stopped(&standing, &in_words(&computer), when)
+                && let Some(row) = rows.iter_mut().find(|row| row["id"] == SUGGESTIONS)
+            {
+                row["notice"] = json!({"words":words,"tone":"warning"});
+                if let Some(action) = action {
+                    row["actions"] = json!([action]);
+                }
+            }
+        }
+        None => rows.retain(|row| row["id"] != SUGGESTIONS),
+    }
     let mut groups = Vec::new();
     groups.push(card("defaults", "Defaults", rows));
     page("models", "Models", groups)
@@ -150,6 +209,9 @@ pub async fn change_model(ctx: &Context, at: &Value, value: &Value) -> Result<()
         Some(json!({"changes":[{"path":path,"value":value,"was":actual}]})),
     )
     .await?;
+    if at["id"] == SUGGESTIONS && let Some(suggestions) = &ctx.settings.suggestions {
+        suggestions.setting_changed();
+    }
     Ok(())
 }
 
@@ -440,6 +502,25 @@ mod tests {
         let rows = model_rows(&json!({}), Some(&offered), None);
         let row = rows.iter().find(|row| row["id"] == "subagent-model").unwrap();
         assert_eq!((row["value"].as_str(), row["words"].as_str()), (Some("automatic"), Some("Same as the conversation")));
+    }
+
+    #[test]
+    fn the_suggestions_row_is_off_until_a_model_is_picked_and_says_why_it_stopped() {
+        use kuvo_agents::suggestions::Held;
+        let offered = json!({"known":{"engine":true},"models":[{"providerID":"codex-cli","id":"astra","name":"GPT-6 Astra"}],"providers":[]});
+        let rows = model_rows(&json!({}), Some(&offered), None);
+        assert_eq!(rows.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), ["new-model", "title-model", "suggestion-model", "subagent-model"]);
+        assert_eq!((rows[2]["words"].as_str(), rows[2]["choices"][0]["title"].as_str()), (Some("Off"), Some("Off")));
+        let rows = model_rows(&json!({"suggestion_model":"codex-cli/astra"}), Some(&offered), None);
+        assert_eq!(rows[2]["words"], "GPT-6 Astra");
+        let said = |standing: Standing| suggestions_stopped(&standing, "this Mac", |_| "Thursday at 09:00".into());
+        assert!(said(Standing::Off).is_none() && said(Standing::Ready).is_none());
+        let (words, action) = said(Standing::SignedOut { provider: "codex-cli".into(), name: "Codex".into() }).unwrap();
+        assert_eq!(words, "Codex isn’t signed in on this Mac, so nothing is suggested.");
+        assert_eq!(action.unwrap()["accountAction"]["account"], "codex-cli");
+        let held = |window: &str, cap, until| said(Standing::Held { name: "Codex".into(), held: Held { window: window.into(), cap, until } }).unwrap();
+        assert_eq!(held("Weekly", None, Some(1)), ("Codex’s weekly limit is used up. Suggestions start again Thursday at 09:00.".into(), None));
+        assert_eq!(held("Session", Some(90), None).0, "Codex’s 5-hour limit reached your 90% cap. Suggestions start again when it resets.");
     }
 
     #[test]

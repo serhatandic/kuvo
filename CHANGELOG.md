@@ -17,6 +17,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Accounts in Settings has **Check for Updates** for all your coding agents, and **Update All** when more than one has an update. An agent is only called up to date after it was really asked.
 - Claude Code, Codex and Grok can use **Early Versions**: new models sooner, but they can have bugs. Turn them on in Accounts, or get just one from the model picker when it’s the only newer version. Kuvo keeps its own copy, so what you installed stays as it is, and **Go Back** returns to it at once.
 - An agent you update outside Kuvo, in Terminal for example, is noticed right away, along with its new models.
+- After an agent answers, the message box can suggest what you’d write next, in faint words. Press Tab or → to use it, Esc to put it away, or just write your own. It’s off until you pick a model for **Next prompt suggestions** in Settings › Agents. Your recent messages go to that model, and each suggestion uses a little of its plan.
 - The message box shows a model’s thinking level only when you picked one or Kuvo knows which one it uses, instead of “Default”.
 
 - On Windows, clock times are your PC’s own, summer time included. They used to be in UTC.

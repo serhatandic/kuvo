@@ -22,6 +22,8 @@ pub(super) const ADDITIONS: &[(&str, Option<u16>)] = &[
     ("GET kuvo/bot-import/reminders", None),
     ("POST kuvo/bot-import/reminders/dismiss", None),
     ("GET kuvo/file/preview", None),
+    ("GET kuvo/sessions/:id/suggestion/events", None),
+    ("GET kuvo/peer-session/:computer/:session/suggestion/events", None),
     ("GET kuvo/marketplace/apps/:id/connections", None),
     ("GET kuvo/marketplace/skill-editor", None),
     ("POST kuvo/marketplace/skill-editor", None),

@@ -257,7 +257,7 @@ impl SettingsView {
             Layout::Alone => return self.alone(row, cx),
             Layout::Beside => {}
         }
-        let Row { key, leading, title, detail, tone, why, mut control, badge, notice, flow, aside, tags, standing, account_layout, .. } = row;
+        let Row { key, leading, title, detail, tone, why, mut control, badge, notice, notice_act, flow, aside, tags, standing, account_layout, .. } = row;
         // A failed read can arrive as a warning from any computer, including
         // earlier releases. Keep its words and retry the view, never a write.
         let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_))
@@ -345,7 +345,10 @@ impl SettingsView {
             let tone = if tone == Tone::Warning { kuvo_ui::Tone::Warning } else { kuvo_ui::Tone::Info };
             let (what, why) = words.split_once('\n').map_or((words.clone(), None), |(what, why)| (what.to_owned(), Some(why.to_owned())));
             let notice = kuvo_ui::Notice::inline(format!("{key}-notice"), tone, what).detail_opt(why);
-            let Some(AccountLayout::Program { details, .. }) = account_layout else { return notice };
+            let Some(AccountLayout::Program { details, .. }) = account_layout else {
+                let buttons = self.buttons(&key, notice_act.into_iter().collect(), cx);
+                return if buttons.is_empty() { notice } else { notice.trailing(div().flex().items_center().children(buttons)) };
+            };
             // (Its Try Again is the notice's own: the update's, or the check's.)
             let again = if details.is_some() { "update" } else { "checkUpdates" };
             let retry = match &mut control {
