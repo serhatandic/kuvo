@@ -99,11 +99,11 @@ fn a_tab_shows_one_reading_line_then_all_of_it_at_once(cx: &mut TestAppContext) 
 /// for it whole again, and it's drawn once it comes.
 #[gpui::test]
 fn a_tab_with_no_answer_offers_try_again(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = this_computer(&workspace, cx);
     stand_in.hold_settings_tabs(true);
-    click(cx, "settings-tab-browser");
+    click(cx, "settings-tab-projects");
     cx.executor().advance_clock(UNANSWERED - std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert!(bounds(cx, "settings-tab-unanswered").is_none(), "not yet");
@@ -112,28 +112,28 @@ fn a_tab_with_no_answer_offers_try_again(cx: &mut TestAppContext) {
     assert!(bounds(cx, "settings-tab-unanswered").is_some() && bounds(cx, "settings-tab-unanswered-retry").is_some(), "Try Again");
     assert!(rows(&view, cx).is_empty());
     click(cx, "settings-tab-unanswered-retry");
-    assert_eq!(stand_in.settings_tabs_held(), ["kuvo/settings/tabs/browser"; 2], "asked again");
+    assert_eq!(stand_in.settings_tabs_held(), ["kuvo/settings/tabs/projects"; 2], "asked again");
     assert!(bounds(cx, "settings-tab-unanswered").is_none(), "waiting again");
     stand_in.hold_settings_tabs(false);
     cx.run_until_parked();
-    assert!(rows(&view, cx).iter().any(|row| row == "row-search-engine"), "the tab");
+    assert!(rows(&view, cx).iter().any(|row| row == "row-starts-from"), "the tab");
 }
 
 /// Another computer away: the tab read from it before stays as it was, under the line that says
 /// how old it is, with its changes off; it's never drawn half or empty.
 #[gpui::test]
 fn an_away_computers_tab_stays_whole_with_its_line_and_its_changes_off(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-settings");
     click(cx, "settings-computer-key_devbox");
     let view = settings(&workspace, cx);
-    click(cx, "settings-tab-browser");
+    click(cx, "settings-tab-projects");
     cx.run_until_parked();
-    assert!(rows(&view, cx).iter().any(|row| row == "row-tidies"), "devbox's Browser");
-    assert_eq!(devbox.seen_at("GET", "kuvo/settings/tabs/browser").len(), 1, "read whole");
-    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-tidies")), Some(true));
+    assert!(rows(&view, cx).iter().any(|row| row == "row-fetches"), "devbox's Projects");
+    assert_eq!(devbox.seen_at("GET", "kuvo/settings/tabs/projects").len(), 1, "read whole");
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-fetches")), Some(true));
     // Away now.
     let mut computers = workspace.read_with(cx, |workspace, _| match workspace.computers() {
         kuvo::areas::Reading::Ready(computers) => computers.clone(),
@@ -144,7 +144,7 @@ fn an_away_computers_tab_stays_whole_with_its_line_and_its_changes_off(cx: &mut 
     cx.run_until_parked();
     assert!(view.read_with(cx, |view, _| view.stale_line()).is_some(), "the line");
     let kept = rows(&view, cx);
-    assert!(kept.iter().any(|row| row == "row-tidies") && kept.iter().any(|row| row == "row-search-engine"), "the tab as it was: {kept:?}");
-    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-tidies")), Some(false), "its changes off");
+    assert!(kept.iter().any(|row| row == "row-fetches") && kept.iter().any(|row| row == "row-starts-from"), "the tab as it was: {kept:?}");
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-fetches")), Some(false), "its changes off");
     assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Reading…"));
 }

@@ -540,3 +540,29 @@ async fn a_grant_matches_only_the_prompt_that_produced_the_line() {
     heard.now("session.execution.succeeded", json!({}));
     assert_eq!(heard.lines.group(SES, "msg_group"), GroupActivity::Unknown);
 }
+
+// A message its agent read while it worked begins the next turn: the line and its count start over
+// there. A note only the agent sees, and the message the turn began with, change nothing.
+#[tokio::test(start_paused = true)]
+async fn a_message_read_partway_starts_the_line_and_its_count_over() {
+    let mut heard = Heard::new();
+    heard.now("session.execution.started", json!({ "turn": "msg_first" }));
+    heard.command(100, 2000, "a", "cargo test").await;
+    heard.command(4000, 6000, "b", "cargo build").await;
+    heard.until(8000).await;
+    assert_eq!(heard.last()["steps"], 2);
+    let (said, order) = (words(heard.last()), heard.last()["order"].as_u64());
+    let delivered = |id: &str, metadata: Value| json!({ "inboxID": id, "message": { "type": "user", "id": id, "text": "And this?", "metadata": metadata } });
+    heard.now("session.inbox.delivered", delivered("msg_first", json!({})));
+    heard.now("session.inbox.delivered", delivered("msg_note", json!({ "kuvo": { "note": { "line": "A note", "from": "Kuvo" } } })));
+    assert_eq!((heard.last()["steps"].as_u64(), words(heard.last())), (Some(2), said));
+    heard.now("session.inbox.delivered", delivered("msg_second", json!({})));
+    assert_eq!((heard.last()["steps"].as_u64(), words(heard.last()).as_str()), (Some(0), "Starting"));
+    assert!(heard.last()["order"].as_u64() > order);
+    heard.command(9000, 11000, "c", "cargo test").await;
+    heard.until(13000).await;
+    assert_eq!((&heard.last()["steps"], &heard.line()["nods"]), (&json!(1), &json!(1)));
+    let letter = json!({ "kuvo": { "parts": { "words": "And this?", "mail": { "name": "Mira", "session": "ses_mira" } } } });
+    heard.now("session.inbox.delivered", delivered("msg_letter", letter));
+    assert_eq!(heard.last()["steps"], 0);
+}

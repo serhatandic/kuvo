@@ -28,7 +28,7 @@ use crate::{
     runtime::AdapterCall,
     session::{
         ActiveTurn, Answer, CardAnswer, Delivery, EventEnvelope, Field, FieldKind, FormOption,
-        Limit, Outcome, PermissionMode, Prompt, PromptFile, QuestionAsk, SessionContext, Steer,
+        Limit, MessageRead, Outcome, PermissionMode, Prompt, PromptFile, QuestionAsk, SessionContext, Steer,
         SteerReceipt, Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
         VendorState,
     },
@@ -190,6 +190,7 @@ impl Conversation {
                 closing: false,
                 answered: Vec::new(),
                 retelling: Vec::new(),
+                names_messages: false,
                 sleep: None,
                 sleeps: 0,
                 retries: Vec::new(),
@@ -562,6 +563,8 @@ struct Actor {
     /// Answers a sleep took from `answered` as it started, while it's told them again: one Codex
     /// takes meanwhile, as it was first sent, is heard.
     retelling: Vec<Answered>,
+    /// Codex says each message it reads by the ID it went with (it has said one so).
+    names_messages: bool,
     /// The sleep it's in (its number), which what goes in now ends.
     sleep: Option<u64>,
     sleeps: u64,
@@ -1166,14 +1169,16 @@ impl Actor {
             prompt
         });
         self.active = Some(active);
-        self.native_turn(message.map(|prompt| (prompt.text, prompt.files, Some(prompt.id))), false)
+        self.native_turn(message.map(|prompt| (prompt.text, prompt.files, Some(prompt.id))), Vec::new(), false)
             .await
     }
 
-    /// A native turn of the turn under way: with your message, an answer, or a summary.
+    /// A native turn of the turn under way: with your message, an answer, or a summary. `reads`:
+    /// the messages sent during that turn that this one begins with.
     async fn native_turn(
         &mut self,
         message: Option<(String, Vec<PromptFile>, Option<String>)>,
+        reads: Vec<String>,
         routine: bool,
     ) -> io::Result<()> {
         let server = self.server.clone().ok_or_else(stopped)?;
@@ -1195,7 +1200,10 @@ impl Actor {
         let request = match message {
             None => ("thread/compact/start", json!({ "threadId": native })),
             Some((text, files, message)) => {
-                active.lane.start_step();
+                // (After a message sent meanwhile, its step begins once Codex has that.)
+                if reads.is_empty() {
+                    active.lane.start_step();
+                }
                 let mut params = json!({
                     "threadId": native, "input": codex_input(&text, &files), "cwd": self.directory,
                     "model": start.model, "summary": "detailed", "approvalsReviewer": "user",
@@ -1204,6 +1212,9 @@ impl Actor {
                     }},
                 });
                 if let Some(message) = message {
+                    if reads.is_empty() {
+                        active.lane.starts_with(&message);
+                    }
                     params["clientUserMessageId"] = json!(message);
                 }
                 let (approval, sandbox) = policy(start.plan, start.approve_all);
@@ -1278,6 +1289,15 @@ impl Actor {
                         if let Some(mut note) = turn_note.take() {
                             note["state"]["codexTurn"] = json!(turn);
                             server.note_turn(&native, Some(note)).await;
+                        }
+                        if !reads.is_empty() {
+                            for message in &reads {
+                                active.lane.read(message);
+                            }
+                            active.lane.start_step();
+                            for event in active.lane.take() {
+                                active.sink.event(envelope(event)).await?;
+                            }
                         }
                         if !compact {
                             // The native turn ID is positive evidence of
@@ -1801,7 +1821,7 @@ impl Actor {
             });
             id
         });
-        if self.steer_in(&said.text, &said.files).await {
+        if self.steer_in(&said.text, &said.files, said.message.as_deref()).await {
             return Ok(());
         }
         if let Some(id) = noted {
@@ -1890,7 +1910,11 @@ impl Actor {
                 }
                 continue;
             }
-            if self.steer_in(&retry.text, &retry.files).await {
+            let message = match &retry.then {
+                Retried::Answer(Some(said)) => said.message.as_deref(),
+                _ => None,
+            };
+            if self.steer_in(&retry.text, &retry.files, message).await {
                 if let Retried::Retell(ids) = &retry.then {
                     self.retelling.retain(|each| !ids.contains(&each.id));
                 }
@@ -1956,7 +1980,7 @@ impl Actor {
                     let text = format!("{ANSWERED}\n\n{words}");
                     let ids: Vec<u64> = said.iter().map(|each| each.id).collect();
                     self.retelling.extend(said);
-                    if self.steer_in(&text, &[]).await {
+                    if self.steer_in(&text, &[], None).await {
                         self.retelling.retain(|each| !ids.contains(&each.id));
                     } else {
                         self.retry_into_sleep(text, Vec::new(), Retried::Retell(ids));
@@ -2005,8 +2029,9 @@ impl Actor {
         Ok(())
     }
 
-    /// `text` into the native turn under way. Whether Codex took it.
-    async fn steer_in(&mut self, text: &str, files: &[PromptFile]) -> bool {
+    /// `text` into the native turn under way: a message's, or Kuvo's own words. Whether Codex
+    /// took it.
+    async fn steer_in(&mut self, text: &str, files: &[PromptFile], message: Option<&str>) -> bool {
         let (Some(server), Some(native), Some(turn)) = (
             self.server.clone(),
             self.native.clone(),
@@ -2014,15 +2039,24 @@ impl Actor {
         ) else {
             return false;
         };
-        server
-            .rpc
-            .request(
-                "turn/steer",
-                Some(json!({ "threadId": native, "input": codex_input(text, files), "expectedTurnId": turn })),
-                Some(STEER),
-            )
-            .await
-            .is_ok()
+        let mut params = json!({ "threadId": native, "input": codex_input(text, files), "expectedTurnId": turn });
+        if let Some(message) = message {
+            params["clientUserMessageId"] = json!(message);
+        }
+        let taken = server.rpc.request("turn/steer", Some(params), Some(STEER)).await.is_ok();
+        if let Some(message) = message.filter(|_| taken) {
+            let _ = self.took(message).await;
+        }
+        taken
+    }
+
+    /// Codex took a message into the turn under way. It says when it reads one by the ID it went
+    /// with, unless it's from before it kept those.
+    async fn took(&mut self, message: &str) -> io::Result<()> {
+        if self.names_messages {
+            return Ok(());
+        }
+        self.emit_all(vec![TurnEvent::Message { id: message.to_owned(), read: MessageRead::AfterStep }]).await
     }
 
     /// Between native turns with questions open: once they're settled, an answer no turn took
@@ -2046,6 +2080,7 @@ impl Actor {
             return self.finish(Outcome::Succeeded).await;
         }
         let said = std::mem::take(&mut self.answers);
+        let reads = said.iter().filter_map(|each| each.message.clone()).collect();
         let message = if said.len() == 1 {
             said[0].message.clone()
         } else {
@@ -2057,7 +2092,7 @@ impl Actor {
             .collect::<Vec<_>>()
             .join("\n\n");
         let files = said.into_iter().flat_map(|each| each.files).collect();
-        self.native_turn(Some((text, files, message)), false).await
+        self.native_turn(Some((text, files, message)), reads, false).await
     }
 
     async fn spawn_item(&mut self, method: &str, params: &Value, sequence: u64) -> io::Result<()> {
@@ -2336,7 +2371,12 @@ impl Actor {
                 .and_then(|child| child.turn_id.as_ref())
         {
             match server.rpc.request("turn/steer",Some(json!({"threadId":native,"expectedTurnId":turn,"input":items,"clientUserMessageId":mark.client})),Some(STEER)).await {
-                Ok(_)=>return Ok(ChildTook::Now),
+                Ok(_)=>{
+                    if (!self.names_messages || mark.client != prompt.id) && let Some(child) = self.children.get(native) {
+                        child.handle.event(TurnEvent::Message { id: prompt.id.clone(), read: MessageRead::AfterStep }).await?;
+                    }
+                    return Ok(ChildTook::Later);
+                }
                 Err(Failure::Refused(_))=>{},
                 Err(failure)=>return untaken(failure).await,
             }
@@ -2420,6 +2460,26 @@ impl Actor {
         result
     }
 
+    /// Its subagent works again: what its turns before took and never read goes into this one.
+    async fn give_unread(&mut self, native: &str) -> io::Result<()> {
+        let (Some(server), Some(child)) = (self.server.clone(), self.children.get(native)) else { return Ok(()) };
+        let Some(turn) = child.turn_id.clone() else { return Ok(()) };
+        for input in child.handle.unread(&turn).await? {
+            let prompt = input.prompt();
+            let text = format!("You didn't get to this message before your last turn ended:\n\n{}", prompt.text);
+            let params = json!({"threadId":native,"expectedTurnId":turn,"input":codex_input(&text,&prompt.files),"clientUserMessageId":prompt.id});
+            // (Not taken: its next turn is given it.)
+            if server.rpc.request("turn/steer", Some(params), Some(STEER)).await.is_err() {
+                break;
+            }
+            child.handle.given_again(&prompt.id, &turn).await?;
+            if !self.names_messages {
+                child.handle.event(TurnEvent::Message { id: prompt.id, read: MessageRead::AfterStep }).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// What Codex's thread for its subagent `native` says of the answer `message` sent before.
     async fn heard_before(&self, server: &Server, native: &str, message: &str) -> Heard {
         match server
@@ -2493,6 +2553,9 @@ impl Actor {
         }
         for event in child.lane.take() {
             child.handle.event(event).await?;
+        }
+        if method == "turn/started" {
+            self.give_unread(native).await?;
         }
         if method == "turn/completed" {
             let outcome = match params["turn"]["status"].as_str() {
@@ -2604,6 +2667,9 @@ impl Actor {
             }
         }
         if replay_card { return Ok(()); }
+        if params["item"]["type"] == "userMessage" && params["item"]["clientId"].is_string() {
+            self.names_messages = true;
+        }
         if matches!(method, "item/started" | "item/completed") {
             self.spawn_item(method, params, sequence).await?;
             self.answers_on_item(method, &params["item"]).await?;
@@ -2953,6 +3019,8 @@ impl Actor {
                 if let Some(stable) = matching_card {
                     self.close_card(&stable).await;
                 }
+                // (Kuvo's to act on, and it did: Codex isn't told of it, now or later.)
+                self.emit_all(vec![TurnEvent::Message { id: prompt.id, read: MessageRead::NextTurn }]).await?;
                 if between {
                     self.settle_between().await?;
                 } else {
@@ -2969,6 +3037,7 @@ impl Actor {
                     if let Some(stable) = matching_card {
                         self.close_card(&stable).await;
                     }
+                    self.emit_all(vec![TurnEvent::Message { id: prompt.id, read: MessageRead::Now }]).await?;
                     self.settle_between().await?;
                     return Ok(Steer::Accepted);
                 }
@@ -2988,7 +3057,8 @@ impl Actor {
                 if let Some(stable) = matching_card {
                     self.close_card(&stable).await;
                 }
-                self.native_turn(Some((prompt.text, prompt.files, Some(prompt.id))), routine)
+                let reads = vec![prompt.id.clone()];
+                self.native_turn(Some((prompt.text, prompt.files, Some(prompt.id))), reads, routine)
                     .await?;
                 if routine && self.active.as_ref().is_some_and(|active| active.between) {
                     return Ok(Steer::Declined);
@@ -3042,6 +3112,7 @@ impl Actor {
             .await
         {
             Ok(_) => {
+                let _ = self.took(&prompt.id).await;
                 if card_answer {
                     if let Some(stable) = matching_card {
                         self.close_card(&stable).await;

@@ -379,6 +379,8 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
                 },
                 unconfirmed: false,
                 order: None,
+                under_way: false,
+                taken: false,
             });
             store
                 .edit_line(SESSION, move |line| {
@@ -678,6 +680,16 @@ fn card_app_server() {
                         "turn/completed",
                         json!({"threadId":THREAD,"turn":{"id":NATIVE,"status":"completed"}}),
                     );
+                }
+                if !legacy && !between {
+                    // Steered in, it ends the sleep, and Codex names it as it reads it.
+                    for method in ["item/started", "item/completed"] {
+                        notice(
+                            method,
+                            json!({"threadId":THREAD,"turnId":NATIVE,
+                            "item":{"type":"userMessage","id":"answer","clientId":client,"content":[{"type":"text","text":text}]}}),
+                        );
+                    }
                 }
                 if between {
                     notice(

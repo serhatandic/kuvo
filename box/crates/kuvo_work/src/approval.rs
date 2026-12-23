@@ -210,6 +210,10 @@ impl Approvals {
         }
     }
 
+    pub fn file(&self) -> PathBuf {
+        self.home.join(kuvo_store::new_sessions::APPROVALS)
+    }
+
     fn kept(&self) -> Map<String, Value> {
         kuvo_store::new_sessions::approvals(&self.home)
     }

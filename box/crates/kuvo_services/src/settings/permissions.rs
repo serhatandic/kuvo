@@ -21,58 +21,60 @@ pub(super) fn choice<'a>(rules: &'a Value, action: &str) -> Option<&'a str> {
 }
 
 pub async fn read(ctx: &Context) -> Value {
-    let (approval, config) = tokio::join!(
-        ctx.ask(Method::GET,"kuvo/approval",None),
-        ctx.ask(Method::GET,"kuvo/config",None)
-    );
-    let mut groups = Vec::new();
-    let mut notes = Vec::new();
-    match approval {
+    match ctx.ask(Method::GET, "kuvo/approval", None).await {
         Ok(approval) => {
-            let mut card = group("approval",vec![mode_row(&approval)]); card["title"] = json!("Approval"); groups.push(card);
+            let mut card = group("approval", vec![mode_row(&approval)]);
+            card["title"] = json!("Approval");
+            page("permissions", "Permissions", vec![card])
         }
         Err(e) => {
-            let words=format!("Approval couldn't be read: {}",said(e,"it didn't answer.").await);
-            if ctx.whole_tab { groups.push(json!({"id":"approval","title":"Approval","rows":[row(json!({"id":"approval-unread","title":words,"kind":"status","tone":"warning"}))]})); }
-            else { notes.push(json!({"words":words,"tone":"warning"})); }
-        },
-    }
-    match config {
-        Ok(config) => {
-            let listed = config.get("permissions").is_none_or(Value::is_array);
-            let rows = ACTIONS.into_iter().map(|(id,title,line)| {
-                let mut row = json!({"id":format!("when-{id}"),"title":title});
-                if let Some(line) = line { row["line"] = json!(line); }
-                if !listed {
-                    row["kind"] = json!("status"); row["value"] = json!("Set in Its Settings File"); row["can"] = json!({"why":NOT_A_LIST});
-                    return row;
-                }
-                let chosen = choice(&config["permissions"],id);
-                let default = engine_default(id);
-                let own_default = chosen == Some(default);
-                let mut choices = EFFECTS.into_iter().map(|(effect,title)| {
-                    if effect != default { json!({"id":effect,"title":title}) }
-                    else if own_default {json!({"id":effect,"title":format!("{title} (Your Rule)"),"line":"Applies to every session."})}
-                    else {json!({"id":effect,"title":format!("{title} (Default)")})}
-                }).collect::<Vec<_>>();
-                if let Some(chosen) = chosen.filter(|c| !EFFECTS.iter().any(|(id,_)| id == c)) {choices.push(json!({"id":chosen,"title":"Set by a Newer Engine"}));}
-                if own_default {
-                    let title = EFFECTS.iter().find(|(id,_)| *id == default).unwrap().1;
-                    choices.push(json!({"id":"default","title":format!("{title} (Default)")}));
-                }
-                row["kind"] = json!("choice"); row["value"] = json!(chosen.unwrap_or(default)); row["choices"] = json!(choices); row["can"] = json!(true);
-                row
-            }).collect();
-            let mut card = group("when",rows); card["title"] = json!("When the Agent Wants To"); card["note"] = json!(if listed {kuvo_protocol::approval::ACTIONS_NOTE} else {NOT_A_LIST}); groups.push(card);
+            let words = format!("Approval couldn't be read: {}", said(e, "it didn't answer.").await);
+            if !ctx.whole_tab {
+                return unread("permissions", "Permissions", words);
+            }
+            let mut card = group("approval", vec![json!({"id":"approval-unread","title":words,"kind":"status","tone":"warning"})]);
+            card["title"] = json!("Approval");
+            page("permissions", "Permissions", vec![card])
         }
-        Err(e) => {
-            let words=said(e,"The engine's settings couldn't be read.").await;
-            if ctx.whole_tab { groups.push(json!({"id":"when","title":"When the Agent Wants To","rows":[row(json!({"id":"when-unread","title":words,"kind":"status","tone":"warning"}))]})); }
-            else { notes.push(json!({"words":words,"tone":"warning"})); }
-        },
     }
-    notes.push(json!({"words":kuvo_protocol::approval::NOT_ON_THE_PAGE,"tone":"quiet"}));
-    json!({"id":"permissions","title":"Permissions","groups":groups,"notes":notes})
+}
+
+/// What agents may do without asking, on every computer.
+pub async fn rules(ctx: &Context) -> Value {
+    let config = match ctx.ask(Method::GET, "kuvo/config", None).await {
+        Ok(config) => config,
+        Err(e) => return unread("rules", "What Agents May Do", said(e, "The engine's settings couldn't be read.").await),
+    };
+    let listed = config.get("permissions").is_none_or(Value::is_array);
+    let rows = ACTIONS.into_iter().map(|(id,title,line)| {
+        let mut row = json!({"id":format!("when-{id}"),"title":title});
+        if let Some(line) = line { row["line"] = json!(line); }
+        if !listed {
+            row["kind"] = json!("status"); row["value"] = json!("Set in Its Settings File"); row["can"] = json!({"why":NOT_A_LIST});
+            return row;
+        }
+        let chosen = choice(&config["permissions"],id);
+        let default = engine_default(id);
+        let own_default = chosen == Some(default);
+        let mut choices = EFFECTS.into_iter().map(|(effect,title)| {
+            if effect != default { json!({"id":effect,"title":title}) }
+            else if own_default {json!({"id":effect,"title":format!("{title} (Your Rule)"),"line":"Applies to every session."})}
+            else {json!({"id":effect,"title":format!("{title} (Default)")})}
+        }).collect::<Vec<_>>();
+        if let Some(chosen) = chosen.filter(|c| !EFFECTS.iter().any(|(id,_)| id == c)) {choices.push(json!({"id":chosen,"title":"Set by a Newer Engine"}));}
+        if own_default {
+            let title = EFFECTS.iter().find(|(id,_)| *id == default).unwrap().1;
+            choices.push(json!({"id":"default","title":format!("{title} (Default)")}));
+        }
+        row["kind"] = json!("choice"); row["value"] = json!(chosen.unwrap_or(default)); row["choices"] = json!(choices); row["can"] = json!(true);
+        row
+    }).collect();
+    let mut card = group("when", rows);
+    card["title"] = json!("When the Agent Wants To");
+    card["note"] = json!(if listed { kuvo_protocol::approval::ACTIONS_NOTE } else { NOT_A_LIST });
+    let mut page = page("rules", "What Agents May Do", vec![card]);
+    page["notes"] = json!([{"words":kuvo_protocol::approval::NOT_ON_THE_PAGE,"tone":"quiet"}]);
+    page
 }
 
 pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
@@ -81,8 +83,14 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
             let picked = value.as_str().filter(|picked| at["choices"].as_array().is_some_and(|choices| choices.iter().any(|choice| choice["id"] == *picked)));
             let picked = picked.ok_or_else(|| bad("Pick one of its choices."))?;
             kuvo_store::new_sessions::keep_approvals(&ctx.settings.home, serde_json::Map::from_iter([("last".to_owned(), json!(picked))]))
-                .map_err(|error| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("It couldn't be saved: {error}")))?;
+                .map_err(|error| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("It couldn't be saved: {error}")))
         }
+        _ => Err(bad("That isn't something to change.")),
+    }
+}
+
+pub async fn change_rule(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
+    match at["id"].as_str().unwrap_or_default() {
         id if id.starts_with("when-") => {
             let action = &id[5..];
             let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
@@ -91,7 +99,7 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
                 return Err(refused(StatusCode::FORBIDDEN, NOT_A_LIST));
             }
             if choice(before, action).unwrap_or(engine_default(action)) != at["value"] {
-                return Err(stale(read(ctx).await));
+                return Err(stale(rules(ctx).await));
             }
             if value == &at["value"] {
                 return Ok(());
@@ -115,5 +123,7 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
 pub(super) const MARKS: &[Marked] = &[
     asks("default-mode", None),
+];
+pub(super) const RULE_MARKS: &[Marked] = &[
     asks("when-*", None),
 ];

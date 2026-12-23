@@ -1162,13 +1162,14 @@ impl Owner {
     }
 
     fn sends_kind_to(&self, peer: &Host, kind: SharedKind) -> bool {
-        use kuvo_peers::setup_lists::{SETUP_PRIMARY_BOT, SETUP_USAGE_NOTICES};
+        use kuvo_peers::setup_lists::{SETUP_CHOICES, SETUP_PRIMARY_BOT, SETUP_USAGE_NOTICES};
         let feature = match kind {
             SharedKind::VaultCatalog => "vault.copies",
             SharedKind::SetupAnalytics => crate::ANALYTICS_FEATURE,
             SharedKind::SetupInstructions => super::instructions::FEATURE,
             SharedKind::SetupQueueUse => super::queue_use::FEATURE,
             SharedKind::SetupUsageNotices => SETUP_USAGE_NOTICES,
+            SharedKind::SetupChoices => SETUP_CHOICES,
             SharedKind::SetupSubagents => super::subagents::FEATURE,
             SharedKind::SetupWhatsNewSeen => crate::WHATS_NEW_FEATURE,
             SharedKind::SetupPrimaryBot | SharedKind::SetupPrimaryBotReports => SETUP_PRIMARY_BOT,

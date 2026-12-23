@@ -941,6 +941,7 @@ fn renew_standalone(
                     | SharedKind::SetupStarredModels
                     | SharedKind::SetupUsageDisplay
                     | SharedKind::SetupUsageNotices
+                    | SharedKind::SetupChoices
                     | SharedKind::SetupAnalytics
                     | SharedKind::SetupInstructions
                     | SharedKind::SetupQueueUse

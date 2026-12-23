@@ -115,6 +115,9 @@ pub(super) async fn read(
             .line(target)
             .await?
             .and_then(|line| line.into_iter().find(|input| input.id == message))
+            // (Held for a subagent that hasn't taken it: its card stands.)
+            .filter(|input| target == key.session
+                || input.steer_receipt.as_ref().is_none_or(|receipt| receipt.taken))
         {
             let dismissed = input
                 .card_answer

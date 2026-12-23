@@ -9,7 +9,7 @@ use crate::{
     file_change::{file_change, patch_change},
     output_tail::{OUTPUT_LIMIT, keep_last_chars, last_chars},
     pictures::{picture_data, picture_file, picture_url},
-    session::{TextKind, ToolOutput, ToolState, TurnError, TurnEvent, Usage},
+    session::{MessageRead, TextKind, ToolOutput, ToolState, TurnError, TurnEvent, Usage},
 };
 
 use super::citations::{Citations, Said};
@@ -78,6 +78,8 @@ pub(crate) struct Lane {
     tools: HashMap<String, Tool>,
     block: Option<(TextKind, u64)>,
     blocks: u64,
+    /// The messages it's known to have read: by the ID each went with.
+    heard: HashSet<String>,
     pub out: Vec<TurnEvent>,
 }
 
@@ -101,6 +103,7 @@ impl Lane {
             tools: HashMap::new(),
             block: None,
             blocks: 0,
+            heard: HashSet::new(),
             out: Vec::new(),
         }
     }
@@ -124,6 +127,19 @@ impl Lane {
     pub fn start_step(&mut self) {
         self.end_step(None);
         self.out.push(TurnEvent::StepStarted { model: None });
+    }
+
+    /// The message a turn starts with, which says itself in the turn as any other does.
+    pub fn starts_with(&mut self, message: &str) {
+        self.heard.insert(message.to_owned());
+    }
+
+    /// It has read a message: what comes next is a step after it.
+    pub fn read(&mut self, message: &str) {
+        if self.heard.insert(message.to_owned()) {
+            self.end_block();
+            self.out.push(TurnEvent::Message { id: message.to_owned(), read: MessageRead::Now });
+        }
     }
 
     pub fn end_step(&mut self, usage: Option<Usage>) {
@@ -377,7 +393,14 @@ impl Lane {
                     self.tool_progress(item_id, object(json!({ "output": message })));
                 }
             }
-            "item/started" => self.item_started(&params["item"]),
+            "item/started" => {
+                if params["item"]["type"] == "userMessage"
+                    && let Some(message) = params["item"]["clientId"].as_str()
+                {
+                    self.read(message);
+                }
+                self.item_started(&params["item"]);
+            }
             "item/completed" => self.item_completed(&params["item"]),
             "turn/plan/updated" => {
                 // Its to-do list, one a turn, brought up to date as it works through it.

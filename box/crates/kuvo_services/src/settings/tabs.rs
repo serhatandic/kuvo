@@ -86,18 +86,9 @@ use std::future::Future;
 const TABS: &[(&str, &[Section])] = &[
     ("overview", &[Section::Computer]),
     ("accounts", &[Section::Accounts, Section::Usage]),
-    (
-        "agents",
-        &[
-            Section::Models,
-            Section::NewSessions,
-            Section::Conversations,
-            Section::Agents,
-        ],
-    ),
+    ("agents", &[Section::Conversations]),
     ("permissions", &[Section::Permissions]),
-    ("projects", &[Section::Git, Section::Worktrees]),
-    ("browser", &[Section::Browser]),
+    ("projects", &[Section::Worktrees]),
     ("vault", &[Section::Vault]),
     ("storage", &[Section::Storage]),
     ("advanced", &[Section::Advanced]),
@@ -119,7 +110,6 @@ async fn read(ctx: &Context, (id, sections): &(&str, &[Section])) -> Value {
             Section::Computer
                 | Section::Accounts
                 | Section::Usage
-                | Section::Models
                 | Section::Permissions
                 | Section::Storage
         );

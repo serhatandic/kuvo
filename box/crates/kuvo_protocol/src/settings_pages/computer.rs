@@ -68,6 +68,16 @@ pub fn no_agent(catalog: &Value) -> Option<NoAgent> {
     Some(if shown().all(missing) { NoAgent::NotInstalled } else { NoAgent::SignedOut })
 }
 
+/// What picking `value` on the row that keeps it awake (`awake`) sets; none for what it doesn't offer.
+pub fn awake_given(value: &Value) -> Option<Value> {
+    // (A switch, or where the Mac has a battery, one of three.)
+    match value.as_bool() {
+        Some(on) => Some(json!({ "keepsAwake": on })),
+        None => AWAKE.iter().find(|(id, ..)| value == id)
+            .map(|(_, _, on, battery)| if *on { json!({ "keepsAwake": on, "awakeOnBattery": battery }) } else { json!({ "keepsAwake": on }) }),
+    }
+}
+
 /// The page.
 pub fn page(computer: &Computer) -> Value {
     let where_ = in_words(computer.title);
@@ -117,7 +127,7 @@ fn storage(computer: &Computer) -> Value {
 pub const AWAKE: [(&str, &str, bool, bool); 3] = [("never", "Off", false, false), ("plugged-in", "When plugged in", true, false), ("always", "Always", true, true)];
 
 /// A Mac's: a switch, or where it has a battery, a choice. Nothing where Kuvo doesn't keep it awake.
-fn awake(work: Option<&Value>) -> Option<Value> {
+pub fn awake(work: Option<&Value>) -> Option<Value> {
     let mut row = json!({ "id": "keep-awake", "title": "Keep awake while agents work", "keywords": ["sleep", "battery"] });
     let Some(work) = work else {
         row["kind"] = json!("status");
@@ -142,7 +152,8 @@ fn awake(work: Option<&Value>) -> Option<Value> {
     Some(row)
 }
 
-fn others(may: Result<bool, ()>) -> Value {
+/// Whether your other computers may start work there (an error: it couldn't be read).
+pub fn others(may: Result<bool, ()>) -> Value {
     let mut row = json!({ "id": "other-computers", "title": "Your other computers can start work here" });
     match may {
         Ok(may) => {
@@ -249,6 +260,59 @@ fn pane_words(id: &str) -> &'static str {
     }
 }
 
+/// Something only the person does with a computer, and that no row here offers: what an agent calls
+/// it (`row`, `action`), what the person's own button says, and why it isn't an agent's, with where
+/// the person does it.
+struct Persons {
+    row: &'static str,
+    action: &'static str,
+    title: &'static str,
+    button: &'static str,
+    why: &'static str,
+}
+
+const STOP: Persons = Persons {
+    row: "state",
+    action: "stop",
+    title: "Stop Kuvo",
+    button: if cfg!(target_os = "macos") { "Stop Kuvo on this Mac…" } else { "Stop Kuvo" },
+    why: if cfg!(target_os = "macos") {
+        "Only the person stops Kuvo, as nothing here could start it again: the Kuvo icon in this Mac’s menu bar › Stop Kuvo on this Mac…"
+    } else {
+        "Only the person stops Kuvo, as nothing here could start it again. Settings has no button for it."
+    },
+};
+const COMPUTERS: Persons = Persons {
+    row: "devices",
+    action: "add",
+    title: "Which computers are connected",
+    button: "Add a Computer…",
+    why: "Only the person adds or removes computers: Settings › Add a Computer…, or Remove… in the … menu beside a computer’s name.",
+};
+const REMOVE: Persons = Persons {
+    row: "remove-kuvo",
+    action: "remove-kuvo",
+    title: "Remove Kuvo",
+    button: "Remove…",
+    why: "Only the person takes Kuvo off a computer: Settings › this computer › Remove… in the … menu beside its name.",
+};
+const CANCEL: Persons = Persons {
+    row: "cancel-sandbox",
+    action: "cancel-sandbox",
+    title: "Cancel Sandbox",
+    button: "Cancel Sandbox…",
+    why: "Only the person cancels a computer they pay for: Settings › this computer › Cancel Sandbox… in the … menu beside its name.",
+};
+
+/// What only the person does with this computer, as an agent reading its page is told it: the page
+/// itself has none of it, being beside its name or off Settings. A `rented` one is cancelled, never
+/// removed.
+pub fn persons(rented: bool) -> Value {
+    let rows = [STOP, COMPUTERS, if rented { CANCEL } else { REMOVE }].map(|each| json!({ "id": each.row, "title": each.title, "line": each.why,
+        "kind": "actions", "actions": [{ "id": each.action, "title": each.button }] }));
+    titled("persons", "Only the Person Does These", rows.into())
+}
+
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
 pub const MARKS: &[super::marks::Marked] = &[
     super::marks::does("keep-awake", None),
@@ -256,4 +320,9 @@ pub const MARKS: &[super::marks::Marked] = &[
     super::marks::asks("version", Some("update")),
     super::marks::asks("agents-update", None),
     super::marks::asks("allows-*", Some("open-*")),
+    super::marks::never(STOP.row, Some(STOP.action), STOP.why),
+    super::marks::never(COMPUTERS.row, None, COMPUTERS.why),
+    super::marks::never(COMPUTERS.row, Some("*"), COMPUTERS.why),
+    super::marks::never(REMOVE.row, Some(REMOVE.action), REMOVE.why),
+    super::marks::never(CANCEL.row, Some(CANCEL.action), CANCEL.why),
 ];

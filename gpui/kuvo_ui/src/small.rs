@@ -567,6 +567,26 @@ pub fn status_words(words: impl Into<SharedString>, attention: Option<std::ops::
     gpui::StyledText::new(words).with_highlights(highlights)
 }
 
+/// Something to do at the end of a line of words, as words of that line ("It was London. Undo"): the
+/// line's own size, in the link colour, underlined under the pointer and the keyboard.
+pub fn words_action(id: impl Into<SharedString>, label: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> impl IntoElement {
+    let (id, label): (SharedString, SharedString) = (id.into(), label.into());
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .flex_none()
+        .role(gpui::Role::Button)
+        .aria_label(label.clone())
+        .tab_index(0)
+        .cursor_pointer()
+        .text_color(cx.theme().colors.accent_text)
+        .hover(|s| s.underline())
+        .focus_visible(|s| s.underline())
+        .child(label)
+        .on_click(on_click)
+}
+
 /// A ring of `share` (0 to 1): a faint track, and an arc from the top, clockwise, `size` across,
 /// its line `stroke` wide (an account's use, a conversation's context). Absolute, at its parent's
 /// top left: put it in a box of `size`.

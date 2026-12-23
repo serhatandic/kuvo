@@ -123,6 +123,8 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "sidebar::WalkNext" => ("Sidebar & sessions", "Next item"),
         "sidebar::WalkPrevious" => ("Sidebar & sessions", "Previous item"),
         "sidebar::WalkOpen" => ("Sidebar & sessions", "Open selected item"),
+        "sidebar::WalkUnfold" => ("Sidebar & sessions", "Show sub-sessions"),
+        "sidebar::WalkFold" => ("Sidebar & sessions", "Hide sub-sessions"),
         "sidebar::WalkLeave" => ("Sidebar & sessions", "Leave the list"),
         "sidebar::FocusSearch" => ("Sidebar & sessions", "Search the sidebar"),
         "conversation::Find" => ("Sidebar & sessions", "Find in conversation"),
