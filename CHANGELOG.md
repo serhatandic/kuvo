@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- If Kuvo restarts as Codex accepts an answer, the question and your answer stay together in the conversation.
 - If adding a Linux computer stops during sign-in, Kuvo can clean up the keys it copied there.
 - On Linux, Kuvo now notices when a session arrives with its whole folder and marks its worktree in use.
 - Settings lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
