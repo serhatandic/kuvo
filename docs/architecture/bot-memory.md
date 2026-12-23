@@ -36,9 +36,10 @@ message, and its prompt stays cached. It's given again, as the file is then:
 - with another agent (Claude Code, Codex…; another account of the same agent isn't another).
 
 Each agent takes a change of its instructions its own way: Claude Code starts again with the new
-system prompt (the whole prompt is cached again once), Codex and OpenCode are told what changed
-ahead of the next message, Cursor and the ACP agents (Grok, Antigravity) get their instructions
-again with it. These moments cost that once; a summary or a new agent rebuilds the cache anyway.
+system prompt (the whole prompt is cached again once), Codex is told what changed ahead of the next
+message, OpenCode's entry is replaced (it says the new one supersedes the old), Cursor and the ACP
+agents (Grok, Antigravity) get their instructions again with it. What's dropped is named by how it
+starts, not said again (`told.rs`). These moments cost that once; a summary or a new agent rebuilds the cache anyway.
 
 The bot's own edits are in its conversation already: at the end of each turn the box notes the
 file as it is, so they aren't said back. An edit made outside it (the user by hand, a restore in
