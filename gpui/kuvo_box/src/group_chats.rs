@@ -104,7 +104,8 @@ impl BoxClient {
             Post::Message(sequence) => format!("sequence={sequence}"),
             Post::Result(result) => format!("result={}", paths::query_value(result)),
         };
-        self.get::<Steps>(&format!("{route}?groupChat={}&{post}", paths::query_value(&group_chat.id))).map(|steps| steps.data)
+        let route = format!("{route}?groupChat={}&{post}", paths::query_value(&group_chat.id));
+        self.get::<Steps>(&route).map(|steps| steps.data)
     }
 
     pub fn follow_group_chats(&self) -> Feed<GroupChatList> {
