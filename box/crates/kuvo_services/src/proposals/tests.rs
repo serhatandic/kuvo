@@ -72,8 +72,12 @@ impl Desk {
         Self { _home: home, shelf, proposals }
     }
 
-    async fn propose(&self, note: &str) -> Proposed {
-        self.proposals.propose(Asker { session: "ses_a".into(), ..Asker::default() }, Draft {
+    fn asker() -> Asker {
+        Asker { session: "ses_a".into(), ..Asker::default() }
+    }
+
+    fn draft(note: &str) -> Draft {
+        Draft {
             kind: "note",
             key: "note:desk".into(),
             title: "Save the note?".into(),
@@ -82,7 +86,20 @@ impl Desk {
             quiet: false,
             reason: None,
             payload: json!({ "note": note }),
-        }).await.unwrap()
+        }
+    }
+
+    async fn propose(&self, note: &str) -> Proposed {
+        self.proposals.propose(Self::asker(), Self::draft(note)).await.unwrap()
+    }
+
+    /// The open one, as an agent reads it before it makes another from it.
+    fn open(&self) -> Open {
+        self.proposals.open_with("ses_a", "note").remove(0)
+    }
+
+    async fn instead(&self, note: &str, of: &Open) -> Result<Proposed, String> {
+        self.proposals.propose_instead(Self::asker(), Self::draft(note), of).await
     }
 
     async fn cards(&self) -> Vec<Value> {
@@ -260,6 +277,33 @@ async fn cut_short_it_stays_what_was_said_yes_to() {
     *desk.shelf.refuses.lock().unwrap() = None;
     desk.answer(&card, ExternalDecision::Once, saw(&card)).await.unwrap();
     assert_eq!(desk.note(), "Oats");
+}
+
+/// Made from an open one, another takes its place only while the person hasn't answered: not over
+/// a yes that was cut short, not over a newer one, and not once it's done.
+#[tokio::test]
+async fn made_from_one_answered_meanwhile_it_is_not_put_in_its_place() {
+    let desk = Desk::new();
+    desk.propose("Milk").await;
+    let read = desk.open();
+    assert!(desk.instead("Bread", &read).await.unwrap().replaced);
+    desk.instead("Late", &read).await.unwrap_err();
+
+    let read = desk.open();
+    let card = desk.cards().await.remove(0);
+    *desk.shelf.refuses.lock().unwrap() = Some("Cut short.");
+    let mut given = saw(&card);
+    given["edited"] = json!({ "note": "Oats" });
+    assert_eq!(desk.answer(&card, ExternalDecision::Once, given).await, Err(StatusCode::CONFLICT));
+    desk.instead("Late", &read).await.unwrap_err();
+    let cards = desk.cards().await;
+    assert_eq!((cards.len(), cards[0]["proposal"]["changes"][0]["now"].as_str()), (1, Some("Oats")));
+
+    let read = desk.open();
+    *desk.shelf.refuses.lock().unwrap() = None;
+    desk.answer(&card, ExternalDecision::Once, saw(&card)).await.unwrap();
+    desk.instead("Late", &read).await.unwrap_err();
+    assert!(desk.cards().await.is_empty());
 }
 
 /// The card, its notice and what's said once it's turned down all use the name it has now.

@@ -1839,7 +1839,7 @@
     },
     "POST kuvo/wakes/:session/pause": {
       "area": "wakes",
-      "description": "Pause or let go of a conversation's wake-ups (`paused`), or hold them as archiving does."
+      "description": "Pause or let go of a conversation's wake-ups (`paused`), or hold them as archiving does. The person's apps and computers: an agent pauses a bot with `bot_change`."
     },
     "POST kuvo/wakes/:session/cancel": {
       "area": "wakes",

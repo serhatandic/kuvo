@@ -232,8 +232,12 @@ impl Bots {
             return no(400, "That isn’t a bot to make.");
         };
         let _one = self.one_at_a_time(id).await;
+        // (Made before, its answer lost: gone from here since, it moved or was deleted, and it isn't
+        // made a second time.)
+        let made = self.inner.run.join("bots-made").join(id);
         let session = match BotHere::read(&self.inner.bots, id) {
             Some(here) => here.session,
+            None if !matches!(made.try_exists(), Ok(false)) => return Ok(json!({ "bot": id })),
             None => {
                 let not_made = |why: String| Ok(json!({ "made": false, "why": why }));
                 let job = match job_from(plan["job"]["details"].as_str().unwrap_or_default()) {
@@ -265,6 +269,8 @@ impl Bots {
                 BotHere::read(&self.inner.bots, id).ok_or((503, "The bot couldn’t be made. Try again.".to_owned()))?.session
             }
         };
+        kuvo_store::files::write_atomic_through(&made, b"", &self.inner.home)
+            .map_err(|error| (503, format!("It’s made, but that couldn’t be written down: {error}. Try again.")))?;
         let mut first = first_message_of("", plan["job"]["details"].as_str().unwrap_or_default());
         let wakes: Vec<&str> = plan["wakes"].as_array().into_iter().flatten().filter_map(|wake| wake["words"].as_str()).collect();
         if !wakes.is_empty() {

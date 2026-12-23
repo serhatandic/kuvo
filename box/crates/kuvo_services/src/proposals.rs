@@ -192,6 +192,13 @@ pub struct Asker {
     pub name: Option<String>,
 }
 
+/// An open proposal, as it was read (`Proposals::open_with`).
+#[derive(Clone, Debug)]
+pub struct Open {
+    revision: String,
+    pub payload: Value,
+}
+
 pub struct Draft {
     pub kind: &'static str,
     /// What it's about ("skill:release-notes"). The same conversation's open proposal about the
@@ -359,6 +366,16 @@ impl Proposals {
 
     /// Kept for the person to answer. The agent goes on.
     pub async fn propose(&self, asker: Asker, draft: Draft) -> Result<Proposed, String> {
+        self.put(asker, draft, None).await
+    }
+
+    /// In place of the open one it was made from, as `open_with` read it: only while that's still
+    /// how it is. One the person has answered since, also where carrying it out was cut short, stays.
+    pub async fn propose_instead(&self, asker: Asker, draft: Draft, of: &Open) -> Result<Proposed, String> {
+        self.put(asker, draft, Some(of)).await
+    }
+
+    async fn put(&self, asker: Asker, draft: Draft, of: Option<&Open>) -> Result<Proposed, String> {
         let group = match self.0.engine.get() {
             Some(engine) => engine.turn_group(&asker.session).await.map(|group| group.id),
             None => None,
@@ -370,6 +387,11 @@ impl Proposals {
                 record.session == asker.session && record.kind == draft.kind && record.key == draft.key
                     && !self.is_applying(&record.id)
             });
+            if let Some(of) = of
+                && same.as_ref().is_none_or(|same| same.revision != of.revision || same.payload != of.payload)
+            {
+                return Err(ANSWERED_SINCE.into());
+            }
             let replaced = same.is_some();
             let id = same.map_or_else(|| random("prp_"), |same| same.id);
             self.write(&Record {
@@ -399,8 +421,9 @@ impl Proposals {
     }
 
     /// What a conversation's open proposals of a kind keep.
-    pub fn open_payloads(&self, session: &str, kind: &str) -> Vec<Value> {
-        self.open().into_iter().filter(|record| record.session == session && record.kind == kind).map(|record| record.payload).collect()
+    pub fn open_with(&self, session: &str, kind: &str) -> Vec<Open> {
+        self.open().into_iter().filter(|record| record.session == session && record.kind == kind)
+            .map(|record| Open { revision: record.revision, payload: record.payload }).collect()
     }
 
     /// Keeps what was done at once (`run/proposals/und_<id>.json`), and says it as the agent's step
@@ -768,6 +791,8 @@ impl Proposals {
         pending
     }
 }
+
+const ANSWERED_SINCE: &str = "The user answered the one before while this was being made, so it wasn't put in its place. Go by their answer: it comes as a message, or its card says what's left to do.";
 
 const UNREAD: &str = "Kuvo can't show this yet. It appears here once Kuvo has finished starting on this computer.";
 

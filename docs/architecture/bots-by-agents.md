@@ -8,14 +8,17 @@ one (`bot_change`) and ask to delete one (`bot_delete`). The tools are in
 a chat"). What makes or deletes is `BotProposals::apply`, reached only from the person's answer to
 the card, and that route refuses agents in every approval mode. `POST kuvo/bots` and
 `DELETE kuvo/bots/:id` take only the person's app and paired devices, so a command an agent runs
-can't go around the card. `PATCH kuvo/bots/:id` takes only them too: an agent changes a bot with
-`bot_change`, so there's always an Undo. (That tells callers apart by what they say they are. A program that says
+can't go around the card. `PATCH kuvo/bots/:id` and `POST kuvo/wakes/:session/pause` take only them
+too: an agent changes or pauses a bot with `bot_change`, so there's always an Undo. (That tells callers apart by what they say they are. A program that says
 it's the app isn't stopped by it, here or on the other routes that ask the same.)
 
 **One Create, one bot.** A new bot's id and look are picked when it's proposed and stay with the
 card. Create makes the bot with that id, or finds it there, and its first message has an id of its
 own that's taken once. So an answer that was lost, or a stop halfway, is put right by pressing
-Create again, however late. Proposing it again in the same conversation keeps the card and the id.
+Create again, however late. That it was made is kept on its computer (`run/bots-made/<id>`) before
+Create is answered, so one that moved away or was deleted since isn't made a second time. Proposing
+it again in the same conversation keeps the card and the id, unless the person answered the card
+while the new plan was being made (`Proposals::propose_instead`).
 What the person said yes to, with what they changed on the card, is kept before anything is made
 (`Answer::keep`, `accepted` in the payload). Cut short, the card is that plan, no text on it can be
 changed, and only it is finished. Where it's certain that no bot was made, the card is open again.

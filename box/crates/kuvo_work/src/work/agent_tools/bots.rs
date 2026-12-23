@@ -195,18 +195,18 @@ impl Work {
         };
         // (Proposed before in this conversation, by this name or the one it replaces: the same card,
         // and the same bot.)
-        let before = proposals.open_payloads(&caller.session, KIND).into_iter().filter(|payload| payload["do"] == "make").find(|payload| {
-            let name = folded(payload["plan"]["name"].as_str().unwrap_or_default());
+        let before = proposals.open_with(&caller.session, KIND).into_iter().filter(|open| open.payload["do"] == "make").find(|open| {
+            let name = folded(open.payload["plan"]["name"].as_str().unwrap_or_default());
             [text(args, "replaces"), text(args, "name")].into_iter().flatten().any(|given| folded(given) == name)
         });
         // (Said yes to, and cut short: only that bot is still made from it.)
-        if let Some(name) = before.as_ref().filter(|before| before["accepted"] == true).and_then(|before| before["plan"]["name"].as_str()) {
+        if let Some(name) = before.as_ref().map(|before| &before.payload).filter(|before| before["accepted"] == true).and_then(|before| before["plan"]["name"].as_str()) {
             return refused(format!("The user already said yes to {name}, and creating it was cut short: its card finishes it. Tell them to press Create there again; change it after that with bot_change."));
         }
         let mut given = args.clone();
         for field in ["id", "look"] {
             given.remove(field);
-            if let Some(kept) = before.as_ref().map(|before| before["plan"][field].clone()).filter(|kept| !kept.is_null()) {
+            if let Some(kept) = before.as_ref().map(|before| before.payload["plan"][field].clone()).filter(|kept| !kept.is_null()) {
                 given.insert(field.into(), kept);
             }
         }
@@ -236,7 +236,12 @@ impl Work {
             reason: text(args, "why").map(str::to_owned),
             payload,
         };
-        match proposals.propose(asker(caller), draft).await {
+        // (Making the plan took a while: the person may have answered the one before meanwhile.)
+        let made = match &before {
+            Some(before) => proposals.propose_instead(asker(caller), draft, before).await,
+            None => proposals.propose(asker(caller), draft).await,
+        };
+        match made {
             Ok(made) => said(format!(
                 "Asked the user, on a card in this conversation{}. There's no bot until they choose Create; it then starts on its job by itself. You get their answer as a message, so go on or end your turn. If they see no card, their Kuvo is older: point them to New Bot (+ beside Bots).",
                 if made.replaced { ", in place of the one you proposed before" } else { "" }

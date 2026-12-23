@@ -230,6 +230,15 @@ test("a Create cut short makes that same bot when it's pressed days later", { ti
   assert.deepEqual(d.bots(), [id]);
   await d.record("Created.");
   assert.equal((await d.begun(bot)).length, 1, "its job began once");
+
+  // Gone from this computer since (moved away, or deleted): it was made, so it isn't made again.
+  assert.equal((await d.call("DELETE", `kuvo/bots/${id}`, undefined, app, 30000)).status, 200);
+  await d.stop();
+  fs.writeFileSync(file, before);
+  await d.start();
+  const late = await d.yes(await d.card());
+  assert.equal(late.status, 200, late.text);
+  assert.deepEqual(d.bots(), []);
 });
 
 test("a Create cut short after the person changed the card finishes that bot, and only that one", { timeout: 180000 }, async t => {
@@ -312,8 +321,10 @@ test("a bot is changed and paused at once, and the person can undo it until some
   for (const headers of [{}, { "x-kuvo-from": "agent" }]) {
     const around = await d.call("PATCH", `kuvo/bots/${id}`, { name: "Around" }, headers, 30000);
     assert.equal(around.status, 403, around.text);
+    const letGo = await d.call("POST", `kuvo/wakes/${bot.session}/pause`, { paused: false }, headers, 30000);
+    assert.equal(letGo.status, 403, letGo.text);
   }
-  assert.equal((await d.bot(id)).name, "Ranger");
+  assert.deepEqual([(await d.bot(id)).name, (await d.bot(id)).paused], ["Ranger", true]);
   await d.restart();
   const undone = await d.answer(step, { answer: "undo" });
   assert.equal(undone.status, 200, undone.text);
