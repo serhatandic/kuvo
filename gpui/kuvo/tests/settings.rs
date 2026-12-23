@@ -177,7 +177,7 @@ fn bodies(stand_in: &StandIn, method: &str, route: &str) -> Vec<serde_json::Valu
 /// in the app yet".
 #[gpui::test]
 fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-settings");
     assert!(shown(cx, "settings-search") && shown(cx, "row-editor"), "General first");
@@ -359,7 +359,7 @@ fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut Te
 fn the_rails_accounts_and_usage_are_the_windows_computers_whichever_settings_shows(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Permissions");
+    section(&workspace, cx, "advanced");
     pick(&workspace, cx, "studio-mini");
     assert!(shown(cx, "settings-unreached"));
     click(cx, "rail-sessions");
@@ -410,7 +410,7 @@ fn sections_that_couldnt_be_read_say_so_and_are_asked_for_again(cx: &mut TestApp
     click(cx, "settings-sections-problem-retry");
     assert!(!shown(cx, "settings-sections-problem"));
     side(&workspace, cx, Side::Computer);
-    assert!(shown(cx, "settings-tab-permissions") && !shown(cx, "note-sections"));
+    assert!(shown(cx, "settings-tab-advanced") && !shown(cx, "note-sections"));
 }
 
 #[gpui::test]
@@ -710,8 +710,8 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
-    // On This Mac's Projects: what's elsewhere is found as well.
-    section(&workspace, cx, "worktrees");
+    // On This Mac's Advanced: what's elsewhere is found as well.
+    section(&workspace, cx, "advanced");
     click(cx, "settings-search");
     cx.simulate_input("recent kuvo");
     park(cx);
@@ -723,7 +723,7 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     }
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Advanced".to_owned(), "devbox › Advanced".to_owned()]);
     assert!(shown(cx, "found-here-advanced-logs-folder") && shown(cx, "found-key_devbox-advanced-logs-folder"));
-    assert!(!shown(cx, "row-worktrees") && !shown(cx, "settings-tabs"), "the page open gives way to the results");
+    assert!(!shown(cx, "row-logs-folder") && !shown(cx, "settings-tabs"), "the page open gives way to the results");
     // Away, and on an older Kuvo: asked nothing, and each says so.
     for (key, name) in [("key_studio", "studio-mini"), ("key_old", "old-mini")] {
         assert!(shown(cx, &format!("search-no-answer-{key}")), "{name}");
@@ -793,7 +793,7 @@ fn a_computer_reached_during_a_search_is_asked_and_the_others_arent_again(cx: &m
     // devbox still connecting as the search starts: not asked, and said so.
     view.update(cx, |view, cx| view.set_computers(with(&|computer| computer.reach = "connecting".into()), cx));
     click(cx, "settings-search");
-    cx.simulate_input("full access");
+    cx.simulate_input("recent kuvo");
     park(cx);
     assert!(shown(cx, "search-no-answer-key_devbox"));
     assert_eq!(asked(&devbox), 0);
@@ -801,7 +801,7 @@ fn a_computer_reached_during_a_search_is_asked_and_the_others_arent_again(cx: &m
     view.update(cx, |view, cx| view.set_computers(with(&|computer| computer.reach = "connected".into()), cx));
     park(cx);
     assert_eq!(asked(&devbox), 1);
-    assert!(shown(cx, "found-key_devbox-permissions-permissions") && !shown(cx, "search-no-answer-key_devbox"));
+    assert!(shown(cx, "found-key_devbox-advanced-logs-folder") && !shown(cx, "search-no-answer-key_devbox"));
     // Asked and not answering: what's at work there changing asks nobody again.
     devbox.settings_readable(false);
     cx.simulate_input(" ask");
