@@ -73,6 +73,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Usage data | Synthetic computer IDs | `machine/run/analytics/identity.json` | Preserved computer IDs |
 | Installed release | `tarOf`, `verifyBoxes`, `keepRelease` with fixture signer | `machine/updates/release/*` | Preserved verified release cache |
 | Rehome journal and staged trees | `noteRecord`, `writeJournal` | `machine/updates/rehome/*.json` | Preserved completed move |
+| Marketplace waits | Synthetic link waited for | `machine/run/marketplace-waits.json` | Preserved |
 | Skill update check | Synthetic record of today's check | `machine/run/skill-updates.json` | Preserved check record |
 | Logs and disposable caches | `writePrivate` | `machine/run/fixture.log` | Preserved previous log |
 | Legacy Mac source | Synthetic retired app input used by the importer | `account/Library/Application Support/run.kuvo.code.trial713/phone-link.json` | Preserved legacy source bytes |

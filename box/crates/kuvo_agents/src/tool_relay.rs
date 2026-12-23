@@ -85,9 +85,6 @@ pub trait ToolSource: Send + Sync + 'static {
 /// An in-process tool server. Only the relay establishes the conversation
 /// identity; the server receives an already attributed request.
 pub trait NativeTools: Send + Sync + 'static {
-    /// A specialized conversation (e.g. the unsaved skill editor) may use
-    /// only its own tool, not the regular integration catalog.
-    fn exclusive(&self, _session: Option<&str>) -> bool { false }
     /// Whether `session` is offered the tools only a bot is (`own_tools::BOT_ONLY`): what an
     /// agent whose one connection serves every conversation narrows each conversation's list by.
     fn offers_bot_tools<'a>(&'a self, _session: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
@@ -899,9 +896,6 @@ impl ToolRelay {
         };
         match target {
             Target::Server(name) => {
-                if self.native().is_some_and(|native| native.exclusive(Some(&session))) {
-                    return text(StatusCode::FORBIDDEN, "This drafting turn cannot call other tool servers.");
-                }
                 self.answer_server(parts, body, &session, &name).await
             },
             Target::Tools(tools) => {
@@ -987,14 +981,13 @@ impl ToolRelay {
                     let dispatch = async {
                         // A fresh integration catalog is independent of the
                         // native tool server's own definitions.
-                        let exclusive = native.exclusive(caller.as_deref());
-                        let integrated = if exclusive { None } else { relay.integration_request(session, caller.as_deref(), &message).await };
+                        let integrated = relay.integration_request(session, caller.as_deref(), &message).await;
                         if message["method"] == "tools/call" && let Some(result) = integrated.as_ref() {
                             return json!({"jsonrpc":"2.0","id":id,"result":result});
                         }
                         let initializing = message["method"] == "initialize";
                         let mut answer = native.request(caller.as_deref(), session != ENGINE_SESSION, message, cancel.clone(), progress).await;
-                        if initializing && !exclusive && answer["result"].is_object() {
+                        if initializing && answer["result"].is_object() {
                             answer["result"]["capabilities"]["tools"]["listChanged"] = json!(true);
                             let note = answer["result"]["instructions"].as_str().unwrap_or_default();
                             answer["result"]["instructions"] = json!(format!("{note}\nIf a connected service's tools are missing, use integration_list and integration_call."));

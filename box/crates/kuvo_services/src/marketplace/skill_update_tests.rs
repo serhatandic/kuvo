@@ -61,7 +61,8 @@ impl GitHub {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
-                while !request.ends_with(b"\r\n\r\n") {
+                // (Asked for its branches it gets a body too, which it needn't read to answer.)
+                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
                     if socket.read_buf(&mut request).await.unwrap() == 0 {
                         break;
                     }
@@ -387,6 +388,29 @@ async fn an_unchanged_sha_isnt_marked_and_downloads_no_files() {
     assert!(!row_update(&page, "pr-checklist"), "{page}");
 }
 
+/// Where a skill is from isn't part of a larger one's revision, so a commit that leaves it alone is
+/// no update of it. The commit is remembered: the next check doesn't fetch 200 files again.
+#[tokio::test]
+async fn a_commit_that_leaves_a_larger_skill_alone_is_fetched_once() {
+    let github = GitHub::with(&skill_md("Same version.")).await;
+    let large = "x".repeat(4 * 1024 * 1024);
+    github.advance(&"1".repeat(40), &skill_md("Same version."), Some(&large));
+    let b = boxes(Some(&github)).await;
+    install_github(&b.dispatcher).await;
+    github.advance(&"2".repeat(40), &skill_md("Same version."), Some(&large));
+    b.service.check_skill_updates().await;
+    github.clear_asked();
+    b.service.check_skill_updates().await;
+    let asked = github.asked();
+    assert!(asked.iter().any(|path| path.ends_with("/commits/main")), "{asked:?}");
+    assert!(asked.iter().all(|path| !path.contains("/pr-checklist/")), "{asked:?}");
+    // The next one that changes it is an update.
+    github.advance(&"3".repeat(40), &skill_md("Newer."), Some(&large));
+    b.service.check_skill_updates().await;
+    let (_, page) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
+    assert!(row_update(&page, "pr-checklist"));
+}
+
 #[test]
 fn a_missing_check_time_waits_a_short_while_and_a_recent_one_waits_a_day() {
     let now = 1_800_000_000;
@@ -574,6 +598,88 @@ async fn a_newer_catalog_version_is_marked_and_installs_with_its_checked_revisio
     assert!(details.get("available").is_none(), "{details}");
     let (_, page) = call(&next.dispatcher, Method::GET, "kuvo/marketplace", None).await;
     assert!(!row_update(&page, "bugfix"), "{page}");
+}
+
+fn rows<'a>(page: &'a Value, id: &str) -> Vec<&'a Value> {
+    page["areas"].as_array().into_iter().flatten()
+        .filter(|area| area["id"] == "skills")
+        .flat_map(|area| area["items"].as_array().into_iter().flatten())
+        .filter(|item| item["id"] == id)
+        .collect()
+}
+
+/// The page's own rows for a skill: how many in Yours, and in Browse.
+fn halves(page: &Value, id: &str) -> (usize, usize) {
+    let count = |half: &str| page["page"][half].as_array().into_iter().flatten()
+        .flat_map(|section| section["rows"].as_array().into_iter().flatten())
+        .filter(|row| row["id"] == id).count();
+    (count("yours"), count("browse"))
+}
+
+#[tokio::test]
+async fn a_skill_of_your_own_named_like_one_of_kuvos_is_listed_once_and_stays_yours() {
+    let b = boxes(None).await;
+    let (create, page, skill) = ("kuvo/marketplace/skills/create", "kuvo/marketplace", "kuvo/marketplace/skills/bugfix");
+    let (_, offer) = call(&b.dispatcher, Method::GET, skill, None).await;
+    let (_, before) = call(&b.dispatcher, Method::GET, page, None).await;
+    assert_eq!((rows(&before, "bugfix").len(), halves(&before, "bugfix")), (1, (0, 1)));
+    let (status, made) = call(&b.dispatcher, Method::POST, create, Some(json!({ "name": "bugfix", "description": "How we fix bugs here.", "instructions": "Ask Sam first." }))).await;
+    assert_eq!(status, 200, "{made}");
+
+    let (_, shown) = call(&b.dispatcher, Method::GET, page, None).await;
+    let row = rows(&shown, "bugfix");
+    assert_eq!((row.len(), halves(&shown, "bugfix")), (1, (1, 0)), "{row:?}");
+    assert_eq!((&row[0]["origin"], &row[0]["installed"], &row[0]["summary"]), (&json!("created"), &json!(true), &json!("How we fix bugs here.")));
+    assert!(!row_update(&shown, "bugfix"), "{row:?}");
+    let (_, details) = call(&b.dispatcher, Method::GET, skill, None).await;
+    assert_eq!((&details["origin"], &details["summary"]), (&json!("created"), &json!("How we fix bugs here.")), "{details}");
+    assert!(details.get("available").is_none(), "{details}");
+    assert!(details["actions"].as_array().unwrap().iter().any(|a| a["id"] == "edit"), "{details}");
+
+    // A page from before still offers Update: it doesn't replace the person's text.
+    let add = json!({ "version": offer["available"]["version"], "revision": offer["available"]["revision"], "was": details["revision"] });
+    let (status, refused) = call(&b.dispatcher, Method::POST, &format!("{skill}/add"), Some(add)).await;
+    assert_eq!(status, 409, "{refused}");
+    let (_, after) = call(&b.dispatcher, Method::GET, skill, None).await;
+    assert_eq!(after["revision"], details["revision"]);
+}
+
+#[tokio::test]
+async fn a_skill_of_your_own_that_says_the_same_as_kuvos_counts_as_kuvos() {
+    let catalog: Value = serde_json::from_str(include_str!("../../../../../catalog/index.json")).unwrap();
+    let ours = catalog["skills"].as_array().unwrap().iter().find(|s| s["id"] == "bugfix").unwrap();
+    let files: Vec<SkillFile> = serde_json::from_value(ours["files"].clone()).unwrap();
+    let text = skill_file_text(files.iter().find(|f| f.path == "SKILL.md").unwrap()).unwrap();
+    // As it's saved from a form: its name and description in quotes.
+    let quoted: String = text.lines().enumerate().map(|(n, line)| match line.split_once(": ") {
+        Some((key @ ("name" | "description"), value)) if n < 5 && !value.starts_with('"') => format!("{key}: {}\n", json!(value)),
+        _ => format!("{line}\n"),
+    }).collect();
+    assert_ne!(quoted, text);
+    let mut own = files.clone();
+    for file in &mut own { if file.path == "SKILL.md" { *file = kuvo_setup::marketplace_data::pack_file("SKILL.md", quoted.as_bytes()); } }
+
+    let folder = tempfile::tempdir().unwrap();
+    let (home, account) = (folder.path().join("box"), folder.path().join("account"));
+    let b = boxes_in(Some((&home, &account)), None).await;
+    let skill = InstalledSkill { name: "bugfix".into(), files: own, source: None, origin: "folder".into(), version: None };
+    let (status, saved) = b.service.save("save-skill", json!({ "skill": skill }), &[]).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, shown) = call(&b.dispatcher, Method::GET, "kuvo/marketplace", None).await;
+    assert_eq!((rows(&shown, "bugfix").len(), halves(&shown, "bugfix")), (1, (1, 0)));
+    assert_eq!(rows(&shown, "bugfix")[0]["origin"], "catalog");
+    assert!(!row_update(&shown, "bugfix"), "quotes alone are no update");
+    let (_, details) = call(&b.dispatcher, Method::GET, "kuvo/marketplace/skills/bugfix", None).await;
+    assert!(details.get("available").is_none(), "{details}");
+}
+
+#[test]
+fn a_skills_text_is_compared_by_what_it_says() {
+    let plain = "---\nname: tidy\ndescription: Tidy up.\nlicense: MIT\n---\n\nTidy.\n";
+    assert_eq!(said(plain), said("---\r\ndescription: \"Tidy up.\"\r\nname: 'tidy'\r\nlicense: MIT\r\n---\r\nTidy."));
+    for other in [plain.replace("Tidy up", "Clean up"), plain.replace("MIT", "GPL"), plain.replace("\nTidy.", "\nTidy twice.")] {
+        assert_ne!(said(plain), said(&other), "{other}");
+    }
 }
 
 #[tokio::test]

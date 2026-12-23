@@ -56,12 +56,22 @@ pub(super) mod duplicates;
 #[path = "fleet_tests.rs"]
 mod fleet_tests;
 
-#[path = "skill_editor.rs"]
-pub mod skill_editor;
+#[path = "own_skills.rs"]
+mod own_skills;
+#[path = "skill_chat.rs"]
+mod skill_chat;
 #[path = "skill_proposals.rs"]
 pub mod skill_proposals;
 #[path = "skill_import.rs"]
 mod skill_import;
+#[path = "look.rs"]
+mod look;
+#[path = "about.rs"]
+mod about;
+#[path = "page.rs"]
+mod page;
+#[path = "collections.rs"]
+mod collections;
 #[path = "list_state.rs"]
 pub(super) mod list_state;
 
@@ -134,6 +144,14 @@ pub struct SkillUpdatesNotice { pub title: String, pub body: String, pub names: 
 pub type SkillUpdatesTeller = Arc<dyn Fn(SkillUpdatesNotice) -> bool + Send + Sync>;
 struct SkillsHere { can_switch: bool, denied: HashSet<String>, deleted: Vec<Value>, places: Vec<String> }
 
+impl SkillsHere {
+    /// Whether agents here use an installed skill, and why that can't be changed if it can't.
+    fn switch(&self, skill: &mut Value) {
+        skill["enabled"] = Value::Bool(!self.denied.contains(str_at(skill, "id")));
+        if !self.can_switch && skill.get("switchWhy").is_none() { skill["switchWhy"] = json!("Permissions are set as something other than a list. Change them in the settings file."); }
+    }
+}
+
 pub struct MarketplaceService {
     pub home: PathBuf,
     pub account_home: PathBuf,
@@ -151,9 +169,11 @@ pub struct MarketplaceService {
     previews: Mutex<HashMap<String, PreviewEntry>>,
     /// Newer versions found by the once-a-day check of skills from GitHub, by skill name.
     skill_updates: Mutex<HashMap<String, AvailableUpdate>>,
+    /// The newest commit looked at that left a skill as it is, by skill name, and the skill it was
+    /// looked at for: its files aren't fetched again for that one.
+    same_at: Mutex<HashMap<String, (String, String)>>,
     /// Where the daily check tells about new skill updates, once the box is wired.
     skill_updates_teller: std::sync::OnceLock<SkillUpdatesTeller>,
-    pub editor: Arc<skill_editor::Editor>,
     fleet_flows: fleet::FleetFlows,
     /// This computer's bots, for Add Agent: given once its box has them.
     agent_bots: std::sync::OnceLock<Arc<dyn AgentBots>>,
@@ -162,6 +182,8 @@ pub struct MarketplaceService {
     pub(super) tool_relay: std::sync::OnceLock<kuvo_agents::tool_relay::ToolRelay>,
     /// Whether this computer's copy of the list is known to be the main computer's.
     pub(super) list: list_state::ListCheck,
+    /// What's looked at again once GitHub takes requests.
+    pub(super) waits: super::waits::Waits,
 }
 
 /// How long the page waits for another computer's part of it (its sign-ins, its own servers).
@@ -178,8 +200,8 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), proposals: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
-            list: Default::default(),
+            config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), same_at: Default::default(), skill_updates_teller: std::sync::OnceLock::new(), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), proposals: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            list: Default::default(), waits: super::waits::Waits::new(home),
         }
     }
 
@@ -337,10 +359,16 @@ impl MarketplaceService {
         (skill_revision(&update.skill) != skill_revision(skill)).then_some(update)
     }
 
-    /// The catalog's current offer, where it differs from what's installed.
+    /// Whether an installed skill is the catalog's of that name: added from it, or one that says
+    /// the same. Any other is the person's own, and the catalog's never takes its place.
+    fn is_listed(skill: &InstalledSkill, listed: &CatalogSkill) -> bool {
+        skill.origin == "catalog" || skill.source.is_none() && says_the_same(&skill.files, &listed.files)
+    }
+
+    /// The catalog's current offer, where it says something else than what was added from it.
     fn catalog_update(skill: &InstalledSkill, listed: &CatalogSkill) -> Option<AvailableUpdate> {
-        let offered = Self::offer_skill(listed);
-        (skill_revision(&offered) != skill_revision(skill)).then_some(AvailableUpdate { version: listed.version.clone(), skill: offered })
+        (skill.origin == "catalog" && !says_the_same(&skill.files, &listed.files))
+            .then(|| AvailableUpdate { version: listed.version.clone(), skill: Self::offer_skill(listed) })
     }
 
     /// The newer version known for an installed skill.
@@ -399,13 +427,16 @@ impl MarketplaceService {
                 Ok(commit) => commit,
                 Err(_) => { remember(&mut next); continue; }
             };
-            if commit == src.commit { continue; }
-            match self.skill_library.github_skill(&given, false).await {
-                Ok(p) => {
-                    let offered = InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None };
+            let looked = (skill_revision(skill), commit.clone());
+            if commit == src.commit || self.same_at.lock().is_ok_and(|same| same.get(&skill.name) == Some(&looked)) { continue; }
+            // (It may be here under a name of its own.)
+            match self.skill_library.github_skill(&given, false).await.and_then(|p| look::renamed(p, Some(&skill.name))) {
+                Ok(offered) => {
                     if skill_revision(&offered) != skill_revision(skill) {
                         let version = offered.source.as_ref().map(|source| source.commit.clone()).unwrap_or_default();
                         next.insert(skill.name.clone(), AvailableUpdate { version, skill: offered });
+                    } else if let Ok(mut same) = self.same_at.lock() {
+                        same.insert(skill.name.clone(), looked);
                     }
                 }
                 Err(_) => remember(&mut next),
@@ -470,9 +501,9 @@ impl MarketplaceService {
                 if conn == Some("ready") { list.push(json!({ "id": "disconnect", "title": "Disconnect on This Computer" })); }
             }
             let removed = if app.vault_header.is_some() {
-                "It's removed from all your computers. Agents can't use it until you add it again."
+                "Agents can’t reach it any more, on any computer."
             } else {
-                "It's removed from all your computers, with each computer's sign-in. Agents can't use it until you add it again."
+                "Agents can’t reach it any more, on any computer. The sign-in is deleted."
             };
             list.push(json!({
                 "id": "remove", "title": "Remove from All Computers", "style": "destructive",
@@ -548,6 +579,18 @@ impl MarketplaceService {
         (builtins, folders)
     }
 
+    /// This computer's own skill folders but those of a skill removed everywhere. (Its own by a
+    /// removed shared one's name stays: only the shared one is gone.)
+    fn not_removed(&self, state: &Installations, folders: Vec<FolderSkill>) -> Vec<FolderSkill> {
+        let gone: HashSet<&str> = state.removed_skills.as_deref().into_iter().flatten()
+            .filter(|r| r.restored != Some(true)).map(|r| r.name.as_str()).collect();
+        let kept: HashSet<PathBuf> = self.installations.kept_own(state).into_iter().map(|s| s.folder).collect();
+        folders.into_iter().filter(|f| {
+            let base = f.folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            kept.contains(&f.folder) || !gone.contains(f.id.as_str()) && !gone.contains(base.as_str())
+        }).collect()
+    }
+
     fn skills_here(&self) -> Result<SkillsHere, String> {
         if !self.config.owns_settings() { return Err("This computer’s skills couldn’t be read.".into()); }
         let settings = match self.config.read_settings() {
@@ -563,7 +606,7 @@ impl MarketplaceService {
         let places = settings.get("skills").and_then(Value::as_array)
             .map(|a| a.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).collect()).unwrap_or_default();
         let deleted = self.skills.skill_trash_entries().into_iter()
-            .map(|e| json!({ "id": str_at(&e, "id"), "title": str_at(&e, "name"), "summary": str_at(&e, "description") })).collect();
+            .map(|e| json!({ "id": str_at(&e, "id"), "title": crate::skills::look::plain_title(str_at(&e, "name")), "summary": str_at(&e, "description"), "detail": days_left(e["goes"].as_i64().unwrap_or_default() - now_secs()) })).collect();
         Ok(SkillsHere { can_switch: perms.is_none() || perms.is_some_and(Value::is_array), denied, deleted, places })
     }
 
@@ -610,13 +653,21 @@ impl MarketplaceService {
         // integration: read again for it.)
         let late = apps.iter().any(checklist::settling);
 
-        let cat_ids: HashSet<&str> = cat.skills.iter().map(|s| s.id.as_str()).collect();
+        let (builtins, folders) = self.discover_skills().await;
+        let folders = self.not_removed(&state, folders);
+
+        // One skill, one row: by a name the catalog has too, what the person has comes first.
         let inst_map: HashMap<&str, &InstalledSkill> = state.skills.iter().map(|s| (s.name.as_str(), s)).collect();
-        let mut skill_cards: Vec<Value> = cat.skills.iter().map(|s| {
-            let mut v = json!({ "id": s.id, "title": s.title, "category": s.category, "summary": s.summary, "version": s.version, "origin": "catalog", "installed": inst_map.contains_key(s.id.as_str()) });
-            if let Some(inst) = inst_map.get(s.id.as_str()) {
+        let listed: Vec<(&CatalogSkill, Option<&InstalledSkill>)> = cat.skills.iter().filter_map(|s| match inst_map.get(s.id.as_str()) {
+            Some(inst) => Self::is_listed(inst, s).then_some((s, Some(*inst))),
+            None => (!folders.iter().any(|f| f.id == s.id)).then_some((s, None)),
+        }).collect();
+        let cat_ids: HashSet<&str> = listed.iter().map(|(s, _)| s.id.as_str()).collect();
+        let mut skill_cards: Vec<Value> = listed.iter().map(|(s, inst)| {
+            let mut v = json!({ "id": s.id, "title": s.title, "category": s.category, "summary": s.summary, "version": s.version, "origin": "catalog", "installed": inst.is_some() });
+            if let Some(inst) = inst {
                 if let Some(ver) = &inst.version { v["installedVersion"] = json!(ver); }
-                if known && Self::catalog_update(*inst, s).is_some() {
+                if known && Self::catalog_update(inst, s).is_some() {
                     v["actions"] = json!([{ "id": "update", "title": "Update" }]);
                 }
             } else if known { v["actions"] = json!([{ "id": "add", "title": "Install" }]); }
@@ -624,7 +675,7 @@ impl MarketplaceService {
         }).collect();
 
         for s in &state.skills {
-            if s.origin == "catalog" && cat_ids.contains(s.name.as_str()) { continue; }
+            if cat_ids.contains(s.name.as_str()) { continue; }
             let mut card = card_skill(s, Some(&state));
             card["title"] = json!(opt(&card, "name").unwrap_or(&s.name));
             card["summary"] = json!(str_at(&card, "description"));
@@ -637,16 +688,9 @@ impl MarketplaceService {
             skill_cards.push(card);
         }
 
-        let (builtins, folders) = self.discover_skills().await;
-        let rem_names: HashSet<&str> = state.removed_skills.as_deref().into_iter().flatten()
-            .filter(|r| r.restored != Some(true)).map(|r| r.name.as_str()).collect();
-        // (Its own by a removed shared one's name stays listed: only the shared one is gone.)
-        let kept: HashSet<PathBuf> = self.installations.kept_own(&state).into_iter().map(|s| s.folder).collect();
         let mut occupied: HashSet<String> = inst_map.keys().chain(cat_ids.iter()).map(|s| (*s).to_owned()).collect();
         for f in folders {
-            let base = f.folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let removed = rem_names.contains(f.id.as_str()) || rem_names.contains(base.as_str());
-            if (removed && !kept.contains(&f.folder)) || !occupied.insert(f.id.clone()) { continue; }
+            if !occupied.insert(f.id.clone()) { continue; }
             let own = owned_skill_path(&self.home, &self.skills.skills_dir, &f.folder);
             let mut card = json!({
                 "id": f.id, "title": f.title, "summary": f.summary, "location": f.folder.to_string_lossy(),
@@ -675,8 +719,7 @@ impl MarketplaceService {
         if let Ok(ref h) = here {
             for item in &mut skill_cards {
                 if item.get("installed").and_then(Value::as_bool) == Some(true) {
-                    item["enabled"] = Value::Bool(!h.denied.contains(str_at(item, "id")));
-                    if !h.can_switch && item.get("switchWhy").is_none() { item["switchWhy"] = json!("Permissions are set as something other than a list. Change them in the settings file."); }
+                    h.switch(item);
                 }
             }
         }
@@ -717,6 +760,7 @@ impl MarketplaceService {
             card
         }).collect();
 
+        let page = page::page(&apps, &skill_cards, &list, self.waits.rows());
         let mut skills_area = build_area("skills", "Skills", skill_cards, query, json!([
             { "id": "preview", "title": "Add from Link or Folder", "form": preview_form() },
             { "id": "create", "title": "New Skill", "form": create_form() },
@@ -732,7 +776,7 @@ impl MarketplaceService {
         let areas: Vec<Value> = [Some(apps_area), bots_area(agents, query, check), Some(skills_area)].into_iter().flatten().collect();
         let mut answer = json!({
             "title": "Marketplace", "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
-            "areas": areas,
+            "areas": areas, "page": page,
         });
         answer["listState"] = json!(list.id());
         if !known { unconfirmed_areas(&mut answer, &list); }
@@ -772,8 +816,9 @@ impl MarketplaceService {
             "adopt-skill" => {
                 let skill: InstalledSkill = serde_json::from_value(body["skill"].clone()).map_err(|_| no(400,"Invalid old skill."))?;
                 if !valid_installed_skill(&skill) { return Err(no(422,"This old skill cannot be shared.")); }
-                if let Some(old) = state.skills.iter().find(|s| s.name == skill.name) {
-                    if skill_editor::package_digest(&old.files) == skill_editor::package_digest(&skill.files) && old.source == skill.source {
+                if let Some(old) = state.skills.iter_mut().find(|s| s.name == skill.name) {
+                    if link_again(old, &skill) { return Ok(state); }
+                    if own_skills::package_digest(&old.files) == own_skills::package_digest(&skill.files) && old.source == skill.source {
                         return Err((200,json!({"installed":true})));
                     }
                     return Err(no(409,"Different skills use the same name. Neither copy was changed."));
@@ -800,6 +845,7 @@ impl MarketplaceService {
             "save-skill" => {
                 let skill: InstalledSkill = serde_json::from_value(body.get("skill").cloned().unwrap_or(Value::Null)).map_err(|_| no(404, MISSING))?;
                 if !valid_installed_skill(&skill) { return Err(no(422, "The skill’s files are invalid or too large.")); }
+                if state.skills.iter_mut().find(|s| s.name == skill.name).is_some_and(|old| link_again(old, &skill)) { return Ok(state); }
                 let old = state.skills.iter().find(|s| s.name == skill.name);
                 if body["rejectTaken"] == true && (old.is_some()
                     || removal_for(&state, &skill.name).is_some()
@@ -1246,14 +1292,25 @@ impl MarketplaceService {
     }
 
     async fn skill_get(&self, id: &str) -> (u16, Value) {
+        let (status, mut card) = self.skill_details(id).await;
+        if status == 200 {
+            if card["installed"] == true && let Ok(here) = self.skills_here() { here.switch(&mut card); }
+            let words = about::skill(&card);
+            about::update(&mut card);
+            card["about"] = words;
+        }
+        (status, card)
+    }
+
+    async fn skill_details(&self, id: &str) -> (u16, Value) {
         // An older one of this computer's own is shared as it's opened; one another computer has
         // differently by its name stays here, and its page says which has which.
         let mut different = None;
         if self.files_on_this_box(id) && owned_skill_path(&self.home,&self.skills.skills_dir,&self.skills.skills_dir.join(id))
             && self.read_state().is_ok_and(|state| !state.skills.iter().any(|s| s.name == id) && removal_for(&state, id).is_none())
-            && let skill_editor::Adoption::Different(on) = self.adopt_legacy(id).await
+            && let own_skills::Adoption::Different(on) = self.adopt_legacy(id).await
         {
-            different = Some(skill_editor::different_words(id, &on));
+            different = Some(own_skills::different_words(id, &on));
         }
         let state = match self.read_state() { Ok(s) => s, Err(e) => return e };
         // A shared one this computer has its own, different, version of.
@@ -1261,7 +1318,12 @@ impl MarketplaceService {
             different = Some(format!("{} keeps its own {id}. Agents there use that one.", self.computer_name));
         }
         let skill = state.skills.iter().find(|x| x.name == id);
-        let listed = self.catalog.catalog().skills.into_iter().find(|x| x.id == id);
+        // (By a name the catalog has too, the person's own is the one opened.)
+        let listed = self.catalog.catalog().skills.into_iter().find(|x| x.id == id)
+            .filter(|l| skill.map_or_else(
+                || !self.not_removed(&state, stored_skills(&self.home, &self.skills.skills_dir, None)).iter().any(|f| f.id == id),
+                |s| Self::is_listed(s, l),
+            ));
         if skill.is_some() || listed.is_some() {
             let info = skill.cloned().unwrap_or_else(|| Self::offer_skill(listed.as_ref().unwrap()));
             let mut card = card_skill(&info, skill.map(|_| &state));
@@ -1274,10 +1336,13 @@ impl MarketplaceService {
                 if sk.source.is_none() && sk.origin != "catalog" { actions.push(json!({ "id": "edit", "title": "Edit", "form": edit_form(&title, &skill_text(sk)) })); }
             } else { actions.push(json!({ "id": "add", "title": "Install Skill" })); }
             card["title"] = json!(title);
+            if listed.is_some() { card["origin"] = json!("catalog"); }
             if let Some(sum) = summary { card["summary"] = json!(sum); }
             card["category"] = json!(listed.as_ref().map_or(YOUR_SKILLS, |l| l.category.as_str()));
             card["files"] = json!(skill_md_first(&info.files));
             card["actions"] = Value::Array(actions);
+            // (Anyone's: changed, it becomes the person's own copy.)
+            if skill.is_some() && self.can_change(id) { card["changes"] = json!(true); }
             if let Some(words) = &different { card["status"] = json!({"words": words, "tone": "quiet"}); }
             if let Some(sk) = skill {
                 if let Some(update) = self.skill_update(sk, listed.as_ref()) {
@@ -1308,6 +1373,7 @@ impl MarketplaceService {
                 "files": [skill_md_file(&f.text)],
             });
             if let Some(src) = source { out["source"] = src; }
+            if own && self.can_change(id) { out["changes"] = json!(true); }
             if own { out["detail"] = json!(format!("Only on {}", self.computer_name)); }
             if let Some(words) = different { out["status"] = json!({"words": words, "tone": "quiet"}); }
             return (200, out);
@@ -1480,6 +1546,19 @@ fn pair_refusal((st, v): (u16, Value)) -> Refusal { Refusal::json(StatusCode::fr
 
 // Keep restore keys across updates. Computers that missed the removal
 // still need the key to save their edits and show conflicts in Recently Deleted.
+/// A skill that lost where it's from (an older version handed it on without) gets it back from
+/// `skill`, the same files that still say so. Whether it did.
+fn link_again(old: &mut InstalledSkill, skill: &InstalledSkill) -> bool {
+    let lost = lost_its_source(old) && skill.source.is_some() && old.files == skill.files;
+    if lost { *old = skill.clone(); }
+    lost
+}
+
+/// Kept as a folder's skill: one of the person's, or one from GitHub that lost where it's from.
+pub(super) fn lost_its_source(skill: &InstalledSkill) -> bool {
+    skill.origin == "folder" && skill.source.is_none()
+}
+
 fn install_skill(state: &mut Installations, skill: InstalledSkill) {
     if let Some(rems) = &mut state.removed_skills {
         rems.retain(|r| r.name != skill.name || r.restored == Some(true));
@@ -1508,6 +1587,14 @@ fn card_skill(skill: &InstalledSkill, installed: Option<&Installations>) -> Valu
     v
 }
 
+/// How long a deleted skill can still be restored.
+fn days_left(seconds: i64) -> String {
+    match (seconds + 86_399) / 86_400 {
+        ..=1 => "Last day".into(),
+        days => format!("{days} days left"),
+    }
+}
+
 fn skill_text(skill: &InstalledSkill) -> String {
     skill.files.iter().find(|f| f.path == "SKILL.md")
         .and_then(|f| STANDARD.decode(&f.data).ok())
@@ -1521,6 +1608,31 @@ fn github_source_body(source: &crate::skills::store::SkillSource, r#ref: Option<
         given["ref"] = json!(r#ref);
     }
     given
+}
+
+/// Whether two skills say the same: the same files, their `SKILL.md`s compared by what they say, as
+/// a name in quotes is the same name.
+fn says_the_same(one: &[SkillFile], other: &[SkillFile]) -> bool {
+    fn files(files: &[SkillFile]) -> std::collections::BTreeMap<&str, String> {
+        files.iter().map(|f| (f.path.as_str(), if f.path == "SKILL.md" { skill_file_text(f).map(|t| said(&t)) } else { None }.unwrap_or_else(|| f.data.clone()))).collect()
+    }
+    files(one) == files(other)
+}
+
+/// A `SKILL.md`'s name and description as they're read, over the rest as it's written.
+fn said(text: &str) -> String {
+    let (about, text) = (skill_about(text), text.replace("\r\n", "\n"));
+    let mut lines = text.trim().lines();
+    let mut rest = Vec::new();
+    if text.trim_start().starts_with("---") {
+        let mut skipped = false;
+        for line in lines.by_ref().skip(1).take_while(|line| line.trim() != "---") {
+            if !line.starts_with(' ') { skipped = line.split_once(':').is_some_and(|(key, _)| matches!(key.trim(), "name" | "description")); }
+            if !skipped && !line.trim().is_empty() { rest.push(line.trim_end()); }
+        }
+    }
+    let body: Vec<&str> = lines.map(str::trim_end).collect();
+    format!("{:?}\n{:?}\n{}\n---\n{}", about.name, about.description, rest.join("\n"), body.join("\n").trim())
 }
 
 fn skill_file_text(file: &SkillFile) -> Option<String> {
@@ -1614,10 +1726,11 @@ enum SkillRemoval<'a> {
 }
 
 fn remove_action(title: &str, removal: SkillRemoval<'_>) -> Value {
+    let title = crate::skills::look::plain_title(title);
     let (scope, body) = match removal {
-        SkillRemoval::Computer(name) => ("computer", format!("Remove this skill from {name} only?")),
-        SkillRemoval::Shared => ("all", "This skill will be removed from all your computers. You can restore its files from Recently Deleted for 30 days.".into()),
-        SkillRemoval::Builtin => ("all", "This built-in skill will be removed from all your computers. You can add it again from the Kuvo catalog.".into()),
+        SkillRemoval::Computer(name) => ("computer", format!("No agent on {name} uses it any more.")),
+        SkillRemoval::Shared => ("all", "No agent uses it any more, on any computer. You can restore it for 30 days.".into()),
+        SkillRemoval::Builtin => ("all", "No agent uses it any more, on any computer. You can add it again from Browse.".into()),
     };
     json!({ "id": "remove", "title": "Remove", "style": "destructive", "confirm": { "scope": scope, "title": format!("Remove {title}?"), "button": "Remove", "body": body } })
 }
@@ -1777,9 +1890,6 @@ macro_rules! reg {
 }
 
 pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
-    reg!(routes, svc, get_kuvo_marketplace_skill_editor::Spec, |s, q, _b| s.editor_read(q.get("skill").map(String::as_str), q.get("after").map(String::as_str)).await);
-    reg!(routes, svc, post_kuvo_marketplace_skill_editor::Spec, |s, _q, b| s.editor_action(&b).await);
-    reg!(routes, svc, get_kuvo_marketplace_skill_name::Spec, |s, q, _b| s.check_skill_name(q.get("name").map(String::as_str).unwrap_or(""), q.get("skill").map(String::as_str)).await);
     reg!(routes, svc, get_kuvo_marketplace_skill_import::Spec, |s, _q, _b| s.skill_import_scan().await);
     reg!(routes, svc, post_kuvo_marketplace_skill_import::Spec, |s, _q, b| s.skill_import_apply(&b).await);
     reg!(routes, svc, get_kuvo_marketplace::Spec, |s, q, _b| s.catalog_view(&q).await);
@@ -1787,6 +1897,32 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         Ok(refreshed) => (200, json!({ "refreshed": refreshed })),
         Err(_) => (200, json!({ "refreshed": false, "message": "The catalog couldn’t be refreshed. Showing the last available copy." })),
     });
+    let chats = svc.clone();
+    routes.register::<post_kuvo_marketplace_skill_chat::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let service = chats.clone();
+        async move { reply(service.skill_chat(&call.dispatcher(), &call.request, &parse_body(&call.request.body)).await) }
+    });
+    let looks = svc.clone();
+    routes.register::<post_kuvo_marketplace_look::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let service = looks.clone();
+        async move { reply(service.look(&call.request, &parse_body(&call.request.body)).await) }
+    });
+    reg!(routes, svc, post_kuvo_marketplace_look_stop::Spec, |s, _q, b| {
+        s.waits.done(str_at(&b, "text").trim());
+        (200, json!({}))
+    });
+    reg!(routes, svc, post_kuvo_marketplace_look_add::Spec, |s, _q, b| s.look_add(&b).await);
+    {
+        let s = svc.clone();
+        routes.register::<get_kuvo_marketplace_makers_id::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+            let (s, raw) = (s.clone(), call.param("id").map(str::to_owned));
+            async move {
+                let owner = decode_id(raw.as_deref(), true).map_err(pair_refusal)?;
+                let (mime, bytes) = s.skill_library.picture(&owner).await.map_err(SkillFailure::into_refusal)?;
+                Ok(RouteReply::bytes::<200>(mime, bytes))
+            }
+        });
+    }
     let _ = svc.connections.vault.integrations.set(Arc::downgrade(&svc));
     let custom = svc.clone();
     routes.register::<post_kuvo_marketplace_apps_custom::Spec, _, _>(Access::DesktopOrPaired, move |call| {
@@ -1819,7 +1955,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                 let id = decode_uri_component(raw.as_deref().unwrap_or("")).ok_or_else(|| pair_refusal(no(400, "That item name isn’t valid.")))?;
                 if custom::local_id(&id).is_some() {
                     return reply(s.integration_cards().await.into_iter().find(|card| card["id"] == id)
-                        .map_or_else(|| no(404, MISSING), |card| (200, card)));
+                        .map_or_else(|| no(404, MISSING), |mut card| { card["about"] = about::integration(&card); (200, card) }));
                 }
                 if !is_item_id(&id) { return reply((404, json!({}))); }
                 // (As the page reads it: this computer's own copy, and whether it's confirmed.)
@@ -1845,6 +1981,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                     for action in card["actions"].as_array_mut().into_iter().flatten() { action["enabled"] = json!(false); }
                     card["readAgainIn"] = json!(list.read_again_in());
                 }
+                card["about"] = about::integration(&card);
                 reply((200, card))
             }
         });
@@ -2034,11 +2171,10 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         Err(e) => e,
         Ok(st) => match st.skills.into_iter().find(|x| x.name == id).and_then(|x| Some((x.source.clone()?, x))) {
             None => no(404, MISSING),
-            Some((src, installed)) => match s.skill_library.github_skill(&github_source_body(&src, opt(&b, "ref")), false).await {
-                Ok(p) => {
-                    let newest = InstalledSkill { name: p.name, files: p.files, source: p.source, origin: "github".into(), version: None };
+            Some((src, installed)) => match s.skill_library.github_skill(&github_source_body(&src, opt(&b, "ref")), false).await.and_then(|p| look::renamed(p, Some(&id))) {
+                Ok(newest) => {
                     // (A repository moves on without this skill changing.)
-                    let current = newest.name == installed.name && same_files(&newest.files, &installed.files);
+                    let current = same_files(&newest.files, &installed.files);
                     let (status, mut answer) = s.stage_preview(newest);
                     if current { answer["current"] = json!(true); }
                     (status, answer)
@@ -2054,7 +2190,9 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                 let offered = MarketplaceService::offer_skill(&listed);
                 if opt(&b, "version") != Some(listed.version.as_str()) || opt(&b, "revision") != Some(skill_revision(&offered).as_str()) {
                     no(409, "Review the current version before installing it.")
-                } else if s.files_on_this_box(&id) { no(409, "A local skill already uses that name.") }
+                } else if s.files_on_this_box(&id) || st.skills.iter().any(|had| had.name == id && !MarketplaceService::is_listed(had, &listed)) {
+                    no(409, "You have a skill of your own with this name. It stays as it is.")
+                }
                 else { s.save("save-skill", json!({ "skill": offered, "was": b.get("was") }), &[]).await }
             } else if let Some(rem) = removal_for(&st, &id) && let Some(bi) = &rem.builtin {
                 let avail = builtin_available(bi);

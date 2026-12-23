@@ -12,7 +12,7 @@ Click **+** beside **Bots** in the sidebar to open **New Bot**. In the field at 
 
 To fill it in yourself, enter a **Name** and describe the job under **What should it help with?**
 
-For a ready-made bot, pick a suggestion or click **Browse Marketplace** beside **Suggestions** when available.
+For a ready-made bot, pick one under **Suggestions** when there are any.
 
 Choose the model, personality and computer, then click **Create Bot**.
 

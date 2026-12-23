@@ -1624,6 +1624,18 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    // run/marketplace-waits.json holds the links GitHub made this computer wait for, until it has
+    // looked at them and the person has seen what they lead to, or said to stop.
+    DataDeclaration {
+        kind: "marketplaceWaits",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Marketplace waits"],
+        shared: None,
+        external: None,
+    },
     DataDeclaration {
         kind: "browserProfile",
         owner: Authority::Fixed(Owner::LocalComputer),

@@ -1,20 +1,18 @@
 //! An integration signed in on each computer (#5457). Each computer keeps its own sign-in, so the
-//! integration's sheet is its computers: a row for each, with the box's words for where it stands and
-//! the box's actions for what can be done there. What's missing shows on the integration's own row
-//! (#5571): a dot per computer and a button naming it, which opens this sheet with the missing
-//! computers ticked; signing in then walks them one at a time. The box says every word of status,
-//! every action, the ticks and the walk's steps (`signIns`, `signedIn`, `pick`, `checklistActions`);
-//! this draws them and sends what you do. The few words of the app's own are the introduction after
-//! an integration is added, and the buttons that close, skip, cancel or open the browser again.
+//! integration's page has a row for each, with the box's words for where it stands and the box's
+//! actions for what can be done there. Signing in on several walks them one at a time (#5571). The
+//! box says every word of status, every action, the ticks and the walk's steps (`signIns`,
+//! `signedIn`, `pick`, `checklistActions`); this keeps where that is and sends what you do, and
+//! `integration` draws the page around it.
 
 use super::*;
-use kuvo_box::marketplace::{Current, SavedToken, SignInAll, SignInRow, SignInStep, SignedIn};
+use kuvo_box::marketplace::{Current, SavedToken, SignInAll, SignInRow, SignInStep};
 use kuvo_ui::small::Checkbox;
 
-/// What the open integration's sheet holds beyond its details.
+/// What the open integration's page holds beyond its details.
 #[derive(Default)]
 pub(super) struct Checklist {
-    /// The sheet was opened as the integration was added: it says what the computers are for.
+    /// Added, or connected, on this page: it says so.
     pub just_added: bool,
     /// The ticks changed from the box's (computer → ticked).
     pub ticks: HashMap<String, bool>,
@@ -45,9 +43,8 @@ pub(super) struct Checklist {
     pub removing: Option<String>,
     /// What to do once the details are read (a shot's state).
     pub begin: Begin,
-    /// Connected on a box that keeps sign-ins per computer: stays open for the checklist, unless the
-    /// integration turns out to have none (it asks for no sign-in).
-    pub close_if_plain: bool,
+    /// Signed in, and being read again: what it was waiting for goes when the answer is there.
+    pub finishing: bool,
     /// The row it was opened for (#5638) is still to be scrolled into view, as it's first drawn.
     pub reveal: std::rc::Rc<std::cell::Cell<bool>>,
 }
@@ -62,6 +59,8 @@ pub(super) enum Begin {
     Token,
     /// The name being changed.
     Rename,
+    /// From Connect on its row, or on what a link led to: connecting starts at once.
+    Connect,
     /// From the row's button (#5571): with one computer, its sign-in starts; with several, the
     /// missing ones are ticked to go.
     Pick,
@@ -93,6 +92,24 @@ pub(super) struct AllRun {
     /// The box's words for the step under way and the one after it.
     step: Option<String>,
     next: Option<String>,
+}
+
+impl AllRun {
+    pub(super) fn title(&self) -> String {
+        self.title.clone()
+    }
+
+    pub(super) fn step(&self) -> Option<String> {
+        self.step.clone()
+    }
+
+    pub(super) fn next(&self) -> Option<String> {
+        self.next.clone()
+    }
+
+    pub(super) fn skips(&self) -> bool {
+        self.skip
+    }
 }
 
 pub(super) struct TokenAsk {
@@ -145,25 +162,6 @@ impl MarketplaceView {
         self.computers().into_iter().find(|computer| computer.here).map(|computer| computer.key)
     }
 
-    /// The words under the open integration's head after it was added, as drawn.
-    pub fn sheet_intro(&self) -> Option<String> {
-        let item = self.sheet_item()?;
-        if !self.checklist_state()?.just_added {
-            return None;
-        }
-        let key = self.sheet_auth() == Some("vault");
-        Some(added_intro(&item.title, key))
-    }
-
-    /// What the open integration's sheet asks each computer for, as the box names it (`auth`).
-    fn sheet_auth(&self) -> Option<&str> {
-        let Some(Sheet::App(sheet)) = &self.sheet else { return None };
-        match &sheet.details {
-            Reading::Ready(details) => details.auth.as_deref(),
-            _ => None,
-        }
-    }
-
     /// The open integration's sheet in words (the name once, each computer's row).
     pub fn sheet_words(&self) -> Option<SheetWords> {
         let item = self.sheet_item()?;
@@ -185,15 +183,6 @@ impl MarketplaceView {
                 None => item.checklist_action("sign-in-all").map(|action| action.title.clone()),
             },
         })
-    }
-
-    /// An integration's row in the list, as it shows what's missing: each dot (its computer, its
-    /// state and its label), and the button's words, or the count in words past five computers.
-    pub fn row_missing(&self, id: &str) -> Option<(Vec<(String, String, String)>, Option<String>, Option<String>)> {
-        let item = self.area()?.items.iter().find(|item| item.id == id)?;
-        let signed = item.signed_in.as_ref()?;
-        let dots = signed.dots.iter().map(|dot| (dot.computer.clone(), dot.state.clone(), dot.label.clone())).collect();
-        Some((dots, signed.action.as_ref().map(|action| action.title.clone()), signed.short.clone()))
     }
 
     /// The ids of the actions the box offers on one computer's row of the open sheet.
@@ -242,7 +231,7 @@ impl MarketplaceView {
         item.sign_ins.iter().filter(|row| row.pick.is_some_and(|tick| tick.enabled) && self.ticked(row)).cloned().collect()
     }
 
-    fn picked_names(&self) -> Vec<&str> {
+    pub(super) fn picked_names(&self) -> Vec<&str> {
         let Some(item) = self.sheet_item() else { return Vec::new() };
         item.sign_ins.iter().filter(|row| row.pick.is_some_and(|tick| tick.enabled) && self.ticked(row)).map(|row| row.name.as_str()).collect()
     }
@@ -258,88 +247,21 @@ impl MarketplaceView {
     /// The row's button, or its dots: the integration's sheet, with what's missing ticked (one
     /// computer: its sign-in starts).
     pub(super) fn open_missing(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_app(id, None, window, cx);
+        self.open_app(id, window, cx);
         if let Some(state) = self.checklist_mut() {
             state.begin = Begin::Pick;
         }
     }
 
-    /// What's missing on an integration's row, as the box says it: a dot per computer in its order
-    /// (green signed in, an empty ring not yet, red refused, faint away), or past five the count in
-    /// words, then the button naming what's missing. The dots open the same sheet as the button.
-    pub(super) fn missing_trailing(&mut self, item: &MarketItem, signed: &SignedIn, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let id = item.id.clone();
-        let view = cx.entity().downgrade();
-        let opens = |_: &mut Context<Self>| {
-            let (view, id) = (view.clone(), id.clone());
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                cx.stop_propagation();
-                view.update(cx, |this, cx| this.open_missing(&id, window, cx)).ok();
-            }
-        };
-        let marks: Option<AnyElement> = if !signed.dots.is_empty() {
-            let dots: Vec<AnyElement> = signed
-                .dots
-                .iter()
-                .map(|dot| {
-                    let label: SharedString = dot.label.clone().into();
-                    let key = format!("market-dot-{id}-{}-{}", dot.computer, dot.state);
-                    let dot_of = |color| kuvo_ui::StatusDot::new(color).size(kuvo_ui::DotSize::Large).into_any_element();
-                    let mark = match dot.state.as_str() {
-                        "signed-in" => dot_of(c.success),
-                        "refused" => dot_of(c.danger),
-                        "problem" => dot_of(c.warning),
-                        // (Not yet: an open ring, clearly there; away: a small faint dot, clearly less.)
-                        "not-yet" => kuvo_ui::StatusDot::new(c.text_muted).size(kuvo_ui::DotSize::Large).hollow().into_any_element(),
-                        _ => div().p(px(1.)).child(kuvo_ui::StatusDot::new(c.border_strong).size(kuvo_ui::DotSize::Small)).into_any_element(),
-                    };
-                    div()
-                        .id(SharedString::from(key.clone()))
-                        .debug_selector(move || key.clone())
-                        .size(px(12.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .tooltip(move |_, cx| Tooltip::new(label.clone()).build(cx))
-                        .child(mark)
-                        .into_any_element()
-                })
-                .collect();
-            let key = format!("market-dots-{id}");
-            Some(
-                div()
-                    .id(SharedString::from(key.clone()))
-                    .debug_selector(move || key.clone())
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px(px(2.))
-                    .py(px(4.))
-                    .rounded(radius::SMALL)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.hover))
-                    .on_click(opens(cx))
-                    .children(dots)
-                    .into_any_element(),
-            )
-        } else {
-            // (Past five computers: the count in words, red where a sign-in was refused.)
-            let refused = item.status.as_ref().is_some_and(|status| status.tone == "warning");
-            signed.short.clone().map(|short| {
-                let key = format!("market-short-{id}");
-                div().id(SharedString::from(key.clone())).debug_selector(move || key.clone()).flex_none().cursor_pointer().on_click(opens(cx)).text_ui(TypeSize::Caption).text_color(if refused { c.danger } else { c.text_muted }).child(short).into_any_element()
-            })
-        };
-        let after: AnyElement = match &signed.action {
-            Some(action) => Button::new(SharedString::from(format!("market-missing-{id}")), action.title.clone()).size(ButtonSize::Small).on_click(opens(cx)).into_any_element(),
-            None => div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(signed.words.clone()).into_any_element(),
-        };
-        let key = format!("market-status-{id}");
-        div().debug_selector(move || key).flex_none().h(px(24.)).flex().items_center().gap(space::S2).children(marks).child(after).into_any_element()
+    /// Connect pressed where the integration is offered: its page, already connecting.
+    pub(super) fn connect_app(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_app(id, window, cx);
+        if let Some(state) = self.checklist_mut() {
+            state.begin = Begin::Connect;
+        }
     }
 
-    fn checklist_state(&self) -> Option<&Checklist> {
+    pub(super) fn checklist_state(&self) -> Option<&Checklist> {
         match &self.sheet {
             Some(Sheet::App(sheet)) => Some(&sheet.checklist),
             _ => None,
@@ -371,12 +293,11 @@ impl MarketplaceView {
         self.read_stale(cx);
         let has_rows = self.sheet_item().is_some_and(|item| !item.sign_ins.is_empty());
         let Some(state) = self.checklist_mut() else { return };
-        let (added, begin) = (state.just_added, std::mem::take(&mut state.begin));
+        let begin = std::mem::take(&mut state.begin);
+        if begin == Begin::Connect && !has_rows {
+            return self.start_connecting(window, cx);
+        }
         if !has_rows {
-            // (Added, and it asks for nothing: no sheet to sign in on.)
-            if added && self.sheet_item().is_some() && self.sheet_problem.is_none() {
-                self.close_sheet(cx);
-            }
             return;
         }
         match begin {
@@ -422,7 +343,7 @@ impl MarketplaceView {
                     Pasted::Saved => self.save_token(window, cx),
                 }
             }
-            Begin::Pick => {
+            Begin::Pick | Begin::Connect => {
                 // (A token for several computers: its one field, ready to paste in.)
                 if self.sheet_item().is_some_and(|item| item.pick.as_ref().is_some_and(|pick| pick.field.is_some())) {
                     if let Some(field) = self.token_field(cx) {
@@ -442,17 +363,24 @@ impl MarketplaceView {
         }
     }
 
+    /// Connects as its button does, unless it asks for a key first (its field has the keyboard then)
+    /// or someone has connected it meanwhile.
+    fn start_connecting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Sheet::App(AppSheet { details: Reading::Ready(details), fields, .. })) = &self.sheet else { return };
+        if !fields.is_empty() || details.item.connection.as_deref() == Some("ready") {
+            return;
+        }
+        let Some(action) = details.item.actions.iter().find(|action| matches!(action.id.as_str(), "add" | "connect") && action.enabled).map(|action| action.id.clone()) else { return };
+        self.app_action(&action, window, cx);
+    }
+
     #[cfg(feature = "stand-in")]
     /// A shot's state (`market-fleet-<step>`): an integration's sheet of computers, as it is as it's
     /// added, while it goes through the computers, afterwards, asking where to remove it.
     pub fn sample_fleet(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
         let step = slug.trim_start_matches("market-fleet-");
         let (app, just_added, begin, removing) = match step {
-            "1-add" => {
-                self.open_add(window, cx);
-                self.type_add("https://mcp.cloudflare.com/mcp", cx);
-                return;
-            }
+            "1-add" => return self.look_at(crate::stand_in::marketplace::looks::SERVICE.into(), window, cx),
             "2-computers" => ("cloudflare", true, Begin::Nothing, None),
             "3-signing" => ("cloudflare", true, Begin::All, None),
             "4-app" => ("linear", true, Begin::Nothing, None),
@@ -463,7 +391,7 @@ impl MarketplaceView {
             "11-rename" => ("cloudflare", false, Begin::Rename, None),
             _ => return,
         };
-        self.open_app(app, None, window, cx);
+        self.open_app(app, window, cx);
         if let Some(state) = self.checklist_mut() {
             state.just_added = just_added;
             state.begin = begin;
@@ -549,17 +477,18 @@ impl MarketplaceView {
         cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |this, cx| {
-                let mut plain = false;
                 if this.still_on(&id, focus.as_deref())
                     && let Some(Sheet::App(sheet)) = &mut this.sheet
-                    && let Ok(details) = read
                 {
-                    plain = sheet.checklist.close_if_plain && details.item.sign_ins.is_empty();
-                    sheet.checklist.close_if_plain = false;
-                    sheet.details = Reading::Ready(details);
-                }
-                if plain {
-                    this.close_sheet(cx);
+                    if std::mem::take(&mut sheet.checklist.finishing) {
+                        sheet.sign_in = None;
+                        sheet.checklist.signing_on = None;
+                    }
+                    if let Ok(details) = read {
+                        let again = details.read_again_in;
+                        sheet.details = Reading::Ready(details);
+                        this.read_app_again(again, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -863,7 +792,7 @@ impl MarketplaceView {
     }
 
     /// Stops going through the computers: those already signed in stay so.
-    fn stop_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn stop_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Sheet::App(sheet)) = &self.sheet else { return };
         let Some(run) = &sheet.checklist.all else { return };
         let (id, attempt) = (sheet.id.clone(), run.attempt.clone());
@@ -889,19 +818,19 @@ impl MarketplaceView {
     }
 
     /// A sign-in finished from the address pasted here: where it goes on from.
-    pub(super) fn finished_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finished_here(&mut self, cx: &mut Context<Self>) {
         self.clear_callback(cx);
         if self.checklist_state().is_some_and(|state| state.all.is_some()) {
             // (The run asks the box what's next.)
             self.reread_app(cx);
             return;
         }
-        self.connected(window, cx);
+        self.connected(cx);
     }
 
     // ---- Rename and remove ----
 
-    fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.sheet_item() else { return };
         let name = item.title.clone();
         let field = cx.new(|cx| {
@@ -924,14 +853,19 @@ impl MarketplaceView {
         cx.notify();
     }
 
-    fn stop_rename(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_rename(&mut self, cx: &mut Context<Self>) {
         if let Some(state) = self.checklist_mut() {
             state.rename = None;
         }
         cx.notify();
     }
 
-    fn save_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A name is being changed on the page.
+    pub(super) fn renaming(&self) -> bool {
+        self.checklist_state().is_some_and(|state| state.rename.is_some())
+    }
+
+    pub(super) fn save_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Sheet::App(sheet)) = &self.sheet else { return };
         let Some(field) = &sheet.checklist.rename else { return };
         let name = field.read(cx).text().trim().to_owned();
@@ -954,7 +888,7 @@ impl MarketplaceView {
     }
 
     /// Remove… asks where it goes (the scopes the box offers) before anything is removed.
-    fn ask_remove(&mut self, action: &MarketAction, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_remove(&mut self, action: &MarketAction, window: &mut Window, cx: &mut Context<Self>) {
         let scope = action.default_scope.clone().or_else(|| action.scopes.first().map(|scope| scope.id.clone())).unwrap_or_else(|| "all".into());
         if let Some(state) = self.checklist_mut() {
             state.removing = Some(scope);
@@ -966,15 +900,12 @@ impl MarketplaceView {
     fn remove_scoped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Sheet::App(sheet)) = &mut self.sheet else { return };
         let Some(scope) = sheet.checklist.removing.take() else { return };
-        let id = sheet.id.clone();
+        let (id, title) = (sheet.id.clone(), sheet.details.ready().map(|details| details.item.title.clone()).unwrap_or_default());
         let everywhere = scope == "all";
         self.run(
             move |client| client.remove_marketplace_app_from(&id, &scope),
             move |this, done, _, cx| match done {
-                Ok(_) if everywhere => {
-                    this.close_sheet(cx);
-                    this.read_now(cx);
-                }
+                Ok(_) if everywhere => this.removed(&title, None, cx),
                 Ok(_) => this.reread_app(cx),
                 Err(error) => this.sheet_problem = Some(kuvo_box::accounts::said(&error)),
             },
@@ -1030,7 +961,7 @@ impl MarketplaceView {
     // ---- A token pasted once (#5571) ----
 
     /// The token integration's one field, made as the sheet first draws it.
-    fn token_field(&mut self, cx: &mut Context<Self>) -> Option<Entity<TextField>> {
+    pub(super) fn token_field(&mut self, cx: &mut Context<Self>) -> Option<Entity<TextField>> {
         let field = self.sheet_item()?.pick.as_ref()?.field.clone()?;
         if let Some(made) = self.checklist_state().and_then(|state| state.token_field.clone()) {
             return Some(made);
@@ -1052,7 +983,7 @@ impl MarketplaceView {
     /// token stays in the masked field (and nowhere else) until every computer ticked has saved
     /// it, so it can be fixed, or sent again with Try Again; it's emptied then, or as the sheet
     /// closes.
-    fn save_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked: Vec<String> = self.picked().into_iter().map(|row| row.computer).collect();
         let Some(field) = self.checklist_state().and_then(|state| state.token_field.clone()) else { return };
         // (What's pasted goes as it is: the box says if it isn't a token.)
@@ -1135,23 +1066,23 @@ impl MarketplaceView {
     }
 
     /// Whether the token field has nothing in it (or there's none).
-    fn token_empty(&self, cx: &App) -> bool {
+    pub(super) fn token_empty(&self, cx: &App) -> bool {
         self.checklist_state().and_then(|state| state.token_field.as_ref()).is_none_or(|field| field.read(cx).text().is_empty())
     }
 
     /// The page of the computer whose turn it is, opened again (it was closed in the browser).
-    fn open_again(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_again(&mut self, cx: &mut Context<Self>) {
         let Some(Sheet::App(sheet)) = &self.sheet else { return };
         if let Some(sign_in) = &sheet.sign_in {
             kuvo_ui::links::open(&sign_in.opens, kuvo_ui::links::Place::SignIn, cx);
         }
     }
 
-    // ---- The sheet ----
+    // ---- A computer's row ----
 
     /// One computer's row: its name, the box's words for where its sign-in stands, and what the box
     /// lets you do there.
-    fn computer_row(&mut self, row: &SignInRow, last: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn computer_row(&mut self, row: &SignInRow, last: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let c = cx.theme().colors.clone();
         let ticked = self.ticked(row);
         let token_empty = self.token_empty(cx);
@@ -1242,7 +1173,7 @@ impl MarketplaceView {
             Some(Button::new(SharedString::from(format!("market-signin-skip-{key}")), "Skip").ghost().size(ButtonSize::Small).disabled(self.working).on_click(cx.listener(|this, _, window, cx| this.skip_current(window, cx))).into_any_element())
         } else if single {
             Some(Button::new(SharedString::from(format!("market-signin-cancel-{key}")), "Cancel").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.cancel_row(cx))).into_any_element())
-        } else if row.focus && !row.actions.is_empty() && !running && !page_open {
+        } else if row.focus && token.is_none() && !row.actions.is_empty() && !running && !page_open {
             // (Opened for this computer's sign-in, from its row in the Vault: what can be done
             // there, each its own button, Sign Out quiet beside the others.)
             let buttons: Vec<AnyElement> = row
@@ -1289,6 +1220,9 @@ impl MarketplaceView {
                     .into_any_element(),
                 )
             }
+        } else if token.is_some() {
+            // (Its field below has the button.)
+            None
         } else {
             // (The one thing to do there: Sign In, Try Again; the box says it, or none.)
             row.actions.iter().find(|action| action.id != "sign-out").map(|action| {
@@ -1415,199 +1349,11 @@ impl MarketplaceView {
         out
     }
 
-    /// The sheet of an integration that is signed in on each computer: its head says what it is once,
-    /// then a row for every computer; Sign In on All is the one primary, and removing sits apart.
-    pub(super) fn checklist_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // (A token for several computers: its one field, made once.)
-        let token_field = self.token_field(cx);
-        let token_empty = self.token_empty(cx);
-        let Some(Sheet::App(sheet)) = &self.sheet else { return None };
-        let Reading::Ready(details) = &sheet.details else { return None };
-        let item = details.item.clone();
-        let key_based = details.auth.as_deref() == Some("vault");
-        let c = cx.theme().colors.clone();
-        let state = &sheet.checklist;
-        let page_open = sheet.sign_in.is_some() && state.all.is_none();
-        // (Open Browser Again where this window opened the page: not one it passed by.)
-        let (done, step) = (state.done.clone(), state.all.as_ref().map(|run| (run.step.clone(), run.next.clone(), !run.skip && sheet.sign_in.is_some())));
-        let saving = state.saving.is_some();
-        let checking = state.checking;
-        // (Under the token's field: the box's words as it's checked, then saved; or why not.)
-        let token_status = if checking {
-            item_pick_words(&details.item, |pick| pick.checking.clone()).map(|words| (words, false))
-        } else if saving {
-            state.saving_words.clone().map(|words| (words, false))
-        } else {
-            state.token_problem.clone().map(|words| (words, true))
-        };
-        let (just_added, rename, running, run_title) = (state.just_added, state.rename.clone(), state.all.is_some(), state.all.as_ref().map(|run| run.title.clone()));
-        let tile = self.tile(Section::Apps, &item, 44., cx);
-        let line = nonempty(&item.host).or_else(|| nonempty(&item.address)).unwrap_or_else(|| item.summary.clone());
-        let can_rename = item.checklist_action("rename").is_some();
-        let name: AnyElement = match rename {
-            Some(field) => div()
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .child(div().flex_1().min_w_0().child(self.input("market-rename-field".into(), &field, false, cx)))
-                .child(Button::new("market-rename-save", "Save").size(ButtonSize::Small).primary().loading(self.working).on_click(cx.listener(|this, _, window, cx| this.save_rename(window, cx))))
-                .child(Button::new("market-rename-cancel", "Cancel").size(ButtonSize::Small).ghost().on_click(cx.listener(|this, _, _, cx| this.stop_rename(cx))))
-                .into_any_element(),
-            None => div()
-                .flex()
-                .items_center()
-                .gap(space::S1)
-                .child(div().debug_selector(|| "market-app-name".into()).min_w_0().truncate().text_role(TextRole::PaneTitle).text_color(c.text).child(item.title.clone()))
-                .when(can_rename, |d| d.child(Button::icon_only("market-rename", IconName::Pencil, "Rename").ghost().size(ButtonSize::Small).icon_color(c.text_faint).on_click(cx.listener(|this, _, window, cx| this.start_rename(window, cx)))))
-                .into_any_element(),
-        };
-        let head = SheetHead::Subject { tile, name: SubjectName::Drawn(name), words: line, detail: None };
-        let mut body = Vec::new();
-        let pick = item.pick.clone();
-        if just_added {
-            body.push(
-                div()
-                    .debug_selector(|| "market-signins-intro".into())
-                    .text_ui(TypeSize::Small)
-                    .text_color(c.text_muted)
-                    .child(added_intro(&item.title, key_based))
-                    .into_any_element(),
-            );
-        }
-        let rows: Vec<SignInRow> = item.sign_ins.clone();
-        let mut list = Vec::new();
-        let mut focused = None;
-        for (ix, row) in rows.iter().enumerate() {
-            if row.focus {
-                focused = Some(list.len());
-            }
-            list.extend(self.computer_row(row, ix + 1 == rows.len(), cx));
-        }
-        let reveal = self.checklist_state().map(|state| state.reveal.clone()).filter(|reveal| reveal.get());
-        // Over the computers: the walk's step and what's next (with the page again, if it was
-        // closed), or how the last walk ended, or what picking does; else how many are signed in.
-        let over: Option<AnyElement> = if let Some((step, next, page)) = step {
-            Some(
-                div()
-                    .debug_selector(|| "market-signin-step".into())
-                    .px(space::S3)
-                    .py(space::S2)
-                    .rounded(radius::NAV)
-                    .bg(c.sunken)
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .children(step.map(|step| div().text_ui(TypeSize::Small).medium().text_color(c.text).child(step)))
-                            .children(next.map(|next| div().debug_selector(|| "market-signin-next".into()).text_ui(TypeSize::Caption).text_color(c.text_muted).child(next))),
-                    )
-                    .when(page, |d| d.child(Button::new("market-signin-open-again", "Open Browser Again").ghost().size(ButtonSize::Small).icon(IconName::Globe).on_click(cx.listener(|this, _, _, cx| this.open_again(cx)))))
-                    .into_any_element(),
-            )
-        } else if let Some((words, all_in)) = done {
-            Some(
-                div()
-                    .debug_selector(|| "market-signin-finished".into())
-                    .flex()
-                    .items_center()
-                    .gap(space::S1_5)
-                    .child(Icon::new(if all_in { IconName::Check } else { IconName::Warning }).size(IconSize::XSmall).color(if all_in { c.success } else { c.warning }))
-                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(words))
-                    .into_any_element(),
-            )
-        } else if let Some(pick) = pick.as_ref().filter(|pick| !pick.line.is_empty()) {
-            let line = div().debug_selector(|| "market-pick-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(pick.line.clone()).into_any_element();
-            match (pick.field.clone(), token_field.clone()) {
-                // (A token: pasted once, in its masked field, for every computer ticked.)
-                (Some(field), Some(entity)) => Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::S2)
-                        .child(line)
-                        .child(div().flex().flex_col().gap(space::S1).child(self.label(field.title.clone(), cx)).child(self.input("market-token-field".into(), &entity, true, cx)).children(token_status.map(|(words, problem)| {
-                            if problem {
-                                return Notice::said("market-token-problem", Tone::Error, words).into_any_element();
-                            }
-                            div()
-                                .debug_selector(|| "market-token-status".into())
-                                .flex()
-                                .items_center()
-                                .gap(space::S1_5)
-                                .child(kuvo_ui::small::spinner("market-token-spinner", IconSize::Indicator, c.accent))
-                                .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(words))
-                                .into_any_element()
-                        })))
-                        .into_any_element(),
-                ),
-                _ => Some(line),
-            }
-        } else {
-            item.signed_in.as_ref().filter(|signed| !signed.words.is_empty()).map(|signed| div().debug_selector(|| "market-signed-in".into()).child(self.label(signed.words.clone(), cx)).into_any_element())
-        };
-        let later = pick.as_ref().and_then(|pick| pick.later.clone()).filter(|_| !running);
-        body.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::S2)
-                .children(over)
-                .child(reveal_row(div().debug_selector(|| "market-signins".into()).flex().flex_col().children(list), focused.zip(reveal), self.sheet_scroll.clone()))
-                .children(later.map(|later| div().debug_selector(|| "market-pick-later".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(later)))
-                .into_any_element(),
-        );
-        let mut left = Vec::new();
-        if let Some(action) = item.checklist_action("remove").cloned() {
-            left.push(Button::new("market-remove-open", action.title.clone()).ghost().disabled(self.working).on_click(cx.listener(move |this, _, window, cx| this.ask_remove(&action, window, cx))).into_any_element());
-        }
-        // (One computer: its own row's Sign In is the same thing. Where the box has the sheet pick
-        // computers, its button signs in on those ticked; a token integration has none.)
-        let token_pick = pick.as_ref().is_some_and(|pick| pick.field.is_some());
-        let all = match &pick {
-            Some(pick) => {
-                let names = self.picked_names();
-                pick.button(&names).map(|title| MarketAction { id: "sign-in-all".into(), title, enabled: !names.is_empty(), ..MarketAction::default() })
-            }
-            None => item.checklist_action("sign-in-all").cloned(),
-        }
-        .filter(|_| item.sign_ins.len() > 1);
-        let mut buttons = Vec::new();
-        if running {
-            buttons.push(Button::new("market-signin-all-stop", "Finish Later").on_click(cx.listener(|this, _, window, cx| this.stop_all(window, cx))).into_any_element());
-            buttons.push(Button::new("market-signin-all", run_title.unwrap_or_default()).primary().loading(true).into_any_element());
-        } else {
-            let done = if just_added && all.is_some() { "Later" } else { "Done" };
-            let primary_done = all.is_none();
-            let mut button = Button::new("market-signin-done", done).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx)));
-            if primary_done {
-                button = button.primary();
-            }
-            buttons.push(button.into_any_element());
-            match all {
-                // (A token: saved on the computers ticked, all at once.)
-                Some(action) if token_pick => {
-                    buttons.push(Button::new("market-token-save", action.title).primary().loading(saving || checking).disabled(!action.enabled || token_empty || self.working).on_click(cx.listener(|this, _, window, cx| this.save_token(window, cx))).into_any_element());
-                }
-                Some(action) => {
-                    let title = action.title.clone();
-                    buttons.push(Button::new("market-signin-all", action.title).primary().disabled(!action.enabled || self.working || page_open).on_click(cx.listener(move |this, _, window, cx| this.sign_in_all(title.clone(), window, cx))).into_any_element());
-                }
-                None => {}
-            }
-        }
-        Some(self.frame_parts("market-app-sheet", 600., head, body, left, buttons, None, cx))
-    }
 }
 
 /// The sheet's computers, scrolled once so the row it was opened for (`focused`: its place among
 /// them) is in view, as they're first drawn.
-fn reveal_row(list: gpui::Div, focused: Option<(usize, std::rc::Rc<std::cell::Cell<bool>>)>, scroll: gpui::ScrollHandle) -> gpui::Div {
+pub(super) fn reveal_row(list: gpui::Div, focused: Option<(usize, std::rc::Rc<std::cell::Cell<bool>>)>, scroll: gpui::ScrollHandle) -> gpui::Div {
     let Some((ix, reveal)) = focused else { return list };
     list.on_children_prepainted(move |children, window, _| {
         let view = scroll.bounds();
@@ -1621,19 +1367,4 @@ fn reveal_row(list: gpui::Div, focused: Option<(usize, std::rc::Rc<std::cell::Ce
         scroll.set_offset(gpui::point(offset.x, offset.y - (row.top() - view.top()) + space::S2));
         window.refresh();
     })
-}
-
-/// One of the pick's words, from the integration's card.
-fn item_pick_words(item: &kuvo_box::marketplace::MarketItem, words: impl Fn(&kuvo_box::marketplace::Pick) -> Option<String>) -> Option<String> {
-    item.pick.as_ref().and_then(words)
-}
-
-/// What the sheet says under the integration's name as it's added: a key goes to each computer's
-/// Vault; a sign-in asks each computer on its own.
-fn added_intro(title: &str, key_based: bool) -> String {
-    if key_based {
-        format!("{title} is on all your computers now. Its API key goes to each computer’s Vault, so its agents can use it there.")
-    } else {
-        format!("{title} is on all your computers now. Each one signs in on its own, so its agents can use it. Your browser opens here for each; the sign-in goes to that computer.")
-    }
 }

@@ -37,7 +37,6 @@ pub fn has_refs(doc: &Value) -> bool {
 
 pub(super) fn valid_manifest(skill: &InstalledSkill) -> bool {
     let (count, limit) = match skill.origin.as_str() {
-        "github" => (GITHUB_FILES, GITHUB_BYTES),
         "catalog" => (SKILL_MAX_FILES, SKILL_FILE_LIMIT),
         _ => (SKILL_FILES, SKILL_BYTES),
     };

@@ -20,7 +20,7 @@ website's latest help during a build or while answering a question.
 
 Where a document's prose and the generated app map disagree on a label or
 location, use the generated map for the actual app version and platform.
-A guide names a place as bold steps joined by `›` (`**Marketplace › Skills**`),
+A guide names a place as bold steps joined by `›` (`**Marketplace › Yours**`),
 with "pick the computer, then" for a computer's own settings. A unit test in
 `kuvo_services` (`browser::help`) fails when a guide page names a place the map
 hasn't, so a page copied from the website is corrected here first when the app
