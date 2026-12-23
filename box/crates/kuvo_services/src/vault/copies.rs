@@ -1827,6 +1827,15 @@ impl Fleet {
                 changed = peers.changed() => { if changed.is_err() { break; } let next = self.peer_tip(); if next != peer_tip { peer_tip = next; retry = true; } }
                 event = events.recv() => match event {
                     Ok(event) => {
+                        match event.as_ref() {
+                            RelayEvent::Disconnected(_) => self.end_activity_reads(None, false),
+                            RelayEvent::Gone { address, .. } | RelayEvent::Unreachable(address) => {
+                                if let Some(peer) = self.peers.view().roster.at_address(*address) {
+                                    self.end_activity_reads(Some(peer.key), matches!(event.as_ref(), RelayEvent::Gone { replaced: true, .. }));
+                                }
+                            }
+                            _ => {}
+                        }
                         if let RelayEvent::Mail { key, envelope, .. } = event.as_ref()
                             && self.host(key).is_some()
                             && let Some(part) = envelope.0.get(FIELD).and_then(|value| serde_json::from_value::<Part>(value.clone()).ok())
@@ -1839,11 +1848,16 @@ impl Fleet {
                             else if let Ok(permit) = workers.clone().try_acquire_owned() { tokio::spawn(async move { let _permit = permit; service.receive(&resident, key, message).await; }); }
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { retry = true; }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // The skipped events may include the reply itself.
+                        self.end_activity_reads(None, true);
+                        retry = true;
+                    }
                     Err(_) => break,
                 },
             }
         }
+        self.end_activity_reads(None, false);
         if let Some(task) = sync {
             task.abort();
         }

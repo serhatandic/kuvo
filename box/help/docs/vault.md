@@ -1,12 +1,12 @@
 ---
 title: Vault
 description: Keep sign-ins, API keys, SSH keys, files and notes for your bots, choose who can use each one, and back it all up.
-updated: 2026-12-12
+updated: 2026-12-23
 ---
 
 The Vault keeps what your bots need to get into things: website sign-ins, API keys, SSH keys, files and secret notes. You choose which bots can use each one. Every item is copied, sealed, to each of your computers, so a bot can use it wherever it works.
 
-To open it, open **Settings**, pick a computer, then **Vault**. Every computer shows the same items.
+Open **Settings › Vault**. You can add an item while activity from another computer is still loading.
 
 <!-- picture: the Vault with a few items and one request under Waiting for You -->
 

@@ -228,10 +228,13 @@ test("a conversation read from the engine uses the vault only by a call of Kuvo'
 
 // Hold only replies from the other resident. The test clock controls delivery, never
 // the local resident or its writes. No Vault reply is included in a failure message.
-for (const lag of [2100, 30000, Infinity]) {
-  test(`Vault opens and saves while activity waits ${lag} ms for a peer`, { timeout: 120000 }, async t => {
+for (const lag of [2100, 30000, Infinity, "disconnect", "replacement"]) {
+  const reconnect = typeof lag === "string";
+  const name = reconnect ? `Vault reads activity again after a relay ${lag} loses the reply`
+    : `Vault opens and saves while activity waits ${lag} ms for a peer`;
+  test(name, { timeout: 120000 }, async t => {
     const { relayAddress, readJSON, openLine } = await import("./adapter.mjs");
-    const fixture = await bench(t);
+    const fixture = await bench(t, { presenceEvents: reconnect });
     const main = await fixture.computer("Near");
     const other = await fixture.computer("Studio");
     const record = await main.start().ready();
@@ -246,7 +249,17 @@ for (const lag of [2100, 30000, Infinity]) {
       !c.here && c.reach === "connected" && c.features?.includes("vault.activity-merged")), "joined", 30000);
     await until(async () => (await far("GET", VAULT, undefined, header)).json?.items?.length === 1, "first sync", 30000);
     await added(far, "Remote", privateSecret, true);
-    const address = box => relayAddress(Buffer.from(readJSON(box.home + "/run/link.json").secret, "base64url"));
+    if (reconnect) {
+      // Make the separate Marketplace read ask Studio too. No credentials needed.
+      const app = await near("POST", "kuvo/marketplace/apps/custom", {
+        title: "Docs", url: "https://docs.example.test/mcp", auth: "token",
+      }, header);
+      assert.equal(app.status, 200);
+      await until(async () => (await near("GET", "kuvo/marketplace/apps/docs/connections", undefined, header))
+        .json?.computers?.some(c => c.name === "Studio" && c.state === "not-signed-in"), "integration not shared", 30000);
+    }
+    const identity = box => Buffer.from(readJSON(box.home + "/run/link.json").secret, "base64url");
+    const address = box => relayAddress(identity(box));
     const packets = [];
     const release = fixture.relay.intercept(address(other), address(main), packet => { packets.push(packet); return true; });
     t.after(release);
@@ -258,6 +271,7 @@ for (const lag of [2100, 30000, Infinity]) {
     const items = tab => rows(tab).find(r => r.id === "items");
     const hasRemote = tab => rows(tab).some(r => r.id === "activity" && r.items?.some(i => i.line?.includes("Studio")));
     const first = (await frames.next()).value;
+    if (reconnect) assert.ok(rows(first).some(r => r.id === "tokens" && r.busy));
     assert.ok(items(first)?.items.some(i => i.title === "Local"), "first event has the local items");
     const add = items(first).add.menu.find(a => a.id === "add-key");
     assert.ok(add?.was, "Add is ready");
@@ -270,11 +284,30 @@ for (const lag of [2100, 30000, Infinity]) {
     assert.ok(items(during)?.items.some(i => i.title === "New"));
     assert.ok(!hasRemote(during));
     if (lag === Infinity) return;
-    await new Promise(done => setTimeout(done, lag));
-    release();
-    for (const packet of packets) fixture.relay.replay(packet);
+    if (reconnect) {
+      assert.ok(rows(during).some(r => r.title === "Activity on Studio" && r.busy));
+      await until(() => packets.length > 0, "no response from Studio");
+      // A new connection can take the same address before the old socket
+      // closes. The relay reports a replacement without marking Studio away.
+      if (lag === "replacement") fixture.relay.device(identity(other));
+      const back = fixture.relay.disconnect(address(other));
+      try {
+        if (lag === "disconnect") {
+          await until(async () => rows(await get()).some(r =>
+            r.title === "Activity on Studio" && r.line?.includes("isn’t answering")), "Studio never went away", 30000);
+        }
+      } finally {
+        release(); // Discard all old replies. Only a fresh query can succeed.
+        back();
+      }
+    } else {
+      await new Promise(done => setTimeout(done, lag));
+      release();
+      for (const packet of packets) fixture.relay.replay(packet);
+    }
     for await (const frame of frames) {
       assert.ok(items(frame), "other parts stay usable");
+      if (reconnect && rows(frame).some(r => r.id === "tokens")) continue;
       if (hasRemote(frame)) {
         assert.ok(hasRemote(await get()), "plain GET sees the completed read");
         return;
