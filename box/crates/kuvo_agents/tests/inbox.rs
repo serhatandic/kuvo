@@ -4491,10 +4491,11 @@ async fn posted_answers_in_the_conversation_keep_their_author_and_are_readable_b
 
 /// The person's plans, as a suggestion's model is held on them.
 #[derive(Default)]
-struct StandPlans(Mutex<Option<kuvo_agents::suggestions::Held>>);
+struct StandPlans(Mutex<Option<kuvo_agents::suggestions::Held>>, Mutex<Vec<String>>);
 
 impl kuvo_agents::suggestions::Plans for StandPlans {
-    fn held(&self, _: &str, _: &str, _: Option<&str>) -> Option<kuvo_agents::suggestions::Held> {
+    fn held(&self, _: &str, _: &str, session: Option<&str>) -> Option<kuvo_agents::suggestions::Held> {
+        self.1.lock().unwrap().extend(session.map(str::to_owned));
         self.0.lock().unwrap().clone()
     }
 
@@ -4628,15 +4629,17 @@ async fn a_conversation_nobody_has_open_waits_for_its_suggestion() {
 #[tokio::test]
 async fn nothing_is_suggested_where_it_should_not_be() {
     let mut on = Suggesting::new("Run the tests again").await;
-    let id = on.case.create("ses_quiet");
-    let mut shown = on.suggestions.watch(&id);
+    let off = on.case.create("ses_off");
+    let shown = on.suggestions.watch(&off);
     on.pick(None);
     assert_eq!(on.suggestions.standing().await, kuvo_agents::suggestions::Standing::Off);
-    on.case.send(&id, "Fix the login", Delivery::Steer).await;
-    on.case.settled(&id, 1).await;
-    assert_eq!(on.asked(), 0);
+    on.case.send(&off, "Fix the login", Delivery::Steer).await;
+    on.case.settled(&off, 1).await;
+    assert_eq!((on.asked(), shown.borrow().clone()), (0, None));
+    drop(shown);
     on.pick(Some("codex-cli/stand-mini"));
-    on.nothing_for(&mut shown).await;
+    let id = on.case.create("ses_quiet");
+    let mut shown = on.suggestions.watch(&id);
     for text in ["[Message from Mira] Is it done?", "[Wake-up] Look again", "[Group chat \"Launch\"] Your turn"] {
         on.case.send(&id, text, Delivery::Steer).await;
         turn_idle(&mut on.case.events, &id).await;
@@ -4703,6 +4706,7 @@ async fn a_model_that_cannot_answer_suggests_nothing_and_says_why() {
     assert_eq!(on.suggestions.standing().await, Standing::Held { name: "Codex".into(), held });
     on.case.send(&id, "Fix the login", Delivery::Steer).await;
     on.case.settled(&id, 1).await;
+    until("its plan is looked at", || on.plans.1.lock().unwrap().contains(&id)).await;
     *on.plans.0.lock().unwrap() = None;
     on.nothing_for(&mut shown).await;
     on.case.with(|script| script.signed_out = true);
