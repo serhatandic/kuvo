@@ -36,6 +36,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Bot metadata and edits | `makeBot` with a loopback OpenCode stand-in | `machine/bots/bot_*/bot.json` | Preserved bot descriptor and list answer |
 | Bot text and ownership markers | `makeBot` | `machine/bots/bot_*/MEMORY.md` | Preserved bot memory |
 | Wake-ups and watches | `seedRoutine` | `machine/wakes/ses_golden/wakes/*` | Preserved schedule |
+| Whether the person is at a computer | Synthetic last word of this computer | `machine/run/at-computer.json` | Preserved last word until an app connects |
 | Group chats and bridge delivery | `GroupStore.saveGroup`, `saveMessages` | `machine/groups/grp_golden/*.json` | Preserved group and transcript |
 | Group chats | Synthetic waiting group chat and future delivery journal | `machine/group_chats/*/*.json` | Preserved group chat and journal |
 | Projects and worktrees | `changeProjects`, Git, `updateWorktrees` | `machine/box/worktrees.json` | Preserved worktree and project list |

@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, scratch, until, write } from "./adapter.mjs";
+import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, scratch, until, withoutPersonLine, write } from "./adapter.mjs";
 import { bench as conformanceBench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
@@ -3015,7 +3015,7 @@ for (const reverse of [false, true]) {
     // 60 seconds, so it still fails here.
     await moveRetired(source, id, () => srcProcess.log() + "\n" + destProcess.log(), 45000);
     assert.deepEqual(agentSessionIds(source), [], "The retired original was not removed\n" + srcProcess.log());
-    assert.deepEqual(readJSON(path.join(destination.home, `run/waiting/${waiting}.json`)), { ...queued, formatVersion: 1 });
+    assert.deepEqual(readJSON(path.join(destination.home, `run/waiting/${waiting}.json`)), { ...queued, metadata: { kuvo: { person: true } }, formatVersion: 1 });
     assert.equal(readJSON(path.join(destination.home, "run/queues.json"))[job].heldBy, "person");
     assert.deepEqual(readJSON(path.join(destination.home, noteFile)), {
       ...notes, move: `${id}:${decision.generation}:${decision.hash}`,
@@ -4089,9 +4089,9 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   // The user row is written before the ACP agent sees its prompt. Establish
   // the actual acceptance boundary before a deliberate stop closes its holder.
   // A lost relay acknowledgment after that must not make it run a second time.
-  await until(() => there.agents.prompts().some(text => text.endsWith("Check the live build.")),
+  await until(() => there.agents.prompts().some(text => withoutPersonLine(text).endsWith("Check the live build.")),
     () => "The accepted letter did not reach the agent before restart: " + JSON.stringify(there.agents.heard()) + "\n" + targetProcess.log(), 15000);
-  assert.equal(there.agents.prompts().filter(text => text.endsWith("Check the live build.")).length, 1);
+  assert.equal(there.agents.prompts().filter(text => withoutPersonLine(text).endsWith("Check the live build.")).length, 1);
   assert.ok(fs.existsSync(pending), "The source still has no acknowledgment of the agent's accepted prompt");
   await targetProcess.stop();
   await until(() => !relay.has(to), "The stopped destination stayed on the relay");
@@ -4109,7 +4109,7 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   assert.deepEqual(after.map(row => row.id), [conversation[0].id]);
   // Replaying the same letter after restart cannot give the agent a second prompt.
   await new Promise(resolve => setTimeout(resolve, 500)); // (and no second copy follows)
-  assert.equal(there.agents.prompts().filter(text => text.endsWith("Check the live build.")).length, 1,
+  assert.equal(there.agents.prompts().filter(text => withoutPersonLine(text).endsWith("Check the live build.")).length, 1,
     "The acknowledged replay must not rerun the prompt:\n" + JSON.stringify(there.agents.heard()) + "\n" + restarted.log());
 });
 
@@ -4461,7 +4461,7 @@ test("a paused queue moves with its messages in order and resumes the first one"
   const arrived = await request(b, "GET", queue);
   assert.equal(arrived.json?.paused, true, arrived.text);
   assert.deepEqual(arrived.json.waiting.map(item => [item.id, item.from ?? null, item.text, item.files ?? []]),
-    [[first, "Ada", heading, []], [second, null, next, ["notes.txt"]]]);
+    [[first, "Ada", heading, []], [second, "Kuvo", next, ["notes.txt"]]]);
   const saved = readJSON(path.join(there.home, "run/waiting", second + ".json"));
   assert.ok(saved.text.includes(path.join(there.home, "attachments")));
   assert.ok(!saved.text.includes(path.join(here.home, "attachments")));
@@ -4508,7 +4508,7 @@ test("a paused agent inbox moves in delivery order with its file", { timeout: 65
   assert.deepEqual(arrived.json.waiting.map(item => [item.id, item.from ?? null, item.text, item.files ?? []]), [
     [steer, "Ada", "The build is green.", []],
     [queued, null, "Also run the tests.", ["log.txt"]],
-    [waiting, null, "Then the docs.", []],
+    [waiting, "Kuvo", "Then the docs.", []],
   ]);
   assert.deepEqual(await agentUsers(there, session), []);
   const copied = readJSON(path.join(there.home, "run/waiting", queued + ".json"));
