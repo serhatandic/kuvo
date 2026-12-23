@@ -42,7 +42,7 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
         // Keep a scenario's own CLI fixture (for example gh) alongside the scripted agent.
         if (configured.PATH) {
           const fixture = configured.PATH.split(path.delimiter)[0];
-          if (fixture.startsWith(folder + path.sep)) env.PATH += path.delimiter + fixture;
+          if (fixture.startsWith(folder + path.sep)) env.PATH = fixture + path.delimiter + env.PATH;
         }
         homes.push(home);
       }

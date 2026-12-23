@@ -69,7 +69,8 @@ for (const mode of ["slow", "unsaved", "stuck", "quit"]) test({
       // box looks.
       assert.ok(server.nativeExecutable, JSON.stringify(server));
       fs.rmSync(server.nativeExecutable);
-      fs.linkSync(fs.realpathSync(process.execPath), server.nativeExecutable);
+      // Recovery compares canonical paths. On Linux a hard link still has a different path in /proc.
+      fs.symlinkSync(fs.realpathSync(process.execPath), server.nativeExecutable);
       const native = heard("prompt").find(row => row.id === message).session;
       const fixtureRoute = async (what, body) => {
         const done = await fetch(`http://127.0.0.1:${server.port}/api/session/${native}/fixture-${what}`, {
