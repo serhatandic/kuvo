@@ -5,7 +5,8 @@ use gpui::{AppContext as _, HeadlessAppContext, px, size};
 use kuvo::Workspace;
 use kuvo::stand_in::settings::{Away, Storage, described_pages};
 use kuvo::stand_in::{Replies, StandIn};
-use kuvo_box::{BoxClient, Request, Transport as _};
+use kuvo_box::BoxClient;
+use kuvo_box::transport::{Request, Transport as _};
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
@@ -49,7 +50,9 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
             }
             // (What new sessions start with is the default model here.)
             mac.set_config_value(&["model"], json!("anthropic/claude-opus-5-5"));
-            mac.send(&Request { method: "PATCH".into(), path: "kuvo/settings/new-sessions".into(), headers: Vec::new(), body: Some(json!({ "row": "thinking", "value": "high" })) })?;
+            let client = BoxClient::new(mac.clone());
+            let was = client.settings_page("new-sessions")?.row("thinking").map(|row| row.revision.clone());
+            mac.send(&Request { method: "PATCH".into(), path: "kuvo/settings/new-sessions".into(), headers: Vec::new(), body: Some(json!({ "row": "thinking", "value": "high", "was": was })) })?;
             mac.set_everywhere(|said| match *state {
                 "agents-changed" => {
                     said.changed.insert("branch-prefix".into(), ("studio-mini".into(), "at 21:40".into(), json!("sam/")));
@@ -75,20 +78,32 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
                 "unread" => mac.settings_readable(false),
                 _ => {}
             }
-            let client = BoxClient::new(mac.clone());
-            let window = cx.open_window(size(px(1280.), px(*height)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?;
+            // (Being read: asked on a thread of its own, as the app does, and not heard from yet.)
+            let reading = *state == "reading";
+            let window = cx.open_window(size(px(1280.), px(*height)), |window, cx| cx.new(|cx| Workspace::new(client, reading, window, cx)))?;
             let mut with = |cx: &mut HeadlessAppContext, does: &mut dyn FnMut(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>)| -> anyhow::Result<()> {
                 cx.update_window(window.into(), |root, window, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| does(workspace, window, cx)))?;
                 Ok(())
             };
             let away = state.starts_with("away");
-            with(cx, &mut |workspace, window, cx| {
+            with(cx, &mut |workspace, _, cx| {
                 workspace.set_now(super::NOW, cx);
                 workspace.read_at_once(cx);
-                workspace.show_setting(place, window, cx);
             })?;
-            // (While it's being read, nothing of it is run any further.)
-            if *state != "reading" {
+            if reading {
+                // (The window is up before the topic is opened.)
+                for _ in 0..10 {
+                    cx.run_until_parked();
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            with(cx, &mut |workspace, window, cx| workspace.show_setting(place, window, cx))?;
+            if reading {
+                // (The words are quiet their first moment, on the wall's clock: drawn past it.)
+                cx.update_window(window.into(), |_, window, _| window.refresh())?;
+                cx.capture_screenshot(window.into())?;
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            } else {
                 cx.run_until_parked();
                 if away {
                     mac.set_away("key_devbox", true);
