@@ -422,6 +422,12 @@ export function streams(uuid, blocks, usage = { input: 10, read: 0, write: 0, ou
   return frames;
 }
 
+/** It says `text` and runs a command until `until`: what changes in its folder meanwhile, it changed. */
+export function changesFiles(text, until, then = []) {
+  return [...streams("$UUID", [{ type: "text", text }, { type: "tool_use", id: "toolu_" + until, name: "Bash", input: { command: "make files" } }]),
+    { until }, toolResult("toolu_" + until, "ok"), ...then, result(["$UUID"])];
+}
+
 /** What a tool came back with, and Claude Code's own account of it. */
 export function toolResult(id, content, { error, structured } = {}) {
   return { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: error }] }, parent_tool_use_id: null, session_id: "$SESSION", tool_use_result: structured };

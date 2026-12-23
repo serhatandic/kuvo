@@ -2311,6 +2311,10 @@ mod tests {
                 .unwrap()
         );
         std::fs::write(&file, "after").unwrap();
+        // (By a tool of the agent's: what nothing of it did stays.)
+        let at = kuvo_store::now_ms_u64();
+        assert!(store.write_messages(id, vec![json!({"type":"assistant","id":"asst_edit","time":{"created":at},"content":[
+            {"type":"tool","id":"edit","name":"edit","state":{"status":"completed"},"time":{"created":at,"ran":at,"completed":at}}]})]).await.unwrap());
         TurnSnapshots::new(project.clone(), vec!["msg_remove".into()])
             .finish(&store, id)
             .await

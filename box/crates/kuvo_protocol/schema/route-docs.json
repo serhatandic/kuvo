@@ -513,6 +513,14 @@
       "area": "box",
       "description": "This Mac's app hands its box a notice for an ask from its panel's browser."
     },
+    "GET kuvo/at-computer/app/events": {
+      "area": "box",
+      "description": "Followed by this computer's own app (`?app=`, an id it makes for this opening) for as long as it's open: what it says of the person counts only while it is. Its one line has how long after the last input (ms) nobody counts as being there, and asks the app to say how it stands now."
+    },
+    "POST kuvo/at-computer/app": {
+      "area": "box",
+      "description": "Whether the person is at this computer, said by its app only when it changes: here, away (since, Unix ms; left as the session or the computer ends) or unknown (this system doesn't say). offset is the clock's seconds east of UTC. Away is answered once this computer's others were sent it, or after a moment (told: whether each that's there was), so it goes out before the computer sleeps. 404 for an app that isn't following."
+    },
     "POST kuvo/attention/answered": {
       "area": "box",
       "description": "This Mac's app says a request or ask was answered there, so its held notice never goes."
@@ -1638,7 +1646,7 @@
     },
     "GET kuvo/settings/tabs/:tab": {
       "area": "settings-pages",
-      "description": "One whole computer Settings tab, in section order. Independent sections are read together; a section which cannot answer within 1.5 seconds has timedOut and a heading with words instead of controls. retryAfter is milliseconds for a client without streaming."
+      "description": "A Settings snapshot in section order. Independent reads fill their places as they finish. Older computers can return timedOut for a pending section. retryAfter is milliseconds for a client without streaming."
     },
     "GET kuvo/settings/tabs/:tab/events": {
       "area": "settings-pages",

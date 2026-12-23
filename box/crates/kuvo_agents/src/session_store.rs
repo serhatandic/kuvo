@@ -24,6 +24,7 @@ mod branch;
 pub mod carry;
 mod edit_resend;
 pub(crate) use edit_resend::sent_file;
+pub use edit_resend::BY_PERSON;
 mod handover;
 mod line;
 mod listed;
@@ -39,6 +40,7 @@ mod replied;
 mod rewrites;
 mod snapshot_notes;
 pub(crate) mod titles;
+mod whose_files;
 pub(crate) use snapshot_notes::TurnSnapshots;
 
 pub use line::Line;

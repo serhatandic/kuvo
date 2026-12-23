@@ -2377,3 +2377,45 @@ fn a_remote_conversation_reopened_after_a_failed_turn_catches_up_and_stays_live(
         last_words(&shown).filter(|words| words == "still live")
     });
 }
+
+// MARK: Whether you're at one of them, as B's agents know it from A's app
+
+/// You were away from A for twenty minutes, then come back: an agent on B is told so on a wake-up
+/// that comes while you're away, and one that waited for you is woken once, after you're back.
+#[test]
+fn an_agent_on_b_knows_you_are_away_from_a_and_is_woken_once_you_are_back() {
+    use kuvo_box::at_computer::Stands;
+    let two = TwoComputers::start();
+    let session = "ses_waitsOnB";
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    until("B to list the conversation", Duration::from_secs(30), || two.on_b().where_is(session).ok());
+    let folder = std::path::Path::new(&two.b.home).join("wakes").join(session);
+    std::fs::create_dir_all(folder.join("wakes")).unwrap();
+    for (file, text) in [("session", session), ("via", "bridge"), ("directory", two.b.home.to_str().unwrap())] {
+        std::fs::write(folder.join(file), text).unwrap();
+    }
+    let wake = |name: &str, note: &str| std::fs::write(folder.join("wakes").join(name), note).unwrap();
+    let told = |note: &str| -> Vec<String> {
+        let prompts = two.agents("B", "agents.prompts", json!([]));
+        prompts.as_array().unwrap().iter().filter_map(|prompt| prompt.as_str()).filter(|prompt| prompt.contains(note)).map(str::to_owned).collect()
+    };
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+
+    let app = two.app();
+    let (asks, asked) = std::sync::mpsc::channel();
+    let _follows = app.follow_at_computer("test-app", move |after| drop(asks.send(after)));
+    assert_eq!(asked.recv_timeout(Duration::from_secs(30)).expect("A asks its app"), Duration::from_secs(300));
+    app.say_at_computer("test-app", Stands::Away { since: now() - 20 * 60_000, leaves: false }, 0).expect("said on A");
+
+    wake("9999999999-Waits1-back", "Ask which database to use");
+    wake("1700000000-Timed1", "Check the deploy");
+    let timed = until("the timed wake-up on B", Duration::from_secs(60), || told("Check the deploy").pop());
+    assert!(timed.contains("[The user has been away from their computers since "), "{timed}");
+    assert!(told("Ask which database to use").is_empty(), "it waits while you're away");
+
+    app.say_at_computer("test-app", Stands::Here, 0).expect("said on A");
+    let back = until("the one that waited", Duration::from_secs(90), || told("Ask which database to use").pop());
+    assert!(back.contains("[The user is back."), "{back}");
+    until("nothing of it to be left", Duration::from_secs(30), || std::fs::read_dir(folder.join("wakes")).ok()?.next().is_none().then_some(()));
+    assert_eq!(told("Ask which database to use").len(), 1);
+}

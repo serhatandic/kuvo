@@ -209,7 +209,8 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
         return Err(Refusal::new(StatusCode::BAD_REQUEST, "Write something, or remove the message."));
     }
     // (Made as a send makes it, before the turn: keeping its files can take a moment.)
-    let made = send::recompose(engine, list, &session, &id, &given.words, given.files).await?;
+    let person = crate::typed::from_persons_app(&call.request.caller);
+    let made = send::recompose(engine, list, &session, &id, &given.words, given.files, person).await?;
     // Being handed to the agent now: decided once that send is answered, not "busy, try again".
     super::handoff::answered(engine, &session, &id, super::handoff::HANDOFF_WAIT).await?;
     // Still out once the wait ran out: busy now, not once that send lets the turn go.

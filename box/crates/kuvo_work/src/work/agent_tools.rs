@@ -58,6 +58,7 @@ pub const AGENT_TOOLS: &[&str] = &[
     "watch_for_change",
     "list_wake_ups",
     "cancel_wake_up",
+    "user_at_computer",
     "set_job",
     "show_in_panel",
     "show_file",
@@ -289,7 +290,7 @@ impl Work {
                         ));
                     }
                     let active = match (name, session) {
-                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "bot_change" | "bot_propose" | "set_job", Some(session)) => work.list.engine()
+                        ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };
@@ -669,7 +670,7 @@ impl Work {
                     }
                 }
             }
-            "schedule_wake_up" | "watch_for_change" | "list_wake_ups" | "cancel_wake_up" => {
+            "schedule_wake_up" | "watch_for_change" | "list_wake_ups" | "cancel_wake_up" | "user_at_computer" => {
                 // (The caller's own conversation: a subagent's, where it isn't its root's.)
                 let own = match (&caller, session) {
                     (Some(caller), Some(session)) if caller.session == session => {

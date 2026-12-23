@@ -2554,7 +2554,11 @@ pub fn letters(user: &kuvo_box::messages::UserMessage) -> Vec<Letter> {
             .collect();
     }
     let parts = user.parts();
-    let Some(mail) = parts.mail else { return Vec::new() };
+    let Some(mail) = parts.mail else {
+        // Of a kind this app doesn't know: a line like the others, never a message of yours.
+        if !user.is_passed_on() { return Vec::new() }
+        return vec![Letter { kind: Kind::Mail, from: "Kuvo".into(), status: None, said: parts.words.trim().to_owned(), preview: None, target: None, busy: false, error: None, note: None }];
+    };
     let from = crate::tool_step::clean_person(&mail.name).unwrap_or_else(|| "Another agent".to_owned());
     let target = Some(mail.session).filter(|session| session != "unknown" && !session.is_empty()).map(Opens::Session);
     vec![Letter { kind: Kind::Mail, from, status: None, said: parts.words.trim().to_owned(), preview: None, target, busy: false, error: None, note: None }]

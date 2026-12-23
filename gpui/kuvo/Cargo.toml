@@ -65,7 +65,7 @@ block2 = "0.6"
 # the screen lock that ends an approval (confirm_you.rs).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-windows = { version = "0.61", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT", "Win32_Graphics_Gdi", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 windows-future = "0.2"
 
 # Linux desktop identity in the system's Secret Service.
@@ -74,6 +74,12 @@ windows-future = "0.2"
 gpui_platform = { workspace = true, features = ["x11", "wayland"] }
 oo7 = { git = "https://github.com/zed-industries/oo7", rev = "731c1215edb6905876c6137ab300428c7b8d7c13", default-features = false, features = ["async-std", "native_crypto"] }
 smol = "2"
+# Whether you're at this computer: its last input (Wayland's, GNOME's or X11's) and logind's lock,
+# sleep and shutdown (at_computer/linux.rs); the crates GPUI builds already.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11rb = { version = "0.13", features = ["screensaver"] }
+zbus = "5"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

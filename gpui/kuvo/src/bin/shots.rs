@@ -1713,6 +1713,20 @@ const SCREENS: &[Screen] = &[
     // Settings › Vault (`kuvo/settings/vault`), a machine's, as your other devices read it: what
     // agents wait for, its items, Pause and activity; an item's Edit and Who Can Use It sheets; Add
     // Item typed into; and the vault locked after a restart.
+    Screen { slug: "settings-vault-topic-first", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-topic-reopened", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-topic-slow", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-topic-failed", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-topic-asleep", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-topic-unanswered", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-topic-locked", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-topic-empty", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-topic-narrow", width: 850., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-topic-paused", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-topic-detail", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_topic_detail) },
+    Screen { slug: "settings-vault-topic-away", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_topic_detail) },
+    Screen { slug: "settings-vault-topic-many", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-topic-refused", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-item", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_item) },
     // GitHub edited while it changed on another computer: read again, what was typed kept (#5844).
@@ -2072,6 +2086,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "subagents-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subagents_older_end) },
     Screen { slug: "activity-list-commands", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_commands) },
     Screen { slug: "activity-list-wake-ups", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_wake_ups) },
+    Screen { slug: "activity-list-when-back", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_when_back) },
     Screen { slug: "activity-list-files", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_files) },
     Screen { slug: "activity-list-pictures", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_pictures) },
     Screen { slug: "activity-list-side-chats", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_list_side_chats) },
@@ -2595,6 +2610,11 @@ fn activity_list_wake_ups(workspace: &mut Workspace, window: &mut Window, cx: &m
         card.ask_to_cancel(kuvo_box::wakes::Cancel::Wake("case1".into()), cx);
         card.point_at("watch-c1", cx);
     });
+}
+
+/// One that waits until you're back at a computer, after those with a time.
+fn activity_list_when_back(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::WakeUps, window, cx));
 }
 
 fn activity_list_customize(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4218,6 +4238,13 @@ fn agents_form(w: &mut Workspace, row: &str, action: &str, name: Option<&str>, w
 }
 fn agents_edit(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { agents_form(w, "agent-reviewer", "edit", None, window, cx); }
 fn agents_new(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { agents_form(w, "agents", "add", Some("Bug Hunter"), window, cx); }
+fn vault_topic_detail(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    if let Ok(page)=w.client().settings_page("vault")
+        && let Some(row)=page.row("items").and_then(|list|list.items.iter().find(|item|item.id=="item-v_stripe0001" && item.actions.iter().any(|a|a.why_not().is_some())).or_else(||list.items.iter().find(|item|item.title=="GitHub")).or(list.items.first())) {
+        view.update(cx,|view,cx|view.act(kuvo::settings::Act::Expand(format!("row-{}",row.id)),cx));
+    }
+}
 fn vault_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "vault", window, cx); }
 /// One of the vault's items' sheets, by its action, for the item called `title`.
 fn vault_sheet(w: &mut Workspace, title: &str, action: &str, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::settings::form::FormSheet>> {
@@ -6601,7 +6628,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1025);
+    assert_eq!(screens(&[]).count(), 1179);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -7087,6 +7114,12 @@ fn main() -> anyhow::Result<()> {
             },
             "bot-new-suggestion" | "bot-new-narrow" | "market-agents-fixture" | "market-add-agent" | "market-add-agent-picker" => stand_in.catalog_bots(vec![StandIn::catalog_bot()]),
             _ if screen.slug.starts_with("settings-agents") => stand_in.show_agents(),
+            _ if screen.slug.starts_with("settings-vault-topic-") => {
+                let state=screen.slug.trim_start_matches("settings-vault-topic-");
+                stand_in.show_vault();
+                stand_in.with_vault(|vault|vault.topic(state));
+                if matches!(state,"first"|"unanswered") {stand_in.hold_settings_tabs(true);}
+            },
             _ if screen.slug.starts_with("settings-vault") => {
                 use serde_json::json;
                 stand_in.show_vault();
@@ -8001,6 +8034,7 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug.ends_with("behind") { stand_in.set_lacks(&[kuvo_box::background::PAGES]); }
             },
             _ if screen.slug.starts_with("activity-list-") || screen.slug.starts_with("activity-point-") => kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW),
+            "activity-list-when-back" => kuvo::stand_in::activity_cases::set(&stand_in, "when-back", NOW),
             _ if screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::bot(&stand_in, "bot_mira", "ses_mira", NOW),
             _ if screen.slug.starts_with("activity-many") && !screen.slug.starts_with("activity-many-bot") => kuvo::stand_in::activity_many::conversation(&stand_in, "ses_signup", NOW),
             _ if screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-busy") => {
@@ -9249,6 +9283,15 @@ fn main() -> anyhow::Result<()> {
                     cx.update_window(any, |_, window, _| window.refresh())?;
                     cx.run_until_parked();
                 }
+            }
+            if screen.slug=="settings-vault-topic-unanswered" {
+                cx.advance_clock(kuvo::settings::UNANSWERED);
+                cx.run_until_parked();
+            }
+            if matches!(screen.slug,"settings-vault-topic-first"|"settings-vault-topic-slow") {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
             }
             // Catch the working label at the bright part of its pulse.
             if screen.slug == "group-chat-live" {

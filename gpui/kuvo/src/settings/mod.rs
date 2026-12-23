@@ -26,6 +26,7 @@ mod rows;
 mod search;
 pub mod shortcuts;
 pub mod sign_in;
+mod vault;
 pub mod vault_sheets;
 
 use std::{collections::HashMap, time::Duration};
@@ -246,6 +247,7 @@ pub struct SettingsView {
     /// Only the current Overview read can put a permission warning above the cached page.
     /// The tab open that hasn't been read yet, and how its wait stands.
     tab_wait: Option<(String, Waiting)>,
+    refresh_after_write: bool,
     /// The tab open, followed while it's shown (where the box streams).
     tab_follow: Option<(String, Follow<Followed<kuvo_box::settings_pages::Tab>>)>,
     /// Rows whose change was answered, busy until the whole tab is read again.
@@ -549,6 +551,7 @@ impl SettingsView {
             pages: HashMap::new(),
             tabs_read: Default::default(),
             tab_wait: None,
+            refresh_after_write: false,
             tab_follow: None,
             awaiting_tab: Vec::new(),
             fresh: Default::default(),
@@ -1030,6 +1033,7 @@ impl SettingsView {
     /// alone is the computer shown's.
     pub fn set_place(&mut self, key: &str, cx: &mut Context<Self>) {
         let before = self.place();
+        self.expanded.retain(|key| !key.starts_with("row-item-"));
         // (A list open to pick from goes with any move, what was picked with it.)
         let top = self.picking.take().map_or_else(|| self.list.logical_scroll_top(), |picking| picking.from());
         self.scrolled.insert(before.clone(), top);
@@ -1083,6 +1087,7 @@ impl SettingsView {
 
     /// What follows a move to another place, from `before`.
     fn placed(&mut self, before: String, cx: &mut Context<Self>) {
+        if self.place() != before { self.stop_tab(); }
         if self.reveal.as_ref().is_some_and(|(place, _)| *place != self.place()) {
             self.reveal = None;
         }
@@ -1189,7 +1194,7 @@ impl SettingsView {
         let sections = self.listed().unwrap_or_default();
         if side == Side::Yours {
             // (Permissions is only what a box describes: none while it has none to describe.)
-            let shown = |topic: &str| topic != "permissions" || self.listed().is_none() || layout::shared_on(topic).any(|id| sections.iter().any(|section| section.id == id));
+            let shown = |topic: &str| !matches!(topic, "permissions" | "vault") || self.listed().is_none() || layout::shared_on(topic).any(|id| sections.iter().any(|section| section.id == id));
             return rows::YOURS
                 .iter()
                 .filter(|listed| shown(listed.id))
@@ -1247,14 +1252,8 @@ impl SettingsView {
                 rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, tray: &self.tray, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: self.notification_settings.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
             }
             Drawn::Described => match self.pages.get(&entry.id) {
-                Some(Reading::Ready(page)) if entry.id == "vault" && let Some(said) = self.old_sign_ins.as_ref().filter(|_| self.old_sign_ins_here()) => {
-                    let mut blocks = described::blocks(page, &self.drawing(&entry.id));
-                    // COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
-                    // (After what waits for you: the 0.7 card, then the shelves.)
-                    let at = blocks.iter().position(|block| !matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key.starts_with("row-ask-")))).unwrap_or(blocks.len());
-                    blocks.insert(at, old_sign_ins::block(said));
-                    blocks
-                }
+                Some(Reading::Ready(page)) if entry.id == "vault" => self.vault_blocks(page),
+                Some(Reading::Ready(page)) if entry.id == "browser" => self.browser_blocks(page),
                 // COMPAT(2027-06-23): a box from before Storage could make room. What it takes there is
                 // still worth seeing; the old ways to clear it are gone from this app.
                 Some(Reading::Ready(page)) if entry.id == "storage" && self.client.as_ref().is_some_and(|client| !client.advertises("settings.room")) => {
@@ -1301,7 +1300,7 @@ impl SettingsView {
         }
         let mut blocks = entry.sections.iter().flat_map(|section| {
             let mut blocks = self.blocks(section);
-            if let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() {
+            if section.id != "vault" && let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() {
                 *label = section.title.clone();
             }
             blocks
@@ -1547,14 +1546,19 @@ impl SettingsView {
             (_, Some(_)) if let Some(line) = unreached.clone() => items.push(Item::Unreached(line)),
             // A tab read whole, not read yet: one quiet line (nothing its first moment); no answer,
             // Try Again. Never part of it.
+            (_, Some(entry)) if entry.id=="vault" && self.tab_waiting(&entry.id)==Some(Waiting::Reading) => {
+                items.push(Item::Title(entry.title));
+                items.push(Item::Note {key:"settings-tab-reading".into(),words:"Reading this computer’s Vault…".into(),busy:true,warning:false});
+            }
             (_, Some(entry)) if embed && self.tab_waiting(&entry.id) == Some(Waiting::Reading) => items.push(Item::Asking),
             (_, Some(entry)) if let Some(waiting) = self.tab_waiting(&entry.id) => match waiting {
                 Waiting::Reading => items.push(Item::Note { key: "settings-tab-reading".into(), words: "Reading…".into(), busy: true, warning: false }),
-                Waiting::Unanswered => items.push(Item::Unanswered { title: format!("{name} didn’t answer"), words: format!("Its {} settings couldn’t be read in time.", entry.title) }),
+                Waiting::Unanswered => items.push(Item::Unanswered { title: format!("{name} didn’t answer"), words: format!("Still waiting for {}. Kuvo will show it when it arrives.", entry.title) }),
                 Waiting::Failed(why) => items.push(Item::Unanswered { title: format!("{}’s {} couldn’t be read", name, entry.title), words: why }),
             },
             (_, Some(entry)) => {
-                if self.side == Side::Yours {
+                let vault_heading = entry.id == "vault" && matches!(self.pages.get("vault"),Some(Reading::Ready(page)) if page.row("items").is_some_and(|items|!items.empty_actions.is_empty() || items.add.as_ref().is_some_and(|a|!a.menu.is_empty())));
+                if self.side == Side::Yours && !vault_heading {
                     items.push(Item::Title(entry.title.clone()));
                 }
                 if let [section] = entry.sections.as_slice()
@@ -2018,6 +2022,7 @@ impl SettingsView {
 
     /// Reads the computer shown again, afresh (a follow under way is started again).
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.contains_key("tab-read") { return; }
         self.follow.clear();
         self.stop_tab();
         self.tasks.retain(|name, _| !name.starts_with("follow-"));
@@ -2286,7 +2291,8 @@ impl SettingsView {
         self.stop_unshown_follows();
         let open = self.section().to_owned();
         if self.reads_whole_tabs() {
-            if layout::tab_of("vault", None).id == open {
+            if open == "vault" {
+                self.read_section("browser", cx);
                 self.read_old_sign_ins(cx);
             }
             return self.read_tab(open, cx);
@@ -2302,6 +2308,7 @@ impl SettingsView {
     /// Follow a tab's first described section, and all of a topic's: another computer may change them.
     fn followed(&self) -> Vec<String> {
         let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == self.section()) else { return Vec::new() };
+        if entry.id == "vault" { return vec!["browser".into()]; }
         entry.sections.into_iter().filter(|section| section.drawn == Drawn::Described).take(if self.side == Side::Yours { usize::MAX } else { 1 }).map(|section| section.id).collect()
     }
 
@@ -2309,8 +2316,8 @@ impl SettingsView {
     /// the sections on this tab.
     fn stop_unshown_follows(&mut self) {
         // (A tab followed whole that isn't the one open now, and what waited for it.)
-        if self.tab_follow.as_ref().is_some_and(|(tab, _)| !self.reads_whole_tabs() || *tab != self.section)
-            || self.tab_wait.as_ref().is_some_and(|(tab, _)| !self.reads_whole_tabs() || *tab != self.section)
+        if self.tab_follow.as_ref().is_some_and(|(tab, _)| !self.reads_whole_tabs() || *tab != self.section())
+            || self.tab_wait.as_ref().is_some_and(|(tab, _)| !self.reads_whole_tabs() || *tab != self.section())
         {
             self.stop_tab();
         }
@@ -2344,21 +2351,19 @@ impl SettingsView {
     pub(crate) fn hidden(&mut self) {
         self.visible = false;
         // (A tab is followed only while it's on screen.)
-        self.tab_follow = None;
-        self.tasks.remove("tab-follow");
-        self.tasks.remove("tab-again");
+        self.stop_tab();
     }
 
     // MARK: Whole tabs (`settings.tabs`)
 
     /// The page open is a computer's tab, answered whole by its box.
     fn reads_whole_tabs(&self) -> bool {
-        self.side == Side::Computer
+        self.side == Side::Computer || self.section() == "vault"
     }
 
     /// A change to `section` is drawn once its whole tab is read again.
     fn reads_whole(&self, section: &str) -> bool {
-        self.reads_whole_tabs() && !layout::off_tabs(section)
+        self.reads_whole_tabs() && (section == "vault" || !layout::off_tabs(section))
     }
 
     /// How the tab open waits, where it's one read whole that hasn't been read yet.
@@ -2404,6 +2409,7 @@ impl SettingsView {
     /// nothing up (the page draws its wait meanwhile).
     fn ask_tab(&mut self, tab: String, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
+        if self.tasks.contains_key("tab-read") { return; }
         self.start_waiting(&tab, cx);
         let name = format!("tab-{tab}");
         if self.elsewhere() {
@@ -2417,9 +2423,15 @@ impl SettingsView {
                 None => cx.background_executor().spawn(async move { client.settings_tab(&asked) }).await,
             };
             this.update(cx, |this, cx| {
+                this.tasks.remove("tab-read");
                 if this.pending.remove(&name) && this.pending.is_empty() {
                     this.waiting_since = None;
                     this.fresh.settled();
+                }
+                // This reply can predate the write. Join all changes during
+                // the read into one fresh request before unlocking the rows.
+                if std::mem::take(&mut this.refresh_after_write) {
+                    return this.ask_tab(tab, cx);
                 }
                 this.take_tab(&tab, read, cx);
                 this.rebuild(cx);
@@ -2464,7 +2476,12 @@ impl SettingsView {
         }
         match read {
             Ok(answer) => {
+                // Older computers reported a deadline as a finished warning page.
+                // Keep any last good copy and follow again for the missing section.
+                self.tasks.remove("tab-again");
+                let legacy = answer.sections.iter().any(|page| page.timed_out);
                 for page in answer.sections {
+                    if page.timed_out { continue; }
                     self.put_page(page.id.clone(), Reading::Ready(page), cx);
                 }
                 self.tabs_read.insert(tab.to_owned());
@@ -2474,13 +2491,14 @@ impl SettingsView {
                 }
                 // Without streaming, read again when the box says, while it's on screen.
                 let following = self.tab_follow.as_ref().is_some_and(|(followed, _)| followed == tab);
-                if let (false, true, Some(after)) = (following, self.live, answer.retry_after) {
+                let retry = if legacy { Some(1000) } else { answer.retry_after.filter(|_| !following && self.live) };
+                if let Some(after) = retry {
                     let tab = tab.to_owned();
                     let task = cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(Duration::from_millis(after.max(1000))).await;
                         this.update(cx, |this, cx| {
-                            if this.visible && this.reads_whole_tabs() && this.section == tab {
-                                this.ask_tab(tab, cx);
+                            if this.visible && this.reads_whole_tabs() && this.section() == tab {
+                                if following { this.try_again_tab(cx); } else { this.ask_tab(tab, cx); }
                             }
                         })
                         .ok();
@@ -2503,6 +2521,7 @@ impl SettingsView {
 
     /// Stops reading the tab open (another computer, another tab, or off screen).
     fn stop_tab(&mut self) {
+        self.refresh_after_write = false;
         self.tab_follow = None;
         self.tab_wait = None;
         for name in ["tab-follow", "tab-read", "tab-again", "tab-unanswered"] {
@@ -2522,6 +2541,11 @@ impl SettingsView {
         } else if !matches!(self.sections, Reading::Ready(_)) && self.side == Side::Computer {
             if !self.reading_sections { self.read_sections(cx); }
         } else if self.reads_whole_tabs() {
+            if self.section() == "vault" && matches!(self.pages.get("browser"), Some(Reading::Failed(_))) {
+                self.follow.remove("browser");
+                self.tasks.remove("follow-browser");
+                self.read_section("browser", cx);
+            }
             self.try_again_tab(cx);
         } else {
             self.follow.clear();
@@ -2535,7 +2559,14 @@ impl SettingsView {
         if !self.reads_whole_tabs() {
             return;
         }
-        let tab = self.section.clone();
+        let tab = self.section().to_owned();
+        if self.tasks.contains_key("tab-read") {
+            // Rejoin this request, including its existing transport cancellation.
+            self.tab_wait = None;
+            self.start_waiting(&tab,cx);
+            self.rebuild(cx);
+            return;
+        }
         self.tab_wait = None;
         self.tab_follow = None;
         self.tasks.remove("tab-follow");
@@ -2566,6 +2597,9 @@ impl SettingsView {
     /// client's change, an agent's), where the app runs against a box that streams.
     fn read_page(&mut self, section: &str, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
+        if section == "vault" && self.section() == "vault" {
+            return self.try_again_tab(cx);
+        }
         let id = section.to_owned();
         if self.live && client.streams() && self.followed().iter().any(|id| id == section) {
             if self.follow.contains_key(section) {
@@ -2666,8 +2700,11 @@ impl SettingsView {
                 Ok(Changed::Stale { message, .. }) => self.problem = Some(message),
                 Err(error) => self.problem = Some(said(&error)),
             }
-            let tab = self.section.clone();
-            return self.ask_tab(tab, cx);
+            if self.tasks.contains_key("tab-read") {
+                self.refresh_after_write = true;
+                return;
+            }
+            return self.try_again_tab(cx);
         }
         match done {
             Ok(Changed::Done(page)) => {
@@ -2888,6 +2925,12 @@ impl SettingsView {
                     cx,
                 );
             }
+            Act::VaultAccess(open, field, mode) => {
+                self.act(*open,cx);
+                if let Some(sheet)=&self.form {
+                    sheet.update(cx,|sheet,cx|sheet.pick(&field,Value::String(mode),cx));
+                }
+            }
             Act::Form { at, action, form } => self.open_form(at, action, (*form).clone(), cx),
             Act::Code { at, action } => {
                 let key = described::key(&at.row);
@@ -2952,6 +2995,14 @@ impl SettingsView {
                 }
             }
             Act::Expand(key) => {
+                if key.starts_with("row-item-") {
+                    if self.expanded.contains(&key) {
+                        self.scroll_back=self.scrolled.get(&self.place()).copied();
+                    } else {
+                        self.scrolled.insert(self.place(),self.list.logical_scroll_top());
+                    }
+                    self.list.scroll_to(gpui::ListOffset::default());
+                }
                 if self.expanded.contains(&key) {
                     self.expanded.retain(|open| *open != key);
                 } else {
@@ -3313,8 +3364,7 @@ impl SettingsView {
                 None => Ok(()),
             }, |this, done, cx| {
                 if let Err(error) = &done { this.problem = Some(said(error)); }
-                let tab = this.section.clone();
-                this.ask_tab(tab, cx);
+                this.try_again_tab(cx);
             }, cx);
             cx.notify();
         }));

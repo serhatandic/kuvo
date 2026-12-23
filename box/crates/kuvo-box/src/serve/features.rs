@@ -58,6 +58,7 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_engine::FEATURES);
     features.push(kuvo_peers::memory_read::FEATURE);
     features.push(kuvo_peers::owner_read::FEATURE);
+    features.push(kuvo_peers::at_computer::FEATURE);
     features.push(kuvo_peers::project_link::FEATURE);
     features.push(kuvo_work::work::placements::STARTABLE);
     features.push(kuvo_work::work::placements::bring_back::FEATURE);
