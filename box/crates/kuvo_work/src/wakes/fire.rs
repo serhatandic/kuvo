@@ -464,7 +464,7 @@ impl<R: Reach> Round<'_, R> {
                 },
             };
             let went = waits || self.reach.deliver(&recipient, &wake.name, &note, summary).await.is_ok();
-            let kind = if repeating {
+            let kind = if wake.every().is_some() {
                 kuvo_telemetry::catalog::RoutineKind::Repeating
             } else {
                 kuvo_telemetry::catalog::RoutineKind::OneOff

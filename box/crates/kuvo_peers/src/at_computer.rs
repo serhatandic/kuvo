@@ -67,9 +67,9 @@ enum Word {
 struct Said {
     #[serde(flatten)]
     word: Word,
-    /// Its clock's seconds east of UTC.
-    #[serde(default)]
-    offset: i32,
+    /// Its clock's seconds east of UTC, where it gave them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offset: Option<i32>,
 }
 
 /// The last word of this computer and of each other one, kept across restarts.
@@ -106,10 +106,15 @@ struct Other {
 /// since; one that was in use as it was lost, or whose app closed, leaves it open from then on, for
 /// a day at most. One that's connected and can't say leaves it open now.
 fn combine(own: Option<Said>, others: impl IntoIterator<Item = Other>, now: Millis) -> (Presence, Option<Millis>) {
-    let mut latest: Option<(Millis, i32, bool)> = None;
+    let mut latest: Option<(Millis, Option<i32>, bool)> = None;
+    // The clock of the one last heard of that gave it, for one that didn't.
+    let mut clock: Option<(Millis, i32)> = None;
     let mut open_now = false;
     let mut away = false;
-    let mut see = |at: Millis, offset: i32, known: bool| {
+    let mut see = |at: Millis, offset: Option<i32>, known: bool| {
+        if let Some(offset) = offset.filter(|_| clock.is_none_or(|(before, _)| at > before)) {
+            clock = Some((at, offset));
+        }
         // (At the same moment, not knowing wins.)
         if latest.is_none_or(|(before, _, was_known)| (at, !known) > (before, !was_known)) {
             latest = Some((at, offset, known));
@@ -117,7 +122,7 @@ fn combine(own: Option<Said>, others: impl IntoIterator<Item = Other>, now: Mill
     };
     let own = own.map(|said| Other { said: Some(said), link: Link::Connected { fresh: true } });
     for other in own.into_iter().chain(others) {
-        let offset = other.said.map_or(0, |said| said.offset);
+        let offset = other.said.and_then(|said| said.offset);
         match (other.said.map(|said| said.word), other.link) {
             (Some(Word::Here), Link::Connected { fresh: true }) => return (Presence::Here, None),
             (Some(Word::NoApp), _) => {}
@@ -137,6 +142,7 @@ fn combine(own: Option<Said>, others: impl IntoIterator<Item = Other>, now: Mill
     if !known && now < settled {
         return (Presence::Unknown, Some(settled));
     }
+    let offset = offset.or(clock.map(|(_, offset)| offset)).unwrap_or_default();
     (Presence::Away { since: since.min(now), offset }, None)
 }
 
@@ -158,7 +164,7 @@ impl State {
     /// This computer's word as it counts now.
     fn own(&self) -> Option<Said> {
         if self.silent_app && self.apps.is_empty() {
-            return Some(Said { word: Word::Unknown, offset: self.kept.own.map_or(0, |said| said.offset) });
+            return Some(Said { word: Word::Unknown, offset: self.kept.own.and_then(|said| said.offset) });
         }
         match self.kept.own {
             // (From before the box started: nobody has said it's still so.)
@@ -196,8 +202,8 @@ struct Inner {
     state: Mutex<State>,
     /// Something this computer says changed.
     changed: watch::Sender<u64>,
-    /// The last change the others were sent.
-    told: watch::Sender<u64>,
+    /// The last change passed on, and whether every other computer that's there was sent it.
+    told: watch::Sender<(u64, bool)>,
     presence: watch::Sender<Presence>,
     clock: crate::setup_lists::Clock,
 }
@@ -232,7 +238,7 @@ impl AtComputer {
         Self(Arc::new(Inner {
             state: Mutex::new(state),
             changed: watch::channel(0).0,
-            told: watch::channel(0).0,
+            told: watch::channel((0, false)).0,
             presence: watch::channel(Presence::Unknown).0,
             clock,
         }))
@@ -320,7 +326,7 @@ impl AtComputer {
                     Some("unknown") => Word::Unknown,
                     _ => return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say here, away or unknown.")),
                 };
-                let offset = whole("offset").and_then(|offset| i32::try_from(offset).ok()).filter(|offset| offset.abs() < 86_400).unwrap_or_default();
+                let offset = whole("offset").and_then(|offset| i32::try_from(offset).ok()).filter(|offset| offset.abs() < 86_400);
                 let app = given["app"].as_str().unwrap_or_default();
                 let revision = here
                     .say(app, Said { word, offset })
@@ -329,7 +335,7 @@ impl AtComputer {
                 let told = match word {
                     Word::Away { .. } => {
                         let mut told = here.0.told.subscribe();
-                        tokio::time::timeout(TELL_WITHIN, told.wait_for(|told| *told >= revision)).await.is_ok_and(|told| told.is_ok())
+                        tokio::time::timeout(TELL_WITHIN, told.wait_for(|(told, _)| *told >= revision)).await.is_ok_and(|told| told.is_ok_and(|told| told.1))
                     }
                     _ => false,
                 };
@@ -353,10 +359,11 @@ impl AtComputer {
             let revision = *changed.borrow_and_update();
             links.look(&view, relay.is_some(), now);
             self.own_app(*app_lines.borrow_and_update() > 0, &mut silent_since, now, &mut due);
-            if let Some(relay) = &relay {
-                self.tell(relay, &view, &mut links, now, &mut due).await;
-            }
-            self.0.told.send_if_modified(|told| std::mem::replace(told, revision) != revision);
+            let sent = match &relay {
+                Some(relay) => self.tell(relay, &view, &mut links, now, &mut due).await,
+                None => view.roster.members.is_empty(),
+            };
+            self.0.told.send_if_modified(|told| std::mem::replace(told, (revision, sent)) != (revision, sent));
             self.answer(&view, &links, now, &mut due);
             tokio::select! {
                 changed = changed.changed() => if changed.is_err() { break },
@@ -393,7 +400,7 @@ impl AtComputer {
             *silent_since = None;
             if std::mem::take(&mut state.silent_app) && !open {
                 // (An older app closed: from here on it isn't known.)
-                let offset = state.kept.own.map_or(0, |said| said.offset);
+                let offset = state.kept.own.and_then(|said| said.offset);
                 state.set(Said { word: Word::Closed { since: now }, offset });
             }
             return;
@@ -407,10 +414,12 @@ impl AtComputer {
         }
     }
 
-    async fn tell(&self, relay: &RelayHandle, view: &View, links: &mut Links, now: Millis, due: &mut Due) {
+    /// Whether each that's there has been sent this computer's word.
+    async fn tell(&self, relay: &RelayHandle, view: &View, links: &mut Links, now: Millis, due: &mut Due) -> bool {
         if !view.relay_connected {
-            return;
+            return view.roster.members.is_empty();
         }
+        let mut all = true;
         let own = self.state().own();
         for member in &view.roster.members {
             let id = encode(&member.key);
@@ -418,6 +427,7 @@ impl AtComputer {
             let Some(link) = links.0.get_mut(&id).filter(|link| link.lost.is_none()) else { continue };
             if link.retry.is_some_and(|at| at > now) {
                 due.at(link.retry.unwrap_or_default());
+                all = false;
                 continue;
             }
             let ask = !link.fresh && !link.asked;
@@ -435,8 +445,10 @@ impl AtComputer {
             } else {
                 link.retry = Some(now.saturating_add(GRACE));
                 due.at(now.saturating_add(GRACE));
+                all = false;
             }
         }
+        all
     }
 
     fn take(&self, links: &mut Links, id: String, given: &Value, now: Millis) {
@@ -451,7 +463,7 @@ impl AtComputer {
             (Some(Word::Closed { since }), Word::Closed { since: again }) => (since - again).abs() < 5_000,
             (before, word) => before == Some(word),
         };
-        if !same {
+        if !same || state.kept.others.get(&id).map(|said| said.offset) != Some(said.offset) {
             state.kept.others.insert(id, said);
             state.save();
         }
@@ -583,7 +595,9 @@ fn wire(own: Option<Said>, now: Millis) -> Value {
     let mut words = json!({ "state": state });
     if let Some(since) = since {
         words["for"] = json!(now.saturating_sub(since).max(0));
-        words["offset"] = json!(own.map_or(0, |said| said.offset));
+    }
+    if let Some(offset) = own.and_then(|said| said.offset) {
+        words["offset"] = json!(offset);
     }
     if matches!(word, Word::Away { left: true, .. }) {
         words["left"] = json!(true);
@@ -601,7 +615,7 @@ fn unwire(given: &Value, now: Millis) -> Option<Said> {
         // (Or something a newer Kuvo says.)
         _ => Word::Unknown,
     };
-    let offset = given["offset"].as_i64().and_then(|offset| i32::try_from(offset).ok()).unwrap_or_default();
+    let offset = given["offset"].as_i64().and_then(|offset| i32::try_from(offset).ok()).filter(|offset| offset.abs() < 86_400);
     Some(Said { word, offset })
 }
 

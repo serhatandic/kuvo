@@ -303,7 +303,7 @@ pub(crate) async fn verb_in<F: Future<Output = Option<PathBuf>>>(
                 return Err("Add a note for yourself: what to do when they're back.".into());
             }
             let folder = made().await?;
-            let (id, again) = super::back::add(&folder, summary.as_deref(), &note).map_err(|Said(words)| words)?;
+            let (id, again) = super::back::add(&folder, summary.as_deref(), &note).await.map_err(|Said(words)| words)?;
             Ok(if again {
                 format!("Your note was added to the wake-up you already have for that ({id}).")
             } else {

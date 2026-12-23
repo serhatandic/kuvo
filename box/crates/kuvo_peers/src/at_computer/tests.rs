@@ -7,7 +7,7 @@ const HOUR: Millis = 60 * MINUTE;
 const ISTANBUL: i32 = 3 * 3600;
 
 fn said(word: Word) -> Option<Said> {
-    Some(Said { word, offset: ISTANBUL })
+    Some(Said { word, offset: Some(ISTANBUL) })
 }
 fn away(ago: Millis) -> Option<Said> {
     said(Word::Away { since: NOW - ago, left: false })
@@ -56,6 +56,16 @@ fn one_that_hasnt_connected_for_days_doesnt_keep_it_unknown() {
 }
 
 #[test]
+fn since_is_by_the_persons_clock_whichever_computer_it_comes_from() {
+    let days = 3 * 24 * HOUR;
+    let passed_on = |word| unwire(&wire(said(word), NOW), NOW);
+    // Lost while in use: when it was is by the clock it gave as it said "here".
+    assert_eq!(answer(None, &[there(Some(Said { word: Word::Away { since: NOW - days - HOUR, left: false }, offset: None })), lost(passed_on(Word::Here), days)]), since(days));
+    // One that never said, or gave no clock: by the clock of the one that did.
+    assert_eq!(answer(away(days + HOUR), &[lost(None, days)]), since(days));
+}
+
+#[test]
 fn an_app_closed_or_that_doesnt_say_is_not_known() {
     assert_eq!(answer(said(Word::Closed { since: NOW - MINUTE }), &[]), Presence::Unknown);
     assert_eq!(answer(away(HOUR), &[there(said(Word::Closed { since: NOW - MINUTE }))]), Presence::Unknown);
@@ -75,12 +85,12 @@ fn a_server_where_the_app_never_ran_doesnt_count() {
 
 #[test]
 fn between_computers_only_the_state_and_how_long_go() {
-    let there = Said { word: Word::Away { since: NOW - HOUR, left: true }, offset: ISTANBUL };
+    let there = Said { word: Word::Away { since: NOW - HOUR, left: true }, offset: Some(ISTANBUL) };
     let words = wire(Some(there), NOW);
     assert_eq!(words, json!({ "state": "away", "for": HOUR, "offset": ISTANBUL, "left": true }));
     // Its clock is a day ahead of this one's: the length is what's kept.
     assert_eq!(unwire(&words, NOW - 24 * HOUR).unwrap().word, Word::Away { since: NOW - 25 * HOUR, left: true });
-    assert_eq!(wire(said(Word::Here), NOW), json!({ "state": "here" }));
+    assert_eq!(wire(said(Word::Here), NOW), json!({ "state": "here", "offset": ISTANBUL }));
     assert_eq!(wire(None, NOW), json!({ "state": "none" }));
     assert_eq!(unwire(&json!({ "state": "asleep" }), NOW).unwrap().word, Word::Unknown);
     assert!(unwire(&json!("here"), NOW).is_none());

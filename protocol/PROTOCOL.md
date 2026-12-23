@@ -570,7 +570,8 @@ sent to the box that lists `to`.
   and again only when that changes: here, away since the last input (locked, asleep, or unused for
   `idleAfter` ms), or unknown where the system doesn't say. What it said counts only while it
   follows; `left` marks a session or computer that's ending, which stands with the app closed. Post
-  "away" before the computer sleeps, and wait for the answer: the others have been sent it by then.
+  "away" before the computer sleeps, and wait for the answer: it comes once the others were sent it
+  (`told`), or after a moment.
 - **Between computers.** `atComputer: {state, for?, offset?, left?, ask?}` goes on a change, and once as
   two computers connect (`ask` wants the other's back). `for` is how long ago in ms, never a clock's time.
 - **The answer.** One computer in use is enough. One lost while in use, or whose app closed, makes it

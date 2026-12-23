@@ -503,7 +503,7 @@
     },
     "POST kuvo/at-computer/app": {
       "area": "box",
-      "description": "Whether the person is at this computer, said by its app only when it changes: here, away (since, Unix ms; left as the session or the computer ends), closed (the app is quitting) or unknown (this system doesn't say). offset is the clock's seconds east of UTC. Away is answered once this computer's others were sent it, or after a moment, so it goes out before the computer sleeps. 404 for an app that isn't following."
+      "description": "Whether the person is at this computer, said by its app only when it changes: here, away (since, Unix ms; left as the session or the computer ends) or unknown (this system doesn't say). offset is the clock's seconds east of UTC. Away is answered once this computer's others were sent it, or after a moment (told: whether each that's there was), so it goes out before the computer sleeps. 404 for an app that isn't following."
     },
     "POST kuvo/attention/answered": {
       "area": "box",

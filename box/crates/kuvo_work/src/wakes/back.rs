@@ -32,8 +32,11 @@ pub(super) fn waits(name: &str) -> bool {
 }
 
 /// Keeps one in `folder`: its name, and whether its note was added to the one there already.
-pub(super) fn add(folder: &Path, summary: Option<&str>, note: &str) -> Result<(String, bool), Said> {
+/// (Never while those that wait are given their time: the note would go twice, or be lost.)
+pub(super) async fn add(folder: &Path, summary: Option<&str>, note: &str) -> Result<(String, bool), Said> {
     let kept_in = |_: io::Error| Said(format!("Couldn't keep it in {}.", folder.display()));
+    let _firing = lock(folder, ".firing", Duration::from_secs(5)).await
+        .map_err(|_| Said("A wake-up is being sent. Try again in a moment.".into()))?;
     let wakes = folder.join("wakes");
     let waiting = names(&wakes);
     if let Some(name) = waiting.iter().find(|name| waits(name)) {
@@ -78,6 +81,11 @@ pub(super) enum Step {
 }
 
 impl Return {
+    /// Those that went couldn't be held: it's tried again.
+    fn not_held(&mut self) {
+        self.went = true;
+    }
+
     pub(super) fn see(&mut self, presence: Presence, now: i64) -> Step {
         match presence {
             Presence::Away { since, .. } => {
@@ -129,12 +137,14 @@ impl Wakes {
                 Step::Wait => {}
                 Step::At(at) => again = Some(at - now_ms),
                 step => {
+                    let holds = step == Step::Hold;
                     let moved = if step == Step::Send { self.send_waiting().await } else { self.hold_again().await };
                     match moved {
                         Ok(true) => self.changed(),
                         Ok(false) => {}
                         Err(error) => {
                             eprintln!("Kuvo could not wake those that wait for you: {error}");
+                            if holds { back.not_held(); }
                             again = Some(5_000);
                         }
                     }
@@ -286,7 +296,7 @@ mod tests {
         let home = Home::new();
         let sessions = ["ses_a", "ses_b", "ses_c", "ses_held"];
         for session in sessions {
-            add(&home.folder(session), Some("Which database?"), "Ask which database").unwrap();
+            add(&home.folder(session), Some("Which database?"), "Ask which database").await.unwrap();
         }
         std::fs::write(home.folder("ses_held").join("paused"), "archived").unwrap();
         assert!(home.wakes.send_waiting().await.unwrap());
@@ -310,13 +320,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_note_added_as_you_come_back_waits_for_the_next_time() {
+        let home = Home::new();
+        let folder = home.folder("ses_a");
+        let (name, _) = add(&folder, None, "Ask which database").await.unwrap();
+        // The return holds the lock while it gives each its time.
+        let returning = lock(&folder, ".firing", Duration::ZERO).await.unwrap();
+        let adding = tokio::spawn({
+            let folder = folder.clone();
+            async move { add(&folder, None, "Ask about the logo").await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let wakes = folder.join("wakes");
+        let went = wakes.join(name.replace(&WHEN_BACK.to_string(), "1800000000"));
+        std::fs::rename(wakes.join(&name), &went).unwrap();
+        drop(returning);
+        let (next, again) = adding.await.unwrap().unwrap();
+        assert!(!again && next != name);
+        assert_eq!((text(&went), text(&wakes.join(&next))), ("Ask which database".into(), "Ask about the logo".into()));
+    }
+
+    #[test]
+    fn one_that_couldnt_be_held_is_tried_again() {
+        let mut back = Return::default();
+        back.see(away(NOW), NOW + 5 * MINUTE);
+        assert_eq!(back.see(Presence::Here, NOW + 60 * MINUTE), Step::Send);
+        assert_eq!(back.see(away(NOW + 61 * MINUTE), NOW + 61 * MINUTE), Step::Hold);
+        back.not_held();
+        assert_eq!(back.see(away(NOW + 61 * MINUTE), NOW + 62 * MINUTE), Step::Hold);
+        assert_eq!(back.see(away(NOW + 61 * MINUTE), NOW + 63 * MINUTE), Step::Wait);
+    }
+
+    #[tokio::test]
     async fn a_conversation_keeps_one_with_every_note() {
         let home = Home::new();
         let folder = home.folder("ses_a");
-        let (name, again) = add(&folder, None, "Ask which database").unwrap();
+        let (name, again) = add(&folder, None, "Ask which database").await.unwrap();
         assert!(!again && waits(&name));
-        assert_eq!(add(&folder, None, "Ask about the logo").unwrap(), (name.clone(), true));
-        assert_eq!(add(&folder, None, "Ask about the logo").unwrap(), (name.clone(), true));
+        assert_eq!(add(&folder, None, "Ask about the logo").await.unwrap(), (name.clone(), true));
+        assert_eq!(add(&folder, None, "Ask about the logo").await.unwrap(), (name.clone(), true));
         assert_eq!(text(&folder.join("wakes").join(&name)), "Ask which database\nAsk about the logo");
         assert_eq!(super::super::next_wake(home.wakes.roots()), None, "nothing is due for it");
         assert!(!super::super::fire::wanted_by(home.wakes.roots(), now()));

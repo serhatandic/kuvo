@@ -247,6 +247,17 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    // run/at-computer.json: each computer's last word is said again as they connect.
+    DataDeclaration {
+        kind: "personAtComputer",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::Regenerate,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Whether the person is at a computer"],
+        shared: None,
+        external: None,
+    },
     DataDeclaration {
         kind: "usageDataRunState",
         owner: Authority::Fixed(Owner::LocalComputer),
