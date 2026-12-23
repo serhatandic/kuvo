@@ -72,7 +72,7 @@ impl Workspace {
     }
 
     /// "Show all" under a session's first sub-sessions. Folding it goes back to the first ones.
-    pub(crate) fn show_all_subs(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn show_all_subs(&mut self, id: &str, cx: &mut Context<Self>) {
         self.unfolded.insert(id.to_owned(), true);
         cx.notify();
     }

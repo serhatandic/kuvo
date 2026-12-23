@@ -292,7 +292,9 @@ fn a_started_session_shows_only_under_its_starter(cx: &mut TestAppContext) {
     assert!(!shown(cx, "session-project-ses_started") && !shown(cx, "session-chat-ses_menu"));
     point_at(cx, ROW);
     assert!(says(cx, ARROW, "Show 4 sub-sessions"));
-    // Its new reply is said by the row over it.
+    // Finished, with nothing its box calls new (it's its starter's, and didn't answer you): quiet.
+    assert!(!["NeedsYou", "AtWork", "New"].iter().any(|mark| shown(cx, &format!("under-{mark}-{LEAD}"))));
+    // A new one is said by the row over it.
     stand_in.set_facts("ses_started", |facts| facts["unread"] = json!(NOW - MINUTE));
     read(&workspace, cx);
     assert!(shown(cx, &format!("under-New-{LEAD}")));

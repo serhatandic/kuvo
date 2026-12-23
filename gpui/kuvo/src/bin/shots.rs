@@ -1491,12 +1491,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "subs-unfolded", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded) },
     Screen { slug: "subs-unfolded-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded_pointer) },
     Screen { slug: "subs-twelve", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded) },
-    Screen { slug: "subs-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_chat) },
+    Screen { slug: "subs-chat", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_chat) },
     Screen { slug: "subs-narrow-rest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "subs-narrow-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_pointer) },
     Screen { slug: "subs-narrow-unfolded", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_unfolded) },
     Screen { slug: "subs-arrow", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "subs-crowded", width: 1280., height: 1100., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-full", width: 1280., height: 1500., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "subs-full-thirty", width: 1280., height: 2100., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_all) },
     // #5606: a subagent's line under its unfolded conversation, at work as its box says, and only
     // holding a command it left running (not at work: no spinner).
     Screen { slug: "sidebar5606-subagent-at-work", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(subs_signup) },
@@ -5746,6 +5748,7 @@ fn stage_subs(stand_in: &StandIn, slug: &str) {
     match slug {
         "subs-working" | "subs-unfolded" | "subs-unfolded-pointer" | "subs-narrow-unfolded" => busy("ses_sub_retry"),
         "subs-crowded" => crowd(stand_in),
+        "subs-full" | "subs-full-thirty" => full(stand_in),
         "subs-waiting" => stand_in.set_facts("ses_sub_retry", |facts| facts["asked"] = serde_json::json!(ago(4.))),
         "subs-reply" => stand_in.unread("ses_sub_retry", ago(4.)),
         "subs-pinned" | "subs-pinned-pointer" => stand_in.set_facts(lead, |facts| facts["pinned"] = serde_json::json!(true)),
@@ -5779,6 +5782,44 @@ fn crowd(stand_in: &StandIn) {
     stand_in.add_sub_session("ses_dark", "ses_sub_posts", "Check every page in the dark", ago(1.), serde_json::json!({ "running": true }));
     stand_in.add_sub_session("ses_price", "ses_sub_plans", "Compare three plan layouts", ago(2.), none());
     row("ses_sub_customers", "api", "List the customers on the old plan", 1., serde_json::json!({ "line": ["ses_billing"] }));
+}
+
+/// The crowded list with more of everything: more projects, a session with one sub-session and one
+/// with thirty, one at work, two that wait on you, new replies, and titles longer than the sidebar.
+fn full(stand_in: &StandIn) {
+    crowd(stand_in);
+    let ago = |hours: f64| NOW - hours * 3_600_000.;
+    let tasks = [
+        "Count requests in Redis", "Read the retry header", "Log every dropped call", "Name the error codes", "Check the time zones",
+        "Try it with no network", "Add the missing index", "Tidy the test names", "Update the API guide",
+        "Compare how three other payment services sign, retry and give up on a webhook that never answers",
+    ];
+    for ix in 0..27 {
+        let at_work = ix == 3;
+        stand_in.add_sub_session("ses_webhook", &format!("ses_full{ix}"), tasks[ix % tasks.len()], ago(3. + ix as f64), serde_json::json!({ "running": at_work }));
+    }
+    for (project, name, titles) in [
+        ("payments", "Payments", ["Send a receipt after each payment", "Refund a half-used month and say on the invoice how the amount was worked out"]),
+        ("docs", "Docs", ["Rewrite the quick start", "Check every link"]),
+        ("infra", "Infra", ["Move the backups to another region", "Rotate the old keys"]),
+        ("design", "Design", ["Icons for the new menu", "Colours that read well in the dark"]),
+    ] {
+        let folder = format!("/Users/sam/Projects/{project}");
+        stand_in.add_project(&folder, name);
+        for (ix, title) in titles.iter().enumerate() {
+            stand_in.add_sub_session("ses_webhook", &format!("ses_{project}{ix}"), title, ago(5. + 20. * ix as f64), serde_json::json!({ "kind": "project", "project": folder, "directory": folder }));
+        }
+        stand_in.add_sub_session(&format!("ses_{project}1"), &format!("ses_{project}_sub"), "Look for what’s there already", ago(26.), serde_json::json!({}));
+    }
+    // One a session started waits on you (on top, in Needs You), and a subagent of another.
+    let docs = "/Users/sam/Projects/docs";
+    stand_in.add_sub_session("ses_docs0", "ses_docs_ask", "Pick the first example", ago(0.2), serde_json::json!({ "kind": "project", "project": docs, "directory": docs, "line": ["ses_docs0"], "asked": ago(0.2) }));
+    stand_in.set_facts("ses_infra_sub", |facts| facts["asked"] = serde_json::json!(ago(0.3)));
+    stand_in.unread("ses_design_sub", ago(1.));
+}
+fn subs_all(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.toggle_subs("ses_webhook", cx);
+    workspace.show_all_subs("ses_webhook", cx);
 }
 fn subs_pointer(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { rest_on(workspace, "ses_webhook", cx) }
 fn subs_unfolded(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { workspace.toggle_subs("ses_webhook", cx) }
