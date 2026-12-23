@@ -23,6 +23,13 @@ pub struct Suggestions {
 }
 
 impl Suggestions {
+    /// Compare the same bounded first line that we keep, regardless of case and punctuation.
+    pub fn declined(&self, what: &str) -> bool {
+        let key = |line: &str| line.chars().take(LONGEST).filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        let given = key(what);
+        self.not.iter().any(|old| key(old) == given)
+    }
+
     /// `what` is one more thing no bot is wanted for.
     pub fn never(&mut self, what: &str) {
         let what: String = what.chars().take(LONGEST).collect();
@@ -55,6 +62,11 @@ mod tests {
         for at in 0..60 { kept.never(&format!("thing {at}")); }
         kept.never("thing 30");
         assert_eq!((kept.not.len(), kept.not.first().unwrap().as_str(), kept.not.last().unwrap().as_str()), (50, "thing 10", "thing 30"));
+        assert!(kept.declined("  THING    30!"));
+        assert!(!kept.declined("thing 31 extra"));
+        let long = "long ".repeat(80);
+        kept.never(&long);
+        assert!(kept.declined(&long));
         kept.after_all("thing 30");
         assert!(!kept.not.contains(&"thing 30".to_owned()));
         assert_eq!(checked(&json!({ "off": true })), Some(json!({ "off": true, "at": 0, "not": [] })));

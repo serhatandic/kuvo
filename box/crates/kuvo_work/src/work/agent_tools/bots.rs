@@ -5,7 +5,7 @@
 //! card reaches it, in every approval mode.
 
 use http::StatusCode;
-use kuvo_engine::folded;
+use kuvo_engine::{ProposalPress, folded};
 use kuvo_peers::{calls::BOTS_FEATURE, directory::Member};
 use kuvo_server::Refusal;
 use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, Named, Offered, ProposalKind, Row, Style, View, refused_text};
@@ -233,6 +233,7 @@ impl Work {
         let (work, mut changed, mut sessions) = (self.clone(), self.list.changes(), self.sessions.clone());
         tokio::spawn(async move {
             let mut seen = None;
+            let mut preferences = work.suggestions.as_ref().map(|settings| settings.subscribe());
             loop {
                 let open: Vec<Value> = {
                     let asking: std::collections::BTreeSet<String> = proposals.waiting().borrow().iter().map(|ask| ask.session.clone()).collect();
@@ -258,6 +259,12 @@ impl Work {
                 }
                 let wait = std::time::Duration::from_millis(limit.map_or(0, |ends| ends.saturating_sub(kuvo_store::now_ms_u64()) + 500));
                 tokio::select! {
+                    _ = async {
+                        match &mut preferences {
+                            Some(changes) => { let _ = changes.changed().await; }
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => proposals.changed(),
                     heard = changed.changed() => if heard.is_err() { return },
                     heard = sessions.changed_beyond_moments() => if !heard { return },
                     () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkOfferEnd, wait), if limit.is_some() => {},
@@ -528,11 +535,16 @@ impl Work {
             Ok(kept) => kept,
             Err(why) => return said(why),
         };
-        // (Counted first: with their main computer away nothing is shown, not one from each computer.)
-        kept.at = kuvo_store::now_ms_u64();
-        if !matches!(settings.set_bot_suggestions(&kept).await, Ok(true)) { return said(LATER); }
         let bots = members(&draft.payload);
         let jobs: Vec<String> = bots.iter().map(|bot| first_line(bot["plan"]["job"]["details"].as_str().unwrap_or_default())).collect();
+        let what = jobs.join(" ");
+        // new_subject helps with paraphrases. The computer always checks the actual jobs.
+        if jobs.iter().chain([&what]).any(|job| kept.declined(job)) {
+            return said("Not shown. The user doesn't want a bot suggested for this. Don't mention it.");
+        }
+        let before = kept.clone();
+        kept.at = kuvo_store::now_ms_u64();
+        if !matches!(settings.set_bot_suggestions(&before, &kept).await, Ok(true)) { return said(LATER); }
         let step = proposals.done_at_once(asker(caller), AtOnce {
             kind: KIND,
             title: SUGGESTED.into(),
@@ -542,7 +554,7 @@ impl Work {
             show: Some("Show Me"),
             changes: Vec::new(),
             open: None,
-            payload: json!({ "do": "suggest", "what": jobs.join(" "), "card": {
+            payload: json!({ "do": "suggest", "what": what, "jobs": jobs, "card": {
                 "payload": draft.payload, "key": draft.key, "title": draft.title, "declined": draft.declined, "declinedWords": draft.declined_words,
             } }),
         });
@@ -556,9 +568,9 @@ impl Work {
         }
     }
 
-    async fn suggestion_pressed(&self, payload: &Value, show: bool) -> Result<Offered, Refusal> {
+    async fn suggestion_pressed(&self, payload: &Value, action: ProposalPress) -> Result<Offered, Refusal> {
         let no = payload["no"] == true;
-        if show {
+        if action == ProposalPress::Show {
             if no { return Err(Refusal::new(StatusCode::CONFLICT, "You said no to this. Press Undo first.")); }
             let card = &payload["card"];
             let words = |key: &str| card[key].as_str().unwrap_or_default().to_owned();
@@ -569,14 +581,20 @@ impl Work {
                 quiet: false, reason: None, payload: plan,
             }));
         }
+        let decline = action == ProposalPress::Undo;
+        if decline == no { return Ok(Offered::Stays(payload.clone())); }
         let unread = || Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "That couldn’t be kept just now. Try again.");
         let settings = self.suggestions.as_ref().ok_or_else(unread)?;
         let mut kept = settings.bot_suggestions().ok_or_else(unread)?;
-        let what = payload["what"].as_str().unwrap_or_default();
-        if no { kept.after_all(what) } else { kept.never(what) }
-        settings.set_bot_suggestions(&kept).await?;
+        if kept.off { return Err(unread()); }
+        let before = kept.clone();
+        let jobs = payload["jobs"].as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(&payload["what"]));
+        for what in jobs.iter().filter_map(Value::as_str) {
+            if decline { kept.never(what) } else { kept.after_all(what) }
+        }
+        settings.set_bot_suggestions(&before, &kept).await?;
         let mut now = payload.clone();
-        now["no"] = json!(!no);
+        now["no"] = json!(decline);
         Ok(Offered::Stays(now))
     }
 
@@ -1186,8 +1204,12 @@ impl ProposalKind for BotProposals {
         Box::pin(self.0.undo_change(payload))
     }
 
-    fn offered<'a>(&'a self, payload: &'a Value, show: bool) -> Later<'a, Result<Offered, Refusal>> {
-        Box::pin(self.0.suggestion_pressed(payload, show))
+    fn offers_enabled(&self) -> bool {
+        self.0.suggestions.as_ref().and_then(|settings| settings.bot_suggestions()).is_some_and(|kept| !kept.off)
+    }
+
+    fn offered<'a>(&'a self, payload: &'a Value, action: ProposalPress) -> Later<'a, Result<Offered, Refusal>> {
+        Box::pin(self.0.suggestion_pressed(payload, action))
     }
 
     fn past(&self, payload: &Value) -> Option<String> {

@@ -180,8 +180,9 @@ pub async fn change(
             let on = value.as_bool().ok_or_else(|| bad("Give it as on or off."))?;
             let usage = &ctx.settings.usage;
             let mut kept = usage.bot_suggestions().ok_or_else(|| refused(StatusCode::SERVICE_UNAVAILABLE, "This setting couldn’t be read. Try again."))?;
+            let before = kept.clone();
             kept.off = !on;
-            usage.set_bot_suggestions(&kept).await?;
+            usage.set_bot_suggestions(&before, &kept).await?;
         }
         Section::Conversations => {
             let bot = match at["id"].as_str() {

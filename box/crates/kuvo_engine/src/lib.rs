@@ -99,7 +99,7 @@ pub use agent_sessions::{
 pub use sessions::SIDE_OF;
 pub use attachment_retention::{AttachmentRead, AttachmentSource, AttachmentVisitor};
 pub use external_asks::{
-    AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
+    ProposalPress, AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,
 };
 pub use led_session::{AfterSwitch, LedQueue, PickedModel, same_agent};

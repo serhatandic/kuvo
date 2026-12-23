@@ -109,7 +109,7 @@ pub struct Records {
     pub again: Rc<dyn Fn(&str, &mut App)>,
     /// What was done at once and can be taken back, or offered; or what its line says since it can't.
     pub undos: Rc<HashMap<String, TakesBack>>,
-    pub undo: Rc<dyn Fn(&str, &mut App)>,
+    pub undo: Rc<dyn Fn(&str, bool, &mut App)>,
     /// Puts what was only offered on a card.
     pub see: Rc<dyn Fn(&str, &mut App)>,
     /// Opens what one made ("skill:release-checklist").
@@ -128,6 +128,7 @@ pub(crate) fn changed(record: &ProposalRecord, records: Option<&Records>, whole:
     let id = SharedString::from(format!("changed-{}", record.id));
     let lead = record.look.as_ref().map_or_else(|| AskLead::from(icon(&record.kind)), |look| AskLead::face(crate::areas::bot_face(&record.id, look, LEAD)));
     let undo = records.and_then(|records| records.undos.get(&record.id)).filter(|_| !record.undone);
+    if record.show.is_some() && undo.is_none() { return div().into_any_element(); }
     let past = undo.and_then(|undo| undo.past.as_ref());
     let mut card = AskFrame::new(id.clone(), lead, record.title.clone()).line(Some(past.unwrap_or(&record.words).clone()));
     let placed = |part: &str, button: Button| {
@@ -152,9 +153,10 @@ pub(crate) fn changed(record: &ProposalRecord, records: Option<&Records>, whole:
         (Some(_), Some(words)) => {
             let (take_back, which) = (records.undo.clone(), record.id.clone());
             let offer = record.show.as_ref().filter(|_| past.is_none());
+            let restore = record.show.is_some() && past.is_some();
             let take = Button::new(SharedString::from(format!("{id}-undo")), words.clone()).size(ButtonSize::Small);
             let take = if record.show.is_some() { take.ghost() } else { take.outlined() };
-            card = card.end(placed("undo", take.loading(pressed && offer.is_none()).in_place().on_click(move |_, _, cx| take_back(&which, cx))));
+            card = card.end(placed("undo", take.loading(pressed && offer.is_none()).in_place().on_click(move |_, _, cx| take_back(&which, restore, cx))));
             if let Some(words) = offer {
                 let (see, which) = (records.see.clone(), record.id.clone());
                 card = card.end(placed("show", Button::new(SharedString::from(format!("{id}-show")), words.clone()).outlined().size(ButtonSize::Small)

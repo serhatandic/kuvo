@@ -46,9 +46,9 @@ impl ProposalKind for Shelf {
         })
     }
 
-    fn offered<'a>(&'a self, payload: &'a Value, show: bool) -> Later<'a, Result<Offered, Refusal>> {
+    fn offered<'a>(&'a self, _payload: &'a Value, action: ProposalPress) -> Later<'a, Result<Offered, Refusal>> {
         Box::pin(async move {
-            Ok(if show { Offered::Card(Desk::draft("Milk")) } else { Offered::Stays(json!({ "no": payload["no"] != true })) })
+            Ok(if action == ProposalPress::Show { Offered::Card(Desk::draft("Milk")) } else { Offered::Stays(json!({ "no": action == ProposalPress::Undo })) })
         })
     }
 
@@ -348,7 +348,7 @@ async fn done_at_once_is_undone_once_and_only_from_its_conversation() {
     let id = changed["id"].as_str().unwrap();
     assert_eq!(changed["undo"], "Undo");
     assert!(desk.cards().await.is_empty(), "nothing waits for an answer");
-    let undo = async |session: &str| desk.proposals.undo(session, id).await.map_err(|refusal| refusal.status());
+    let undo = async |session: &str| desk.proposals.press(session, id, ProposalPress::Undo).await.map_err(|refusal| refusal.status());
 
     assert_eq!(undo("ses_b").await, Err(StatusCode::NOT_FOUND));
     *desk.shelf.refuses.lock().unwrap() = Some("Changed since.");
@@ -380,17 +380,19 @@ async fn an_offer_waits_for_no_answer_and_opens_a_card_once_its_wanted() {
     assert!(desk.cards().await.is_empty());
     let says = || desk.proposals.takes_back("ses_a");
     assert_eq!(says(), [json!({ "id": id })]);
-    assert!(desk.proposals.undo("ses_a", id).await.is_ok());
+    assert!(desk.proposals.press("ses_a", id, ProposalPress::Undo).await.is_ok());
     assert_eq!(says(), [json!({ "id": id, "past": "Not again", "undo": "Undo" })]);
-    assert!(desk.proposals.undo("ses_a", id).await.is_ok());
+    assert!(desk.proposals.press("ses_a", id, ProposalPress::Undo).await.is_ok());
+    assert_eq!(says(), [json!({ "id": id, "past": "Not again", "undo": "Undo" })]);
+    assert!(desk.proposals.press("ses_a", id, ProposalPress::Restore).await.is_ok());
     assert_eq!(says(), [json!({ "id": id })]);
-    assert_eq!(desk.proposals.show("ses_b", id).await.unwrap_err().status(), StatusCode::NOT_FOUND);
-    assert!(desk.proposals.show("ses_a", id).await.is_ok());
+    assert_eq!(desk.proposals.press("ses_b", id, ProposalPress::Show).await.unwrap_err().status(), StatusCode::NOT_FOUND);
+    assert!(desk.proposals.press("ses_a", id, ProposalPress::Show).await.is_ok());
     assert_eq!(desk.cards().await.len(), 1);
     assert!(says().is_empty(), "its line has nothing left to press");
     // What was done at once can't be put on a card.
     let done = desk.proposals.done_at_once(Asker { session: "ses_a".into(), ..Asker::default() }, AtOnce {
         kind: "note", title: "The note".into(), words: "Changed.".into(), look: None, undo: "Undo", show: None, changes: Vec::new(), open: None, payload: json!({ "was": "old" }),
     }).unwrap();
-    assert!(desk.proposals.show("ses_a", done["id"].as_str().unwrap()).await.is_err());
+    assert!(desk.proposals.press("ses_a", done["id"].as_str().unwrap(), ProposalPress::Show).await.is_err());
 }

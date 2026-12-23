@@ -256,7 +256,7 @@ impl State {
             return Some((200, json!({})));
         }
         if ask == SUGGESTION {
-            return Some(self.suggestion_pressed(session, body["answer"] == "show"));
+            return Some(self.suggestion_pressed(session, &body["answer"]));
         }
         if body["answer"] == "undo" {
             return Some(self.taken_back(session, ask));
@@ -279,17 +279,17 @@ impl State {
     }
 
     /// A suggested bot is put on its card, or the person says no to it, or takes that back.
-    fn suggestion_pressed(&mut self, session: &str, show: bool) -> (u16, Value) {
+    fn suggestion_pressed(&mut self, session: &str, answer: &Value) -> (u16, Value) {
         let undos = self.undos.entry(session.to_owned()).or_default();
         let Some(at) = undos.iter().position(|undo| undo["id"] == SUGGESTION) else {
             return (404, json!({ "message": "It isn’t here any more." }));
         };
-        if show {
+        if answer == "show" {
             undos.remove(at);
             let card = super::shown::complete(session, 0, ask(Proposal::Bot, session));
             self.asks.entry(session.to_owned()).or_default().push(card);
         } else {
-            undos[at] = if undos[at].get("past").is_some() { json!({ "id": SUGGESTION }) } else { json!({ "id": SUGGESTION, "past": "Kuvo won’t suggest this again", "undo": "Undo" }) };
+            undos[at] = if answer == "restore" { json!({ "id": SUGGESTION }) } else { json!({ "id": SUGGESTION, "past": "Kuvo won’t suggest this again", "undo": "Undo" }) };
         }
         self.told(session, Followed::Asks);
         (200, json!({}))

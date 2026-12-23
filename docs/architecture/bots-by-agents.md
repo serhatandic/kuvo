@@ -58,7 +58,9 @@ is an ordinary card.
 (`AtOnce::show`) with Show Me and No, Thanks, and Show Me proposes the bot as it was planned. The
 box decides whether it's shown: once in seven days, never while it's switched off (a computer's Settings › Agents ›
 Conversations), and never for what the person said no to, which the agent is told before it may ask about
-something new. That's kept with the setup's display settings (`botSuggestions`,
+something new. The computer checks each job’s first line against saved refusals even when the agent
+reports a new subject. Switching suggestions off withdraws open offers. The preference and refusals
+are kept with the setup’s display settings (`botSuggestions`,
 `kuvo_setup::bot_suggestions`), so all their computers count together, and with the main computer away
 nothing is shown.
 

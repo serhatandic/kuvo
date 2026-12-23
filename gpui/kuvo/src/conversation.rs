@@ -1689,8 +1689,9 @@ impl ConversationView {
     }
 
     /// Takes back what an agent did at once: its line then says how it is again.
-    fn take_back(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.answer_record(id, kuvo_box::asks::Answer::undo(), cx);
+    fn take_back(&mut self, id: &str, restore: bool, cx: &mut Context<Self>) {
+        use kuvo_box::asks::Answer;
+        self.answer_record(id, if restore { Answer::Again { answer: "restore" } } else { Answer::undo() }, cx);
     }
 
     /// Puts what an agent offered on a card, over the message box.
@@ -3078,7 +3079,7 @@ impl Render for ConversationView {
                         undos: this.undos.clone(),
                         undo: Rc::new({
                             let view = list_view.downgrade();
-                            move |id: &str, cx: &mut App| { view.update(cx, |this, cx| this.take_back(id, cx)).ok(); }
+                            move |id: &str, restore, cx: &mut App| { view.update(cx, |this, cx| this.take_back(id, restore, cx)).ok(); }
                         }),
                         see: Rc::new({
                             let view = list_view.downgrade();

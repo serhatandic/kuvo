@@ -1209,10 +1209,16 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 return Ok(RouteReply::json::<200>(reply::Status200 {}));
             }
             // (Something an agent did at once, or offered: its step has these.)
-            if given["answer"] == "undo" || given["answer"] == "show" {
+            let press = match given["answer"].as_str() {
+                Some("undo") => Some(crate::ProposalPress::Undo),
+                Some("restore") => Some(crate::ProposalPress::Restore),
+                Some("show") => Some(crate::ProposalPress::Show),
+                _ => None,
+            };
+            if let Some(action) = press {
                 crate::consent::live(&here, &call.request.caller, &call.cancel, [&session, &session])?;
                 let asks = here.external_asks.as_ref().ok_or_else(gone)?;
-                if given["answer"] == "show" { asks.show(&session, &ask).await? } else { asks.undo(&session, &ask).await? }
+                asks.press(&session, &ask, action).await?;
                 return Ok(RouteReply::json::<200>(reply::Status200 {}));
             }
             // (An answer in the chat, by its message: the person changes it.)

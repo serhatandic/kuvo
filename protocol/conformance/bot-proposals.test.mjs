@@ -536,10 +536,14 @@ test("a suggested bot is one line, once a week at most, and never again once the
   assert.equal((await press(line.id, "undo")).status, 200);
   assert.deepEqual(await d.undos(), [{ id: line.id, past: "Kuvo won’t suggest this again", undo: "Undo" }]);
   assert.deepEqual((await now()).not, ["Watch the release board and tell me what slipped."]);
+  await press(line.id, "undo"); // A second No, Thanks from a computer still showing the line.
+  assert.deepEqual((await now()).not, ["Watch the release board and tell me what slipped."]);
   assert.notEqual((await press(line.id, "show")).status, 200);
   await aWeekLater();
   assert.match((await suggest())[0].text, /doesn't want a bot suggested for:\n- Watch the release board/);
-  assert.equal((await press(line.id, "undo")).status, 200);
+  assert.match((await suggest({ new_subject: true, name: "Different", job: JOB.toUpperCase() }))[0].text, /doesn't want/);
+  assert.equal((await press(line.id, "restore")).status, 200);
+  await press(line.id, "restore");
   assert.deepEqual([(await now()).not, await d.undos()], [[], [{ id: line.id }]], "taken back");
 
   assert.equal((await press(line.id, "show")).status, 200);
@@ -549,6 +553,32 @@ test("a suggested bot is one line, once a week at most, and never again once the
   assert.deepEqual(d.bots(), [], "only Create makes it");
   assert.equal((await d.yes(card)).status, 200);
   assert.equal(d.bots().length, 1);
+});
+
+test("a claimed new subject cannot reoffer a refused job alone or in a team", { timeout: 180000 }, async t => {
+  const d = await desk(t);
+  const kept = "kuvo/agents/api/kuvo/usage/settings";
+  const not = [JOB.split("\n")[0]];
+  assert.equal((await d.call("PUT", kept, { botSuggestions: { off: false, at: 1, not } }, app)).status, 200);
+  const offer = { new_subject: true, suggest: "Another Monday." };
+  const [single, team] = await d.agent(propose(offer), ["bot_propose", { ...offer, bots: [TEAM[1], TEAM[0]] }]);
+  assert.deepEqual(await d.undos(), []);
+  for (const result of [single, team]) assert.match(result.text, /doesn't want/);
+  assert.equal((await d.call("GET", kept, undefined, app)).json.data.settings.botSuggestions.at, 1);
+  const [fresh] = await d.agent(propose({ ...offer, ...TEAM[2] }));
+  assert.match(fresh.text, /^Shown as one line/);
+});
+
+test("switching off suggestions withdraws an open offer and refuses an old Show Me", { timeout: 180000 }, async t => {
+  const d = await desk(t);
+  await d.agent(propose({ suggest: "Three Mondays in a row." }));
+  const [line] = await d.step();
+  const route = "kuvo/settings/conversations";
+  const row = (await d.call("GET", route, undefined, app)).json.groups.flatMap(group => group.rows).find(row => row.id === "suggest-bots");
+  assert.equal((await d.call("PATCH", route, { row: row.id, was: row.revision, value: false }, app)).status, 200);
+  assert.deepEqual(await d.undos(), []);
+  assert.notEqual((await d.answer(line, { answer: "show" })).status, 200);
+  assert.deepEqual(await d.cards(), []);
 });
 
 test("a bot keeping or clearing its own job offers Undo in its conversation", { timeout: 200000 }, async t => {

@@ -372,9 +372,9 @@ fn a_suggested_bot_is_one_line_until_the_person_wants_it(cx: &mut TestAppContext
     desk.click(&format!("{line}-show"));
     desk.read();
     assert!(desk.shows("proposal-accept"), "its card");
-    assert!(desk.shows(line) && !desk.shows(&format!("{line}-undo")) && !desk.shows(&format!("{line}-show")), "the line has said its part");
+    assert!(!desk.shows(line), "a withdrawn offer doesn't leave its suggestion in the chat");
     let sent: Vec<Value> = desk.stand_in.seen_at("POST", &format!("kuvo/sessions/{CHAT}/asks/prp_suggest")).into_iter().map(|seen| seen.body.unwrap()).collect();
-    assert_eq!(sent, vec![json!({ "answer": "undo" }), json!({ "answer": "undo" }), json!({ "answer": "show" })]);
+    assert_eq!(sent, vec![json!({ "answer": "undo" }), json!({ "answer": "restore" }), json!({ "answer": "show" })]);
 }
 
 /// A team is one card with a row each: one left out isn't in the yes, whose words count along. A

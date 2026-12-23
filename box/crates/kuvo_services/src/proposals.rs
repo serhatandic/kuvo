@@ -20,7 +20,7 @@ use std::{
 
 use http::StatusCode;
 use kuvo_agents::file_change::file_change;
-use kuvo_engine::{Engine, ExternalAsk, ExternalAskKind, ExternalCard, ExternalDecision, ExternalWaiting, LateAnswer};
+use kuvo_engine::{Engine, ExternalAsk, ExternalAskKind, ExternalCard, ExternalDecision, ExternalWaiting, LateAnswer, ProposalPress};
 use kuvo_server::{DispatchRequest, Refusal};
 use kuvo_store::now_ms;
 use serde::{Deserialize, Serialize};
@@ -63,8 +63,11 @@ pub trait ProposalKind: Send + Sync {
     fn undo<'a>(&'a self, _payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async { Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)) })
     }
+    /// Whether open offers should still appear in this conversation.
+    fn offers_enabled(&self) -> bool { true }
+
     /// The person's press on what was only offered (`AtOnce::show`): to see it, or the other one.
-    fn offered<'a>(&'a self, _payload: &'a Value, _show: bool) -> Later<'a, Result<Offered, Refusal>> {
+    fn offered<'a>(&'a self, _payload: &'a Value, _action: ProposalPress) -> Later<'a, Result<Offered, Refusal>> {
         Box::pin(async { Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)) })
     }
     /// Why what was done at once can't be taken back now, where that's known: something else
@@ -542,17 +545,8 @@ impl Proposals {
         Ok(kept_card(&record, &view, shown))
     }
 
-    /// The person takes back what was done at once. Its conversation hears it as an answer.
-    pub async fn undo(&self, session: &str, id: &str) -> Result<(), Refusal> {
-        self.press(session, id, false).await
-    }
-
-    /// The person wants to see what was offered: it's on a card from then on.
-    pub async fn show(&self, session: &str, id: &str) -> Result<(), Refusal> {
-        self.press(session, id, true).await
-    }
-
-    async fn press(&self, session: &str, id: &str, show: bool) -> Result<(), Refusal> {
+    /// The action the person saw on the step. A repeated dismissal is still a dismissal.
+    pub async fn press(&self, session: &str, id: &str, action: ProposalPress) -> Result<(), Refusal> {
         let gone = || Refusal::new(StatusCode::NOT_FOUND, NO_UNDO);
         let tail = id.strip_prefix("prp_").filter(|tail| !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_alphanumeric())).ok_or_else(gone)?;
         if !self.0.applying.lock().expect("proposals").insert(id.to_owned()) {
@@ -562,14 +556,15 @@ impl Proposals {
         let tail = tail.to_owned();
         let file = self.0.folder.join(format!("und_{tail}.json"));
         let mut record = kuvo_store::files::read_json::<Record>(&file).ok().flatten()
-            .filter(|record| record.version == VERSION && record.session == session && (record.offer || !show)).ok_or_else(gone)?;
+            .filter(|record| record.version == VERSION && record.session == session && (record.offer || action == ProposalPress::Undo)).ok_or_else(gone)?;
         let proposals = self.clone();
         // (It goes on if their app goes away meanwhile.)
         tokio::spawn(async move {
             let _claim = claim;
             let kind = proposals.kind(&record.kind).ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, UNREAD))?;
             if record.offer {
-                match kind.offered(&record.payload, show).await? {
+                if !kind.offers_enabled() { return Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)); }
+                match kind.offered(&record.payload, action).await? {
                     Offered::Stays(payload) => {
                         record.payload = payload;
                         let _writing = proposals.0.writing.lock().expect("proposals");
@@ -606,10 +601,12 @@ impl Proposals {
     /// What was done at once in `session` and can still be taken back, by its id; and, of what
     /// can't any more, what its line says instead. An offer they said no to has both.
     pub fn takes_back(&self, session: &str) -> Vec<Value> {
-        self.undos().into_iter().filter(|(_, record)| record.session == session).map(|(_, record)| {
-            let past = self.kind(&record.kind).and_then(|kind| kind.past(&record.payload));
+        self.undos().into_iter().filter(|(_, record)| record.session == session).filter_map(|(_, record)| {
+            let kind = self.kind(&record.kind);
+            if record.offer && kind.as_ref().is_none_or(|kind| !kind.offers_enabled()) { return None; }
+            let past = kind.and_then(|kind| kind.past(&record.payload));
             let undo = (record.offer && past.is_some()).then_some("Undo");
-            filled(json!({ "id": record.id, "past": past, "undo": undo }))
+            Some(filled(json!({ "id": record.id, "past": past, "undo": undo })))
         }).collect()
     }
 

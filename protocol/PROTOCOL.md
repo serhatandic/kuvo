@@ -834,7 +834,9 @@ Once undone, the conversation carries an answered card with the same `id` and `u
 stand where the change was said, and it isn't drawn a second time.
 One with `show` was only offered (a bot an agent suggests): nothing was done. `show` offers
 `{answer:"show"}`, which puts it on a card, and `undo` is the no. After a no its entry in `undos` has
-`past` and `undo` together: `undo` then takes the no back.
+`past` and `undo` together. Send `{answer:"restore"}` to undo that refusal. Repeating either action
+leaves the decision unchanged. Hide an offer without a current entry in `undos`, including when
+suggestions are switched off.
 If `suggestedItem` names a current choice ID, show its choices with `suggestedTitle` first.
 Picking an item only reveals its choices. Consent always requires an explicit answer.
 A Vault card can offer inline entry alongside existing choices. Draw `addApiKey` for API keys

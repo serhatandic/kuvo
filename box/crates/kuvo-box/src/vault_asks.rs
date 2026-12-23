@@ -149,12 +149,8 @@ impl ExternalAsks for VaultAsks {
         self.proposals.reopen(session, id)
     }
 
-    fn undo<'a>(&'a self, session: &'a str, id: &'a str) -> AskResult<'a, ()> {
-        Box::pin(self.proposals.undo(session, id))
-    }
-
-    fn show<'a>(&'a self, session: &'a str, id: &'a str) -> AskResult<'a, ()> {
-        Box::pin(self.proposals.show(session, id))
+    fn press<'a>(&'a self, session: &'a str, id: &'a str, action: kuvo_engine::ProposalPress) -> AskResult<'a, ()> {
+        Box::pin(self.proposals.press(session, id, action))
     }
 
     fn takes_back(&self, session: &str) -> Vec<serde_json::Value> {
