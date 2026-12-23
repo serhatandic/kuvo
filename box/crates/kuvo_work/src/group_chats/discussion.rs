@@ -1063,6 +1063,7 @@ impl GroupChat {
         )?;
         self.name = open.name;
         self.purpose = Some(open.purpose);
+        self.asked_of = open.asked.then(|| call.member.clone());
         self.item = open
             .item
             .map(|number| host.item(&call, number))
@@ -1224,6 +1225,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         name: "New Group Chat".into(),
         item: None,
         purpose: None,
+        asked_of: None,
         created_at: now,
         updated_at: now,
         revision: 0,
@@ -1254,6 +1256,7 @@ pub fn page(group_chat: &GroupChat, reader: &MemberId, after: u64) -> ReadPage {
     let eligible = rules::eligible(group_chat);
     ReadPage {
         group_chat: group_chat.group_chat.clone(),
+        name: Some(group_chat.name.clone()),
         revision: group_chat.revision,
         state: group_chat.state,
         purpose: group_chat.purpose.clone(),

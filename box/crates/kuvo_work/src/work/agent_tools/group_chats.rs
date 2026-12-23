@@ -12,8 +12,8 @@ impl Work {
         let _ = self.group_chats.set(Arc::downgrade(service));
     }
 
-    pub fn group_chat_voice(&self, store: kuvo_agents::session_store::SessionStore) -> voice::GroupChatVoice {
-        voice::GroupChatVoice::new(self.clone(), self.list.engine().clone(), store)
+    pub fn group_chat_voice(&self) -> voice::GroupChatVoice {
+        voice::GroupChatVoice::new(self.clone(), self.list.engine().clone())
     }
 
     pub(crate) async fn group_chat_conversation(&self, member: &MemberId) -> Reply<String> {
@@ -238,14 +238,17 @@ impl Work {
         if let ToolOutcome::Said { sequence } = receipt.outcome
             && let Some(source) = self.list.engine().agent_source()
         {
-            let _ = source
-                .mark_row(
-                    &conversation,
-                    &prompt,
-                    "groupChatPosted",
-                    json!({"groupChat":receipt.group_chat,"sequence":sequence}),
-                )
-                .await;
+            let post = json!({"groupChat":receipt.group_chat,"sequence":sequence});
+            let rows = self.list.engine().turn_prompts(&conversation).await.unwrap_or_default();
+            let mut posts = rows
+                .iter()
+                .find(|row| row["id"] == prompt)
+                .and_then(|row| row["metadata"]["kuvo"]["groupChatPosted"].as_array().cloned())
+                .unwrap_or_default();
+            if !posts.contains(&post) {
+                posts.push(post);
+                let _ = source.mark_row(&conversation, &prompt, "groupChatPosted", posts.into()).await;
+            }
         }
         Ok(receipt)
     }
@@ -261,7 +264,7 @@ impl Work {
         let session = session.ok_or_else(denied)?;
         let engine = self.list.engine();
         let input = Value::Object(args.clone());
-        let tool: GroupChatTool = serde_json::from_value(json!({"name": name, "arguments":input}))?;
+        let mut tool: GroupChatTool = serde_json::from_value(json!({"name": name, "arguments":input}))?;
         let active = engine
             .active_tool(session, name, &input)
             .await
@@ -298,6 +301,9 @@ impl Work {
             .ok_or_else(denied)?;
         let first = prompts.last().ok_or_else(denied)?;
         let prompt = first["id"].as_str().ok_or_else(denied)?.to_owned();
+        if let GroupChatTool::GroupChatOpen(open) = &mut tool {
+            open.asked &= prompts.iter().any(persons);
+        }
         let mut work_source = None;
         let grant = match &tool {
             GroupChatTool::GroupChatOpen(open) => {
@@ -387,6 +393,12 @@ impl Work {
             tool,
         })
     }
+}
+
+/// The person wrote it. `person` says so; older rows are read as they always were.
+fn persons(row: &Value) -> bool {
+    row["metadata"]["kuvo"]["person"].as_bool()
+        .unwrap_or_else(|| kuvo_store::message_origin::persons_word(row))
 }
 
 /// Pin names and aliases before the actor reserves a member. The destination

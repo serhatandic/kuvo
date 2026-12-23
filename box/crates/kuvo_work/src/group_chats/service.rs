@@ -380,17 +380,18 @@ impl GroupChats {
                 }
                 (key.computer.clone(), MailKind::Cancel { key })
             }
-            Effect::Card { member, result } => {
+            Effect::Card { member, result, tell } => {
                 let result = group_chat.recorded(&result).map(|r| r.result.clone());
+                let tell = tell.then(|| group_chat.name.clone());
                 let peer = self.destination(&member).await?;
                 if peer == self.here() {
                     self.0
                         .voice
-                        .inform(group_chat.group_chat.clone(), member, result)
+                        .inform(group_chat.group_chat.clone(), member, tell.zip(result))
                         .await?;
                     return self.confirm(&group_chat.group_chat, delivery).await;
                 }
-                // A remote admission places the initial, silent group chat reference.
+                // A remote admission lets its member know the chat.
                 let Some(result) = result else {
                     return self.confirm(&group_chat.group_chat, delivery).await;
                 };
@@ -400,6 +401,7 @@ impl GroupChats {
                         group_chat: group_chat.group_chat.clone(),
                         member,
                         result,
+                        tell,
                     },
                 )
             }
@@ -445,6 +447,7 @@ fn prompt_page(group_chat: &GroupChat, grant: &Grant) -> ReadPage {
     let (rows, more) = view::page(group_chat, after);
     let leader = grant.key.member == MemberId::Bot(group_chat.leader.clone());
     ReadPage {
+        name: Some(group_chat.name.clone()),
         group_chat: group_chat.group_chat.clone(),
         revision: group_chat.revision,
         state: group_chat.state,

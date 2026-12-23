@@ -989,6 +989,7 @@ impl GroupChats {
                             group_chat,
                             member,
                             result,
+                            ..
                         } = &j.mail.body
                         else {
                             return false;
@@ -1020,11 +1021,12 @@ impl GroupChats {
                 group_chat,
                 member,
                 result,
+                tell,
             } if group_chat.host == sender => {
                 self.require_owner(member, &self.here())?;
                 self.0
                     .voice
-                    .inform(group_chat.clone(), member.clone(), Some(result.clone()))
+                    .inform(group_chat.clone(), member.clone(), tell.clone().map(|name| (name, result.clone())))
                     .await?;
                 Ok(ack)
             }

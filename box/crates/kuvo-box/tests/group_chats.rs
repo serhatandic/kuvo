@@ -279,7 +279,7 @@ impl Voice for Script {
     fn cancel(&self, _: GrantKey) -> Pending<'_, ()> {
         Box::pin(async { Ok(()) })
     }
-    fn inform(&self, _: GroupChatRef, _: MemberId, _: Option<GroupChatResult>) -> Pending<'_, ()> {
+    fn inform(&self, _: GroupChatRef, _: MemberId, _: Option<(String, GroupChatResult)>) -> Pending<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -925,6 +925,7 @@ async fn a_cancel_arriving_before_the_grant_still_fences_it_after_reopening_the_
         };
         let page = ReadPage {
             group_chat,
+            name: None,
             revision: 7,
             state: GroupChatState::Discussing,
             purpose: None,

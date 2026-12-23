@@ -79,6 +79,7 @@ impl Agent {
             .await?;
         if row["metadata"]["kuvo"]["groupChatGrant"].is_object()
             || row["metadata"]["kuvo"]["groupChatTask"].is_string()
+            || row["metadata"]["kuvo"]["groupResult"].is_object()
         {
             self.messages.send((id.into(), row)).unwrap();
         }
@@ -436,7 +437,7 @@ impl Machine {
         .unwrap();
         queue.load(Default::default()).await.unwrap();
         work.attach_start_link(queue.start_link());
-        let group_chats = resident::open(root, &peers, &work, &queue, store, engine.clone())
+        let group_chats = resident::open(root, &peers, &work, &queue, engine.clone())
             .await
             .unwrap();
         (
@@ -632,28 +633,9 @@ impl Machine {
         assert!(saved.grant.is_none());
         result
     }
-    async fn card(&self, session: &str, r: &GroupChatRef, closed: bool) -> Value {
-        let mut changed = self.agent.store.message_changes();
-        loop {
-            changed.borrow_and_update();
-            let cards = self
-                .agent
-                .recent(session, 100)
-                .await
-                .unwrap()
-                .into_iter()
-                .filter(|row| row["metadata"]["kuvo"]["groupChat"] == json!(r))
-                .collect::<Vec<_>>();
-            assert!(cards.len() <= 1);
-            if let Some(row) = cards.first()
-                && row["metadata"]["kuvo"]["groupChatResult"].is_string() == closed
-            {
-                assert!(row["metadata"]["kuvo"].get("news").is_none());
-                assert!(!row["text"].as_str().unwrap().is_empty());
-                return row.clone();
-            }
-            changed.changed().await.unwrap()
-        }
+    /// Everyone was told the result, and nothing of it is still on its way.
+    async fn delivered(&self, r: &GroupChatRef) -> GroupChat {
+        self.wait_saved(r, |chat| chat.outbox.iter().all(|d| d.status != DeliveryStatus::Pending)).await
     }
 }
 fn need(source: &str) -> Value {
@@ -713,12 +695,11 @@ async fn slow_local_and_remote_speakers_report_their_actual_turn_outcome() {
 }
 
 #[tokio::test]
-async fn brainstorm_across_models_updates_one_silent_leader_card() {
+async fn brainstorm_across_models_leaves_nothing_but_its_turns_in_each_conversation() {
     timeout(LIMIT,async{
         let (mut a,mut b,relay)=machines().await;
         let r=a.open("Offline search?",json!([{"session":BUILD},{"session":NEON},{"session":UNUSED}])).await;
         a.plan(sources()).await;
-        let first=a.card(LEAD,&r,false).await;
         a.ask(json!({"session":BUILD}),need("a")).await;
         a.say(BUILD,"Index titles.").await;
         a.ask(json!({"session":NEON}),need("b")).await;
@@ -726,9 +707,12 @@ async fn brainstorm_across_models_updates_one_silent_leader_card() {
         assert!(row["text"].as_str().unwrap().contains("Index titles."));
         assert!(a.take(LEAD).await["text"].as_str().unwrap().contains("Include tags"));
         let result=a.finish_now(json!({"summary":"Index titles and tags.","decided":[{"point":"p","text":"Index titles and tags.","why":"Train study","cites":{}}],"open":[]})).await;
-        let last=a.card(LEAD,&r,true).await;
-        assert_eq!(last["id"],first["id"]);
-        assert!(last["text"].as_str().unwrap().contains(&result.summary));
+        a.delivered(&r).await;
+        assert!(a.messages.try_recv().is_err(),"nobody asked for it, so nobody is told");
+        for row in a.agent.recent(LEAD,100).await.unwrap(){
+            assert!(row["metadata"]["kuvo"]["groupChatResult"].is_null());
+        }
+        assert_eq!(result.summary,"Index titles and tags.");
         assert!(a.agent.recent(UNUSED,10).await.unwrap().iter().all(|m|m["type"]!="user"));
         assert_eq!(b.group_chats.detail(r,0).await.unwrap().borrow().summary.state,GroupChatState::Resting);
         relay.abort()
@@ -864,6 +848,47 @@ async fn a_leader_that_plans_as_it_opens_gets_one_answer_and_hears_later_news_fr
     .unwrap()
 }
 
+#[test]
+fn the_bot_you_asked_tells_you_the_first_result_once_even_after_another_leads() {
+    let (home, r) = run_cold(async {
+        let mut a = Machine::single().await;
+        a.write_to(LEAD, "Ask the others which five features go on X.").await;
+        let r = a.call(LEAD, "group_chat_open", json!({
+            "name":"Five for X","purpose":"Which five?","asked":true,"members":[{"bot":"bot_expert"}]
+        })).await.group_chat;
+        assert_eq!(a.saved(&r).asked_of, Some(MemberId::Bot("bot_ivy".into())));
+        a.complete(LEAD).await;
+        let turn = a.take(LEAD).await;
+        let waiting = a.group_chats.detail(r.clone(), 0).await.unwrap().borrow().waiting.clone().unwrap();
+        assert!(waiting.leads);
+        let lead = json!({"action":"lead","body":{"operation":"lead","groupChat":r,"leader":"bot_expert","waiting":waiting.id}});
+        a.group_chats.client(a.here(), serde_json::from_value(lead).unwrap()).await.unwrap();
+        a.complete(LEAD).await;
+        let taken = a.take(EXPERT).await;
+        assert_eq!(taken["metadata"]["kuvo"]["groupTurn"]["name"], "Five for X");
+        assert_ne!(taken["id"], turn["id"]);
+        a.call(EXPERT, "group_chat_finish", json!({"summary":"Undo and Teams.","decided":[],"open":[]})).await;
+        a.complete(EXPERT).await;
+        let told = a.take(LEAD).await;
+        assert_eq!(told["metadata"]["kuvo"]["groupResult"]["groupChat"], json!(r));
+        assert!(told["metadata"]["kuvo"]["groupChatGrant"].is_null());
+        assert!(told["text"].as_str().unwrap().contains("Undo and Teams."));
+        let refused = a.refused(LEAD, "send_message", json!({"to":BUILD,"text":"Post them"})).await;
+        assert!(refused.contains("can't authorize"), "{refused}");
+        a.complete(LEAD).await;
+        a.delivered(&r).await;
+        (a.home, r)
+    });
+    run_cold(async {
+        let mut a = Machine::boot(home, true, false).await.0;
+        a.send(&r, "And for LinkedIn?", json!([])).await;
+        a.take(EXPERT).await;
+        a.call(EXPERT, "group_chat_finish", json!({"summary":"The same.","decided":[],"open":[]})).await;
+        assert_eq!(a.delivered(&r).await.results.len(), 2);
+        assert!(a.messages.try_recv().is_err(), "a later result is only in the chat");
+    });
+}
+
 #[tokio::test]
 async fn research_keeps_both_sources_and_the_unresolved_question() {
     timeout(LIMIT,async{
@@ -920,7 +945,7 @@ async fn vps_manager_on_mini_can_advise_but_cannot_receive_a_deploy() {
         b.say(MANAGER,"CPU usage rose with the new deployment.").await;
         a.take(LEAD).await;
         let result=a.finish_now(json!({"summary":"Investigate before deploying","decided":[],"open":[],"assignments":[{"member":{"session":BUILD},"task":"Check the screenshot"},{"member":{"bot":"bot_manager"},"task":"Deploy"}],"go":true})).await;
-        b.card(MANAGER,&r,true).await;
+        a.delivered(&r).await;
         let group_chat=a.saved(&r);
         assert!(group_chat.tasks().all(|t|t.status==TaskStatus::Proposed));
         let start=json!({"operation":"start","groupChat":r,"ask":format!("split:{}",result.id),"yes":true});
@@ -1332,6 +1357,7 @@ async fn a_task_check_waits_locally_for_the_result_before_giving_permission() {
                     body: MailKind::Result {
                         group_chat,
                         member,
+                        tell: None,
                         result: GroupChatResult {
                             id: "result".into(),
                             end: EndKind::Decided,

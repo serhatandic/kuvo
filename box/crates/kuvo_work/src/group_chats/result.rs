@@ -196,6 +196,7 @@ fn record(group_chat: &mut GroupChat, r: GroupChatResult, tasks: Vec<Task>) {
         point.stage = Stage::Record;
         point.recorded.get_or_insert_with(|| r.id.clone());
     }
+    let told = group_chat.results.is_empty().then(|| group_chat.asked_of.clone()).flatten();
     let author = Some(group_chat.leader_id());
     group_chat.post(MessageKind::Result, author, r.summary.clone())
         .result_id = Some(r.id.clone());
@@ -204,9 +205,10 @@ fn record(group_chat: &mut GroupChat, r: GroupChatResult, tasks: Vec<Task>) {
         if member.status == Admission::Joined
             && let Some(member) = member.member.clone()
         {
+            let tell = told.as_ref() == Some(&member);
             group_chat.enqueue(
                 format!("{}_card_{i}", r.id),
-                Effect::Card { member, result: r.id.clone() },
+                Effect::Card { member, result: r.id.clone(), tell },
             );
         }
     }

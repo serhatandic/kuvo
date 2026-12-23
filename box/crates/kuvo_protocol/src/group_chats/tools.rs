@@ -37,6 +37,10 @@ pub struct Open {
     pub item: Option<u64>,
     #[serde(default)]
     pub members: Vec<MemberSpec>,
+    /// The person asked for this chat, in this turn. The bridge keeps it only where that turn
+    /// holds a message they wrote.
+    #[serde(default)]
+    pub asked: bool,
 }
 
 /// A leader names a finite role once, and may fill it later.
@@ -265,6 +269,8 @@ pub struct ReaderMember {
 #[serde(rename_all = "camelCase")]
 pub struct ReadPage {
     pub group_chat: GroupChatRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub revision: u64,
     pub state: GroupChatState,
     pub purpose: Option<String>,

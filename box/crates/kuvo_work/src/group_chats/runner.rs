@@ -535,6 +535,7 @@ mod tests {
                     name: "Review".into(),
                     purpose: "Ready?".into(),
                     item: Some(418),
+                    asked: false,
                     members: serde_json::from_value(members).unwrap(),
                 }),
             }))

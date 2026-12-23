@@ -2557,7 +2557,7 @@ fn another_agents(session: &Session, kind: Kind) -> bool {
 
 /// Where the last turn of a conversation that's news to you ended: unread until you've read it.
 fn news_at(session: &Session, kind: Kind) -> Option<u64> {
-    if another_agents(session, kind) { session.time.replied } else { session.time.idle }
+    if another_agents(session, kind) { session.time.replied } else { session.time.news.or(session.time.idle) }
 }
 
 /// `turn`: its own turn runs; `left_running`: what it left running that goes on (it's at work).

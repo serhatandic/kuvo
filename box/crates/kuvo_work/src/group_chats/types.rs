@@ -228,7 +228,8 @@ pub enum Effect {
     Prompt(Grant),
     Cancel(GrantKey),
     Observe(Wait),
-    Card { member: MemberId, result: String },
+    /// `tell`: it's the bot the person asked, which tells them.
+    Card { member: MemberId, result: String, #[serde(default)] tell: bool },
     Note { item: ItemLink, result: String },
     Task(String),
 }
@@ -249,6 +250,9 @@ pub struct GroupChat {
     pub name: String,
     pub item: Option<ItemLink>,
     pub purpose: Option<String>,
+    /// Who the person asked for this chat, in that bot's own conversation. It tells them the
+    /// first result there, whoever leads by then.
+    pub asked_of: Option<MemberId>,
     pub created_at: u64,
     pub updated_at: u64,
     pub revision: u64,

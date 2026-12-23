@@ -178,6 +178,9 @@ pub enum MailKind {
         group_chat: GroupChatRef,
         member: MemberId,
         result: GroupChatResult,
+        // The chat's name, where this member tells the person who asked for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tell: Option<String>,
     },
     CheckTask {
         part: GroupChatAssignment,

@@ -7,7 +7,6 @@ use super::{
     *,
 };
 use crate::{queue, work::Work};
-use kuvo_agents::session_store::SessionStore;
 use kuvo_engine::{BoxMessage, Engine};
 use kuvo_peers::setup_lists::{Reader, ResidentPeers};
 use serde_json::json;
@@ -22,7 +21,6 @@ pub fn open<'a>(
     peers: &'a ResidentPeers,
     work: &'a Work,
     queue: &'a queue::Runtime,
-    sessions: SessionStore,
     engine: Engine,
 ) -> Pending<'a, Arc<dyn GroupChatService>> {
     Box::pin(async move {
@@ -40,7 +38,7 @@ pub fn open<'a>(
             peers.reader(),
             peers.relay_handle(),
             store.clone(),
-            Arc::new(work.group_chat_voice(sessions)),
+            Arc::new(work.group_chat_voice()),
             Some(host.clone()),
             None,
             |dispatch| Arc::new(Runner::new(store, dispatch, host)),

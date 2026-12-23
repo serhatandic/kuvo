@@ -61,11 +61,13 @@ pub trait Voice: Send + Sync {
         Box::pin(std::future::pending())
     }
     fn cancel(&self, key: GrantKey) -> Pending<'_, ()>;
+    /// Lets a member know the chat it can read and write to. `tell`: the chat's name and its
+    /// first result, for the person who asked that bot for it.
     fn inform(
         &self,
         group_chat: GroupChatRef,
         member: MemberId,
-        result: Option<GroupChatResult>,
+        tell: Option<(String, GroupChatResult)>,
     ) -> Pending<'_, ()>;
 }
 

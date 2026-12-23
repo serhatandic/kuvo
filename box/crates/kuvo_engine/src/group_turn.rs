@@ -41,10 +41,7 @@ fn start_row(rows: &[Value]) -> Option<&Value> {
     start
 }
 
-/// Kuvo's word to go on after a usage limit: the turn that stopped there is still the same one.
-pub fn goes_on(row: &Value) -> bool {
-    row["type"] == "user" && row["metadata"]["kuvo"]["goesOn"] == true
-}
+pub use kuvo_store::message_origin::goes_on;
 
 /// The first message of the turn under way at `at` (ms) in `rows` (newest first): the turns that
 /// ended before it, and those begun after its end, aren't it. None when its start is out of reach.
@@ -132,7 +129,7 @@ pub trait GroupAnswers: Send + Sync {
 // delegate. An information-only letter is no discussion: it holds nothing back.
 fn discusses(row: &Value) -> bool {
     let marks = &row["metadata"]["kuvo"];
-    row["type"] == "user" && (marks["groupChatGrant"].is_object()
+    row["type"] == "user" && (marks["groupChatGrant"].is_object() || marks["groupResult"].is_object()
         || (group_of_row(row).is_some() && marks["groupWork"] != true))
 }
 

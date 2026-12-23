@@ -545,7 +545,6 @@ pub async fn run(
             events: Default::default(),
         }))
     };
-    let group_chat_sessions = group_chats.map(|open| (open, sessions.clone()));
     // The native background-stop route uses the same attached agent-session source as bot work.
     agents::sessions::register(
         sessions,
@@ -1042,8 +1041,8 @@ pub async fn run(
             }
         });
     }
-    if let Some((open, store)) = group_chat_sessions {
-        let service = open(home, &peers, &work, &work_queue, store, engine.clone()).await;
+    if let Some(open) = group_chats {
+        let service = open(home, &peers, &work, &work_queue, engine.clone()).await;
         kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id, Some(Arc::new(engine.clone())));
     }
     let groups = if let Some(source) = engine.agent_source() {

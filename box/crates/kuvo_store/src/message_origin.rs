@@ -44,6 +44,16 @@ pub fn persons_word(row: &serde_json::Value) -> bool {
     !note.is_object() && !kuvo["groupChatGrant"].is_object() && !has_automated_opening(text)
 }
 
+/// Kuvo's word to go on after a usage limit: the turn that stopped there is still the same one.
+pub fn goes_on(row: &serde_json::Value) -> bool {
+    row["type"] == "user" && row["metadata"]["kuvo"]["goesOn"] == true
+}
+
+/// A group chat gave this turn, for its own discussion.
+pub fn groups_word(row: &serde_json::Value) -> bool {
+    row["type"] == "user" && row["metadata"]["kuvo"]["groupChatGrant"].is_object()
+}
+
 /// A proven self-edit has no deadline. Older deferred watches did not
 /// distinguish self-edits from a model verdict, so keep those quiet too.
 pub fn routine_deadline(kuvo: &serde_json::Value) -> Option<u64> {
