@@ -217,15 +217,18 @@ test("a letter to a busy Grok steers into its turn, a queued one waits, and an i
     () => "Next-step didn't interject into Grok's turn: " + JSON.stringify(lab.agents.heard().slice(-12)));
   assert.equal(interjected("Check this later.").length, 0);
   assert.equal(lab.agents.sent("session/prompt").length, 1);
-  const inbox = () => readJSON(path.join(lab.home, "agents", "sessions", "ses_busy", "agent.json")).inbox;
+  const inbox = () => readJSON(path.join(lab.home, "agents", "sessions", "ses_busy", "agent.json")).inbox ?? [];
   assert.equal(inbox().find(row => row.text.includes("Check this later."))?.delivery, "queue");
-  assert.equal(inbox().some(row => row.text.includes("Check this now.") || row.text.includes("Check this next step.")), false);
+  // Accepted interjections stay in the line until the next step shows Grok read them.
+  const steered = ["Check this now.", "Check this next step."];
+  await until(() => steered.every(text => inbox().some(row => row.text.includes(text) && row.steerReceipt?.taken)),
+    "The two letters were not marked as taken.");
   assert.equal(cancels(), 0);
   lab.agents.go("finish-first");
   const finished = await until(async () => {
     const rows = await lab.agents.rows(record, "ses_busy");
     const said = rows.flatMap(row => row.type === "assistant" ? (row.content ?? []).filter(part => part.type === "text").map(part => part.text) : []).join("\n");
-    return said.includes("Working on the letter.") && said.includes("Heard next step.") && said.includes("First task finished.") && rows;
+    return said.includes("Working on the letter.") && said.includes("Heard next step.") && said.includes("First task finished.") && rows.some(row => row.type === "idle") && rows;
   }, () => "The first turn didn't take both steered messages: " + JSON.stringify(lab.agents.heard().slice(-12)));
   assert.equal(finished.filter(row => row.type === "user").map(row => row.text).filter(text => /Check this (now|next step)/.test(text)).length, 2);
   assert.equal(cancels(), 0);
@@ -237,6 +240,11 @@ test("a letter to a busy Grok steers into its turn, a queued one waits, and an i
     return rows.filter(row => row.type === "idle").length >= 2 && rows;
   }, "The queued letter did not finish its new turn");
   assert.equal(nextRows.filter(row => row.type === "user").map(row => row.text).filter(text => /Check this/.test(text)).length, 3);
+  for (const text of steered) {
+    assert.equal(inbox().some(row => row.text.includes(text)), false);
+    assert.equal(lab.agents.inputs().filter(input => input.includes(text)).length, 1);
+    assert.equal(lab.agents.heard().filter(row => row.steeredInto?.text.includes(text)).length, 1);
+  }
   const idle = await send("ses_idle", "Check this idle.");
   assert.equal(idle.json.delivery, "started a turn", idle.text);
   const rows = await until(async () => {
