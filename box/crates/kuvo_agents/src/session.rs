@@ -1002,6 +1002,11 @@ pub trait AskSink: Send + Sync {
     fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
         None
     }
+    /// The rules that hold something back in this conversation, as they are now, for an agent that
+    /// asks only where it's told to.
+    fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     /// Apply resident policy before the adapter applies its native policy.
     /// This never creates an interactive ask. Set `native_plan` if the
     /// adapter enforces plan mode on its own.

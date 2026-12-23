@@ -8,6 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Settings › Permissions is one page for all your computers. Choose how new sessions start, Full Access too, and let one computer be different.
 - In Settings › Permissions you can name a command, a file or a website and say never ask, always ask or never allow. It holds in every session, in Full Access too, and the row names the agents it can’t hold for.
+- A rule for a file or folder now holds whether an agent asks for it by its full path or by its path in the project, and with OpenCode for what it reads too.
 - Picking a mode in a session changes only that session. New ones keep starting as you chose in Settings.
 - An agent can ask you to save a key, sign-in, file or note in your Vault without getting to use it. Its card says what, under which name and why; you paste it there, and the agent only hears that it’s saved.
 - Adding a Vault item just after joining a setup no longer stalls while the computers exchange their lists.

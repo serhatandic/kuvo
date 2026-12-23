@@ -177,6 +177,12 @@ impl TurnPolicy for TurnRules {
         policy.current.agent_rules = rules;
         Some(Arc::new(policy))
     }
+    fn held(&self) -> AdapterCall<'_, Vec<Rule>> {
+        Box::pin(async move {
+            let policy = self.load(false).await?;
+            Ok(policy.blocks.into_iter().flatten().chain(policy.session_rules).filter(|rule| rule.effect != Effect::Allow).collect())
+        })
+    }
     fn verify_reply<'a>(&'a self, ask: &'a PermissionAsk) -> AdapterCall<'a, ()> {
         Box::pin(TurnRules::verify_reply(self, ask))
     }

@@ -37,6 +37,7 @@ What the adapter maps from the server:
 | Behaviour | On its server |
 |---|---|
 | Permission asks | `permission.asked`, answered `once`, `always` or `reject`; a subagent's asks are its parent's |
+| Your own rules | It asks before changes, commands and web pages anyway. With a rule on reading, searching the web, subagents or skills, its session is set to ask before those too, and the box answers by the rule |
 | Question asks | `form.created`, shown as the app's card; answered, or withdrawn with your words |
 | Child sessions | `session.created` with `parentID`; the subagent's step names it, and it's a conversation of its own |
 | `/compact` | `POST …/compact`; `session.compaction.*` |

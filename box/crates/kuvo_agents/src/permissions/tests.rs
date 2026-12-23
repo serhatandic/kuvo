@@ -46,6 +46,29 @@ fn each_command_counts_in_groups_compounds_and_substitutions() {
 }
 
 #[test]
+fn a_rule_for_a_file_holds_by_whichever_name_an_agent_asks_with() {
+    let root = std::env::temp_dir().join("kuvo-names");
+    let project = root.join("project");
+    let full = |name: &str| project.join(name).to_string_lossy().replace('\\', "/");
+    for rule in [full("keys/*"), "keys/*".into(), "~/project/keys/*".into(), "*.pem".into()] {
+        for action in ["read", "edit"] {
+            let mut policy = Policy::new(project.clone(), Some(vec![Rule::new(action, &rule, Effect::Deny)]));
+            policy.person_home = Some(root.clone());
+            for name in [full("keys/a.pem"), "keys/a.pem".into(), "./keys/a.pem".into(), "src/../keys/a.pem".into(), "~/project/keys/a.pem".into()] {
+                assert_eq!(check(&policy, &ask(action, name.as_str()), false, |_| false), Some(Decision::Deny), "{rule} {action} {name}");
+            }
+            for name in [full("src/a.rs"), "src/a.rs".into(), "keys.txt".into()] {
+                assert_eq!(check(&policy, &ask(action, name.as_str()), false, |_| false), None, "{rule} {action} {name}");
+            }
+        }
+    }
+    // The last rule for it decides, whichever name each has it by.
+    let policy = Policy::new(project.clone(), Some(vec![Rule::new("read", "keys/*", Effect::Deny), Rule::new("read", full("keys/open.txt"), Effect::Allow)]));
+    assert_eq!(check(&policy, &ask("read", "keys/open.txt"), false, |_| false), None);
+    assert_eq!(check(&policy, &ask("read", full("keys/shut.txt")), false, |_| false), Some(Decision::Deny));
+}
+
+#[test]
 fn blocks_apply_to_prefixed_commands_and_shell_commands_inside_commands() {
     let policy = Policy::new(
         PathBuf::from("project"),

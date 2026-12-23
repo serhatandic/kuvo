@@ -78,8 +78,9 @@ pub(crate) const ASKS: [(&str, &str); 7] = [
     ("external_directory", "ask"),
 ];
 
-/// `ASKS`, as a rule of yours names them.
-pub(crate) const ASKS_KUVO: Asks = Asks { before: &["shell", "edit", "webfetch", "external_directory"], looks: true };
+/// What OpenCode asks before it does it: everything a rule of yours is for (`ASKS`, and for the
+/// rest its session is told what to ask about: `thread::asks_too`).
+pub(crate) const ASKS_KUVO: Asks = Asks::EVERYTHING;
 
 /// Its catalog's sign-in: it has none of its own (its providers' are its settings').
 const CATALOG: &str = "opencode";

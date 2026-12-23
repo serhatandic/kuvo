@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use crate::{
+    permissions::Rule,
     runtime::AdapterCall,
     session::{
         ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind,
@@ -273,7 +274,7 @@ impl Inner {
         // (Heard from before it's asked, so nothing it says is missed.)
         let events = used.listen().await?;
         let (native, fresh) = self.native(&used, &input.model, &sink).await?;
-        self.prepare(&used, &native, &input).await?;
+        self.prepare(&used, &native, &input, &sink.held().await?).await?;
         let (control, controls) = mpsc::unbounded_channel();
         let after = (self.after)(&used);
         let turn = Arc::new(Live {
@@ -702,7 +703,7 @@ impl Inner {
         if let Some(offer) = self.server.tool_offer(&self.session).await
             && !offer.withheld.is_empty()
         {
-            body["permissions"] = tool_rules(&Value::Null, &offer.withheld).into();
+            body["permissions"] = tool_rules(&[], &offer.withheld).into();
         }
         if kept.as_deref() != Some(&self.session) {
             body["id"] = self.session.clone().into();
@@ -743,7 +744,7 @@ impl Inner {
 
     /// What it runs with: the model picked (with its effort), building (never its plan mode), and
     /// the app's instructions where they changed.
-    async fn prepare(&self, used: &Use, native: &str, input: &TurnInput) -> io::Result<()> {
+    async fn prepare(&self, used: &Use, native: &str, input: &TurnInput, held: &[Rule]) -> io::Result<()> {
         let at = format!("api/session/{native}");
         let info = used
             .call(Method::GET, &at, None, Some(&self.directory))
@@ -762,18 +763,20 @@ impl Inner {
             .await?;
         }
         // Kuvo's tools it's offered, as the box decides for the session its calls name (a session
-        // made before, or whose conversation became a bot's, is set again here).
+        // made before, or whose conversation became a bot's, is set again here), and what else it
+        // asks about.
         let offer = self.server.tool_offer(native).await;
-        if let Some(offer) = &offer {
-            let rules = tool_rules(&info["permissions"], &offer.withheld);
-            let now = info["permissions"].as_array().map_or(&[][..], Vec::as_slice);
-            if now != rules.as_slice()
-                && let Err(failure) = used
-                    .call(Method::PATCH, &at, Some(&json!({"permissions": rules})), Some(&self.directory))
-                    .await
-            {
-                // (Each call is still checked by the box.)
-                eprintln!("OpenCode's session rules for Kuvo's tools weren't set: {}", failure.message);
+        let now = info["permissions"].as_array().map_or(&[][..], Vec::as_slice);
+        let rules = asks_too(now, offer.as_ref().map(|offer| &offer.withheld[..]), held);
+        if now != rules.as_slice() {
+            let set = used
+                .call(Method::PATCH, &at, Some(&json!({"permissions": rules})), Some(&self.directory))
+                .await;
+            match set {
+                Ok(_) => {}
+                // (Each call of Kuvo's tools is still checked by the box; what's to be asked isn't.)
+                Err(failure) if own_asks(held).is_empty() => eprintln!("OpenCode's session rules for Kuvo's tools weren't set: {}", failure.message),
+                Err(failure) => return Err(failure.into()),
             }
         }
         if info["agent"].as_str() == Some("plan") {
@@ -825,17 +828,53 @@ impl Inner {
 /// A session's own rules, with Kuvo's tools it isn't offered (`withheld`) denied for everything,
 /// which OpenCode leaves out of what the model is shown, and those it is offered let in again.
 /// Its other rules stay as they are.
-fn tool_rules(rules: &Value, withheld: &[String]) -> Vec<Value> {
+fn tool_rules(rules: &[Value], withheld: &[String]) -> Vec<Value> {
     use kuvo_store::own_tools::{BOT_ONLY, named};
     let ours = |rule: &&Value| {
         rule["resource"] == "*"
             && rule["effect"] == "deny"
             && rule["action"].as_str().is_some_and(|action| BOT_ONLY.iter().any(|tool| named(tool) == action))
     };
-    let mut kept: Vec<Value> = rules.as_array().into_iter().flatten().filter(|rule| !ours(rule)).cloned().collect();
+    let mut kept: Vec<Value> = rules.iter().filter(|rule| !ours(rule)).cloned().collect();
     // (After the rest: its last matching rule decides.)
     kept.extend(withheld.iter().map(|action| json!({"action": action, "resource": "*", "effect": "deny"})));
     kept
+}
+
+/// Where the rules `asks_too` adds begin, in a session's own.
+const ASKED_TOO: &str = "kuvo_asks";
+
+/// What `held` holds back that OpenCode does unasked otherwise (`super::ASKS` are the tools it
+/// always asks before): it's to ask then, and the box answers by the rules themselves. Before every
+/// file it reads: it knows one only by its path in the folder, a rule may have the full one.
+fn own_asks(held: &[Rule]) -> Vec<Value> {
+    let mut asks = Vec::new();
+    for rule in held {
+        for action in ["read", "websearch", "subagent", "skill"].into_iter().filter(|action| rule.action == *action || rule.action == "*") {
+            let resource = if action == "read" { "*" } else { &rule.resource };
+            let ask = json!({"action": action, "resource": resource, "effect": "ask"});
+            if !asks.contains(&ask) {
+                asks.push(ask);
+            }
+        }
+    }
+    asks
+}
+
+/// A session's own rules `now`, with Kuvo's tools it isn't offered (`withheld`; none: as they are)
+/// and what it's to ask before for `held`, in place of what was so before.
+fn asks_too(now: &[Value], withheld: Option<&[String]>, held: &[Rule]) -> Vec<Value> {
+    let own = now.iter().position(|rule| rule["action"] == ASKED_TOO).unwrap_or(now.len());
+    let mut rules = match withheld {
+        Some(withheld) => tool_rules(&now[..own], withheld),
+        None => now[..own].to_vec(),
+    };
+    let asks = own_asks(held);
+    if !asks.is_empty() {
+        rules.push(json!({"action": ASKED_TOO, "resource": "*", "effect": "ask"}));
+        rules.extend(asks);
+    }
+    rules
 }
 
 /// The model to set, as OpenCode names it; none for its own pick.
@@ -2677,7 +2716,7 @@ mod tests {
             let started = conversation(id).await;
             let (native, fresh) = started.0.native(&used, &model, &sink).await.unwrap();
             assert_eq!((native.as_str(), fresh), (id, true));
-            started.0.prepare(&used, &native, &turn).await.unwrap();
+            started.0.prepare(&used, &native, &turn, &[]).await.unwrap();
             assert_eq!(shown(id), offered, "{id}");
             // (What they're for, told as its own instructions.)
             let later = if offered.is_empty() { "suggest a bot" } else { "schedule_wake_up" };
@@ -2686,18 +2725,30 @@ mod tests {
         // An old plain session is set at its next turn, a bot's given them back: their other
         // rules kept.
         for (id, offered) in [("ses_old", vec![]), ("ses_bot", bot_only.clone())] {
-            conversation(id).await.0.prepare(&used, id, &turn).await.unwrap();
+            conversation(id).await.0.prepare(&used, id, &turn, &[]).await.unwrap();
             assert_eq!(shown(id), offered, "{id}");
             assert_eq!(rules.lock().unwrap()[id][0], own, "{id}");
         }
         // A session OpenCode named itself (its ID was taken) is decided by that ID, as its calls
         // are: one that names no conversation of the box's is a plain session's.
-        conversation("ses_bot").await.0.prepare(&used, "ses_named", &turn).await.unwrap();
+        conversation("ses_bot").await.0.prepare(&used, "ses_named", &turn, &[]).await.unwrap();
         assert_eq!(shown("ses_named"), Vec::<String>::new());
         // Set once: a session whose rules already say so isn't changed again.
         heard.lock().unwrap().clear();
-        conversation("ses_old").await.0.prepare(&used, "ses_old", &turn).await.unwrap();
+        conversation("ses_old").await.0.prepare(&used, "ses_old", &turn, &[]).await.unwrap();
         assert!(!heard.lock().unwrap().iter().any(|(said, _)| said.starts_with("PATCH")));
+        // What a rule of yours holds back is asked about, where OpenCode wouldn't by itself: at the
+        // session's next turn, and no longer once the rule is gone.
+        let is = |action: &str, resource: &str| crate::permissions::Rule::new(action, resource, crate::permissions::Effect::Deny);
+        let held = [is("read", "*.pem"), is("shell", "git push *"), is("read", "/project/keys/*")];
+        conversation("ses_old").await.0.prepare(&used, "ses_old", &turn, &held).await.unwrap();
+        let has = || rules.lock().unwrap()["ses_old"].as_array().unwrap().iter().filter(|rule| rule["effect"] == "ask" && rule["action"] == "read").cloned().collect::<Vec<_>>();
+        assert_eq!(has(), [json!({"action": "read", "resource": "*", "effect": "ask"})], "once, and only what it doesn't ask about anyway");
+        assert!(shown("ses_old").is_empty());
+        assert_eq!(rules.lock().unwrap()["ses_old"][0], own);
+        conversation("ses_old").await.0.prepare(&used, "ses_old", &turn, &[]).await.unwrap();
+        assert!(has().is_empty() && shown("ses_old").is_empty());
+        assert_eq!(rules.lock().unwrap()["ses_old"].as_array().unwrap().len(), 1 + bot_only.len());
         http.abort();
     }
 

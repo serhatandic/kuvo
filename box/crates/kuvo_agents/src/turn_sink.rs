@@ -38,6 +38,9 @@ pub trait TurnPolicy: Send + Sync {
         })
     }
     fn remember(&self, _ask: &PermissionAsk) {}
+    fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     fn for_role(&self, _rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn TurnPolicy>> {
         None
     }
@@ -272,6 +275,9 @@ impl AskSink for AskPort {
     fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
         Some(Arc::new(AfterTurn(Some(self.policy.clone()))))
     }
+    fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
+        self.policy.held()
+    }
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         if self.asks.is_ended() {
             Box::pin(async { Ok(Preflight::Deny) })
@@ -445,6 +451,9 @@ impl AskSink for ResidentSink {
     }
     fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
         self.port.after_turn()
+    }
+    fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
+        self.port.held()
     }
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         self.port.preflight(ask, native_plan)
