@@ -160,7 +160,7 @@ impl Settings {
                     self.computer.opened_panes.retain(|opened| Some(opened.as_str()) != action.strip_prefix("open-"));
                     return Some(refused(409, &computer::nobody_at(name)));
                 }
-                self.act(id, action);
+                if *section == "updates" { self.updates.act(id, action) } else { self.act(id, action) }
                 (200, self.page(section, name, here)?)
             }
             _ => return None,
@@ -171,12 +171,15 @@ impl Settings {
     /// order: those it has pages for, This Computer's titled for who asks ("This Mac" to the app
     /// beside it); then a test's own.
     fn sections(&self, name: &str, here: bool) -> Value {
-        let mut has = vec!["clock", "instructions", "activity", "new-sessions", "permissions", "rules", "browser", "computer"];
+        let mut has = vec!["clock", "instructions", "activity", "new-sessions", "permissions", "rules", "browser", "computer", "updates"];
         if self.agent_settings.on {
             has.push("agents");
         }
         if self.vault.on {
             has.push("vault");
+        }
+        if self.every_account.is_some() {
+            has.push("every-account");
         }
         has.push("advanced");
         let added = |id: &str| self.more_sections.iter().find(|(section, _)| section["id"] == json!(id)).map(|(section, _)| section.clone());
@@ -195,7 +198,6 @@ impl Settings {
     /// from how the stand-in's computer stands: a Mac's own where the app asking runs beside it.
     fn computer_page(&self, name: &str, here: bool) -> Value {
         let at = &self.computer;
-        let update = if at.updating { json!({ "version": at.version, "updating": "installing" }) } else { json!({ "version": at.version, "setUp": true }) };
         // (A Mac's box keeps its Mac awake while agents work; a machine's says nothing of it.)
         let mut work = if here { json!({ "keepsAwake": at.keeps_awake, "awakeNow": false }) } else { json!({}) };
         if here && at.battery {
@@ -206,9 +208,6 @@ impl Settings {
             title: if here { "This Mac" } else { name },
             name,
             here,
-            update: &update,
-            main: true,
-            agents_update: at.agents_update,
             disk: at.disk,
             done_with: at.done_with,
             others: (!at.alone).then_some(Ok(self.approval.other_computers)),
@@ -289,6 +288,7 @@ impl Settings {
             "rules" => Some(self.rules()),
             "away" => Some(self.away_page()),
             "browser" => Some(self.browser_page()),
+            "updates" => Some(self.updates.page()),
             "computer" => Some(self.computer_page(name, here)),
             "activity" => Some(json!({ "id": "activity", "title": "Activity Card", "groups": [self.activity_card()] })),
             other => self.more_sections.iter().find(|(section, _)| section["id"] == json!(other)).map(|(_, page)| stamped(page.clone())),
@@ -440,9 +440,8 @@ impl Settings {
                 }
                 (None, None) => return Some(refused(400, "Pick one of its choices.")),
             },
-            ("computer", "agents-update") => match value.as_bool() {
-                Some(on) => self.computer.agents_update = on,
-                None => return Some(refused(400, "Say true or false.")),
+            ("updates", id) => if !self.updates.choose(id, value) {
+                return Some(refused(400, "Pick one of its choices."));
             },
             ("activity" | "conversations", card) if card.starts_with("activity-") => match value.as_bool() {
                 Some(on) => {
@@ -488,14 +487,11 @@ impl Settings {
         {
             self.computer.opened_panes.push(opened.into());
         }
-        if (id, action) == ("version", "update") {
-            self.computer.asked_to_update += 1;
-        }
     }
 }
 
 /// A page a test added, each row given its revision.
-fn stamped(mut page: Value) -> Value {
+pub(super) fn stamped(mut page: Value) -> Value {
     for group in page["groups"].as_array_mut().into_iter().flatten() {
         for each in group["rows"].as_array_mut().into_iter().flatten() {
             for item in each.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {

@@ -6,7 +6,7 @@ use kuvo_box::areas::Level;
 use kuvo_box::settings_pages::{Action, Can, Kind, Page, Row as Described, State, Tone as Said};
 use serde_json::{Value, json};
 
-use super::rows::{Act, At, Block, Chip, Control, FlowDrawn, Layout, Leading, Meter, MenuPick, Part, Push, Row, Step, Style, Tone};
+use super::rows::{Act, At, Block, Chip, Control, FlowDrawn, Layout, Leading, Meter, MenuPick, Part, Push, Row, SheetOn, Step, Style, TitleAction, Tone, Trouble};
 
 /// This app's own sheets a row may offer by name (the Vault's, on its own computer).
 pub const SHEETS: [&str; 2] = ["vault-import", "vault-export"];
@@ -113,15 +113,42 @@ fn step(described: &Described, action: &Action, drawing: &Drawing) -> Step {
         Some("destructive") => Style::Removal,
         _ => Style::Normal,
     };
-    let picks = action.menu.iter().map(|each| MenuPick { label: each.title.clone(), icon: each.icon.as_deref().map(super::rows::icon_named), act: push(described, each, drawing).act, divider: each.divider }).collect::<Vec<_>>();
+    let picks = action.menu.iter().map(|each| MenuPick { label: each.title.clone(), icon: each.icon.as_deref().map(super::rows::icon_named), act: push(described, each, drawing).act, divider: each.divider, heading: each.heading.clone(), detail: each.detail.clone() }).collect::<Vec<_>>();
     let act = if picks.is_empty() { push(described, action, drawing).act } else { None };
-    Step { label: action.title.clone(), style, act, picks }
+    Step { label: action.title.clone(), icon: action.icon.as_deref().map(super::rows::icon_named), style, act, picks }
+}
+
+/// How the box says a row is drawn, where it isn't a row of its kind (`value.layout`).
+fn layout_of(described: &Described) -> Option<&str> {
+    described.value.as_ref()?.get("layout")?.as_str()
 }
 
 /// The page's blocks: each group a card, a list's items rows of its own, then the page's notes.
 pub fn blocks(page: &Page, drawing: &Drawing) -> Vec<Block> {
     let mut blocks = Vec::new();
     for group in &page.groups {
+        // What the page offers beside its title.
+        if let [described] = group.rows.as_slice()
+            && layout_of(described) == Some("pageAction")
+            && let Some(action) = described.actions.first()
+        {
+            let key = key(&described.id);
+            let mut step = step(described, action, drawing);
+            if described.value.as_ref().is_some_and(|value| value["main"] == true) {
+                step.style = Style::Primary;
+            }
+            let busy = drawing.busy.iter().find(|(busy, _)| *busy == key).map(|(_, words)| words.clone());
+            blocks.push(Block::Title(Box::new(TitleAction { key, step, busy })));
+            continue;
+        }
+        // Lines on the page itself: what's still being asked, and how old what's shown is.
+        if !group.rows.is_empty() && group.rows.iter().all(|described| layout_of(described) == Some("said")) {
+            blocks.extend(group.rows.iter().map(|described| {
+                let (key, words) = (key(&described.id), described.title.clone());
+                if described.value.as_ref().is_some_and(|value| value["busy"] == true) { Block::Asking { key, words } } else { Block::Note { key, words, busy: false, warning: false } }
+            }));
+            continue;
+        }
         let mut label = group.title.clone().unwrap_or_default();
         let mut words = group.note.clone().unwrap_or_default();
         let mut rows = Vec::new();
@@ -275,7 +302,7 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     let control = if let Some(words) = sending.clone().filter(|_| placed) {
         Control::Busy(words)
     } else if placed {
-        let (menu, buttons): (Vec<&Action>, Vec<&Action>) = described.actions.iter().partition(|action| action.placement.as_deref() == Some("menu"));
+        let (menu, buttons): (Vec<&Action>, Vec<&Action>) = described.actions.iter().filter(|action| !in_trouble(described, &action.id)).partition(|action| action.placement.as_deref() == Some("menu"));
         let buttons: Vec<Push> = buttons.into_iter().map(|action| push(described, action, drawing)).collect();
         let menu: Vec<Push> = menu.into_iter().map(|action| push(described, action, drawing)).collect();
         match (buttons.is_empty(), menu.is_empty(), described.busy.clone()) {
@@ -319,7 +346,7 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
             // A folder said in its line, with the one button that chooses another.
             Kind::Folder if let Some((folder, button)) = described.folder.as_ref().and_then(|folder| Some((folder, folder.button.clone()?))) => match busy.clone() {
                 Some(words) => Control::Busy(words),
-                None => Control::Buttons(vec![Push { label: button, act: can.then(|| Act::Folder { at: at.clone(), words: folder.clone() }), removes: false, detail: None, checked: false }]),
+                None => Control::Buttons(vec![Push { label: button, act: can.then(|| Act::Folder { at: at.clone(), words: folder.clone() }), removes: false, detail: None, checked: false, divider: false, heading: None }]),
             },
             Kind::Text | Kind::Number | Kind::Folder => {
                 let value = shown_value(described);
@@ -440,7 +467,7 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     }
     drawn.badge = described.badge.as_ref().map(|badge| (badge.words.clone(), badge.tone));
     use super::rows::AccountLayout;
-    let account = described.value.as_ref().filter(|_| drawing.section == "accounts");
+    let account = described.value.as_ref().filter(|_| matches!(drawing.section, "accounts" | super::layout::EVERY_ACCOUNT));
     drawn.account_layout = match account.and_then(|value| value["layout"].as_str()) {
         Some("agentsDown") => Some(AccountLayout::Banner),
         Some("program") => Some(AccountLayout::Program {
@@ -458,6 +485,15 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
             }),
             _ => Some(AccountLayout::SignIn),
         },
+        Some("everyAccount") => Some(AccountLayout::Everywhere {
+            chip: account.and_then(|value| value["chip"].as_str()).filter(|chip| !chip.is_empty()).map(str::to_owned),
+            ready: account.is_some_and(|value| value["ready"] == true),
+            troubles: troubles(described).map(|trouble| {
+                let text = |key: &str| trouble[key].as_str().unwrap_or_default().to_owned();
+                let action = trouble["action"].as_str().and_then(|id| described.find_action(id));
+                Trouble { words: text("words"), detail: text("detail"), push: action.map(|action| push(described, action, drawing)), why: trouble["why"].as_str().map(str::to_owned) }
+            }).collect(),
+        }),
         _ => None,
     };
     if let Some(AccountLayout::SignedIn { glyph, .. }) = &drawn.account_layout {
@@ -479,13 +515,14 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     } else if let Some(icon) = &described.icon {
         let icon = super::rows::icon_named(icon);
         drawn = drawn.leading(if described.plain_icon { Leading::Plain(icon) } else { Leading::Icon(icon) });
-    } else if drawing.section == "accounts" && described.kind == Kind::Actions {
+    } else if matches!(drawing.section, "accounts" | super::layout::EVERY_ACCOUNT) && described.kind == Kind::Actions {
         // (An account whose service has no mark: its name's first letter, so the rows line up.)
         drawn = drawn.leading(Leading::Initial(described.title.clone()));
     }
     match described.state {
         Some(State::Going) => drawn.leading = Leading::Going,
         Some(State::Done) => drawn.leading = Leading::Done,
+        Some(State::Failed) => drawn.leading = Leading::Failed,
         Some(State::Other) | None => {}
     }
     drawn.tags = described.tags.clone();
@@ -498,7 +535,9 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     // A program's version (or that it's being checked) in its own slot beside the row: the row
     // never grows a line as it comes.
     if drawn.aside.is_none() {
-        drawn.aside = described.version_words.clone().or_else(|| described.aside.clone());
+        // (Where an account is, only where a computer doesn't have it.)
+        let place = account.and_then(|value| value["where"].as_str()).map(str::to_owned);
+        drawn.aside = described.version_words.clone().or_else(|| described.aside.clone()).or(place);
     }
     drawn.measuring = described.measuring && drawn.aside.is_none();
     if matches!(&drawn.control, Control::Text(words) if words.is_empty()) {
@@ -525,6 +564,16 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
         }
     });
     drawn
+}
+
+/// What's wrong with an account, on each computer where something is (`everyAccount`).
+fn troubles(described: &Described) -> impl Iterator<Item = &Value> {
+    described.value.as_ref().and_then(|value| value["troubles"].as_array()).into_iter().flatten()
+}
+
+/// Whether the action `id` is a trouble's own button, drawn beside it and not at the row's end.
+fn in_trouble(described: &Described, id: &str) -> bool {
+    troubles(described).any(|trouble| trouble["action"] == id)
 }
 
 /// A web page is opened at any box's word; anything else only at the word of the box on this
@@ -561,7 +610,7 @@ pub(super) fn push(described: &Described, action: &Action, drawing: &Drawing) ->
             None => Act::Do { at: At { revision: action.was.clone().unwrap_or_else(|| described.revision.clone()), ..At::of(drawing.section, described) }, action: action.id.clone(), confirm: action.confirm.clone(), asked: false },
         }),
     };
-    Push { label: action.title.clone(), act, removes: action.style.as_deref() == Some("destructive"), detail: action.detail.clone(), checked: action.checked == Some(true) }
+    Push { label: action.title.clone(), act, removes: action.style.as_deref() == Some("destructive"), detail: action.detail.clone(), checked: action.checked == Some(true), divider: action.divider, heading: action.heading.clone() }
 }
 
 /// An account's Sign In or Add Another Account: this app's own sheets, for the account the box names.
@@ -569,10 +618,11 @@ pub(super) fn account_act(account: &kuvo_box::settings_pages::AccountAction, tit
     let side = if account.side == "engine" { kuvo_box::accounts::Side::Engine } else { kuvo_box::accounts::Side::Agents };
     let sheet_title = account.sheet_title.clone().unwrap_or_else(|| title.trim_end_matches('…').to_owned());
     let (id, name) = (account.account.clone(), account.name.clone());
+    let on = SheetOn { computer: account.computer.clone(), note: account.note.clone(), mark: account.mark.clone() };
     if account.kind == "addAccount" {
-        Act::AddAgent { account: id, name, sheet_title }
+        Act::AddAgent { account: id, name, sheet_title, on }
     } else {
-        Act::SignIn { side, account: id, name, sheet_title }
+        Act::SignIn { side, account: id, name, sheet_title, on }
     }
 }
 

@@ -44,7 +44,7 @@ use crate::areas::Reading;
 use crate::new_folder::{MakesFolders, NewFolder};
 use crate::updates::Updates;
 
-pub use rows::{Act, At, Block, Control, Leading, Meter, Push, Row, Shared, Tone, UpdateAct};
+pub use rows::{Act, At, Block, Control, Leading, Meter, Push, Row, Shared, Tone};
 pub use old_sign_ins::OldSignIns;
 use form::{FormEvent, FormSheet};
 use vault_sheets::{VaultSheet, VaultSheetEvent};
@@ -284,6 +284,8 @@ pub struct SettingsView {
     analytics: Reading<kuvo_box::settings::Analytics>,
     /// What your computers that are away keep for themselves, as the window's computer has it.
     aways: Reading<Page>,
+    /// Your accounts on all your computers, as the window's own last told them.
+    accounts: Reading<Page>,
     /// The Work Queue's choices, as the window's computer has them (whether sessions work from it
     /// is for all yours).
     queue_preferences: Reading<kuvo_box::work_queue::QueuePreferences>,
@@ -458,15 +460,24 @@ pub(crate) enum Waiting {
 /// How long a tab waits for its answer before it offers Try Again.
 pub const UNANSWERED: Duration = Duration::from_secs(8);
 
+/// The section of updates on all your computers.
+const UPDATES: &str = "updates";
+
+/// The task that follows your accounts on all your computers.
+const FOLLOW_ACCOUNTS: &str = "follow-accounts";
+
 /// One of the page list's items.
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
-    Title(String),
+    /// The page's title, with what it offers beside it.
+    Title(String, Option<Box<rows::TitleAction>>),
     Group { label: String, words: String },
     Row { row: Box<Row>, first: bool, last: bool },
     /// One of Keyboard's shortcuts, a row of its group's card.
     Keys { row: keyboard::KeyRow, first: bool, last: bool },
     Note { key: String, words: String, busy: bool, warning: bool },
+    /// What's still being asked while the rest shows.
+    Asked { key: String, words: String },
     /// The page of a list to pick from: its way back, its title and line, then each of them.
     PickHead { back: String, title: String, line: String },
     Pick { item: kuvo_box::settings_pages::PickItem, on: bool, first: bool, last: bool },
@@ -568,6 +579,7 @@ impl SettingsView {
             tray: Reading::NotYet,
             analytics: Reading::NotYet,
             aways: Reading::NotYet,
+            accounts: Reading::NotYet,
             queue_preferences: Reading::NotYet,
             archive: Reading::NotYet,
             busy: Vec::new(),
@@ -1188,8 +1200,8 @@ impl SettingsView {
         };
         let sections = self.listed().unwrap_or_default();
         if side == Side::Yours {
-            // (Permissions is only what a box describes: none while it has none to describe.)
-            let shown = |topic: &str| topic != "permissions" || self.listed().is_none() || layout::shared_on(topic).any(|id| sections.iter().any(|section| section.id == id));
+            // (These are only what a box describes: none while it has none to describe.)
+            let shown = |topic: &str| !matches!(topic, "permissions" | "accounts" | "updates") || self.listed().is_none() || layout::shared_on(topic).any(|id| sections.iter().any(|section| section.id == id));
             return rows::YOURS
                 .iter()
                 .filter(|listed| shown(listed.id))
@@ -1244,7 +1256,7 @@ impl SettingsView {
         match entry.drawn {
             Drawn::Yours => {
                 let (yours, problem) = &self.yours_now;
-                rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, tray: &self.tray, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: self.notification_settings.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
+                rows::yours(&entry.id, &rows::YoursFacts { yours, plan_notices: &self.plan_notices, computers: &self.computers, tray: &self.tray, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: self.notification_settings.as_deref(), updates: self.updates.as_ref().map(|(_, facts)| facts) })
             }
             Drawn::Described => match self.pages.get(&entry.id) {
                 Some(Reading::Ready(page)) if entry.id == "vault" && let Some(said) = self.old_sign_ins.as_ref().filter(|_| self.old_sign_ins_here()) => {
@@ -1301,7 +1313,7 @@ impl SettingsView {
         }
         let mut blocks = entry.sections.iter().flat_map(|section| {
             let mut blocks = self.blocks(section);
-            if let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() {
+            if let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() && section.title != entry.title {
                 *label = section.title.clone();
             }
             blocks
@@ -1454,9 +1466,15 @@ impl SettingsView {
                 if let Some(said) = &row.said {
                     words.extend([said.words.as_str(), "\n"]);
                 }
+                if let Some(rows::AccountLayout::Everywhere { chip, troubles, .. }) = &row.account_layout {
+                    words.extend([chip.as_deref().unwrap_or_default(), "\n", row.aside.as_deref().unwrap_or_default(), "\n"]);
+                    for trouble in troubles {
+                        words.extend([trouble.words.as_str(), " ", trouble.detail.as_str(), " ", trouble.why.as_deref().unwrap_or_default(), "\n"]);
+                    }
+                }
             }
             match item {
-                Item::Note { words: note, .. } => words.extend([note.as_str(), "\n"]),
+                Item::Note { words: note, .. } | Item::Asked { words: note, .. } => words.extend([note.as_str(), "\n"]),
                 Item::Group { label, .. } => words.extend([label.as_str(), "\n"]),
                 _ => {}
             }
@@ -1564,7 +1582,7 @@ impl SettingsView {
             },
             (_, Some(entry)) => {
                 if self.side == Side::Yours {
-                    items.push(Item::Title(entry.title.clone()));
+                    items.push(Item::Title(entry.title.clone(), None));
                 }
                 if let [section] = entry.sections.as_slice()
                     && let Some(Reading::Ready(page)) = self.pages.get(&section.id).filter(|_| section.drawn == Drawn::Described)
@@ -1576,7 +1594,11 @@ impl SettingsView {
                 let draft = self.computer.as_ref().filter(|_| self.elsewhere()).and_then(|key| self.drafts.get(key));
                 let writes = !silent && !self.elsewhere() || self.elsewhere() && draft.is_none() && self.fresh.writes() && (self.client.is_some() || self.on_standby());
                 let (own, shared) = (self.blocks(&entry), self.shared_blocks(&entry));
-                let blocks = if entry.id == "agents" { [shared, own] } else { [own, shared] };
+                let blocks = match entry.id.as_str() {
+                    "agents" => [shared, own],
+                    "updates" => [rows::with_the_app(own, shared), Vec::new()],
+                    _ => [own, shared],
+                };
                 for blocks in blocks {
                     for block in blocks {
                         match block {
@@ -1624,6 +1646,10 @@ impl SettingsView {
                                 items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: Some(ix) == first, last: Some(ix) == last }));
                             }
                             Block::Note { key, words, busy, warning } => items.push(Item::Note { key, words, busy, warning }),
+                            Block::Asking { key, words } => items.push(Item::Asked { key, words }),
+                            Block::Title(offered) => if writes && let Some(Item::Title(_, action)) = items.iter_mut().find(|item| matches!(item, Item::Title(..))) {
+                                *action = Some(offered);
+                            },
                             Block::Keys(groups) => {
                                 for group in groups {
                                     items.push(Item::Group { label: group.title, words: group.words });
@@ -2276,6 +2302,10 @@ impl SettingsView {
             account.update(cx, |account, cx| account.shown(cx));
         }
         self.read_aways(cx);
+        // (What the sidebar says beside Accounts, whichever page is open; the open one is read below.)
+        if self.yours != "accounts" || self.side != Side::Yours {
+            self.read_accounts(cx);
+        }
         let shares = self.side == Side::Yours && layout::shared_on(&self.yours).next().is_some();
         if (self.side != Side::Computer && !shares) || self.held() {
             self.rebuild(cx);
@@ -2356,6 +2386,7 @@ impl SettingsView {
         self.tab_follow = None;
         self.tasks.remove("tab-follow");
         self.tasks.remove("tab-again");
+        self.tasks.remove(FOLLOW_ACCOUNTS);
     }
 
     // MARK: Whole tabs (`settings.tabs`)
@@ -2574,6 +2605,12 @@ impl SettingsView {
     /// Reads a page its box describes. The one open is followed as it changes instead (another
     /// client's change, an agent's), where the app runs against a box that streams.
     fn read_page(&mut self, section: &str, cx: &mut Context<Self>) {
+        if section == layout::EVERY_ACCOUNT {
+            if let Reading::Ready(_) = &self.accounts {
+                self.put_page(section.to_owned(), self.accounts.clone(), cx);
+            }
+            return self.read_accounts(cx);
+        }
         let Some(client) = self.client.clone() else { return };
         let id = section.to_owned();
         if self.live && client.streams() && self.followed().iter().any(|id| id == section) {
@@ -2604,6 +2641,55 @@ impl SettingsView {
         self.run(format!("page-{section}"), { let id = id.clone(); move |client| client.settings_page(&id) }, move |this, read, cx| this.take_page(&id, read, cx), cx);
     }
 
+    /// Reads your accounts on all your computers from the window's own, whichever computer is
+    /// shown: followed while Settings is on screen, for the page and for its name in the sidebar.
+    fn read_accounts(&mut self, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        if home.gate().is_held() {
+            return;
+        }
+        if !(self.live && home.streams()) {
+            self.run_on(home, "page-every-account", |client| client.settings_page(layout::EVERY_ACCOUNT), |this, read, cx| this.take_accounts(read, cx), cx);
+            return;
+        }
+        if self.tasks.contains_key(FOLLOW_ACCOUNTS) {
+            return;
+        }
+        let follow = home.follow_settings_page(layout::EVERY_ACCOUNT);
+        let task = cx.spawn(async move |this, cx| {
+            while let Ok(update) = follow.updates().recv().await {
+                let read = match update {
+                    Followed::Now(page) => Ok(page),
+                    Followed::Failed(error) => Err(error),
+                };
+                if this.update(cx, |this, cx| {
+                    this.take_accounts(read, cx);
+                    this.rebuild(cx);
+                }).is_err() {
+                    break;
+                }
+            }
+        });
+        self.tasks.insert(FOLLOW_ACCOUNTS.into(), task);
+    }
+
+    fn take_accounts(&mut self, read: kuvo_box::Result<Page>, cx: &mut Context<Self>) {
+        // (Another computer's settings are open: kept for when they aren't.)
+        if self.computer.is_some() {
+            self.accounts = reading(read, &self.accounts);
+            return cx.notify();
+        }
+        self.take_page(layout::EVERY_ACCOUNT, read, cx);
+    }
+
+    /// What `topic` says beside its name in the sidebar, where something there needs you.
+    pub fn needs(&self, topic: &str) -> Option<&str> {
+        match &self.accounts {
+            Reading::Ready(page) if topic == "accounts" => page.needs.as_deref(),
+            _ => None,
+        }
+    }
+
     /// A page as it's read now (its lists are built again from it), read whole with its tab or by
     /// itself. A sheet open over it keeps no value the page no longer offers: one that only shows
     /// such a value closes (an integration signed out from another computer).
@@ -2615,6 +2701,16 @@ impl SettingsView {
         {
             self.form = None;
             self.form_events = None;
+        }
+        if section == layout::EVERY_ACCOUNT && self.computer.is_none() {
+            self.accounts = page.clone();
+        }
+        // (The app that updates itself goes by the same choice of betas as the computers.)
+        if let Reading::Ready(page) = &page
+            && section == UPDATES
+            && let Some(updates) = Updates::get(cx)
+        {
+            updates.update(cx, |updates, cx| updates.chosen(page, cx));
         }
         let accounts = section == "accounts" && matches!(page, Reading::Ready(_));
         self.pages.insert(section, page);
@@ -2806,6 +2902,13 @@ impl SettingsView {
                 if let (false, Some(asks)) = (asked, confirm.clone()) {
                     self.ask(asks.title, asks.body, asks.button, Act::Do { at, action, confirm, asked: true });
                 } else {
+                    // (Check Now looks for this app too, where it updates itself.)
+                    if at.section == UPDATES
+                        && action == "look"
+                        && let Some(updates) = Updates::get(cx)
+                    {
+                        updates.update(cx, |updates, cx| if updates.facts().automatic { updates.ask(cx) } else { updates.check_quietly(cx); });
+                    }
                     let key = described::key(&at.row);
                     // What lets something use what's yours from now on: Touch ID, or the
                     // computer's password, first; not it, nothing's sent.
@@ -2849,13 +2952,8 @@ impl SettingsView {
                             {
                                 cx.emit(Opened { what: permission.to_owned() });
                             }
-                            // What it leads on to, as the box says (an install's sign-in).
-                            if let Ok(Changed::Done(page)) = &done
-                                && let Some(next) = &page.next_action
-                                && let Some((_, action)) = page.action(&next.row, &next.action)
-                                && let Some(account) = &action.account_action
-                            {
-                                this.act(described::account_act(account, &action.title), cx);
+                            if let Ok(Changed::Done(page)) = &done {
+                                this.lead_on(page, cx);
                             }
                             // A flow this started: its page opened here, once (any other client
                             // shows its button).
@@ -2892,6 +2990,9 @@ impl SettingsView {
                             }
                             Err(error) => Err(error),
                         };
+                        if let Ok(Changed::Done(page)) = &done {
+                            this.lead_on(page, cx);
+                        }
                         this.take_changed(&at.section, &at.row, done, cx);
                     },
                     cx,
@@ -3026,15 +3127,16 @@ impl SettingsView {
                 cx.emit(Pick { place, record: true });
             }
             Act::Found { place, row } => self.open_found(place, row, cx),
-            Act::SignIn { side, account, name, sheet_title } => self.open_sign_in_titled(side, &account, &name, sheet_title, cx),
-            Act::AddAgent { account, name, sheet_title } => {
+            Act::SignIn { side, account, name, sheet_title, on } => self.open_sign_in_titled(side, &account, &name, sheet_title, on, cx),
+            Act::AddAgent { account, name, sheet_title, on } => {
+                let Some(client) = self.sheet_client(&on) else { return self.no_sheet(cx) };
                 let key = format!("account-{account}");
                 self.set_busy(&key, "Adding…");
-                self.run(key.clone(), move |client| client.add_agent_account(&account), move |this, result, cx| {
+                self.run_on(client, key.clone(), move |client| client.add_agent_account(&account), move |this, result, cx| {
                     this.done(&key);
                     match result {
                         Ok(account) => {
-                            this.open_sign_in_titled(AccountSide::Agents, &account, &name, sheet_title, cx);
+                            this.open_sign_in_titled(AccountSide::Agents, &account, &name, sheet_title, on, cx);
                             this.added_sign_in = Some(account);
                         },
                         Err(error) => this.problem = Some(said(&error)),
@@ -3076,19 +3178,7 @@ impl SettingsView {
             }
             Act::SetAutoArchiveDays(days) => self.change_archive("auto-archive-days", move |client| client.set_auto_archive_days(days), cx),
             Act::SetAutoArchiveMerged(on) => self.change_archive("auto-archive-merged", move |client| client.set_auto_archive_merged(on), cx),
-            Act::Update(UpdateAct::Restart) => crate::home::ask_to_restart(cx),
-            Act::Update(asked) => {
-                let Some((updates, _)) = self.updates.clone() else { return };
-                updates.update(cx, |updates, cx| match asked {
-                    UpdateAct::Check => updates.check(cx),
-                    UpdateAct::Checks(on) => updates.set_checks(on, cx),
-                    UpdateAct::Downloads(on) => updates.set_downloads(on, cx),
-                    UpdateAct::Betas(on) => updates.set_betas(on, cx),
-                    UpdateAct::Restart => {}
-                });
-                // (What it says now, at once: the observer above goes after this.)
-                self.updates = Some((updates.clone(), updates.read(cx).facts().clone()));
-            }
+            Act::Restart => crate::home::ask_to_restart(cx),
             Act::PlanNotice(edit) => self.change_plan_notice(edit, cx),
             Act::Yours(change) => crate::yours::change(change, cx),
         }
@@ -3276,7 +3366,21 @@ impl SettingsView {
                     {
                         this.act(Act::OpenSignIn(address), cx);
                     }
+                    if let Changed::Done(page) = changed {
+                        this.lead_on(page, cx);
+                    }
                     this.take_changed(&at.section, &at.row, Ok(changed.clone()), cx);
+                }
+                FormEvent::SignIn(sheet) => {
+                    this.form = None;
+                    this.form_events = None;
+                    this.act(described::account_act(sheet, ""), cx);
+                }
+                FormEvent::Behind { at_revision, action, values } => {
+                    this.form = None;
+                    this.form_events = None;
+                    let at = At { revision: at_revision.clone(), ..at.clone() };
+                    this.act(Act::Send { at, action: action.clone(), values: values.clone() }, cx);
                 }
                 // (What it shows changed meanwhile: the page under it is the box's now; the sheet
                 // stays with what was typed, and says so.)
@@ -3303,25 +3407,52 @@ impl SettingsView {
 
     // MARK: Signing in
 
-    fn open_sign_in_titled(&mut self, side: AccountSide, account: &str, name: &str, title: String, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else { return };
+    /// What an action leads on to, as the box says: the sign-in after an install.
+    fn lead_on(&mut self, page: &Page, cx: &mut Context<Self>) {
+        let Some(next) = &page.next_action else { return };
+        let offered = page.action(&next.row, &next.action).map(|(_, action)| action);
+        let title = offered.map(|action| action.title.as_str()).unwrap_or_default();
+        if let Some(sheet) = next.account_action.as_ref().or_else(|| offered?.account_action.as_ref()) {
+            self.act(described::account_act(sheet, title), cx);
+        }
+    }
+
+    /// The box a sign-in sheet signs in through: another computer's, where it says so.
+    fn sheet_client(&self, on: &rows::SheetOn) -> Option<BoxClient> {
+        match &on.computer {
+            Some(key) => self.computer_client(key).map(|(client, _)| client).or_else(|| self.home.peer(key)),
+            None => self.client.clone(),
+        }
+    }
+
+    fn no_sheet(&mut self, cx: &mut Context<Self>) {
+        self.problem = Some("That computer isn’t answering.".into());
+        self.rebuild(cx);
+    }
+
+    fn open_sign_in_titled(&mut self, side: AccountSide, account: &str, name: &str, title: String, on: rows::SheetOn, cx: &mut Context<Self>) {
+        let Some(client) = self.sheet_client(&on) else { return self.no_sheet(cx) };
+        let signs_in = client.clone();
         // (Its agent's mark beside the title, as the box gives it for the account's row.)
         let mark = match self.pages.get("accounts") {
             Some(Reading::Ready(page)) => page.rows().find(|row| row.value.as_ref().and_then(|value| value.get("id")).and_then(Value::as_str) == Some(account)).and_then(|row| row.mark.clone()),
             _ => None,
         };
-        let sheet = cx.new(|cx| SignIn::new(client, self.live, side, account, name, cx).sheet_title(title).mark(mark));
+        let sheet = cx.new(|cx| SignIn::new(client, self.live, side, account, name, cx).sheet_title(title).mark(on.mark.or(mark)).note(on.note));
         // Closed, however it ended (a key may have gone in as it closed): Accounts read again.
-        self.sign_in_closed = Some(cx.subscribe(&sheet, |this: &mut SettingsView, _, closed: &sign_in::Closed, cx| {
+        self.sign_in_closed = Some(cx.subscribe(&sheet, move |this: &mut SettingsView, _, closed: &sign_in::Closed, cx| {
             this.sign_in = None;
             this.sign_in_closed = None;
             let remove = this.added_sign_in.take().filter(|_| !closed.signed_in);
             // (Its whole tab again, the unfinished account it added let go first.)
-            this.run("sign-in-closed", move |client| match remove {
+            this.run_on(signs_in.clone(), "sign-in-closed", move |client| match remove {
                 Some(account) => client.remove_unfinished_agent_account(&account),
                 None => Ok(()),
             }, |this, done, cx| {
                 if let Err(error) = &done { this.problem = Some(said(error)); }
+                if this.side == Side::Yours {
+                    return this.read_open(cx);
+                }
                 let tab = this.section.clone();
                 this.ask_tab(tab, cx);
             }, cx);

@@ -543,7 +543,8 @@ pub fn register_check(
                 if !updater::owns_updates(&home) || updater::busy(&home) {
                     return Err(busy());
                 }
-                updater::request_check(&home).map_err(internal)?;
+                // (One that couldn't be made ready waits no longer for its next try.)
+                updater::try_again(&home).map_err(internal)?;
                 status["updating"] = "checking".into();
                 serde_json::from_value(status)
                     .map(RouteReply::json::<202>)
@@ -712,6 +713,7 @@ fn feed_warning_row(
         },
         reason: feed_warning(name, facts.feed_problem.as_ref()),
         fixable: true,
+        refused: false,
     }
     .row(facts.kuvo.clone(), facts.installed_sha256.clone(), false);
     if let kuvo_protocol::routes::types::PostKuvoUpdateRetryStatus202::Cannot(ref mut row) = row {
@@ -795,6 +797,7 @@ impl StatusPublisher {
             ))
         });
         let mut facts = UpdateFacts {
+            betas: version.as_deref().map(|version| kuvo_store::kuvo_updates::gets_betas(kuvo_store::kuvo_updates::betas(self.home.root()), version)),
             kuvo: version,
             release_target: Some(target.into()),
             installed_sha256,

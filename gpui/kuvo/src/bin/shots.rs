@@ -53,8 +53,12 @@ mod turn_steps;
 #[path = "shots/joined.rs"]
 mod joined;
 
+#[path = "shots/accounts.rs"]
+mod every_account;
 #[path = "shots/everywhere.rs"]
 mod everywhere;
+#[path = "shots/updates.rs"]
+mod every_updates;
 
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
@@ -1383,7 +1387,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1129-notifications", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_notifications) },
     Screen { slug: "settings1129-keyboard", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_keyboard) },
     Screen { slug: "settings1129-privacy", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_privacy) },
-    Screen { slug: "settings1129-updates", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_updates) },
     Screen { slug: "settings1129-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "settings1129-this-mac-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_overview) },
     Screen { slug: "settings1129-this-mac-accounts", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
@@ -1687,16 +1690,6 @@ const SCREENS: &[Screen] = &[
     // A file of this Mac's, with the editor picked in General.
     Screen { slug: "file-open-in", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(file_open_in) },
     Screen { slug: "settings-a-yours-later", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_later) },
-    // The same where the app's updates come with its computer's Kuvo (Windows, Linux), in each state.
-    Screen { slug: "installed-updates-looked", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
-    Screen { slug: "installed-updates-checking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
-    Screen { slug: "installed-updates-ready", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
-    Screen { slug: "installed-updates-back", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
-    Screen { slug: "installed-updates-held", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
-    Screen { slug: "installed-updates-newer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
-    // Your settings › Updates (`settings/rows.rs`, `updates`): the app's version and its updates.
-    Screen { slug: "settings-a-updates", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
-    Screen { slug: "settings-a-updates-narrow", width: 760., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(updates) },
     Screen { slug: "settings-a-clock", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(clock) },
     Screen { slug: "settings-no-whose-line", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(clock) },
     Screen { slug: "settings-a-accounts", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
@@ -3336,9 +3329,6 @@ fn settings(workspace: &mut Workspace, section: &str, window: &mut Window, cx: &
 fn yours(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     settings(w, "yours/appearance", window, cx);
 }
-fn updates(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    settings(w, "yours/updates", window, cx);
-}
 /// General, with the editors a Mac might have.
 fn yours_general(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "yours/general", window, cx);
@@ -3383,7 +3373,6 @@ settings_shot!(settings1129_appearance, "yours/appearance", "");
 settings_shot!(settings1129_notifications, "yours/notifications", "");
 settings_shot!(settings1129_keyboard, "yours/shortcuts", "");
 settings_shot!(settings1129_privacy, "yours/privacy", "");
-settings_shot!(settings1129_updates, "yours/updates", "");
 settings_shot!(settings1129_agents, "yours/agents", "");
 settings_shot!(settings1129_this_mac_overview, "box//overview", "");
 settings_shot!(settings1129_this_mac_accounts, "box//accounts", "");
@@ -4141,7 +4130,7 @@ fn signing_in(w: &mut Workspace, account: &str, window: &mut Window, cx: &mut Co
     // the account it first adds).
     view.update(cx, |view, cx| {
         let act = ["signIn", "signInAgain", "addAnother"].into_iter().find_map(|id| view.account_act_on(page.as_ref()?, account, id)).map(|act| match act {
-            kuvo::settings::Act::AddAgent { account, name, sheet_title } => kuvo::settings::Act::SignIn { side: Side::Agents, account, name, sheet_title },
+            kuvo::settings::Act::AddAgent { account, name, sheet_title, on } => kuvo::settings::Act::SignIn { side: Side::Agents, account, name, sheet_title, on },
             act => act,
         });
         if let Some(act) = act {
@@ -6092,30 +6081,6 @@ fn own_todo(stand_in: &StandIn, session: &str, asked: Option<&str>) {
     ] }));
 }
 
-/// The app's updater, made up: a Mac's release that updates itself, last checked two hours ago; or in the
-/// `installed-updates-` screens Windows' and Linux's, in each state.
-fn updater(slug: &str, cx: &mut gpui::App) {
-    use kuvo::updates::{Updates, stand_in::StandIn};
-    let Some(state) = slug.strip_prefix("installed-updates-") else {
-        Updates::install(std::rc::Rc::new(StandIn::new("0.8.0", Some(NOW - 2.0 * 3_600_000.0))), None, cx);
-        return;
-    };
-    let updater = StandIn::installed("0.8.0-beta.62", Some(NOW - 600_000.0));
-    updater.facts.replace_with(|facts| {
-        let mut facts = facts.clone();
-        match state {
-            "checking" => (facts.busy, facts.can_check) = (true, false),
-            "ready" => facts.ready = Some("0.8.0-beta.63".into()),
-            "back" => facts.notice = Some("Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62.".into()),
-            "held" => facts.notice = Some("Kuvo’s new version needs a library this computer doesn’t have: libxkbcommon-x11.so.0. To add it: sudo apt install libxkbcommon-x11-0. Kuvo then goes on by itself.".into()),
-            "newer" => (facts.can_check, facts.notice) = (false, Some("Kuvo on this PC is newer than this app works with. Get the newest from kuvo.run/download and install it: your sessions and settings stay.".into())),
-            _ => {}
-        }
-        facts
-    });
-    Updates::install(std::rc::Rc::new(updater), None, cx);
-}
-
 // Several rows can apply to one screen. Run them in order so specific fixtures
 // can override shared defaults. The closures borrow the same stand-in.
 macro_rules! setup_screens {
@@ -6194,7 +6159,6 @@ fn main() -> anyhow::Result<()> {
     for screen in screens(&only) {
         for (appearance, theme) in themes.iter().copied() {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
-            cx.update(|cx| updater(screen.slug, cx));
             if let Some(frame) = chrome_frame(screen.slug) {
                 cx.update(|cx| cx.set_global(frame));
             }
@@ -7152,9 +7116,6 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             _ if screen.slug.starts_with("settings1129-") || screen.slug.starts_with("tabs5807-") => {
-                if screen.slug == "settings1129-devbox-overview" {
-                    stand_in.peer_box("key_devbox").expect("devbox").set_computer(|computer| computer.version = "0.8.0".into());
-                }
                 // Every tab filled: Git, Worktrees and Storage as the box describes them,
                 // agents and the vault.
                 for (section, page) in kuvo::stand_in::settings::described_pages(Storage::Usual) {
@@ -7172,7 +7133,6 @@ fn main() -> anyhow::Result<()> {
             _ if screen.slug.starts_with("settings-this-mac") => {
                 use kuvo::stand_in::permissions::Permissions;
                 if matches!(screen.slug, "settings-this-mac" | "settings-this-mac-allowed" | "settings-this-mac-narrow") {
-                    stand_in.set_computer(|computer| computer.version = kuvo::stand_in::areas::HERE_KUVO.into());
                     stand_in.setup_update(serde_json::json!({
                         "state": "up-to-date", "version": kuvo::stand_in::areas::HERE_KUVO, "behind": [], "away": []
                     }));
@@ -7182,7 +7142,6 @@ fn main() -> anyhow::Result<()> {
                 match screen.slug {
                     "settings-this-mac-attention" | "settings-this-mac-narrow" => {
                         stand_in.set_permissions(|permissions| *permissions = Permissions { accessibility: true, later, ..Permissions::nothing_allowed() });
-                        stand_in.set_computer(|computer| computer.updating = true);
                     }
                     "settings-this-mac" => stand_in.set_permissions(|permissions| *permissions = Permissions { later, ..Permissions::nothing_allowed() }),
                     _ => stand_in.set_permissions(|permissions| *permissions = Permissions { screen_recording: true, accessibility: true, full_disk_access: true, ..Permissions::nothing_allowed() }),
@@ -8803,6 +8762,8 @@ fn main() -> anyhow::Result<()> {
     home_shots(&mut cx, &only, &out)?;
     computer_page_shots(&mut cx, &only, &out)?;
     everywhere::shots(&mut cx, &only, &out)?;
+    every_account::shots(&mut cx, &only, &out)?;
+    every_updates::shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     live_line::shots(&mut cx, &only, &out)?;
@@ -9155,7 +9116,6 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             if own {
                 stand_in.own_update_waits(if slug == "update-own-running" { "updating" } else { "waiting" }, 2);
             } else if let Some(state) = slug.strip_prefix("page-update-") {
-                stand_in.peer_box("key_devbox").expect("devbox").set_computer(|computer| computer.version = "0.8.0".into());
                 stand_in.bring_up_to_date("key_devbox", if state == "running" { "updating" } else { state }, false, 2);
             } else if slug == "page-older-offer" {
                 // (Shown from devbox's window, whose box can't bring old-mini up: the list's can.)
@@ -9481,8 +9441,6 @@ fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::
                 serde_json::json!({ "target": current, "stage": "finished", "phase": "done", "done": 4, "updating": 0, "behind": 0, "failed": 0, "dismissed": false, "failures": [], "shown": false }),
                 vec![("key_stand_in", at(current)), ("key_devbox", at(current)), ("key_studio", at(current)), ("key_old", at(current))],
             );
-            mac.set_computer(|computer| computer.version = current.into());
-            devbox.set_computer(|computer| computer.version = current.into());
             mac.share_setup_lists();
             mac.setup_roles();
             for each in [&mac, &devbox] {
@@ -9533,7 +9491,6 @@ fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::
                         serde_json::json!({ "target": current, "stage": "failed", "phase": "done", "done": 3, "updating": 0, "behind": 1, "failed": 1, "dismissed": false, "failures": [], "shown": false }),
                         vec![("key_stand_in", at(current)), ("key_devbox", serde_json::json!({ "current": before, "target": current, "state": "failed", "canRetry": true, "reason": why, "rolledBackTo": null, "nextRetryAt": null, "failedAt": (NOW - 600_000.) as u64, "line": { "words": why, "brief": "Couldn’t update", "tone": "warning" } }))],
                     );
-                    devbox.set_computer(|computer| computer.version = before.into());
                     mac.row_says("key_devbox", serde_json::json!({ "compatibility": { "state": "behind", "missing": ["usage.insights"] } }));
                     mac.setup_update(serde_json::json!({ "state": "ready", "version": current, "away": [], "behind": [{ "key": "key_devbox", "name": "devbox" }], "behindReasons": { "key_devbox": why } }));
                 }

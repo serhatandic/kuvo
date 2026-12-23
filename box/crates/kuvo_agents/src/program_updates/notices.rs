@@ -1,6 +1,6 @@
-//! The coding agents' update notices: with "Update coding agents automatically" off, "Codex
+//! The coding agents' update notices: where agents wait for the person to say so, "Codex
 //! 0.161.0 is available" as soon as the box knows of a newer version than the one installed (with
-//! Update where Kuvo Code can update it); with it on, "Codex updated to 0.161.0" once the version
+//! Update where Kuvo Code can update it); where they update by themselves, "Codex updated to 0.161.0" once the version
 //! moved on. One per program and version, kept in `agents/update-notices.json` across restarts:
 //! served in the bell until it no longer holds or is dismissed there. Seen and retired are distinct
 //! so acknowledging a version does not remove its available action. The box decides and words
@@ -12,10 +12,12 @@ use std::{
     sync::Mutex as Plain,
 };
 
+use kuvo_protocol::settings_pages::updates::AgentUpdates;
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::removed::AgentList;
 use super::{Maintenance, UpdateResult, compare_versions, lock, now_ms};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,12 +176,38 @@ impl Kept {
     }
 }
 
-/// The box's setting, as Settings › Computer saves it: the agents update themselves.
+/// Where it's kept that the agents update themselves (`true`), under Kuvo's home.
+pub const THEMSELVES: &str = "box/agents-update-themselves.json";
+
+/// The box's setting, as Settings › Updates saves it: the agents update themselves.
 pub fn agents_update_themselves(home: &Path) -> bool {
-    std::fs::read(home.join("box/agents-update-themselves.json"))
+    std::fs::read(home.join(THEMSELVES))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         == Some(Value::Bool(true))
+}
+
+/// How the coding agents get new versions here, as Settings › Updates says it.
+pub fn agent_updates(home: &Path) -> AgentUpdates {
+    match (agents_update_themselves(home), AgentList::early_versions(&home.join("agents")).has_all()) {
+        (false, _) => AgentUpdates::Asks,
+        (true, false) => AgentUpdates::Itself,
+        (true, true) => AgentUpdates::Early,
+    }
+}
+
+pub fn choose_agent_updates(home: &Path, chosen: AgentUpdates) -> std::io::Result<()> {
+    let early = || AgentList::early_versions(&home.join("agents")).set_all(chosen == AgentUpdates::Early);
+    let themselves = chosen != AgentUpdates::Asks;
+    // (Whoever reads between the two finds the one before or the one chosen, never a third.)
+    if themselves {
+        early()?;
+    }
+    if agents_update_themselves(home) != themselves {
+        std::fs::create_dir_all(home.join("box"))?;
+        files::write_atomic(&home.join(THEMSELVES), if themselves { b"true" } else { b"false" })?;
+    }
+    if themselves { Ok(()) } else { early() }
 }
 
 /// What `note` decided: a notice made just now (to be told once), and whether what's served
@@ -572,6 +600,18 @@ mod tests {
         assert_eq!(reopened.bell_list().len(), 2);
         assert!(reopened.absent("opencode"));
         assert_eq!(reopened.bell_list().iter().map(|notice| notice.program.as_str()).collect::<Vec<_>>(), ["codex"]);
+    }
+
+    #[test]
+    fn how_agents_are_updated_is_one_choice_of_three() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(agent_updates(home.path()), AgentUpdates::Asks);
+        for chosen in [AgentUpdates::Early, AgentUpdates::Asks, AgentUpdates::Itself, AgentUpdates::Early, AgentUpdates::Itself] {
+            choose_agent_updates(home.path(), chosen).unwrap();
+            assert_eq!(agent_updates(home.path()), chosen);
+            assert_eq!(agents_update_themselves(home.path()), chosen != AgentUpdates::Asks);
+            assert_eq!(AgentList::early_versions(&home.path().join("agents")).has(crate::accounts::AgentKind::Grok), chosen == AgentUpdates::Early);
+        }
     }
 
     /// An update run from Kuvo keeps one row (#5534): available, updating, then "Codex updated to

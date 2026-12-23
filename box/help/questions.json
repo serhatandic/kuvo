@@ -432,22 +432,26 @@
       "Sidebar",
       "Settings",
       "Updates",
-      "Get beta updates"
+      "By itself, betas too"
     ],
     "platforms": [
-      "mac"
+      "mac",
+      "linux",
+      "windows"
     ]
   },
   {
-    "question": "How do I turn on automatic update checks?",
+    "question": "How do I make coding agents update by themselves?",
     "path": [
       "Sidebar",
       "Settings",
       "Updates",
-      "Check for updates automatically"
+      "Coding agents"
     ],
     "platforms": [
-      "mac"
+      "mac",
+      "linux",
+      "windows"
     ]
   },
   {
@@ -997,19 +1001,7 @@
     ]
   },
   {
-    "question": "Where do I turn automatic update downloads on?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "Updates",
-      "Download and install automatically"
-    ],
-    "platforms": [
-      "mac"
-    ]
-  },
-  {
-    "question": "Where do I Check Now for app updates?",
+    "question": "Where do I Check Now for updates?",
     "path": [
       "Sidebar",
       "Settings",

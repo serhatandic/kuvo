@@ -103,6 +103,11 @@ pub enum FormEvent {
     /// What it shows changed since it opened: the page as it is now (the sheet stays).
     Stale(kuvo_box::settings_pages::Page),
     Cancelled,
+    /// Its button opens a sign-in sheet for what's picked, and nothing is sent.
+    SignIn(Box<kuvo_box::settings_pages::AccountAction>),
+    /// Its button pressed on one that takes its time (`behind`): sent by the page, whose row says
+    /// how it goes.
+    Behind { at_revision: String, action: String, values: Map<String, Value> },
     /// A folder field's Choose…: the page's picker, starting at `start`.
     ChooseFolder { field: String, words: Folder, start: String },
 }
@@ -668,7 +673,19 @@ impl FormSheet {
         self.refused.as_deref()
     }
 
+    /// The sign-in sheet its button opens for what's picked, where that's what it does.
+    fn sheet(&self) -> Option<&kuvo_box::settings_pages::AccountAction> {
+        self.form.fields.iter().filter(|field| field.is_shown(&self.values)).find_map(|field| {
+            let picked = self.values.get(&field.id)?.as_str()?;
+            field.choices.iter().find(|choice| choice.id == picked)?.account_action.as_ref()
+        })
+    }
+
     pub fn is_ready(&self) -> bool {
+        // (A sheet of this app's is opened, not checked by the box.)
+        if self.sheet().is_some() {
+            return !self.sending && !self.stale;
+        }
         !self.sending && !self.stale && self.checked.as_ref().is_some_and(|checked| checked.ready) && self.key_ready()
     }
 
@@ -846,6 +863,14 @@ impl FormSheet {
             self.submit_when_checked = false;
         }
         if !self.is_ready() || self.all_locked() {
+            return;
+        }
+        if let Some(sheet) = self.sheet().cloned() {
+            cx.emit(FormEvent::SignIn(Box::new(sheet)));
+            return;
+        }
+        if self.form.behind {
+            cx.emit(FormEvent::Behind { at_revision: self.target.was.clone(), action: self.target.action.clone(), values: self.values(cx) });
             return;
         }
         self.sending = true;

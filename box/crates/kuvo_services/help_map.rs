@@ -820,16 +820,6 @@ impl Scanner<'_> {
     }
 }
 
-/// Whether a condition holds only where the app's updates come by themselves (`facts.automatic`), or only
-/// where they don't.
-fn automatic(condition: &Expr) -> Option<bool> {
-    match condition {
-        Expr::Binary(both) if matches!(both.op, syn::BinOp::And(_)) => automatic(&both.left).or_else(|| automatic(&both.right)),
-        Expr::Unary(not) if matches!(not.op, syn::UnOp::Not(_)) => automatic(&not.expr).map(|automatic| !automatic),
-        Expr::Field(field) if matches!(&field.member, syn::Member::Named(name) if name == "automatic") => Some(true),
-        _ => None,
-    }
-}
 fn cfg_condition(e: &Expr) -> Option<Meta> {
     let Expr::Macro(m) = e else { return None };
     if !m.mac.path.is_ident("cfg") {
@@ -919,21 +909,14 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         self.function(node.sig.ident.to_string(), &node.attrs, &node.block);
     }
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
-        // What's chosen about the app's updates is Sparkle's, on a Mac; elsewhere they come with the
-        // computer's own Kuvo (`automatic`), and only the page says so, not the menu.
+        // The menu looks for the app's updates where it updates itself, on a Mac; elsewhere they come
+        // with the computer's own Kuvo.
         let in_menu = self.source.ends_with("/app_menu.rs")
             && matches!(self.function.as_str(), "menus_for" | "title_bar_items")
             && matches!(&*node.cond, Expr::Path(path) if path.path.is_ident("updates"));
-        let automatic = if in_menu {
-            Some(false)
-        } else if self.source.ends_with("/settings/rows.rs") && self.function == "updates" {
-            automatic(&node.cond)
-        } else {
-            None
-        };
-        if let Some(automatic) = automatic {
+        if in_menu {
             let old = self.platforms.clone();
-            self.platforms.retain(|system| (*system == "mac") != automatic);
+            self.platforms.retain(|system| *system == "mac");
             self.visit_block(&node.then_branch);
             self.platforms = old;
             if let Some((_, other)) = &node.else_branch {
@@ -1044,6 +1027,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             }
             "oauth" if self.source.ends_with("/account_rows.rs") => (1, "button"),
             "key" if self.source.ends_with("/account_rows.rs") => (0, "button"),
+            "with_button" if self.source.starts_with(PAGES) => (2, "button"),
             "Some"
                 if self.source.ends_with("/app_menu.rs") && self.function == "title_bar_items" =>
             {

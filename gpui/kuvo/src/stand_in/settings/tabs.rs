@@ -19,6 +19,8 @@ pub struct Gate(Mutex<Held>);
 #[derive(Default)]
 struct Held {
     held: bool,
+    /// Installing an agent for its sign-in never ends.
+    installs: bool,
     waiting: Vec<(Request, async_channel::Sender<Result<Response>>)>,
 }
 
@@ -35,7 +37,7 @@ const TABS: &[(&str, &[&str])] = &[
 ];
 
 /// The sections drawn on no tab: on a topic, or elsewhere in the app.
-const OFF_TABS: &[&str] = &["clock", "instructions", "activity", "models", "new-sessions", "git", "agents", "browser", "rules", "archived", "skills", "mcp"];
+const OFF_TABS: &[&str] = &["clock", "instructions", "activity", "models", "new-sessions", "git", "agents", "browser", "rules", "archived", "skills", "mcp", "every-account"];
 
 /// Accounts, Models and Usage in `kuvo/settings`: the sections it describes besides the rest.
 const DESCRIBED: &[(&str, &str, &str, Option<&str>, &str)] = &[
@@ -57,6 +59,11 @@ impl StandIn {
         }
     }
 
+    /// An agent being installed for its sign-in goes on being installed.
+    pub fn hold_installs(&self) {
+        self.inner.gate.0.lock().unwrap().installs = true;
+    }
+
     /// The tabs asked for and held back now, each as often as it was asked for.
     pub fn settings_tabs_held(&self) -> Vec<String> {
         let gate = self.inner.gate.0.lock().unwrap();
@@ -66,7 +73,8 @@ impl StandIn {
     /// What a held tab's answer comes by, once it's let go.
     pub(crate) fn tab_later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
         let mut gate = self.inner.gate.0.lock().unwrap();
-        if !gate.held || !request.route().starts_with("kuvo/settings/tabs/") {
+        let route = request.route();
+        if !(gate.held && route.starts_with("kuvo/settings/tabs/") || gate.installs && route.starts_with("kuvo/settings/every-account/add-account/")) {
             return None;
         }
         let (waits, later) = async_channel::bounded(1);
@@ -80,7 +88,7 @@ impl StandIn {
     }
 
     /// As `inside`, or the words of its refusal where it's turned down (none: `None`).
-    fn asked(&self, request: Request) -> std::result::Result<Value, Option<String>> {
+    pub(super) fn asked(&self, request: Request) -> std::result::Result<Value, Option<String>> {
         self.answered(request).map_err(|(_, why)| why)
     }
 
@@ -96,6 +104,34 @@ impl StandIn {
         }
     }
 
+    /// One of an account's actions done here, by the routes the box does it by. Turned down, or not
+    /// installed: the box's refusal, in the words it was given.
+    pub(super) fn account_change(&self, action: &str, account: Option<&str>, label: &Value) -> std::result::Result<(), (u16, Option<String>)> {
+        let id = kuvo_box::paths::segment(account.unwrap_or_default());
+        let (method, path, sent) = match action {
+            "startAgents" => ("POST", "kuvo/agents/start".into(), Some(json!({}))),
+            "checkUpdates" => ("POST", "kuvo/agents/check-updates".into(), Some(account.map_or(json!({}), |id| json!({ "provider": id })))),
+            "earlyOn" | "earlyOff" | "goBack" => {
+                let what = match action { "earlyOn" => "on", "earlyOff" => "off", _ => "back" };
+                ("POST", "kuvo/agents/early-versions".into(), Some(json!({ "provider": account, "do": what })))
+            }
+            "updateAll" => ("POST", "kuvo/agents/api/kuvo/updates".into(), Some(json!({}))),
+            "install" => ("POST", format!("kuvo/agents/api/integration/{id}/install"), Some(json!({}))),
+            "update" => ("POST", format!("kuvo/agents/api/kuvo/updates/{id}"), Some(json!({}))),
+            "rename" if label.as_str().is_none_or(|label| label.trim().is_empty()) => return Err((400, Some("Give the account a name.".into()))),
+            "rename" => ("PATCH", format!("kuvo/agents/api/kuvo/accounts/{id}"), Some(json!({ "label": label }))),
+            "disconnect" => ("POST", format!("kuvo/accounts/{id}/forget"), Some(json!({}))),
+            "remove" => ("DELETE", format!("kuvo/agents/api/kuvo/accounts/{id}"), None),
+            "signOut" => ("POST", format!("kuvo/agents/api/integration/{id}/disconnect"), Some(json!({}))),
+            _ => return Err((404, Some("That can't be done here.".into()))),
+        };
+        let done = self.answered(Request { method: method.into(), path, headers: Vec::new(), body: sent })?;
+        if action == "install" && done["data"]["installed"] != true {
+            return Err((502, Some(done["data"]["message"].as_str().unwrap_or("It couldn’t be installed.").to_owned())));
+        }
+        Ok(())
+    }
+
     /// A tab's route, or a described section's.
     pub(crate) fn tabs_route(&self, request: &Request) -> Option<Result<Response>> {
         let route = request.route();
@@ -103,6 +139,10 @@ impl StandIn {
         let method = request.method.as_str();
         let body = request.body.clone().unwrap_or(Value::Null);
         let note = |this: &StandIn| this.state().seen.push(Seen { method: method.into(), path: request.path.clone(), body: request.body.clone() });
+        if let Some(answer) = self.every_account_route(method, segments.as_slice(), &body) {
+            note(self);
+            return Some(answer);
+        }
         match (method, segments.as_slice()) {
             ("GET", ["kuvo", "settings"]) => {
                 let read = self.route(request);
@@ -207,33 +247,8 @@ impl StandIn {
                 let Some(found) = rows(&accounts).find(|each| each["id"] == row.as_str()) else {
                     return Some(answer(404, json!({ "message": "There's no such account." })));
                 };
-                let id = kuvo_box::paths::segment(found["value"]["id"].as_str().unwrap_or_default());
-                let (method, path, sent) = match *action {
-                    "startAgents" => ("POST", "kuvo/agents/start".into(), Some(json!({}))),
-                    "checkUpdates" => ("POST", "kuvo/agents/check-updates".into(), Some(found["value"]["id"].as_str().map_or(json!({}), |id| json!({ "provider": id })))),
-                    "earlyOn" | "earlyOff" | "goBack" => {
-                        let what = match *action { "earlyOn" => "on", "earlyOff" => "off", _ => "back" };
-                        ("POST", "kuvo/agents/early-versions".into(), Some(json!({ "provider": found["value"]["id"], "do": what })))
-                    }
-                    "updateAll" => ("POST", "kuvo/agents/api/kuvo/updates".into(), Some(json!({}))),
-                    "install" => ("POST", format!("kuvo/agents/api/integration/{id}/install"), Some(json!({}))),
-                    "update" => ("POST", format!("kuvo/agents/api/kuvo/updates/{id}"), Some(json!({}))),
-                    "rename" => ("PATCH", format!("kuvo/agents/api/kuvo/accounts/{id}"), Some(json!({ "label": body["values"]["label"] }))),
-                    "disconnect" => ("POST", format!("kuvo/accounts/{id}/forget"), Some(json!({}))),
-                    "remove" => ("DELETE", format!("kuvo/agents/api/kuvo/accounts/{id}"), None),
-                    "signOut" => ("POST", format!("kuvo/agents/api/integration/{id}/disconnect"), Some(json!({}))),
-                    _ => return Some(answer(404, json!({ "message": "That can't be done here." }))),
-                };
-                if *action == "rename" && body["values"]["label"].as_str().is_none_or(|label| label.trim().is_empty()) {
-                    return Some(answer(400, json!({ "message": "Give the account a name." })));
-                }
-                // (Turned down, or not installed: the box's refusal, in the words it was given.)
-                match self.answered(Request { method: method.into(), path, headers: Vec::new(), body: sent }) {
-                    Ok(done) if *action == "install" && done["data"]["installed"] != true => {
-                        return Some(answer(502, json!({ "message": done["data"]["message"].as_str().unwrap_or("It couldn’t be installed.") })));
-                    }
-                    Ok(_) => {}
-                    Err((status, why)) => return Some(answer(status, json!({ "message": why.unwrap_or_else(|| "That couldn’t be done.".into()) }))),
+                if let Err((status, why)) = self.account_change(action, found["value"]["id"].as_str(), &body["values"]["label"]) {
+                    return Some(answer(status, json!({ "message": why.unwrap_or_else(|| "That couldn’t be done.".into()) })));
                 }
                 let mut page = self.page("accounts");
                 // (Installed: on to its sign-in, where the row offers one now.)

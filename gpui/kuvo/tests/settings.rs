@@ -329,7 +329,9 @@ fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut Te
     let before = stand_in.seen().len();
     pick(&workspace, cx, "devbox");
     assert!(shown(cx, "settings-away"));
-    assert_eq!(stand_in.seen().len(), before);
+    // (This Mac's own page, for what the sidebar says of your accounts.)
+    let asked: Vec<String> = stand_in.seen()[before..].iter().map(|seen| seen.path.clone()).filter(|path| path != "kuvo/settings/every-account").collect();
+    assert!(asked.is_empty(), "{asked:?}");
     // Add a Machine… goes to the Computers area's.
     click(cx, "settings-add-machine");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
@@ -2233,23 +2235,6 @@ fn a_computer_no_agent_can_work_on_says_so_and_opens_accounts(cx: &mut TestAppCo
     assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-no-agent")).as_deref(), Some("Sign in to a coding agent here."));
     click(cx, "row-no-agent-sign-in");
     assert_eq!(view.read_with(cx, |view, _| view.place()), "box//accounts");
-}
-
-#[gpui::test]
-fn the_main_computers_version_offers_update_now_and_says_while_its_updating(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Computer");
-    // The main computer's: it updates with your setup, and Update Now takes it now.
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-version")).as_deref(), Some("This computer updates with your setup."));
-    click(cx, "row-version-update-now");
-    assert_eq!(stand_in.computer().asked_to_update, 1);
-    // Updating: what it's doing, the row busy meanwhile.
-    stand_in.set_computer(|computer| computer.updating = true);
-    section(&workspace, cx, "Browser");
-    section(&workspace, cx, "Computer");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-version")).as_deref(), Some("Getting the release ready."));
-    assert!(shown(cx, "row-version-busy-label") && !shown(cx, "row-version-update-now"), "Updating…");
 }
 
 /// On another Mac's page, Allow… is asked of that Mac, which opens the pane on its own screen:
@@ -4428,13 +4413,13 @@ fn sleeping_sandbox_overview_keeps_its_tabs_until_an_unread_one_needs_it(cx: &mu
     let (workspace, cx) = open(cx, home.clone());
     section(&workspace, cx, "Computer");
     pick(&workspace, cx, "devbox");
-    assert!(shown(cx, "row-version"));
+    assert!(shown(cx, "row-other-computers"));
     pick(&workspace, cx, "This Mac");
     sandbox_reach(&home, "away");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
     pick(&workspace, cx, "devbox");
-    assert!(shown(cx, "row-version") && shown(cx, "settings-tabs"));
+    assert!(shown(cx, "row-other-computers") && shown(cx, "settings-tabs"));
     assert!(home.seen_at("POST", WAKE).is_empty());
     click(cx, "settings-tab-projects");
     assert!(shown(cx, "page-loading"));

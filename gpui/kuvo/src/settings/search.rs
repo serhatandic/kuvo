@@ -205,7 +205,7 @@ impl SettingsView {
                 match block {
                     Block::Group(_, _, rows) => found.extend(rows.into_iter().filter(|row| !row.title.is_empty() && words.iter().all(|word| row.matches(word))).map(|row| result(format!("found-{}", row.key), &row.title, &row.detail, &place, Some(row.key.clone())))),
                     Block::Keys(groups) => found.extend(groups.into_iter().flat_map(|group| group.rows.into_iter().map(move |row| (group.title.clone(), row))).filter(|(_, row)| words.iter().all(|word| row.matches(word))).map(|(group, row)| result(format!("found-{}", row.key), &row.title, row.place.as_deref().unwrap_or(&group), &place, Some(row.key.clone())))),
-                    Block::Note { .. } => {}
+                    Block::Note { .. } | Block::Asking { .. } | Block::Title(_) => {}
                 }
             }
             let shared = home.into_iter().flat_map(|searched| &searched.found).filter(|each| layout::shared_on(&entry.id).any(|section| section == each.section));
@@ -226,7 +226,7 @@ impl SettingsView {
                 }
             }
         }
-        let mut items = vec![Item::Title("Search".into())];
+        let mut items = vec![Item::Title("Search".into(), None)];
         let asking = self.searches.asked.iter().any(|each| matches!(each.answer, Answer::Asking));
         if groups.is_empty() && !asking {
             items.push(Item::Nothing(self.query.clone()));

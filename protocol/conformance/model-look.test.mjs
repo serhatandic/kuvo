@@ -452,15 +452,20 @@ for (const kind of early) {
       assert.ok(conversations.length > 0 && conversations.every(line => line.fixed), JSON.stringify(used));
       assert.deepEqual(fs.readFileSync(installed), before, "The installed program was changed.");
 
-      // A restart keeps it. On, the next one is an update like any other.
+      // A restart keeps it. Chosen for the agents in Settings, the next one comes by itself.
       await agent.stop();
       const again = client(await agent.start(), agent.log);
       Object.assign(box, again);
       await now(first);
       npm.said[kind.tag] = second;
-      await choose("on");
-      const next = await until(async () => { const row = await box.row(kind.provider); return row.outdated && row; }, "The next early version was never offered.");
-      assert.deepEqual([next.earlyVersions, next.latestVersion], [true, second]);
+      const page = async (method, body) => {
+        const said = await box.ask(method, "kuvo/settings/updates", body);
+        return said.groups.flatMap(group => group.rows).find(row => row.id === "agent-versions");
+      };
+      const choice = await page("GET");
+      assert.equal(choice.value, "itself");
+      assert.equal((await page("PATCH", { row: choice.id, was: choice.revision, value: "early" })).value, "early");
+      assert.equal((await now(second)).earlyVersions, true);
 
       // Back to the installed one, which needs nothing from npm.
       npm.asked.length = 0;

@@ -22,6 +22,7 @@ pub mod marks;
 pub mod new_sessions;
 pub mod sections;
 pub mod storage;
+pub mod updates;
 pub mod worktrees;
 
 use serde_json::{Value, json};

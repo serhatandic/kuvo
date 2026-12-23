@@ -1,0 +1,202 @@
+//! Accounts on all your computers, against the stand-in box: each account once, what's wrong with
+//! it named with its computer and put right there, and signing in somewhere without leaving.
+
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::area::Area;
+use kuvo::settings::SettingsView;
+use kuvo::stand_in::settings::every_account::{How, Own};
+use kuvo::stand_in::{Replies, StandIn};
+use kuvo::workspace::Workspace;
+use kuvo_box::BoxClient;
+use kuvo_ui::{Appearance, Theme};
+
+const NOW: f64 = 1_794_650_000_000.0;
+const SAM: Own = Own { agent: "claude-code", label: None, who: "sam@example.com", plan: Some("Max"), ended: false };
+const WORK: Own = Own { agent: "claude-code", label: Some("Work"), who: "sam@studio.example", plan: Some("Team"), ended: false };
+const CODEX: Own = Own { agent: "codex-cli", label: None, who: "sam@example.com", plan: Some("Plus"), ended: false };
+/// Sam's Claude Code account: its row, whichever computers have it.
+const SAMS: &str = "row-account-claude-sam@example.com-plan";
+const WORKS: &str = "row-account-claude-sam@studio.example-plan";
+
+/// This Mac with Sam's accounts and one for work, and devbox, where Sam's is signed out.
+fn two() -> (StandIn, StandIn) {
+    let mac = StandIn::at(Replies::Never, NOW);
+    mac.tell_accounts(&[("key_devbox", "devbox")]);
+    let devbox = mac.peer_box("key_devbox").expect("devbox");
+    mac.settings(|settings| settings.accounts_are(&[SAM, WORK, CODEX], &["antigravity"]));
+    devbox.settings(|settings| settings.accounts_are(&[Own { ended: true, ..SAM }, CODEX], &[]));
+    (mac, devbox)
+}
+
+fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = BoxClient::new(stand_in);
+    let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+    });
+    cx.run_until_parked();
+    click(cx, "rail-settings");
+    (workspace, cx)
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+}
+
+fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
+    bounds(cx, selector).is_some()
+}
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+    cx.simulate_click(at.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<SettingsView> {
+    workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).settings().cloned())).expect("Settings")
+}
+
+fn words(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    settings(workspace, cx).read_with(cx, |view, _| view.page_words())
+}
+
+/// Each account is one row that says only what differs; the sidebar says one needs you whichever
+/// page is open, and its button signs in on the computer where it's signed out, not on this one.
+#[gpui::test]
+fn an_account_signed_out_elsewhere_is_signed_in_there_from_its_row(cx: &mut TestAppContext) {
+    let (mac, devbox) = two();
+    let (workspace, cx) = open(cx, mac.clone());
+    click(cx, "setting-general");
+    assert!(shown(cx, "setting-accounts-standing") && shown(cx, "setting-accounts-dot"), "said beside its name");
+    click(cx, "setting-accounts");
+    let said = words(&workspace, cx);
+    assert!(said.contains("Signed out on devbox. Agents there can’t use it."), "{said}");
+    assert!(said.contains("Only on This Mac"), "the work account: {said}");
+    assert_eq!(said.matches("sam@example.com").count(), 2, "Claude Code's and Codex's, once each: {said}");
+    click(cx, &format!("{SAMS}-trouble-0-button"));
+    assert!(shown(cx, "sign-in") && shown(cx, "sign-in-note"), "its sheet, and as whom");
+    assert!(devbox.seen_at("GET", "kuvo/sign-in/methods").len() + devbox.seen_at("POST", "kuvo/sign-in/start").len() > 0, "asked of devbox");
+    assert!(mac.seen_at("POST", "kuvo/sign-in/start").is_empty(), "nothing starts on this Mac");
+    // Signed in there: nothing is left to say, here or in the sidebar.
+    devbox.settings(|settings| settings.accounts_are(&[SAM, CODEX], &[]));
+    click(cx, "sign-in-close");
+    assert!(!shown(cx, &format!("{SAMS}-trouble-0-button")), "{}", words(&workspace, cx));
+    assert!(!shown(cx, "setting-accounts-dot"));
+}
+
+/// Signing out says on which computers, and is done on each of them.
+#[gpui::test]
+fn signing_out_is_done_on_every_computer_that_has_the_account(cx: &mut TestAppContext) {
+    let (mac, devbox) = two();
+    devbox.settings(|settings| settings.accounts_are(&[SAM, CODEX], &[]));
+    let (workspace, cx) = open(cx, mac.clone());
+    click(cx, "setting-accounts");
+    click(cx, "row-account-codex-sam@example.com-plan-menu");
+    click(cx, "menu-item-Sign Out…");
+    assert!(shown(cx, "settings-confirm"), "it asks first");
+    assert_eq!(devbox.agent_stands("codex-cli"), "signedIn", "nothing before the answer");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    for (name, computer) in [("This Mac", &mac), ("devbox", &devbox)] {
+        assert_eq!(computer.agent_stands("codex-cli"), "signedOut", "{name}");
+    }
+    assert!(!shown(cx, "row-account-codex-sam@example.com-plan"), "{}", words(&workspace, cx));
+}
+
+/// Adding an account asks where only where there are several computers. An agent that isn't there
+/// yet is installed first, behind the closed sheet, and its sign-in opens by itself.
+#[gpui::test]
+fn an_agent_not_there_yet_is_installed_and_then_signed_in_to(cx: &mut TestAppContext) {
+    let (mac, devbox) = two();
+    let (workspace, cx) = open(cx, mac.clone());
+    click(cx, "setting-accounts");
+    click(cx, "row-add-account-add-account");
+    click(cx, "menu-item-Grok");
+    assert!(shown(cx, "settings-form"), "which computer");
+    assert_eq!(devbox.agent_stands("grok-cli"), "notInstalled");
+    click(cx, "settings-form-computer-key_devbox");
+    click(cx, "settings-form-submit");
+    assert!(!shown(cx, "settings-form"));
+    assert!(devbox.seen_at("POST", "kuvo/agents/api/integration/grok-cli/install").is_empty(), "this Mac's Kuvo asks devbox, not this app");
+    assert!(shown(cx, "sign-in"), "{:?}", settings(&workspace, cx).read_with(cx, |view, _| view.problem().map(str::to_owned)));
+    assert_eq!((devbox.agent_stands("grok-cli"), mac.agent_stands("grok-cli")), ("signedOut".to_owned(), "notInstalled".to_owned()));
+}
+
+/// A computer that already has the agent opens its sign-in at once; nothing is installed.
+#[gpui::test]
+fn an_account_signs_in_where_its_missing_from_its_menu(cx: &mut TestAppContext) {
+    let (mac, devbox) = two();
+    let (workspace, cx) = open(cx, mac.clone());
+    click(cx, "setting-accounts");
+    click(cx, &format!("{WORKS}-menu"));
+    click(cx, "menu-item-devbox");
+    assert!(shown(cx, "sign-in") && shown(cx, "sign-in-note"), "as whom: {}", words(&workspace, cx));
+    assert_eq!(devbox.seen_at("POST", "kuvo/agents/api/kuvo/accounts").len(), 1, "an account beside devbox's own");
+    assert!(mac.seen_at("POST", "kuvo/agents/api/kuvo/accounts").is_empty());
+}
+
+/// What a computer that doesn't answer had is said as it was, when, and why nothing can be done.
+#[gpui::test]
+fn a_computer_away_shows_how_it_was_and_offers_nothing_there(cx: &mut TestAppContext) {
+    let (mac, _) = two();
+    mac.accounts_stand("key_devbox", How::Away(Some("at 14:05".into())));
+    let (workspace, cx) = open(cx, mac.clone());
+    click(cx, "setting-accounts");
+    let said = words(&workspace, cx);
+    assert!(said.contains("devbox isn’t answering. This is how it was at 14:05."), "{said}");
+    assert!(said.contains("Not answering"), "{said}");
+    assert!(shown(cx, &format!("{SAMS}-trouble-0")) && !shown(cx, &format!("{SAMS}-trouble-0-button")));
+    // Never heard: nothing is made up about it.
+    mac.accounts_never_told("key_devbox");
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    click(cx, "setting-general");
+    click(cx, "setting-accounts");
+    let said = words(&workspace, cx);
+    assert!(said.contains("Its accounts aren’t known yet.") && !said.contains("Signed out") && !said.contains("Only on"), "{said}");
+}
+
+/// Every coding agent's account is told, whichever agent it is: signed in, signed out, with a way
+/// to put it right.
+#[gpui::test]
+fn every_coding_agent_is_told_alike(cx: &mut TestAppContext) {
+    let (mac, devbox) = two();
+    let all = ["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli"];
+    let list: Vec<Own> = all.iter().map(|agent| Own { agent, plan: None, ..SAM }).collect();
+    mac.settings(|settings| settings.accounts_are(&list, &[]));
+    let ended: Vec<Own> = list.iter().map(|own| Own { ended: true, ..*own }).collect();
+    devbox.settings(|settings| settings.accounts_are(&ended, &[]));
+    let (workspace, cx) = open(cx, mac);
+    click(cx, "setting-accounts");
+    for service in ["claude", "codex", "antigravity", "cursor", "grok"] {
+        assert!(shown(cx, &format!("row-account-{service}-sam@example.com-plan-trouble-0-button")), "{service}: {}", words(&workspace, cx));
+    }
+}
+
+/// One computer: nothing names it, and what's installed there says what to do first.
+#[gpui::test]
+fn the_first_time_says_what_is_installed_and_whats_ready(cx: &mut TestAppContext) {
+    let mac = StandIn::at(Replies::Never, NOW);
+    mac.tell_accounts(&[]);
+    mac.settings(|settings| settings.accounts_are(&[CODEX], &["claude-code"]));
+    let (workspace, cx) = open(cx, mac);
+    click(cx, "setting-accounts");
+    let said = words(&workspace, cx);
+    assert!(said.contains("Installed. Sign in to use it.") && said.contains("Signed in as sam@example.com. Ready to use."), "{said}");
+    assert!(shown(cx, "row-agent-codex-ready") || said.contains("Ready"), "{said}");
+    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.needs("accounts").map(str::to_owned)), None);
+    click(cx, "row-add-account-add-account");
+    click(cx, "menu-item-Claude Code");
+    assert!(shown(cx, "sign-in"), "with one computer there's nothing to choose first");
+}

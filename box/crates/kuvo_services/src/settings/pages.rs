@@ -118,6 +118,7 @@ pub async fn read(ctx: &Context, section: Section) -> Value {
     match section {
         Section::Accounts => model_settings::accounts(ctx).await,
         Section::EveryAccount => every_account::read(ctx).await,
+        Section::Updates => updates::read(ctx).await,
         Section::Models => model_settings::models(ctx).await,
         Section::Usage => model_settings::usage(ctx).await,
         Section::Clock => ctx.settings.setup.clock_page(),
@@ -225,6 +226,7 @@ pub async fn change(
         Section::Permissions => permissions::change(ctx, at, value).await?,
         Section::Rules => permissions::change_rule(ctx, at, value).await?,
         Section::Away => everywhere::change_away(ctx, at, value).await?,
+        Section::Updates => updates::change(ctx, at, value).await?,
         Section::Storage => storage::change(ctx, at, given).await?,
         Section::Worktrees => worktrees::change(ctx, at, value).await?,
         Section::Skills => skills::change(ctx, at, value).await?,
@@ -263,6 +265,9 @@ pub async fn act(
     }
     if section == Section::EveryAccount {
         return every_account::act(ctx, row, action, _values).await;
+    }
+    if section == Section::Updates {
+        return updates::act(ctx, row, action).await;
     }
     if section == Section::Vault {
         return vault::act(ctx, row, action, _values).await;
@@ -348,6 +353,7 @@ pub(super) fn marks(section: Section) -> &'static [Marked] {
         Section::Advanced => page::advanced::MARKS,
         Section::Accounts => page::accounts::MARKS,
         Section::EveryAccount => page::every_account::MARKS,
+        Section::Updates => page::updates::MARKS,
         Section::Models => model_settings::MODEL_MARKS,
         Section::Usage => model_settings::USAGE_MARKS,
     }

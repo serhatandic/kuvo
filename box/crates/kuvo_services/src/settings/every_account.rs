@@ -9,7 +9,7 @@ use super::*;
 /// How long the page waits for another computer to say what's different after it was changed there.
 const SETTLES: Duration = Duration::from_secs(5);
 
-fn standing<'a>(told: &Told, was: Option<&'a str>) -> Standing<'a> {
+pub(super) fn standing<'a>(told: &Told, was: Option<&'a str>) -> Standing<'a> {
     let standing = &told.origin.standing;
     if told.older {
         Standing::Older
@@ -59,13 +59,14 @@ pub async fn read(ctx: &Context) -> Value {
             rows: if here { failed.is_none().then_some(&here_rows[..]) } else { accounts.map(|accounts| &accounts.rows[..]) },
             apart: if here { &here_apart } else { accounts.map_or(&[], |accounts| &accounts.apart[..]) },
             unread: if here { unread } else { accounts.and_then(|accounts| accounts.unread.as_deref()) },
+            down: here && down.is_object(),
         }
     }).collect();
     stamped(page::page(&computers, &down))
 }
 
 /// One thing done to an account on one computer: `does` is an account action's id (`signOut`,
-/// `disconnect`, `remove`, `rename`), or `install`, for the agent `service`.
+/// `disconnect`, `remove`, `rename`), `update` for its agent's program, or `install`, for the agent `service`.
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 pub struct Change {
     #[serde(rename = "do")]
@@ -139,31 +140,13 @@ pub async fn act(ctx: &Context, row: &Value, action: &Value, values: &Value) -> 
 }
 
 /// `change` on the computer `at`: here, or there over the immediate lane. It's never kept for later.
-async fn change(ctx: &Context, at: &Told, change: Change) -> Result<Value, Refusal> {
-    let name = &at.origin.computer.name;
+pub(super) async fn change(ctx: &Context, at: &Told, change: Change) -> Result<Value, Refusal> {
     if at.origin.here {
         return here(ctx, &change, &computer_title(ctx).await, true).await;
     }
-    // (Another computer is asked in this one's name: only for who's at this one.)
-    if !matches!(ctx.asker().caller, kuvo_server::Caller::Local(_)) {
-        return Err(refused(StatusCode::FORBIDDEN, format!("Do this in Kuvo Code on {name}.")));
-    }
-    let silent = || refused(StatusCode::SERVICE_UNAVAILABLE, format!("{name} isn’t answering."));
-    let peer = kuvo_wire::keys::decode_exact(&at.origin.computer.id).ok_or_else(silent)?;
-    let body = match serde_json::to_value(&change) {
-        Ok(Value::Object(body)) => Some(body),
-        _ => None,
-    };
-    let peers = &ctx.settings.peers;
-    let asked = ctx.settings.memory.request(peer, Read { area: Some("accounts".into()), item: change.does.clone(), kind: Kind::AccountChange, body }).await;
-    let answer = asked.map_err(|error| match error {
-        Error::Timeout => refused(StatusCode::GATEWAY_TIMEOUT, format!("{name} didn’t answer in time. Look here in a moment whether it was done.")),
-        _ => silent(),
-    })?;
-    if !(200..300).contains(&answer.status) {
-        return Err(Refusal::json(StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY), answer.value));
-    }
+    let answer = ask(ctx, at, "accounts", &change.does, serde_json::to_value(&change).unwrap_or_default()).await?;
     // It tells its accounts anew: the page this answers with has them, where that's soon.
+    let peers = &ctx.settings.peers;
     let mut changes = peers.clone();
     let differs = async {
         loop {
@@ -174,6 +157,30 @@ async fn change(ctx: &Context, at: &Told, change: Change) -> Result<Value, Refus
         }
     };
     let _ = tokio::time::timeout(SETTLES, differs).await;
+    Ok(answer)
+}
+
+/// Asks the computer `at` to do `item` of `area` now, over the immediate lane.
+pub(super) async fn ask(ctx: &Context, at: &Told, area: &str, item: &str, body: Value) -> Result<Value, Refusal> {
+    let name = &at.origin.computer.name;
+    // (Another computer is asked in this one's name: only for who's at this one.)
+    if !matches!(ctx.asker().caller, kuvo_server::Caller::Local(_)) {
+        return Err(refused(StatusCode::FORBIDDEN, format!("Do this in Kuvo Code on {name}.")));
+    }
+    let silent = || refused(StatusCode::SERVICE_UNAVAILABLE, format!("{name} isn’t answering."));
+    let peer = kuvo_wire::keys::decode_exact(&at.origin.computer.id).ok_or_else(silent)?;
+    let body = match body {
+        Value::Object(body) => Some(body),
+        _ => None,
+    };
+    let asked = ctx.settings.memory.request(peer, Read { area: Some(area.into()), item: item.into(), kind: Kind::SettingsChange, body }).await;
+    let answer = asked.map_err(|error| match error {
+        Error::Timeout => refused(StatusCode::GATEWAY_TIMEOUT, format!("{name} didn’t answer in time. Look here in a moment whether it was done.")),
+        _ => silent(),
+    })?;
+    if !(200..300).contains(&answer.status) {
+        return Err(Refusal::json(StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY), answer.value));
+    }
     Ok(answer.value)
 }
 
@@ -189,7 +196,7 @@ async fn here(ctx: &Context, change: &Change, name: &str, asker_here: bool) -> R
         let row = listed.iter()
             .find(|row| row["id"] == change.account.as_str() && row["side"].as_str().unwrap_or("agents") == change.side)
             .ok_or_else(gone)?;
-        if !matches!(change.does.as_str(), "signOut" | "disconnect" | "remove" | "rename") || !offers(row, &change.does) {
+        if !matches!(change.does.as_str(), "signOut" | "disconnect" | "remove" | "rename" | "update") || !offers(row, &change.does) {
             return Err(gone());
         }
         act(row).await?;
@@ -203,7 +210,7 @@ async fn here(ctx: &Context, change: &Change, name: &str, asker_here: bool) -> R
     let catalog = model_settings::catalog(ctx).await?;
     let id = ctx.settings.peers.view().roster.local().id;
     let rows = rows(&catalog, "agents");
-    let at = Computer { id: &id, name, here: asker_here, rental: false, standing: Standing::Answers, rows: Some(&rows), apart: &[], unread: None };
+    let at = Computer { id: &id, name, here: asker_here, rental: false, standing: Standing::Answers, rows: Some(&rows), apart: &[], unread: None, down: false };
     Ok(json!({ "accountAction": page::sheet_after_install(&at, &change.service) }))
 }
 

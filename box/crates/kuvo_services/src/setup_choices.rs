@@ -3,9 +3,11 @@
 //! or by hand, goes to the setup; one the setup accepted from elsewhere is written here.
 use std::{collections::BTreeMap, io, path::{Path, PathBuf}, sync::Arc, time::Duration};
 
+use kuvo_agents::{program_updates::notices, removed::EARLY};
 use kuvo_os::watch::{FileSet, WatchHub};
+use kuvo_protocol::settings_pages::updates::AgentUpdates;
 use kuvo_setup::{SetupHandle, choices::{self, SetupChoices}};
-use kuvo_store::{files, format::ObjectFormat, new_sessions};
+use kuvo_store::{files, format::ObjectFormat, kuvo_updates, new_sessions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -317,6 +319,10 @@ impl Kept {
                 own.extend(choices::checked(key, &value).map(|value| (key.to_owned(), value)));
             }
         }
+        if let Ok(betas) = kuvo_updates::betas_for_change(&self.paths.home) {
+            own.insert(choices::BETAS.into(), json!(betas));
+        }
+        own.insert(choices::AGENT_UPDATES.into(), json!(notices::agent_updates(&self.paths.home).id()));
         for (name, value) in self.own.read() {
             let key = choices::of_computer(&name, &self.key);
             own.extend(choices::checked(&key, &value).map(|value| (key, value)));
@@ -351,6 +357,18 @@ impl Kept {
         }) {
             failed = Some(error.to_string());
         }
+        let same = |key: &str, now: Value| was.get(key).unwrap_or(&Value::Null) == &now;
+        if let Some(betas) = taken.get(choices::BETAS) {
+            let done = kuvo_updates::betas_for_change(&self.paths.home)
+                .and_then(|now| if same(choices::BETAS, json!(now)) { kuvo_updates::choose_betas(&self.paths.home, betas.as_bool()) } else { Ok(()) });
+            failed = done.err().map(|error| error.to_string()).or(failed);
+        }
+        if let Some(chosen) = taken.get(choices::AGENT_UPDATES).and_then(Value::as_str).and_then(AgentUpdates::parse)
+            && same(choices::AGENT_UPDATES, json!(notices::agent_updates(&self.paths.home).id()))
+            && let Err(error) = notices::choose_agent_updates(&self.paths.home, chosen)
+        {
+            failed = Some(error.to_string());
+        }
         for (key, value) in taken.iter().filter(|(key, _)| choices::whose(key) == Some(&self.key)) {
             if let Err(error) = self.own.write(key.split(':').next().unwrap_or_default(), value) {
                 failed = Some(error);
@@ -361,7 +379,7 @@ impl Kept {
 
     fn files(&self) -> Vec<PathBuf> {
         let home = &self.paths.home;
-        let mut files = vec![self.paths.config_file.clone(), home.join("browser/settings.json"), home.join(new_sessions::FILE), home.join(FILE)];
+        let mut files = vec![self.paths.config_file.clone(), home.join("browser/settings.json"), home.join(new_sessions::FILE), home.join(FILE), home.join(kuvo_updates::FILE), home.join(notices::THEMSELVES), home.join(EARLY)];
         files.extend(self.own.files());
         files
     }

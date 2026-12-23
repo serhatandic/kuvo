@@ -207,7 +207,7 @@ pub(super) fn account_main_name(short: Option<&str>, plan: Option<&str>, line: &
 }
 
 /// The quiet chip an account's plan has: `Free plan`, `Max plan`; none while the plan isn't known.
-fn plan_chip(plan: Option<&str>) -> Option<String> {
+pub(super) fn plan_chip(plan: Option<&str>) -> Option<String> {
     plan.map(str::trim).filter(|plan| !plan.is_empty()).map(|plan| format!("{plan} plan"))
 }
 

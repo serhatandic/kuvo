@@ -648,9 +648,9 @@ test("settings lists sections and keeps the conversation threshold with its own 
   const index = await ask("GET","kuvo/settings");
   assert.equal(index.status,200,index.text);
   // (Rust: the Activity Card its own section, MCP drawn in Marketplace rather than listed.)
-  assert.deepEqual(index.json.sections.map(s => s.id),["clock","instructions","activity","conversations","permissions","rules","browser","computer","git","worktrees","storage","archived","new-sessions","agents","vault","advanced","accounts","models","usage"]);
+  assert.deepEqual(index.json.sections.map(s => s.id),["clock","instructions","activity","conversations","permissions","rules","browser","computer","git","worktrees","storage","archived","new-sessions","agents","vault","advanced","accounts","models","usage","every-account","updates"]);
   // Each says the computer's tab it's drawn on; none for the setup's or what's drawn elsewhere.
-  assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",rules:null,browser:null,computer:"overview",git:null,worktrees:"projects",storage:"storage",archived:null,"new-sessions":null,agents:null,vault:"vault",advanced:"advanced",accounts:"accounts",models:null,usage:"accounts"});
+  assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",rules:null,browser:null,computer:"overview",git:null,worktrees:"projects",storage:"storage",archived:null,"new-sessions":null,agents:null,vault:"vault",advanced:"advanced",accounts:"accounts",models:null,usage:"accounts","every-account":null,updates:null});
   write(path.join(box.home, "box", "conversation-compaction.json"), '"600000"');
   const shown = await ask("GET","kuvo/settings/conversations");
   assert.equal(shown.status,200,shown.text);
@@ -832,18 +832,28 @@ test("Skills checks a form without writing, creates the skill, and refuses a sta
   assert.equal(kept.json.text,'---\nname: "release-notes"\ndescription: "Summarize releases"\n---\n\n# New\n');
 });
 
-test("coding-agent automatic updates are off by default and the switch keeps the same file", async t => {
+test("coding agents wait for a person by default, and each choice of how they update is kept", async t => {
   const { computer } = await bench(t);
   const box = await computer("Computer");
   const ask = box.connect(await box.start().ready());
-  const shown=await ask("GET","kuvo/settings/computer");
+  const shown=await ask("GET","kuvo/settings/updates");
   assert.equal(shown.status,200,shown.text);
-  const toggle=row(shown.json,"agents-update");
-  assert.equal(toggle.value,false);
-  const changed=await ask("PATCH","kuvo/settings/computer",{row:toggle.id,was:toggle.revision,value:true});
-  assert.equal(changed.status,200,changed.text);
-  assert.equal(row(changed.json,toggle.id).value,true);
-  assert.equal(readFileSync(path.join(box.home,"box","agents-update-themselves.json"),"utf8"),"true");
+  let choice=row(shown.json,"agent-versions");
+  assert.equal(choice.value,"asks");
+  const kept=name=>JSON.parse(readFileSync(path.join(box.home,name),"utf8"));
+  for (const [value,themselves,early] of [["early",true,true],["itself",true,undefined],["asks",false,undefined]]) {
+    const changed=await ask("PATCH","kuvo/settings/updates",{row:choice.id,was:choice.revision,value});
+    assert.equal(changed.status,200,changed.text);
+    choice=row(changed.json,choice.id);
+    assert.equal(choice.value,value);
+    assert.equal(kept("box/agents-update-themselves.json"),themselves);
+    assert.equal(kept("agents/early-versions.json").all,early);
+  }
+  const kuvo=row((await ask("GET","kuvo/settings/updates")).json,"kuvo-versions");
+  const betas=await ask("PATCH","kuvo/settings/updates",{row:kuvo.id,was:kuvo.revision,value:"betas"});
+  assert.equal(betas.status,200,betas.text);
+  assert.equal(row(betas.json,kuvo.id).value,"betas");
+  assert.equal(kept("box/kuvo-updates.json").betas,true);
 });
 
 test("Permissions keeps a rule without rewriting an unrelated rule, and refuses Full Access on", async t => {
@@ -1523,7 +1533,7 @@ test("a Mac home is told from a machine with Kuvo Helper", {skip:process.platfor
   }
 });
 
-test("a computer's page says how much is free, whether your others may start work on it once you have one, and its version", {timeout:120000}, async t => {
+test("a computer's page says how much is free, and whether your others may start work on it once you have one", {timeout:120000}, async t => {
   const {computer,leases}=await bench(t);
   const studio=await computer("PageStudio"), lab=await computer("PageLab");
   const main=studio.connect(await studio.start().ready());
@@ -1532,7 +1542,7 @@ test("a computer's page says how much is free, whether your others may start wor
   const alone=await page(main);
   assert.deepEqual([row(alone,"storage").section,row(alone,"other-computers"),alone.groups.some(g=>g.id==="macos")],["storage",undefined,false]);
   assert.match(row(alone,"storage").line,/ free/);
-  assert.match(row(alone,"version").title,/^Kuvo Code( \d|$)/);
+  assert.equal(row(alone,"version"),undefined,"versions are on Updates");
   const setup=await main("GET","kuvo/setup");
   const invite=await main("POST","kuvo/computers/add/code",{},{"x-kuvo-from":"mac"});
   assert.equal(invite.status,201,invite.text);
@@ -3380,10 +3390,8 @@ test("a whole Accounts tab returns while OpenCode's providers are still being re
     const answer = await ask("GET", "kuvo/accounts/catalog");
     return answer.status === 200 && !answer.json.engineDown;
   }, "OpenCode's account discovery did not answer", 12000);
-  let entered, release;
-  const requested = new Promise(resolve => { entered = resolve; });
-  const finish = new Promise(resolve => { release = resolve; });
-  box.engine.holdIntegrationRead = { entered, finish };
+  // (Every one: the box reads them for your other computers too.)
+  const { asked: requested, release } = holdProviders(box.engine);
   const read = ask("GET", "kuvo/settings/tabs/accounts");
   try {
     await Promise.race([requested, read.then(answer => assert.fail("No provider discovery: " + answer.text))]);

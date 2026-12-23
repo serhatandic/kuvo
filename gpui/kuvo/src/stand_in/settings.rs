@@ -10,9 +10,11 @@
 use std::collections::BTreeMap;
 
 pub mod agents;
+pub mod every_account;
 mod pages;
 pub mod storage;
 pub mod tabs;
+pub mod updates;
 pub use pages::DIAGNOSTICS;
 pub use storage::Storage;
 pub mod vault;
@@ -100,6 +102,10 @@ pub struct Settings {
     pub agent_settings: agents::Agents,
     /// Its Vault (`kuvo/settings/vault`), listed once it's on.
     pub vault: vault::Vault,
+    /// Accounts on all your computers (`kuvo/settings/every-account`), listed once a test told of
+    /// them: your other computers, and what each last said.
+    every_account: Option<Vec<every_account::Theirs>>,
+    pub updates: updates::Updates,
 }
 
 /// What a computer's pages say of the choices it shares with the others
@@ -145,12 +151,6 @@ pub struct Computer {
     pub keeps_awake: bool,
     pub battery: bool,
     pub awake_on_battery: bool,
-    /// Whether coding agents update themselves.
-    pub agents_update: bool,
-    pub version: String,
-    pub updating: bool,
-    /// How many times its update's button was pressed.
-    pub asked_to_update: u32,
     /// What macOS allows its helper (the stand-in's own, as `kuvo/box/permissions` says it).
     pub permissions: super::permissions::Permissions,
     /// Nobody is signed in on its screen, so nothing opens there.
@@ -161,7 +161,7 @@ pub struct Computer {
 
 impl Default for Computer {
     fn default() -> Computer {
-        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, keeps_awake: true, battery: false, awake_on_battery: true, agents_update: false, version: "1.0.0".into(), updating: false, asked_to_update: 0, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
+        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, keeps_awake: true, battery: false, awake_on_battery: true, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
     }
 }
 
@@ -350,6 +350,8 @@ impl Default for Settings {
             computer: Computer::default(),
             agent_settings: agents::Agents::default(),
             vault: vault::Vault::default(),
+            every_account: None,
+            updates: updates::Updates::default(),
         }
     }
 }

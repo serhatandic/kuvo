@@ -171,6 +171,19 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// As `opencode_accounts_known`, for your other computers: none where that isn't known, so they
+    /// never take a list nobody could read for one with nothing in it.
+    pub async fn opencode_accounts_sure(&self) -> Option<Vec<Value>> {
+        // (One that lists nothing at all hasn't answered yet: every OpenCode has integrations.)
+        let known = self.opencode_accounts_known().await;
+        if !known.is_empty() || !self.opencode_installed() {
+            return Some(known);
+        }
+        let home = self.home.clone();
+        let saved = tokio::task::spawn_blocking(move || crate::models::kept::active_credential_ids(&home)).await.ok().flatten();
+        saved.is_some_and(|saved| saved.is_empty()).then(Vec::new)
+    }
+
     /// Accounts as listed now, without starting a stopped engine or using a saved copy.
     pub async fn live_opencode_accounts(&self) -> Option<Vec<Value>> {
         let lease = self.opencode(Demand::Passive).await?;

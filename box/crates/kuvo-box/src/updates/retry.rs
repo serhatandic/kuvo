@@ -37,6 +37,7 @@ impl Failure {
                 release: release.clone(),
                 reason,
                 fixable: true,
+                refused: true,
             }));
         }
         Ok(kept(home)?

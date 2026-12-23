@@ -99,7 +99,7 @@ pub fn in_use(home: &Path, program: &str, own: Executable, env: &Environment) ->
         .unwrap_or(own)
 }
 
-/// Whether an agent started here may update itself: as Settings › Computer says, but never one on
+/// Whether an agent started here may update itself: as Settings › Updates says, but never one on
 /// an early version, which is a copy of Kuvo's own.
 pub(crate) fn may_update_itself(home: &Path, program: &str) -> bool {
     notices::agents_update_themselves(home) && store::early(home, program).is_none()

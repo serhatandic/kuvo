@@ -17,7 +17,7 @@ Kuvo runs these coding agents as their makers built them, with your own subscrip
 
 ## Sign in
 
-Open **Settings › Accounts** (⇧⌘K). Each agent has its own row: install it if it isn't yet, sign in, or update it when it says it needs an update. Signing in opens the maker's page in your browser. Some show a code to enter there.
+Open **Settings › Accounts** (⇧⌘K). Each agent has its own row: install it if it isn't yet, or sign in. New versions are in **Settings › Updates**. Signing in opens the maker's page in your browser. Some show a code to enter there.
 
 Each computer has its own sign-ins. To sign in on another computer, pick it at the top of Settings' sidebar.
 

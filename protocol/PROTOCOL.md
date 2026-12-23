@@ -225,9 +225,11 @@ Client topics are unchanged.
 With `line.accounts`, `setupLists` also carries `accounts`: that computer's coding agents' accounts
 and OpenCode's providers as its own Accounts lists them (names, states and what's offered; never a
 key, a token or a path), and why some couldn't be read. What's done to an account from another
-computer (`signOut`, `disconnect`, `remove`, `rename`, or `install` for its agent) goes over the
-immediate lane to the computer that has it, which does only what its own Accounts offers now. It's
-never kept for later: a computer that doesn't answer keeps the account as it is.
+computer (`signOut`, `disconnect`, `remove`, `rename`, or `install` and `update` for its agent) goes
+over the immediate lane to the computer that has it, which does only what its own Accounts offers now.
+It's never kept for later: a computer that doesn't answer keeps the account as it is. The same lane
+asks a computer to look for updates now (`updates`, `look`): it checks its own release feed and its
+agents' versions, and tries a failed update again.
 
 - Every row has `computer: {id, name}`; key rows by computer and row id. The answering box's rows
   have `here: true`. Another computer's have `away`, and while it's away `lastSeen` (ms). One rule
@@ -1616,7 +1618,7 @@ What a client must know that the routes don't say.
   `timedOut` section has no usable controls. A client without streaming reads again after
   `retryAfter` milliseconds. A cached tab from an unreachable computer is read-only.
   With `settings.room`, Storage is one page: a meter (`whole`, `parts`), then what can go. A row
-  may be `measuring` (its size isn't known yet, or not all of it), in a `state` (`going`, `done`),
+  may be `measuring` (its size isn't known yet, or not all of it), in a `state` (`going`, `done`, `failed`),
   or open a list to `pick` several from, whose items say `can` or why not. A form's choices may
   have an `aside`, a `note` and their own `submit` words.
   Accounts' actions specify placement (button or menu); sign-in sheet actions carry

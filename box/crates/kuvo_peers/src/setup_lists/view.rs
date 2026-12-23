@@ -219,7 +219,7 @@ impl View {
     }
 
     /// What this computer says of its own updates.
-    pub(crate) fn local_updates(&self) -> &UpdateFacts {
+    pub fn local_updates(&self) -> &UpdateFacts {
         &self.update.facts
     }
 

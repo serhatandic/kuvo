@@ -365,7 +365,10 @@ impl SignIn {
                     }
                     let Some(engine) = &self.engine else { return Ok(Vec::new()) };
                     if asking == Asking::Told {
-                        let mut accounts = engine.opencode_accounts_known().await;
+                        let mut accounts = engine.opencode_accounts_sure().await.ok_or_else(|| json!({
+                            "message": "OpenCode hasn’t answered there yet.",
+                            "reason": "notRunning",
+                        }))?;
                         let github = self.github.integration().await;
                         if !github.is_null() {
                             accounts.push(github);
@@ -684,7 +687,6 @@ async fn said(reply: kuvo_server::Reply) -> (StatusCode, Value) {
     (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
 }
 
-/// The coding agents' accounts, as Settings › Accounts lists them (`kuvo/agents/api/integration`).
 /// Who asks for the accounts: what may be started to read them.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Asking {
@@ -702,6 +704,7 @@ fn told_row(row: Value) -> Value {
     Value::Object(row.into_iter().filter(|(key, value)| SHOWN.contains(&key.as_str()) && !value.is_null()).collect())
 }
 
+/// The coding agents' accounts, as Settings › Accounts lists them (`kuvo/agents/api/integration`).
 async fn agents_accounts(asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Result<Vec<Value>, Value> {
     let request = kuvo_server::DispatchRequest {
         method: http::Method::GET,

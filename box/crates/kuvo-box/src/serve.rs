@@ -818,9 +818,11 @@ pub async fn run(
                     };
                     kuvo_peers::memory_read::Answer { status, value }
                 },
-                Some("accounts") if read.kind == kuvo_peers::memory_read::Kind::AccountChange => {
+                Some(area) if read.kind == kuvo_peers::memory_read::Kind::SettingsChange => {
+                    let body = serde_json::Value::Object(read.body.unwrap_or_default());
                     let (status, value) = match dispatcher.get() {
-                        Some(dispatcher) => settings.account_change(dispatcher.clone(), &read.item, serde_json::Value::Object(read.body.unwrap_or_default())).await,
+                        Some(dispatcher) if area == "updates" => settings.update_change(dispatcher.clone(), &read.item).await,
+                        Some(dispatcher) => settings.account_change(dispatcher.clone(), &read.item, body).await,
                         None => (503, serde_json::json!({"message":"This computer is starting. Try again."})),
                     };
                     kuvo_peers::memory_read::Answer { status, value }

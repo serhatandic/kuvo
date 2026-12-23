@@ -6,6 +6,7 @@
 //! alone: so it can be read and changed while that computer is away, and counts once it's back.
 use std::collections::BTreeMap;
 
+use kuvo_protocol::settings_pages::updates::AgentUpdates;
 use serde_json::{Map, Value, json};
 
 pub const MODEL: &str = "model";
@@ -22,6 +23,10 @@ pub const SEARCH_ENGINE: &str = "searchEngine";
 pub const OFFERS_TO_SAVE: &str = "offersToSave";
 /// The sites Kuvo never offers to save a sign-in for.
 pub const NEVER_OFFERED: &str = "neverOffered";
+/// Whether Kuvo's betas are installed too. Null: each computer goes on with the kind it runs.
+pub const BETAS: &str = "betas";
+/// How the coding agents get new versions (`AgentUpdates`, by its id).
+pub const AGENT_UPDATES: &str = "agentUpdates";
 /// One computer's own: how it's kept awake (`keepsAwake`, and `awakeOnBattery` where it has one).
 pub const KEEP_AWAKE: &str = "keepAwake";
 /// One computer's own: whether the others may start work there.
@@ -130,7 +135,8 @@ pub fn checked(key: &str, value: &Value) -> Option<Value> {
         AGENT | THINKING => value.is_null() || text(value, 200) && value != "",
         COMMIT_INSTRUCTIONS | PULL_REQUEST_INSTRUCTIONS => value.is_null() || written(value),
         SEARCH_ENGINE => value.is_null() || text(value, 40) && value != "",
-        OFFERS_TO_SAVE => value.is_null() || value.is_boolean(),
+        OFFERS_TO_SAVE | BETAS => value.is_null() || value.is_boolean(),
+        AGENT_UPDATES => value.as_str().is_some_and(|id| AgentUpdates::parse(id).is_some()),
         PERMISSIONS => value.is_null() || value.as_array().is_some_and(|rules| {
             rules.len() <= MOST_RULES && rules.iter().all(Value::is_object) && small(value)
         }),
@@ -160,6 +166,8 @@ mod tests {
             (NEVER_OFFERED, json!(["example.com"]), json!([""])),
             (AGENT, json!("codex-cli"), json!("")),
             (THINKING, json!("high"), json!(3)),
+            (BETAS, json!(true), json!("betas")),
+            (AGENT_UPDATES, json!("early"), Value::Null),
             (COMMIT_INSTRUCTIONS, json!("Short.\nNo prefixes."), json!("")),
             (&of_computer(KEEP_AWAKE, KEY), json!({ "keepsAwake": true, "awakeOnBattery": null }), json!(true)),
             (&of_computer(OTHER_COMPUTERS, KEY), json!(false), Value::Null),

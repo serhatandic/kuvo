@@ -42,6 +42,8 @@ pub const SHARED: &[(&str, &str)] = &[
     ("general", "clock"),
     ("general", "browser"),
     ("appearance", "activity"),
+    ("updates", "updates"),
+    ("accounts", EVERY_ACCOUNT),
     ("agents", "instructions"),
     ("agents", "models"),
     ("agents", "new-sessions"),
@@ -55,6 +57,9 @@ pub const SHARED: &[(&str, &str)] = &[
 /// The usage switches in older Accounts pages are superseded by Notifications. What computers that
 /// are away keep for themselves is on each one's own Overview.
 pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp", "usage", AWAY];
+
+/// The section with your accounts on all your computers, each once.
+pub const EVERY_ACCOUNT: &str = "every-account";
 
 /// The section with what each computer that's away keeps for itself: drawn on that computer's own
 /// Overview, from the window's computer, while it can't answer for itself.

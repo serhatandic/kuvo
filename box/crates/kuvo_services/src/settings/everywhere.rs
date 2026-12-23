@@ -1,7 +1,7 @@
 //! What a page says of its choices that count on every computer (`setup_choices`): who changed one, that
 //! it waits for the main computer, and which computers can't use it. And what's a computer's own while it's
 //! away: its rows, kept by the setup, to change from here (the page `away`).
-use kuvo_protocol::settings_pages::{computer, everywhere as words, everywhere::{Instead, Offers}, git, new_sessions::AUTOMATIC};
+use kuvo_protocol::settings_pages::{computer, everywhere as words, everywhere::{Instead, Offers}, git, new_sessions::AUTOMATIC, updates};
 use kuvo_setup::choices;
 
 use super::pages::computer_title;
@@ -12,7 +12,7 @@ use crate::setup_choices::{self, Said};
 const JUST_NOW: i64 = 3_600_000;
 
 /// The pages whose choices count on every computer.
-pub(super) const SHARED: [Section; 6] = [Section::Models, Section::NewSessions, Section::Git, Section::Agents, Section::Browser, Section::Rules];
+pub(super) const SHARED: [Section; 7] = [Section::Models, Section::NewSessions, Section::Git, Section::Agents, Section::Browser, Section::Rules, Section::Updates];
 
 /// Where the setup keeps a row's value; none for a row that isn't one of its choices.
 fn choice_of(section: Section, row: &str, own: &str) -> Option<String> {
@@ -27,6 +27,8 @@ fn choice_of(section: Section, row: &str, own: &str) -> Option<String> {
         (Section::Browser, "search-engine") => choices::SEARCH_ENGINE,
         (Section::Browser, "offers") => choices::OFFERS_TO_SAVE,
         (Section::Browser, "never") => choices::NEVER_OFFERED,
+        (Section::Updates, updates::KUVO) => choices::BETAS,
+        (Section::Updates, updates::AGENTS) => choices::AGENT_UPDATES,
         (Section::Rules, row) if row.starts_with("when-") => choices::PERMISSIONS,
         (Section::Computer, "keep-awake") => return Some(choices::of_computer(choices::KEEP_AWAKE, own)),
         (Section::Computer, "other-computers") => return Some(choices::of_computer(choices::OTHER_COMPUTERS, own)),
@@ -42,6 +44,9 @@ fn shown(section: Section, id: &str, kept: &Value) -> Option<Value> {
         (Section::Git, _) => git::ROWS.iter().find(|row| row.id == id).map(|row| json!(git::value(row, Some(kept).filter(|kept| !kept.is_null())))),
         (Section::Browser, "search-engine") => kept.is_string().then(|| kept.clone()),
         (Section::Browser, "offers") => Some(json!(*kept != false)),
+        // (Nobody's: each computer went on with the kind it had.)
+        (Section::Updates, updates::KUVO) => kept.as_bool().map(|betas| json!(if betas { updates::BETAS } else { updates::RELEASES })),
+        (Section::Updates, _) => kept.is_string().then(|| kept.clone()),
         (Section::Rules, _) => {
             let action = id.strip_prefix("when-")?;
             Some(json!(permissions::choice(kept, action).unwrap_or(permissions::engine_default(action))))
@@ -160,13 +165,19 @@ fn had(key: &str, value: Option<&Value>, computers: &[Offers]) -> Option<words::
         choices::BRANCH_PREFIX | choices::COMMIT_INSTRUCTIONS | choices::PULL_REQUEST_INSTRUCTIONS => format!("“{}”", start(value.as_str()?)),
         choices::SEARCH_ENGINE => crate::browser::settings::engine_name(value.as_str()?)?.to_owned(),
         choices::OFFERS_TO_SAVE => (if value == false { "no offers to save sign-ins" } else { "offers to save sign-ins" }).to_owned(),
+        choices::BETAS => (if value == true { "betas" } else { "full releases only" }).to_owned(),
+        choices::AGENT_UPDATES => match updates::AgentUpdates::parse(value.as_str()?)? {
+            updates::AgentUpdates::Itself => "agents that update by themselves",
+            updates::AgentUpdates::Early => "agents that get early versions too",
+            updates::AgentUpdates::Asks => "agents that wait for you",
+        }.to_owned(),
         choices::NEVER_OFFERED => match value.as_array()?.len() {
             1 => "1 site never offered".to_owned(),
             many => format!("{many} sites never offered"),
         },
         _ => return None,
     }));
-    let says_it_all = matches!(key, choices::PERMISSIONS | choices::OFFERS_TO_SAVE | choices::NEVER_OFFERED) || said.as_deref() == Some("no branch prefix");
+    let says_it_all = matches!(key, choices::PERMISSIONS | choices::OFFERS_TO_SAVE | choices::NEVER_OFFERED | choices::BETAS | choices::AGENT_UPDATES) || said.as_deref() == Some("no branch prefix");
     Some(words::Had { what, value: said, says_it_all })
 }
 
@@ -193,6 +204,8 @@ fn named(key: &str) -> Option<&'static str> {
         choices::PULL_REQUEST_INSTRUCTIONS => "pull request instructions",
         choices::SEARCH_ENGINE => "search engine",
         choices::OFFERS_TO_SAVE => "choice about saving sign-ins",
+        choices::BETAS => "choice of betas",
+        choices::AGENT_UPDATES => "choice for agents’ updates",
         choices::NEVER_OFFERED => "list of sites never offered",
         _ => return None,
     })

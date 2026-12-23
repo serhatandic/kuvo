@@ -27,10 +27,10 @@ use crate::{
         Accounts, CHECKED_FOR, Changed, Definition, FileStamp, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
         Installer, Newest, Target, file_stamp,
         install,
-        notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves},
+        notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves, THEMSELVES},
         store,
     },
-    removed::AgentList,
+    removed::{AgentList, EARLY},
     resident::ResidentAgents,
     roster::Entry,
 };
@@ -354,12 +354,21 @@ impl AccountRows {
         let rows = Arc::downgrade(&self.0);
         tokio::spawn(async move {
             let mut first = true;
+            // (How they're updated: chosen anew, it counts at once.)
+            let mut choice = FileSet::new(WatchHub::default());
             loop {
+                let mut newest = Newest::Kept;
                 if !first {
-                    timer_fires::sleep(Timer::AgentProgramCheck, CHECKED_FOR).await;
+                    tokio::select! {
+                        () = timer_fires::sleep(Timer::AgentProgramCheck, CHECKED_FOR) => {}
+                        () = choice.changed() => newest = Newest::Read,
+                    }
                 }
                 let Some(inner) = rows.upgrade() else { return };
                 let rows = AccountRows(inner);
+                if first {
+                    choice.set_files(vec![rows.0.home.join(THEMSELVES), rows.0.home.join(EARLY)]);
+                }
                 if !first { crate::login_path::refresh(&rows.0.home).await; }
                 first = false;
                 let mut programs: Vec<Entry> = Vec::new();
@@ -373,7 +382,7 @@ impl AccountRows {
                 }
                 for entry in programs {
                     let opencode = entry.account.kind == AgentKind::OpenCode;
-                    let Some((value, changed)) = rows.read_program(&entry, Newest::Kept, opencode).await else { continue };
+                    let Some((value, changed)) = rows.read_program(&entry, newest, true).await else { continue };
                     // Provision an admitted rental even with automatic upgrades
                     // off. An Accounts refresh never reinstalls a removed agent.
                     if opencode && kuvo_os::rental::rented(&rows.0.home)
@@ -461,10 +470,11 @@ impl AccountRows {
             .iter()
             .find(|each| each.account.kind == kind && each.account.id == "default")
             .unwrap_or(entry);
-        // Native releases managed here follow the same setting; their updater is the box's.
+        // Most agents update themselves as they run. What only the box can get follows the same
+        // choice: OpenCode, and an agent's early versions.
         let automatic = agents_update_themselves(&self.0.home);
         let can_update = self.0.updates.can_update(program, &value);
-        if allow_automatic_update && automatic && value.is_outdated() && (kind == AgentKind::OpenCode) && can_update
+        if allow_automatic_update && automatic && value.is_outdated() && (kind == AgentKind::OpenCode || value.takes_early) && can_update
             && let Some(latest) = &value.latest
         {
             let mut attempts = lock(&self.0.automatic_attempts);

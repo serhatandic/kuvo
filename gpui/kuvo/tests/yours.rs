@@ -107,7 +107,7 @@ fn the_topics_open_with_their_rows_and_nothing_says_its_coming(cx: &mut TestAppC
     click(cx, "setting-appearance");
     assert!(shown(cx, "row-theme"));
     click(cx, "setting-updates");
-    assert!(shown(cx, "row-version"));
+    assert!(shown(cx, "row-kuvo") && shown(cx, "row-kuvo-versions"));
     // Nothing says it isn't in the app yet.
     assert!(!shown(cx, "settings-later") && !shown(cx, "setting-voice"));
 }

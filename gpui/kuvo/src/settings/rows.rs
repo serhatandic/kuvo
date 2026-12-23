@@ -37,7 +37,8 @@ pub const YOURS: &[Listed] = &[
     listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts in app bell in front usage plan limits notices"),
     listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
     listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
-    listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install sparkle"),
+    listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install"),
+    listed("accounts", "Accounts", IconName::Key, "", "sign in sign out plan subscription provider api key coding agents add account"),
     listed("agents", "Agents", IconName::Bot, "", "instructions every session use the work queue items status archive inactive merged pull request default model thinking subagents titles branch commit"),
     listed("permissions", "Permissions", IconName::Shield, "", "allow ask don't allow rules commands files what agents may do"),
 ];
@@ -72,6 +73,7 @@ pub fn icon_named(name: &str) -> IconName {
         "mic" => IconName::Mic,
         "check" => IconName::Check,
         "hand" => IconName::Hand,
+        "plus" => IconName::Plus,
         _ => IconName::Sliders,
     }
 }
@@ -116,16 +118,16 @@ pub enum Act {
     ReadTray,
     /// Sessions working from the Work Queue on or off, for all your computers.
     UseWorkQueue(bool),
-    SignIn { side: Side, account: String, name: String, sheet_title: String },
-    AddAgent { account: String, name: String, sheet_title: String },
+    SignIn { side: Side, account: String, name: String, sheet_title: String, on: SheetOn },
+    AddAgent { account: String, name: String, sheet_title: String, on: SheetOn },
     /// Sessions archived by themselves after this many days without activity (none: never).
     SetAutoArchiveDays(Option<u32>),
     /// Sessions archived by themselves once their pull request is merged.
     SetAutoArchiveMerged(bool),
     /// One of your own settings changed, kept on this device.
     Yours(crate::yours::Change),
-    /// The app's own updates (`crate::updates`).
-    Update(UpdateAct),
+    /// The app restarts into the version that's ready (`crate::updates`).
+    Restart,
     /// A row the box describes, changed to `value` from the revision it was read at (`asked`:
     /// its confirm, where it has one, was answered).
     Change { at: At, value: Value, asked: bool },
@@ -200,15 +202,15 @@ impl Act {
     }
 }
 
-/// What Settings › Updates asks of the app's updater.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UpdateAct {
-    Check,
-    Checks(bool),
-    Downloads(bool),
-    Betas(bool),
-    /// Restarts the app into the version that's ready.
-    Restart,
+/// Where a sign-in sheet signs in, and what it says besides its title.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SheetOn {
+    /// Another computer than the one whose page it's on, by its key.
+    pub computer: Option<String>,
+    /// Whom to sign in as.
+    pub note: Option<String>,
+    /// Its agent's mark, by service id.
+    pub mark: Option<String>,
 }
 
 /// Where a change to a row the box describes goes: its section, its id, the revision it was read
@@ -254,11 +256,14 @@ pub struct Push {
     /// In a menu: a quiet line under its label, and whether it's ticked.
     pub detail: Option<String>,
     pub checked: bool,
+    /// In a menu: a line above it, and words over it.
+    pub divider: bool,
+    pub heading: Option<String>,
 }
 
 impl Push {
     pub fn new(label: impl Into<String>, act: Act) -> Push {
-        Push { label: label.into(), act: Some(act), removes: false, detail: None, checked: false }
+        Push { label: label.into(), act: Some(act), removes: false, detail: None, checked: false, divider: false, heading: None }
     }
 
     /// Where pressing it leads: a page under this one (›), or somewhere else (↗).
@@ -349,6 +354,7 @@ pub enum Control {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     pub label: String,
+    pub icon: Option<IconName>,
     pub style: Style,
     /// None, with no picks: drawn, and not pressed.
     pub act: Option<Act>,
@@ -374,6 +380,10 @@ pub struct MenuPick {
     pub icon: Option<IconName>,
     pub act: Option<Act>,
     pub divider: bool,
+    /// Words over it, on what it and those after it are.
+    pub heading: Option<String>,
+    /// A quiet line under its words (why it can't be picked).
+    pub detail: Option<String>,
 }
 
 /// A list's filter, drawn as a chip: its words, whether it's on, and what picking it does.
@@ -448,6 +458,8 @@ pub enum Leading {
     Going,
     /// What the row tells of is done.
     Done,
+    /// What the row tells of couldn't be done.
+    Failed,
     /// A bot, by its face.
     Face { bot: String, look: kuvo_box::areas::Look },
     /// A person or key in a quiet round disc: a signed-in account's glyph.
@@ -469,6 +481,27 @@ pub enum AccountLayout {
     SignIn,
     /// A healthy signed-in row: a person or key disc before its name, and a quiet chip after it.
     SignedIn { glyph: IconName, chip: Option<String> },
+    /// An account on all your computers: a quiet chip after its name, a check where it's ready to
+    /// use, and what's wrong with it on which computer.
+    Everywhere { chip: Option<String>, ready: bool, troubles: Vec<Trouble> },
+}
+
+/// What's wrong with an account on one computer, and the button that puts it right there, or why
+/// there's none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trouble {
+    pub words: String,
+    pub detail: String,
+    pub push: Option<Push>,
+    pub why: Option<String>,
+}
+
+/// What a page offers beside its title ("Add Account…"), or that it's being done.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TitleAction {
+    pub key: String,
+    pub step: Step,
+    pub busy: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -594,6 +627,9 @@ impl Row {
         if let Some(said) = &mut self.said {
             said.undo = None;
         }
+        if let Some(AccountLayout::Everywhere { troubles, .. }) = &mut self.account_layout {
+            troubles.iter_mut().filter_map(|trouble| trouble.push.as_mut()).for_each(|push| off(&mut push.act));
+        }
         if let Some(flow) = &mut self.flow {
             pushes(&mut flow.buttons);
             if flow.code.as_ref().is_some_and(|(_, _, act)| act.changes_computer()) {
@@ -632,6 +668,10 @@ pub enum Block {
     Keys(Vec<super::keyboard::KeyGroup>),
     /// A quiet line on the page: loading, a reason, what isn't here yet.
     Note { key: String, words: String, busy: bool, warning: bool },
+    /// What's still being asked while the rest shows: one quiet line, where a note would be.
+    Asking { key: String, words: String },
+    /// What the page offers beside its title.
+    Title(Box<TitleAction>),
 }
 
 pub fn note(key: &str, words: impl Into<String>, busy: bool) -> Block {
@@ -688,9 +728,8 @@ pub struct YoursFacts<'a> {
     /// Where System Settings shows this app's notifications.
     pub notification_settings: Option<&'a str>,
     /// How the app stands with updating itself (none: this app has no updater, as in tests that
-    /// set none). Sparkle keeps these settings itself, so they aren't in `yours`.
+    /// set none).
     pub updates: Option<&'a UpdateFacts>,
-    pub now: f64,
 }
 
 /// A switch of your own settings: on, and the change flipping it makes.
@@ -800,7 +839,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             blocks
         }
         "shortcuts" => shortcuts(facts),
-        "updates" => updates(facts),
+        "updates" => updates(facts.updates),
         "privacy" => {
             let line = "Which parts of Kuvo are used and how often. Never what you write, your files or your names.";
             let usage = match facts.analytics {
@@ -916,48 +955,39 @@ pub const USE_WORK_QUEUE: &str = "row-use-work-queue";
 
 // MARK: Updates
 
-/// The app's version and its updates: one version, as Kuvo on your computers updates with the app.
-fn updates(yours: &YoursFacts) -> Vec<Block> {
-    let without = UpdateFacts::without(crate::updates::version(), crate::updates::NOT_THIS_BUILD);
-    let facts = yours.updates.unwrap_or(&without);
-    let detail = match &facts.can {
-        Can::Not(why) => why.clone(),
-        Can::Update if facts.ready.is_some() => format!("Kuvo {} is ready. It opens once Kuvo restarts.", facts.ready.as_deref().unwrap_or_default()),
-        // (A check, a download, or Sparkle's window waiting on you: its window says which.)
-        Can::Update if facts.busy => "An update is under way.".to_owned(),
+/// The app itself, only where it isn't as its computers' updates would have it: a newer one that
+/// opens once it restarts, why it isn't on it, or that it doesn't update itself. The rest of the
+/// page is every computer's, as the box describes it.
+fn updates(facts: Option<&UpdateFacts>) -> Vec<Block> {
+    let Some(facts) = facts else { return Vec::new() };
+    let on = format!("This app is on Kuvo {}", facts.version);
+    let row = |title: String, detail: &str, control: Control, leading: Leading| Row::new("row-app-version", title, detail, control).leading(leading);
+    let row = match (&facts.can, &facts.ready, &facts.notice) {
+        (Can::Not(why), ..) if why == crate::updates::NOT_THIS_BUILD => row(on, why, Control::None, Leading::Plain(IconName::Info)),
+        (Can::Not(why), ..) => row(on, why, Control::None, Leading::Failed),
+        (_, Some(ready), _) => row(format!("Kuvo {ready} is ready"), "It opens once Kuvo restarts.", Control::Buttons(vec![Push::new("Restart", Act::Restart)]), Leading::Plain(IconName::Download)),
+        (.., Some(notice)) => row(on, notice, Control::None, Leading::Failed),
         // (Sparkle couldn't start: it said why once, in its own window.)
-        Can::Update if !facts.can_check => "Kuvo can’t check for updates now.".to_owned(),
-        Can::Update => facts.checked.map_or_else(|| "Not checked yet.".to_owned(), |checked| format!("Last checked {}.", crate::time::relative(checked, yours.now, crate::time::Direction::Past).words)),
+        _ if !facts.automatic && !facts.can_check && !facts.busy => row(on, "It can’t look for updates now.", Control::None, Leading::Failed),
+        _ => return Vec::new(),
     };
-    let control = if !facts.updates() {
-        Control::None
-    } else if facts.automatic && facts.ready.is_some() {
-        Control::Buttons(vec![Push::new("Restart", Act::Update(UpdateAct::Restart))])
-    } else {
-        Control::Buttons(vec![Push { label: "Check Now".into(), act: (facts.can_check || facts.busy).then_some(Act::Update(UpdateAct::Check)), removes: false, detail: None, checked: false }])
-    };
-    let mut version = Row::new("row-version", format!("Kuvo {}", facts.version), detail, control);
-    if crate::updates::is_beta(&facts.version) {
-        version.badge = Some(("Beta".into(), BadgeTone::Quiet));
-    }
-    version.notice = facts.notice.clone().map(|notice| (notice, Tone::Warning));
-    let rows = vec![version];
-    let mut blocks = vec![Block::Group("Version".into(), String::new(), rows)];
-    if facts.updates() && !facts.automatic {
-        let switch = |on: bool, act: fn(bool) -> UpdateAct| Control::Switch { on, act: Some(Act::Update(act(!on))) };
-        let mut rows = vec![Row::new("row-update-checks", "Check for updates automatically", "Kuvo looks once a day, and tells you when there’s a new version.", switch(facts.checks, UpdateAct::Checks))];
-        if let Some(downloads) = facts.downloads {
-            let line = "New versions download in the background and install the next time Kuvo quits.";
-            rows.push(if facts.checks {
-                Row::new("row-update-downloads", "Download and install automatically", line, switch(downloads, UpdateAct::Downloads))
-            } else {
-                Row::new("row-update-downloads", "Download and install automatically", line, Control::Switch { on: false, act: None }).why(Some("Turn on automatic checks first.".into()))
-            });
+    vec![Block::Group(String::new(), String::new(), vec![row])]
+}
+
+/// The app's own row in the first card of what its computers say.
+pub(super) fn with_the_app(own: Vec<Block>, mut shared: Vec<Block>) -> Vec<Block> {
+    let Some(Block::Group(_, _, rows)) = shared.first_mut() else { return own.into_iter().chain(shared).collect() };
+    for block in own {
+        if let Block::Group(_, _, app) = block {
+            let apart = rows.first().is_some_and(|row| row.apart);
+            rows.iter_mut().for_each(|row| row.apart = false);
+            rows.splice(0..0, app);
+            if let Some(first) = rows.first_mut() {
+                first.apart = apart;
+            }
         }
-        rows.push(Row::new("row-update-betas", "Get beta updates", "Try new features before they’re released. Betas can have bugs.", switch(facts.betas, UpdateAct::Betas)));
-        blocks.push(Block::Group("Getting Updates".into(), "Signed updates from Kuvo’s releases.".into(), rows));
     }
-    blocks
+    shared
 }
 
 /// One of a computer's pages this app still draws itself, as blocks.

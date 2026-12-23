@@ -18,11 +18,11 @@ In **Computers**, a computer says **Can't be reached**. Check that it's on and o
 
 ## An agent needs a sign-in or an update
 
-If an agent stops with a sign-in that's over, or says it **Needs an update**, open **Settings**, pick the computer, then **Accounts**. Sign in again, or click **Update**. If Kuvo can't update it, update it the way you installed it.
+If an agent stops with a sign-in that's over, or says it **Needs an update**, sign in again in **Settings**: pick the computer, then **Accounts**. To update it, open **Settings › Updates** and click **Update**. If Kuvo can't update it, update it the way you installed it.
 
 ## A computer's Kuvo is older than the app
 
-In **Computers**, a computer says **Older than this app**. Kuvo updates itself on every computer. Leave it on, and it catches up.
+In **Computers**, a computer says **Older than this app**. Kuvo updates itself on every computer. Leave it on, and it catches up. **Settings › Updates** says what it's waiting for.
 
 ## The browser isn't showing anything
 

@@ -25,6 +25,7 @@ mod sizes;
 mod skills;
 mod storage;
 mod tabs;
+mod updates;
 mod vault;
 mod worktrees;
 
@@ -66,6 +67,7 @@ enum Section {
     Rules,
     Away,
     EveryAccount,
+    Updates,
     Computer,
     Agents,
     Vault,
@@ -78,7 +80,7 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::Clock,
         Self::Instructions,
         Self::Activity,
@@ -101,6 +103,7 @@ impl Section {
         Self::Models,
         Self::Usage,
         Self::EveryAccount,
+        Self::Updates,
         Self::Away,
     ];
 
@@ -120,6 +123,7 @@ impl Section {
             Self::Rules => "rules",
             Self::Away => "away",
             Self::EveryAccount => "every-account",
+            Self::Updates => "updates",
             Self::Computer => "computer",
             Self::Agents => "agents",
             Self::Vault => "vault",
@@ -189,6 +193,7 @@ impl Settings {
             Section::Git | Section::Rules | Section::Away => vec![],
             Section::Permissions => vec!["box/approval.json"],
             Section::Advanced | Section::Accounts | Section::EveryAccount => vec![],
+            Section::Updates => updates::FILES.to_vec(),
             Section::Models => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
             Section::Usage => vec![],
             Section::NewSessions => vec![kuvo_store::new_sessions::FILE, kuvo_store::new_sessions::APPROVALS, "run/engine.json"],
@@ -196,7 +201,7 @@ impl Settings {
             Section::Browser => vec!["browser/settings.json"],
             Section::Worktrees => vec!["box/work.json"],
             Section::Storage => vec!["box/worktrees.json", "box/projects.json", "run/storage-sizes.json"],
-            Section::Computer => vec!["box/work.json", kuvo_store::new_sessions::APPROVALS, "box/agents-update-themselves.json", "run/permissions.json"],
+            Section::Computer => vec!["box/work.json", kuvo_store::new_sessions::APPROVALS, "run/permissions.json"],
             Section::Archived => vec!["run/stopped", "run/engine.json"],
             Section::Vault => vec![
                 "box/vault/items.json",
@@ -249,9 +254,6 @@ impl Settings {
         }
         if section == Section::Storage {
             folders.push((self.home.join("artifacts/log"), false));
-        }
-        if section == Section::Computer {
-            folders.push((self.home.join("updates"), false));
         }
         if section == Section::Vault {
             let bots = self.home.join("bots");
@@ -876,7 +878,7 @@ pub fn register(
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Archived | Section::Computer | Section::Mcp | Section::Away).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees | Section::Storage).then(|| ctx.settings.sessions.clone());
             let mut engine = matches!(section, Section::Agents | Section::Worktrees | Section::Mcp).then(|| ctx.settings.engine.states());
-            let mut agent = matches!(section, Section::Accounts | Section::EveryAccount | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
+            let mut agent = matches!(section, Section::Accounts | Section::EveryAccount | Section::Updates | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut vault = matches!(section, Section::Vault | Section::Mcp).then(|| ctx.settings.vault.changes());
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());
             let mut checks = matches!(section, Section::Storage | Section::Computer).then(|| ctx.settings.worktrees.merges.changed.subscribe());
