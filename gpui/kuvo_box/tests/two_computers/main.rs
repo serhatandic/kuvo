@@ -1970,7 +1970,7 @@ fn a_new_conversation_on_b_opens_before_a_lists_it() {
         _ => None,
     }).collect();
     assert_eq!(sent, ["Hello"]);
-    b.delete_session(&session).unwrap();
+    b.delete_session(&session, None).unwrap();
     until("A to hear the deletion", Duration::from_secs(30), || app.where_is(&session).err().filter(|e| e.status() == Some(404)));
     let deleted = open();
     until("the deletion on reopen", Duration::from_secs(30), || {
@@ -2092,7 +2092,7 @@ fn a_new_side_chat_on_b_opens_before_a_lists_it() {
     assert_eq!(asked(&side), ["Why?"], "once, in the side chat");
     assert!(asked(&main).is_empty(), "never in the conversation it's beside");
 
-    b.delete_session(&side).unwrap();
+    b.delete_session(&side, None).unwrap();
     until("A to hear the deletion", Duration::from_secs(30), || app.where_is(&side).err().filter(|error| error.status() == Some(404)));
     let deleted = open();
     until("the deletion on reopen", Duration::from_secs(30), || {

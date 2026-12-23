@@ -46,7 +46,7 @@ use kuvo_protocol::settings_pages::marks::{Marked, asks, does, never};
 
 /// The resident serves the pages, the vault's forms. Your Servers'
 /// sign-ins are its flows (`settings.flows`, advertised with the box's routes).
-pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.vault", "claude-code", "remove-kuvo"];
+pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.room", "settings.vault", "claude-code", "remove-kuvo"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -147,7 +147,8 @@ struct Settings {
     archive_forward: Arc<dyn ArchiveForward>,
     turns: [Mutex<()>; Section::ALL.len()],
     changed: watch::Sender<u64>,
-    checks: crate::git::worktrees::Checks,
+    worktrees: crate::git::Worktrees,
+    old_sessions: storage::Lookup,
     measurement: Arc<sizes::Measurement>,
     /// Your Servers' sign-ins under way, and those that ended a moment ago.
     mcp_sign_ins: mcp_sign_in::SignIns,
@@ -180,13 +181,8 @@ impl Settings {
             Section::NewSessions => vec![kuvo_store::new_sessions::FILE, kuvo_store::new_sessions::APPROVALS, "run/engine.json"],
             Section::Agents => vec!["run/engine.json", kuvo_store::subagents::FILE],
             Section::Browser => vec!["browser/settings.json", "browser/keeps-agent-tabs"],
-            Section::Worktrees => vec![
-                "box/work.json",
-                "box/worktrees.json",
-                "box/projects.json",
-                "run/engine.json",
-            ],
-            Section::Storage => vec!["box/worktrees.json", "run/storage-sizes.json", "artifacts/settings.json"],
+            Section::Worktrees => vec!["box/work.json"],
+            Section::Storage => vec!["box/worktrees.json", "box/projects.json", "run/storage-sizes.json"],
             Section::Computer => vec![
                 "run/engine.json",
                 "run/serve.json",
@@ -225,7 +221,7 @@ impl Settings {
                 | Section::NewSessions
                 | Section::Models
                 | Section::Agents
-                | Section::Worktrees
+                | Section::Storage
                 | Section::Mcp
                 | Section::Skills
         ) {
@@ -625,16 +621,6 @@ async fn changed(
         let rule: Rule = serde_json::from_value(row.clone())
             .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         rule.fits(&given["value"]).map_err(bad)?;
-        if let Some((value, limit)) = given["value"]
-            .as_f64()
-            .zip(row["confirmBelow"]["value"].as_f64())
-            && value < limit
-            && given["confirmed"] != true
-        {
-            return Err(bad(row["confirmBelow"]["confirm"]["body"]
-                .as_str()
-                .unwrap_or_default()));
-        }
         ctx.change(section, row, &given).await
     };
     let changed = match changed {
@@ -777,6 +763,7 @@ pub fn register(
     sessions: kuvo_engine::LocalSessions,
     agent_feed: Option<kuvo_agents::feed::Feed>,
     archive_forward: Arc<dyn ArchiveForward>,
+    worktrees: crate::git::Worktrees,
 ) -> ArchiveHandle {
     claude::register(routes, home.clone(), account.clone(), is_mac);
     let config_file = crate::config::ConfigPaths::for_home(&home, is_mac).config_file;
@@ -795,7 +782,8 @@ pub fn register(
         archive_forward,
         turns: std::array::from_fn(|_| Mutex::new(())),
         changed: watch::channel(0).0,
-        checks: Default::default(),
+        worktrees,
+        old_sessions: storage::Lookup::default(),
         measurement: Arc::new(sizes::Measurement::default()),
         mcp_sign_ins: Default::default(),
         removal: Default::default(),
@@ -928,7 +916,7 @@ pub fn register(
                 }
                 let given = body::<patch_kuvo_settings_section::Spec>(
                     &call.request.body,
-                    "Send a row, its value and revision, and confirmed only as true or false.",
+                    "Send a row, its value and its revision.",
                 )?;
                 Ok(typed(mutate(ctx, section, id, None, given).await?))
             }

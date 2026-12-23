@@ -15,6 +15,7 @@ use kuvo::this_kuvo::Stands;
 use kuvo::stand_in::areas::UsageSample;
 use kuvo::stand_in::first_run::Scenario;
 use kuvo::stand_in::moves::Scenario as MoveScenario;
+use kuvo::stand_in::settings::Storage;
 use kuvo_box::moves::{Kind as MoveKind, Target as MoveTarget};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::BoxState;
@@ -1376,9 +1377,25 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "tabs5807-models", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "tabs5807-models-reading", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "tabs5807-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
-    Screen { slug: "tabs5807-storage-measuring", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
-    Screen { slug: "tabs5807-storage-confirm-archived", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_asks_archived) },
-    Screen { slug: "tabs5807-storage-confirm-worktrees", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_asks_worktrees) },
+    // Storage in each state it can be in, wide and narrow, and what it opens.
+    Screen { slug: "storage-usual", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-measuring", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-almost-full", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-putting-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-put-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-some-stayed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-nothing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-more-kinds", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-unread", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-usual-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-some-stayed-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-in-use", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-in-use-picked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-in-use-picked-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-old-sessions", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-old-sessions-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_open) },
+    Screen { slug: "storage-older-kuvo", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_on_devbox) },
+    Screen { slug: "storage-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(storage_on_devbox) },
     Screen { slug: "tabs5807-storage-reading", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
     Screen { slug: "settings1129-this-mac-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_advanced) },
     Screen { slug: "settings-devbox-logs", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings_devbox_logs) },
@@ -1448,12 +1465,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "projects-header-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "remove-project-elsewhere-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
-    Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
-    Screen { slug: "settings-row-storage-confirm", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_confirm) },
-    Screen { slug: "settings-row-worktrees", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_worktrees) },
-    Screen { slug: "settings-row-worktrees-picker", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_worktrees_picker) },
-    Screen { slug: "settings-row-storage-breakdown", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_breakdown) },
-    Screen { slug: "settings-row-storage-measuring", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_measuring) },
     Screen { slug: "settings-row-git-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_git) },
     Screen { slug: "settings-row-git", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_git) },
     // The rail's rings, each filled with what's left, and a ring's card open beside it.
@@ -3340,11 +3351,11 @@ settings_shot!(settings1129_this_mac_projects, "box//projects", "");
 /// The folder chooser of This Mac's Worktree folder, in ~/Projects, with New Folder… open and a
 /// name being typed.
 fn settings_folder_new(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "box//projects", window, cx);
-    let Some(row) = w.client().settings_page("worktrees").ok().and_then(|page| page.row("worktrees-folder").cloned()) else { return };
+    let view = settings(w, "box//storage", window, cx);
+    let Some(row) = w.client().settings_page("storage").ok().and_then(|page| page.row("worktrees-folder").cloned()) else { return };
     let Some(words) = row.folder.clone() else { return };
     view.update(cx, |view, cx| {
-        view.act(kuvo::settings::Act::Folder { at: kuvo::settings::At::of("worktrees", &row), words }, cx);
+        view.act(kuvo::settings::Act::Folder { at: kuvo::settings::At::of("storage", &row), words }, cx);
         view.browse_folder(format!("{}/Projects", kuvo::stand_in::HOME), cx);
         view.open_new_folder(cx);
     });
@@ -3677,22 +3688,6 @@ fn bell_with_agents_updates(w: &mut Workspace, cx: &mut Context<Workspace>) -> g
     ])
 }
 
-fn row_storage(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "storage", window, cx); }
-fn row_worktrees(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "worktrees", window, cx); }
-/// The worktree folder's picker, opened from the folder in its field.
-fn row_worktrees_picker(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "worktrees", window, cx);
-    if let Some(row) = w.client().settings_page("worktrees").ok().and_then(|page| page.row("worktrees-folder").cloned()) && let Some(words) = row.folder.clone() {
-        view.update(cx, |view,cx| view.act(kuvo::settings::Act::Folder { at: kuvo::settings::At::of("worktrees", &row), words },cx));
-    }
-}
-/// Storage with its breakdown open.
-fn row_storage_breakdown(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "storage", window, cx);
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Expand("row-used".into()), cx));
-}
-/// Storage as it's first measured: no parts yet.
-fn row_storage_measuring(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "storage", window, cx); }
 fn row_git(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "git", window, cx); }
 fn row_archived(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "archived", window, cx); }
 fn agents_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "agents", window, cx); }
@@ -3969,22 +3964,25 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
         _ => false,
     }
 }
-fn row_storage_confirm(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "storage", window, cx);
-    if let Some(row) = w.client().settings_page("storage").ok().and_then(|page| page.row("older-budget").cloned()) {
-        view.update(cx, |view, cx| view.act(kuvo::settings::Act::Change { at: kuvo::settings::At::of("storage", &row), value: serde_json::json!(536_870_912), asked: false }, cx));
+settings_shot!(storage_open, "box//storage", "");
+settings_shot!(storage_on_devbox, "box/key_devbox/storage", "");
+/// On Storage, once it's read: what the pictures of its list and its question open.
+fn storage_opens(slug: &str, page: &kuvo_box::settings_pages::Page, view: &mut SettingsView, cx: &mut Context<SettingsView>) {
+    if slug.starts_with("storage-in-use") {
+        view.act(kuvo::settings::Act::Picks("worktrees-in-use".into()), cx);
+    }
+    if slug.starts_with("storage-in-use-picked") {
+        let items = page.row("worktrees-in-use").and_then(|row| row.pick.clone()).expect("its list").items;
+        for item in items.iter().filter(|item| item.can_be_picked()).take(3) {
+            view.toggle_pick(&item.id, cx);
+        }
+    }
+    if slug.starts_with("storage-old-sessions") {
+        let (row, delete) = page.action("old-sessions", "delete").expect("Delete…");
+        let form = delete.form.clone().expect("its question");
+        view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("storage", row), action: delete.id.clone(), form: form.into() }, cx);
     }
 }
-/// Storage with a Clean Up row's button pressed: what it asks first, in the box's words.
-fn storage_asks(w: &mut Workspace, row: &str, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "box//storage", window, cx);
-    let row = w.client().settings_page("storage").ok().and_then(|page| page.row(row).cloned()).expect("its row");
-    let action = row.actions.first().expect("its button");
-    let act = kuvo::settings::Act::Do { at: kuvo::settings::At::of("storage", &row), action: action.id.clone(), confirm: action.confirm.clone(), asked: false };
-    view.update(cx, |view, cx| view.act(act, cx));
-}
-fn storage_asks_archived(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { storage_asks(w, "archived-sessions", window, cx); }
-fn storage_asks_worktrees(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { storage_asks(w, "worktrees-safe", window, cx); }
 /// Runs on's menu open, in a new session's composer.
 fn runs_on_open(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let landing = w.landing().clone();
@@ -6043,6 +6041,22 @@ fn every_shot_name_resolves() {
     assert!(screens(&["unknown-shot".into()]).next().is_none());
 }
 
+/// The state of Storage a `storage-…` screen shows.
+fn storage_state(slug: &str) -> Storage {
+    let name = slug.trim_start_matches("storage-");
+    let state = [
+        ("measuring", Storage::Measuring),
+        ("almost-full", Storage::AlmostFull),
+        ("putting-away", Storage::PuttingAway),
+        ("put-away", Storage::PutAway),
+        ("some-stayed", Storage::SomeStayed),
+        ("nothing", Storage::NothingToClear),
+        ("more-kinds", Storage::MoreKinds),
+        ("unread", Storage::Unread),
+    ];
+    state.into_iter().find(|(begins, _)| name.starts_with(begins)).map_or(Storage::Usual, |(_, state)| state)
+}
+
 fn main() -> anyhow::Result<()> {
     // (A screen set up as no test does may meet drift from the box: each is drawn, and the run
     // fails once they all are, naming each screen that drew what the box can't send.)
@@ -6974,10 +6988,22 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             _ if screen.slug.starts_with("r5065-") => stand_in.cloud(r5065_cloud(screen.slug)),
+            _ if screen.slug.starts_with("storage-") => {
+                let state = storage_state(screen.slug);
+                for (section, page) in kuvo::stand_in::settings::described_pages(state) {
+                    stand_in.add_settings_section(section, page);
+                }
+                let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+                let (listed, _) = kuvo::stand_in::settings::described_pages(state).into_iter().find(|(section, _)| section["id"] == "storage").expect("Storage");
+                devbox.add_settings_section(listed, kuvo::stand_in::settings::storage::page(Storage::MoreKinds, "devbox", false));
+                if screen.slug == "storage-older-kuvo" {
+                    devbox.before_room();
+                }
+            },
             _ if screen.slug.starts_with("settings-row-") => {
                 // Git, Worktrees, Storage and Archived Sessions from the box's own definitions
                 // (`kuvo_protocol::settings_pages`), with made-up values.
-                for (section, page) in kuvo::stand_in::settings::described_pages(screen.slug == "settings-row-storage-measuring") {
+                for (section, page) in kuvo::stand_in::settings::described_pages(Storage::Usual) {
                     stand_in.add_settings_section(section, page);
                 }
             },
@@ -6987,7 +7013,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 // Every tab filled: Git, Worktrees and Storage as the box describes them,
                 // agents and the vault.
-                for (section, page) in kuvo::stand_in::settings::described_pages(screen.slug == "tabs5807-storage-measuring") {
+                for (section, page) in kuvo::stand_in::settings::described_pages(Storage::Usual) {
                     stand_in.add_settings_section(section, page);
                 }
                 stand_in.show_agents();
@@ -7857,7 +7883,7 @@ fn main() -> anyhow::Result<()> {
             }
             // A tab read whole comes on a thread of its own: waited for here; one held back is
             // shown past its quiet moment, at its "Reading…".
-            if screen.slug.starts_with("tabs5807-") {
+            if screen.slug.starts_with("tabs5807-") || screen.slug.starts_with("storage-") {
                 if screen.slug.ends_with("-reading") {
                     // ("Reading…" is quiet its first moment, on the wall's clock: drawn past it.)
                     cx.update_window(any, |_, window, _| window.refresh())?;
@@ -7879,6 +7905,15 @@ fn main() -> anyhow::Result<()> {
                         std::thread::sleep(std::time::Duration::from_millis(10));
                         cx.run_until_parked();
                     }
+                }
+                if screen.slug.starts_with("storage-in-use") || screen.slug.starts_with("storage-old-sessions") {
+                    cx.update_window(any, |root, _, cx| {
+                        let workspace = root.downcast::<Workspace>().expect("the workspace");
+                        let page = workspace.read(cx).client().settings_page("storage").expect("Storage");
+                        let view = workspace.read(cx).area_view(workspace.read(cx).area()).and_then(|view| view.read(cx).settings().cloned()).expect("Settings");
+                        view.update(cx, |view, cx| storage_opens(screen.slug, &page, view, cx));
+                    })?;
+                    cx.run_until_parked();
                 }
             }
             // Create Project's sheet browsing devbox's folders (#5855), once its computers are read.
@@ -7908,7 +7943,8 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
             }
-            if let Some(step) = screen.slug.strip_prefix("stale994-").filter(|step| !matches!(*step, "never" | "computers" | "computer")) {
+            let stale = if screen.slug == "storage-away" { Some("offline") } else { screen.slug.strip_prefix("stale994-") };
+            if let Some(step) = stale.filter(|step| !matches!(*step, "never" | "computers" | "computer")) {
                 // devbox's page was read: now it doesn't answer (or the box says it's away), and
                 // the page is read again; or it's slow, or Try Again is pressed.
                 let devbox = shell.peer_box("key_devbox").expect("devbox");

@@ -68,6 +68,32 @@ pub(super) const FINISHED: &str = r#"{"list":{"object":{"session":"string","titl
 /// how many it has, when its newest changed, and what "Show more" adds.
 const CUT_LIST: &str = r#"{"object":{"shown":{"list":"string"},"total":"number","updated?":"number","more?":{"object":{"cursor":"string","count":"number"}}}}"#;
 
+/// What a row of a settings page opens to pick several from.
+const PICK: &str = r#"{"object":{"title":"string","line?":"string","action":"string","none":"string","some":"string","button":"string","buttonSome":"string","items":{"list":{"object":{"id":"string","title":"string","line?":"string","can":{"oneOf":[{"literal":true},{"object":{"why":"string"}}]},"state?":{"literal":"going"},"value?":"number","aside?":"string","measuring?":"bool"}}}}}"#;
+
+/// What the rows of a settings page may say besides, its groups at `path`.
+fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>> {
+    let mut within = |more: &[&str], name: &'static str, kind: &str| add(answer, &[path, more].concat(), name, kind);
+    within(&["*"], "apart", r#""bool""#)?;
+    let row = ["*", "rows", "*"];
+    let mut on_row = |more: &[&str], name: &'static str, kind: &str| within(&[&row[..], more].concat(), name, kind);
+    on_row(&["choices", "*"], "mark", r#""string""#)?;
+    on_row(&[], "whole", r#""number""#)?;
+    on_row(&[], "state", r#"{"oneOf":[{"literal":"going"},{"literal":"done"}]}"#)?;
+    on_row(&[], "plainIcon", r#""bool""#)?;
+    on_row(&[], "measuring", r#""bool""#)?;
+    on_row(&[], "pick", PICK)?;
+    on_row(&["folder"], "button", r#""string""#)?;
+    let form = ["actions", "*", "form"];
+    on_row(&form, "style", r#"{"oneOf":[{"literal":"default"},{"literal":"destructive"}]}"#)?;
+    on_row(&[&form[..], &["fields", "*"]].concat(), "look", r#""string""#)?;
+    let choice = [&form[..], &["fields", "*", "choices", "*"]].concat();
+    for (name, kind) in [("aside", r#""string""#), ("submit", r#""string""#), ("note", r#""string""#), ("can", r#"{"oneOf":[{"literal":true},{"object":{"why":"string"}}]}"#)] {
+        on_row(&choice, name, kind)?;
+    }
+    Ok(())
+}
+
 /// The first run's coding agents (#5629): one row each, ready first, with the folds' words and
 /// the card's title, line and way on.
 const WELCOME: &str = r#"{"object":{"title":"string","line?":"string","agents":{"list":{"object":{"id":"string","name":"string","icon?":"string","state":{"oneOf":[{"literal":"ready"},{"literal":"signedOut"},{"literal":"notInstalled"}]},"words":"string","action?":{"object":{"id":{"oneOf":[{"literal":"signIn"},{"literal":"install"}]},"label":"string","busy":"string","here?":{"literal":true}}}}}},"readyFold?":{"object":{"after":"number","words":"string"}},"installFold?":{"object":{"words":"string"}},"next":{"object":{"label":"string","quiet":"bool"}}}}"#;
@@ -144,27 +170,17 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["groups", "*"], "asking", r#""bool""#)?
             }
             "GET kuvo/settings/tabs/:tab" | "GET kuvo/settings/tabs/:tab/events" => {
-                add(answer, &["sections", "*", "groups", "*", "rows", "*", "choices", "*"], "mark", r#""string""#)?;
+                settings_rows(answer, &["sections", "*", "groups"])?;
             }
             "GET kuvo/settings/:section"
             | "GET kuvo/settings/:section/events"
             | "PATCH kuvo/settings/:section"
             | "POST kuvo/settings/:section/:row/:action" => {
-                add(
-                    answer,
-                    &["groups", "*", "rows", "*", "choices", "*"],
-                    "mark",
-                    r#""string""#,
-                )?;
-                if let Some(conflict) = route.answers.get_mut(&409) {
-                    if at(conflict, &["page"]).is_some() {
-                        add(
-                            conflict,
-                            &["page", "groups", "*", "rows", "*", "choices", "*"],
-                            "mark",
-                            r#""string""#,
-                        )?;
-                    }
+                settings_rows(answer, &["groups"])?;
+                if let Some(conflict) = route.answers.get_mut(&409)
+                    && at(conflict, &["page"]).is_some()
+                {
+                    settings_rows(conflict, &["page", "groups"])?;
                 }
             }
             "GET kuvo/setup" | "GET kuvo/setup/events" => {

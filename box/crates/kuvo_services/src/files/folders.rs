@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::address::{Query, resolved};
 use super::git;
+use super::opened::{Opened, Unopened, open_regular};
 use super::order::FinderOrder;
 
 /// How many files a tree lists at most.
@@ -36,15 +37,46 @@ const NOT_A_FOLDER_PATH: &str = "Send a folder's full path, or one that starts w
 const STOPPED: &str = "Stopped: no one asks any longer.";
 
 /// This computer's home folder and the folders in it the system asks you about first.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Places {
     pub home: PathBuf,
     /// This box's own folder (`~/.kuvo-code`).
     pub box_home: PathBuf,
     pub platform: Platform,
+    /// Its worktrees, some of them put away. (None: only what's there is read.)
+    pub worktrees: Option<crate::git::Worktrees>,
 }
 
 impl Places {
+    /// A file to look at: where it is, or as it was kept where its worktree is put away.
+    pub(crate) fn look_at(&self, file: &Path) -> Result<Opened, Unopened> {
+        let found = open_regular(file);
+        let (Err(Unopened::Missing), Some(worktrees)) = (&found, &self.worktrees) else { return found };
+        match tokio::runtime::Handle::current().block_on(worktrees.kept_file(file, super::FILE_LIMIT)) {
+            Ok(Some(kept)) => open_regular(&kept.path).map(|opened| Opened { copy: kept.copy, ..opened }),
+            Ok(None) => found,
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => Err(Unopened::TooLarge),
+            Err(_) => Err(Unopened::Refused),
+        }
+    }
+
+    /// Someone needs what's in `folder`: its worktree comes back where it was put away, and isn't
+    /// put away before this is dropped.
+    pub(crate) async fn enter(&self, folder: &Path) -> Result<Option<kuvo_store::folders::Inside>, Refusal> {
+        match &self.worktrees {
+            Some(worktrees) => worktrees.enter(folder).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// [`Self::enter`] for a file that isn't there.
+    pub(crate) async fn needs(&self, file: &Path) -> Result<Option<kuvo_store::folders::Inside>, Refusal> {
+        if file.exists() {
+            return Ok(None);
+        }
+        self.enter(file.parent().unwrap_or(file)).await
+    }
+
     fn asks_about(&self, folder: &Path) -> &'static [&'static str] {
         if folder == self.home {
             self.platform.prompted_folders()
@@ -333,6 +365,7 @@ pub(crate) async fn tree(
         .then(|| places.asked_folder(query.get("path")))
         .flatten()
         .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, NOT_A_FOLDER_PATH))?;
+    let _inside = places.enter(&at).await?;
     if let Err(error) = fs::read_dir(&at) {
         return Err(refusal(&at, &error));
     }
@@ -457,6 +490,7 @@ mod tests {
             box_home: home_path.join(".kuvo-code"),
             home: home_path,
             platform: Platform::Linux,
+            worktrees: None,
         };
         let shown = places.home.join("Projects");
         fs::create_dir(&shown).unwrap();

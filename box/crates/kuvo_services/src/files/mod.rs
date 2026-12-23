@@ -71,22 +71,36 @@ pub fn register_files(registry: &mut Registry, places: &Places) {
         places.box_home.join("library/previews"),
         crate::pictures::ThumbnailPlatform::of(places.platform),
     );
-    let here = previews.clone();
+    let here = (previews.clone(), places.clone());
     registry.register::<get_kuvo_file_info::Spec, _, _>(Access::Any, move |call| {
-        let (previews, query) = (here.clone(), Query::of(&call.request.path));
-        async move { blocking(move || info(&query, &previews)).await }
+        let ((previews, places), query) = (here.clone(), Query::of(&call.request.path));
+        async move {
+            // (About to be opened by its path: it has to be there.)
+            let _inside = match query.get("open") {
+                Some("1") => places.needs(&file_named(&query, false)?).await?,
+                _ => None,
+            };
+            blocking(move || info(&places, &query, &previews)).await
+        }
     });
+    let here = places.clone();
     registry.register::<get_kuvo_file_preview::Spec, _, _>(Access::Any, move |call| {
-        let (previews, query) = (previews.clone(), Query::of(&call.request.path));
-        async move { preview_picture(&previews, &query).await }
+        let (previews, places, query) = (previews.clone(), here.clone(), Query::of(&call.request.path));
+        async move { preview_picture(places, &previews, &query).await }
     });
-    registry.register::<get_kuvo_file_text::Spec, _, _>(Access::Any, |call| {
-        let query = Query::of(&call.request.path);
-        async move { blocking(move || text(&query)).await }
+    // (A viewer's: the person opened it, and goes on from it to the files around it.)
+    let here = places.clone();
+    registry.register::<get_kuvo_file_text::Spec, _, _>(Access::Any, move |call| {
+        let (places, query) = (here.clone(), Query::of(&call.request.path));
+        async move {
+            let _inside = places.needs(&file_named(&query, true)?).await?;
+            blocking(move || text(&query)).await
+        }
     });
-    registry.register::<get_kuvo_file::Spec, _, _>(Access::Any, |call| {
-        let query = Query::of(&call.request.path);
-        async move { blocking(move || bytes(&query)).await.map(Download::reply) }
+    let here = places.clone();
+    registry.register::<get_kuvo_file::Spec, _, _>(Access::Any, move |call| {
+        let (places, query) = (here.clone(), Query::of(&call.request.path));
+        async move { blocking(move || bytes(&places, &query)).await.map(Download::reply) }
     });
 }
 
@@ -232,6 +246,7 @@ fn unopened(why: Unopened) -> Refusal {
             serde_json::json!({ "message": "That file isn’t there anymore.", "reason": "fileNotFound" }),
         ),
         Unopened::Refused => refused(),
+        Unopened::TooLarge => too_big("That file is too big to open here."),
     }
 }
 
@@ -306,10 +321,10 @@ fn described(query: &Query, previews: &Previews, file: &Path, opened: &Opened) -
     }
 }
 
-fn info(query: &Query, previews: &Previews) -> Result<RouteReply<get_kuvo_file_info::Spec>, Refusal> {
+fn info(places: &Places, query: &Query, previews: &Previews) -> Result<RouteReply<get_kuvo_file_info::Spec>, Refusal> {
     let file = file_named(query, false)?;
     let name = name_of(&file);
-    let answer = match open_regular(&file) {
+    let answer = match places.look_at(&file) {
         Ok(opened) if query.get("preview") == Some("1") => {
             Info::Described(described(query, previews, &file, &opened))
         }
@@ -331,13 +346,14 @@ fn info(query: &Query, previews: &Previews) -> Result<RouteReply<get_kuvo_file_i
             kind: (),
             mime: (),
         },
-        Err(Unopened::Refused) => return Err(refused()),
+        Err(why) => return Err(unopened(why)),
     };
     typed::<_, 200>(answer)
 }
 
 /// `kuvo/file/preview?uri=…&w=176&h=120`: the picture on a file’s tile, of the size asked.
 async fn preview_picture(
+    places: Places,
     previews: &Previews,
     query: &Query,
 ) -> Result<RouteReply<get_kuvo_file_preview::Spec>, Refusal> {
@@ -347,9 +363,9 @@ async fn preview_picture(
         side(query, "h", DEFAULT_HEIGHT)?,
     );
     let (file, opened, kind) = blocking(move || {
-        let opened = open_regular(&file).map_err(unopened)?;
+        let opened = places.look_at(&file).map_err(unopened)?;
         let kind = kind_of(&name_of(&file), &opened.file).kind;
-        Ok((file, (opened.file, opened.metadata), kind))
+        Ok((file, opened, kind))
     })
     .await?;
     let picture = previews
@@ -454,7 +470,7 @@ fn text_of(bytes: Vec<u8>) -> Text {
 
 fn text(query: &Query) -> Result<RouteReply<get_kuvo_file_text::Spec>, Refusal> {
     let file = file_named(query, true)?;
-    let Opened { file, metadata } = open_regular(&file).map_err(unopened)?;
+    let Opened { file, metadata, .. } = open_regular(&file).map_err(unopened)?;
     let max = asked_most(query, TEXT_LIMIT);
     let size = metadata.len();
     if size > TEXT_LIMIT || size as f64 > max {
@@ -479,12 +495,13 @@ struct Download {
     content_type: &'static str,
 }
 
-fn bytes(query: &Query) -> Result<Download, Refusal> {
+fn bytes(places: &Places, query: &Query) -> Result<Download, Refusal> {
     let file = file_named(query, false)?;
     let Opened {
         file: handle,
         metadata,
-    } = open_regular(&file).map_err(unopened)?;
+        ..
+    } = places.look_at(&file).map_err(unopened)?;
     let size = metadata.len();
     if size > FILE_LIMIT {
         return Err(too_big("That file is too big to open here."));
@@ -549,6 +566,12 @@ mod tests {
     async fn bytes_keep_the_announced_length_when_a_file_changes() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("changing.txt");
+        let places = Places {
+            home: folder.path().to_owned(),
+            box_home: folder.path().join("box"),
+            platform: kuvo_os::platform::Platform::Linux,
+            worktrees: None,
+        };
         let address = |file: &Path| {
             let uri = url::Url::from_file_path(file).unwrap();
             Query::of(&format!(
@@ -557,7 +580,7 @@ mod tests {
             ))
         };
         std::fs::write(&file, "old").unwrap();
-        let growing = bytes(&address(&file)).ok().unwrap();
+        let growing = bytes(&places, &address(&file)).ok().unwrap();
         assert_eq!(growing.size, 3);
         std::fs::write(&file, "new longer content").unwrap();
         let sent: Vec<io::Result<Bytes>> = growing.pieces().collect().await;
@@ -568,7 +591,7 @@ mod tests {
         assert_eq!(sent, b"new");
 
         std::fs::write(&file, "old").unwrap();
-        let shrinking = bytes(&address(&file)).ok().unwrap();
+        let shrinking = bytes(&places, &address(&file)).ok().unwrap();
         std::fs::File::create(&file).unwrap();
         let sent: Vec<io::Result<Bytes>> = shrinking.pieces().collect().await;
         assert_eq!(

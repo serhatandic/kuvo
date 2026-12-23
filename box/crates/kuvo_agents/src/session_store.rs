@@ -399,7 +399,7 @@ impl SessionStore {
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
             read_header(&folder, &id)
-                .map(|header| header.map(|header| activity::fill(&folder, header)))
+                .map(|header| header.map(|header| activity::fill(&folder, header).0))
         })
         .await?
     }
@@ -416,7 +416,21 @@ impl SessionStore {
         self.listed_headers(false).await
     }
 
+    /// The headers, all of them: an error where one can't be read, which the others leave out. For
+    /// whoever would take one that's missing for deleted.
+    pub async fn every_header(&self) -> io::Result<Vec<SessionHeader>> {
+        let headers = self.with_ids(|store, ids| store.listed.all(&store.root, ids)).await?;
+        Ok(std::sync::Arc::unwrap_or_clone(headers))
+    }
+
     async fn listed_headers(&self, whole: bool) -> io::Result<std::sync::Arc<Vec<SessionHeader>>> {
+        self.with_ids(move |store, ids| store.listed.headers(&store.root, ids, whole)).await
+    }
+
+    async fn with_ids(
+        &self,
+        read: impl FnOnce(&Self, &dyn Fn() -> io::Result<Vec<String>>) -> io::Result<std::sync::Arc<Vec<SessionHeader>>> + Send + 'static,
+    ) -> io::Result<std::sync::Arc<Vec<SessionHeader>>> {
         self.listed.follow(&self.root).await;
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -437,7 +451,7 @@ impl SessionStore {
                 }
                 Ok(ids)
             };
-            store.listed.headers(&store.root, ids, whole)
+            read(&store, &ids)
         })
         .await?
     }

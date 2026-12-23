@@ -279,6 +279,7 @@ sessions.summary-limits
 sessions.unread
 settings
 settings.flows
+settings.room
 settings.tabs
 settings.vault
 setup

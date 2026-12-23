@@ -50,7 +50,7 @@ impl std::error::Error for OpenShownError {
 /// file, reads the current bytes and source mode and materializes that version in the session cache.
 pub fn open_shown_file(client: &BoxClient, shown: &ShownFile) -> Result<(), OpenShownError> {
     if client.here() {
-        return open_path(local_path(shown)?, false);
+        return open_path(there_to_open(client, shown)?, false);
     }
 
     let root = cache_root()?;
@@ -122,6 +122,11 @@ pub fn save_copy(client: &BoxClient, shown: &ShownFile, dest: &Path) -> Result<(
         return Ok(write_received(&bytes, dest)?);
     }
     let path = local_path(shown)?;
+    if !path.exists() {
+        // (In a worktree that was put away: the box keeps its files, and stays without it.)
+        let (bytes, _) = client.file_bytes(&shown.uri, FILE_MOST)?;
+        return Ok(write_received(&bytes, dest)?);
+    }
     if let (Ok(source), Ok(target)) = (path.canonicalize(), dest.canonicalize())
         && source == target
     {
@@ -148,6 +153,15 @@ pub fn save_copy(client: &BoxClient, shown: &ShownFile, dest: &Path) -> Result<(
     }
     copy.persist(dest).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Its path, once it's there: a file in a worktree that was put away comes back with it.
+fn there_to_open<'a>(client: &BoxClient, shown: &'a ShownFile) -> Result<&'a Path, OpenShownError> {
+    let path = local_path(shown)?;
+    if !path.exists() {
+        client.file_to_open(&shown.uri)?;
+    }
+    Ok(path)
 }
 
 fn local_path(shown: &ShownFile) -> io::Result<&Path> {
@@ -583,6 +597,41 @@ mod tests {
         save_copy(&client, &shown, &dest).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"remote");
         assert_eq!(fs::read(&source).unwrap(), b"local");
+    }
+
+    #[test]
+    fn a_file_in_a_worktree_put_away_is_asked_for_before_its_opened_and_saved_from_whats_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let (source, dest) = (folder.path().join("notes.txt"), folder.path().join("copy.txt"));
+        let path = source.to_str().unwrap();
+        let shown = ShownFile {
+            id: "file".into(),
+            uri: kuvo_box::pictures::file_uri(path),
+            path: path.into(),
+            name: "notes.txt".into(),
+            caption: None,
+            kind: FileKind::Text,
+            computer: None,
+            session: None,
+        };
+        let stand_in = StandIn::new(Replies::Never);
+        let client = BoxClient::new(stand_in.clone());
+        let asked = |stand_in: &StandIn| stand_in.seen().iter().filter(|seen| seen.path.contains("open=1")).count();
+        // Gone for good: said as that.
+        assert!(matches!(there_to_open(&client, &shown), Err(OpenShownError::Box(Error::NotFound))));
+        assert_eq!(asked(&stand_in), 1);
+        // Kept by the box: saved from there, without bringing the worktree back.
+        let kept = if cfg!(windows) { format!("/{}", path.replace('\\', "/")) } else { path.to_owned() };
+        stand_in.put_file(&kept, b"kept".to_vec());
+        save_copy(&client, &shown, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"kept");
+        assert_eq!(asked(&stand_in), 1);
+        // Opened: asked for first, and only when it isn't there.
+        assert_eq!(there_to_open(&client, &shown).unwrap(), source);
+        assert_eq!(asked(&stand_in), 2);
+        fs::write(&source, "back").unwrap();
+        assert_eq!(there_to_open(&client, &shown).unwrap(), source);
+        assert_eq!(asked(&stand_in), 2);
     }
 }
 

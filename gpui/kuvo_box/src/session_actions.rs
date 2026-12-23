@@ -193,9 +193,11 @@ impl BoxClient {
         self.change(session, "rename", json!({ "title": title }))
     }
 
-    /// Deletes it for good, where it runs (one gone already is done too).
-    pub fn delete_session(&self, session: &str) -> Result<()> {
-        let _: Value = self.value(&Request::delete(format!("kuvo/sessions/{}", segment(session))))?;
+    /// Deletes it for good, where it runs (one gone already is done too). `named`: what of its
+    /// worktree the question it was asked with names (`Confirm::named`): only that goes for good.
+    pub fn delete_session(&self, session: &str, named: Option<&str>) -> Result<()> {
+        let body = named.map(|named| json!({ "named": named }));
+        let _: Value = self.value(&Request { body, ..Request::delete(format!("kuvo/sessions/{}", segment(session))) })?;
         Ok(())
     }
 

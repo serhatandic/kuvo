@@ -1088,3 +1088,51 @@ async fn a_session_says_which_agent_switched_its_model() {
     let rows: Vec<_> = page.messages.iter().map(|row| (row["type"].as_str().unwrap(), row["text"].as_str())).collect();
     assert_eq!(rows, [("model-switched", None), ("system", Some(said)), ("model-switched", None)]);
 }
+
+/// Whoever would take a conversation that isn't listed for deleted (its worktree goes with it) is
+/// told where one can't be read, at the start too: the list for people just leaves it out.
+#[cfg(unix)]
+#[tokio::test]
+async fn one_that_cant_be_read_is_never_taken_for_deleted() {
+    use kuvo_agents::session_store::SessionStore;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let file = |id: &str, name: &str| temp.path().join(id).join(name);
+    let good = |id: &str| {
+        std::fs::create_dir_all(temp.path().join(id)).unwrap();
+        std::fs::write(file(id, "session.json"), json!({"id":id,"title":id,"time":{"created":1}}).to_string()).unwrap();
+        std::fs::write(file(id, "messages.json"), "[]").unwrap();
+    };
+    let mode = |path: std::path::PathBuf, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    for (what, harm) in [
+        ("a header that can't be opened", &(|| mode(file("ses_b", "session.json"), 0o000)) as &dyn Fn()),
+        ("half a header", &|| std::fs::write(file("ses_b", "session.json"), "{\"id\":").unwrap()),
+        ("a newer Kuvo's", &|| std::fs::write(file("ses_b", "session.json"), json!({"id":"ses_b","formatVersion":100}).to_string()).unwrap()),
+        ("no header, but what was said", &|| std::fs::remove_file(file("ses_b", "session.json")).unwrap()),
+        ("no telling when it was used", &|| mode(file("ses_b", "messages.json"), 0o000)),
+    ] {
+        good("ses_a");
+        good("ses_b");
+        harm();
+        let store = SessionStore::new(temp.path().to_path_buf());
+        for _ in 0..2 {
+            assert!(!store.headers().await.unwrap().is_empty(), "{what}");
+            assert!(store.every_header().await.is_err(), "{what}");
+        }
+        let _ = std::fs::set_permissions(temp.path().join("ses_b"), std::fs::Permissions::from_mode(0o755));
+        for name in ["session.json", "messages.json"] {
+            let _ = std::fs::set_permissions(file("ses_b", name), std::fs::Permissions::from_mode(0o600));
+        }
+        good("ses_b");
+        let store = SessionStore::new(temp.path().to_path_buf());
+        assert_eq!(store.every_header().await.unwrap().len(), 2, "{what}: readable again");
+        std::fs::remove_dir_all(temp.path().join("ses_b")).unwrap();
+        let store = SessionStore::new(temp.path().to_path_buf());
+        assert_eq!(store.every_header().await.unwrap().len(), 1, "{what}: deleted");
+    }
+    // (An empty folder is one that's just being made, or left over: nothing was said in it.)
+    std::fs::create_dir(temp.path().join("ses_c")).unwrap();
+    assert_eq!(SessionStore::new(temp.path().to_path_buf()).every_header().await.unwrap().len(), 1);
+}

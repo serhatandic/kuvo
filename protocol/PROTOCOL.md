@@ -1159,19 +1159,31 @@ no such association; never substitute earlier news. The message may still be in 
 and another ask names its own news. Other computers receive the same Activity facts.
 
 - A bot's session and everything under it carry `kuvo: {startedBy, by: {bot, name}, depth}`, and a
-  client marks rows by `kuvo.by`. A session's finish is told to its starter once, however it's heard.
+  client marks rows by `kuvo.by`. Each report of a session is told to its starter once, however it's
+  heard.
 - **One channel.** Where a session's starter is told of its finish (`wake` has `finished`), each
-  request of the starter's (its task, or its `send_message` to the session) is answered once: a
-  `[Session finished]` with the request's last reply of 200 characters or more (a shorter last
-  word after it is added; with none that long, its last), kept in `run/work/wakes.json` until
-  it's sent. A message that waited for the session's turn to end is a separate request
+  request of the starter's (its task, or its `send_message` to the session) is told of as its first
+  turn ends, in a `[Session finished]` that names what still runs, kept in `run/work/wakes.json`
+  until it's sent. With nothing running, that answers it. Otherwise the request stays open (`open`
+  in `run/work/told.json`, whose `through` says up to which turn's end all was dealt with: only what
+  came after it is news), and the first turn that ends with nothing left running, whoever began
+  it, sends the final report and answers it. What still ran can also end with no turn after it: the
+  final report then goes once the session had time to go on by itself. A report carries the last
+  message of each turn since the one before, in order. While an open request's session says more
+  with something still running, that waits for the final report; after 30 minutes with no turn it's
+  sent as it is, and the request stays open. A message of the starter's to an open request is told
+  of at once as its own turn ends, and one final report answers both. What runs past the background
+  work limit no longer holds a request open: a turn that begins after that is none of it. A message that waited for the session's turn to end is a separate request
   with its own report. When a usage limit pauses work that Kuvo will resume automatically,
   the starter hears `[Session paused]` with the reset time if known. The request stays open
   through retries. Continuing after the reset belongs to that request and its finish answers
-  it once. A limit without automatic resume, another failure or a stop answers the request.
+  it once. A limit without automatic resume or another failure is told once and leaves the request
+  open: the next end with nothing left running finishes it. A stop answers it.
   Kuvo begins no turn for what ended that Claude Code already handed its model: one that
-  ended in a turn under way before Claude Code asked the model again (`status: requesting`). Turns the session begins by itself (what it left
-  running ending, a timer), the user's own and other agents' messages never wake the starter; a `send_message` from the session to its starter isn't
+  ended in a turn under way before Claude Code asked the model again (`status: requesting`). Once a request is answered, turns the session begins by itself (what it left
+  running ending, a timer), the user's own and other agents' messages never wake the starter; the
+  user's own turn isn't told of as it ends with something still running (it waits for the final
+  report, or those 30 minutes), nor when it fails. A `send_message` from the session to its starter isn't
   delivered (the tool says why), and the session is told so in its own instructions
   (`kuvo.started`). A question from its question tool reaches the starter at once, every part, and
   `answer_ask` answers every part (`answer`: words for one part, else JSON by part number).
@@ -1181,6 +1193,8 @@ and another ask names its own news. Other computers receive the same Activity fa
   then it's taken back, so the queue holds one entry of news. News already on its way to the agent
   is left to it. Queued news waits behind every other message queued: the user's go ahead of it,
   unless you placed it yourself. An ask is steered, so it's read at the next step.
+- **A starter on another computer** gets the same news as a note letter, kept in the outbox until
+  its computer has it, and sent on where the starter has moved since.
 - **Homes.** The box remembers where each departed conversation lives now, by the newest word: its
   own moves, peers' `moved`, a letter's `lives`. A conversation the box still has always beats a
   home.
@@ -1204,7 +1218,8 @@ and another ask names its own news. Other computers receive the same Activity fa
 - **Background work.** The conversation follows its own turn through the owner's runtime
   and execution events. A lead's count also includes sessions at work under it.
   `[Session finished]` names any commands and helpers still running when the turn ends.
-  Their completion alone sends no further report. A one-off wake-up that the session
+  Their end sends the final report (above, "One channel"); one that ended as the turn did, and that
+  its agent is still to go on with in a turn of its own, holds the report until that turn ends. A one-off wake-up that the session
   scheduled for itself within the request, due within the background work limit of it,
   continues the request and holds its report until that turn ends. Repeating wake-ups
   and watches do not. The user's late answer (`[The user answered]`) to what the session
@@ -1482,6 +1497,10 @@ What a client must know that the routes don't say.
   it from concurrent section calls. Sections retain their own IDs for row changes, and a
   `timedOut` section has no usable controls. A client without streaming reads again after
   `retryAfter` milliseconds. A cached tab from an unreachable computer is read-only.
+  With `settings.room`, Storage is one page: a meter (`whole`, `parts`), then what can go. A row
+  may be `measuring` (its size isn't known yet, or not all of it), in a `state` (`going`, `done`),
+  or open a list to `pick` several from, whose items say `can` or why not. A form's choices may
+  have an `aside`, a `note` and their own `submit` words.
   Accounts' actions specify placement (button or menu); sign-in sheet actions carry
   `accountAction` (kind, side, account, name, label, sheetTitle), and other actions use the normal
   section action route. `busyWords` are the words while the action runs. An install may return
@@ -1518,8 +1537,17 @@ What a client must know that the routes don't say.
 - **Git.** A repository's own settings never start a program when the box runs git there. Every
   client asks the box a folder is on, and no client runs git for it. A discard sends the `stamp` from
   `kuvo/git/files`, and is refused (`409`) if the file changed since. New files go to the Trash.
-- **Worktrees.** A worktree goes when its last session is archived or deleted and no agent works
-  there. Uncommitted work is saved first, and the worktree is listed as `restorable`.
+- **Worktrees.** Kuvo puts away worktrees it made: by itself after 14 days without a session or a
+  change to a file (after a day, longest unused first, while the disk is almost full), when the
+  last session in one is archived, or when Storage is asked to. What only that folder has is kept
+  first: commits, staged and unstaged changes and new files in the project's repository under
+  `refs/kuvo/worktrees/`, and what Git ignores in `box/put-away/`, but not installed packages and
+  build output. It's then listed as `restorable`. One that's in use, or holds something that can't
+  be kept, stays, and the Storage page says why. It comes back by itself, for every session in it,
+  as soon as something needs its files: a message, a terminal, Changes, Undo, opening a file.
+  Looking doesn't bring it back: `kuvo/file` and `kuvo/file/info` answer from what was kept, and
+  `kuvo/file/info` with `open=1` is asked before a file is opened in another program. Deleting its
+  last session deletes what was kept, never a branch.
 - **Bots on another computer** (`bots.held`). Any box takes a change to a bot that lives elsewhere
   (`202 {held}`), and delivers it by id, once. Each field carries its age, so no box reads another's
   clock, and a field changed there since is never overwritten by an older one.

@@ -654,8 +654,6 @@ mod tests {
             "computer/keep-awake",
             "computer/awake-on-battery",
             "git/branch-prefix",
-            "storage/used/refresh",
-            "storage/older-than",
             "storage/deleted-downloads/undo",
             "archived/session-*/unarchive",
             "new-sessions/agent",
@@ -681,14 +679,14 @@ mod tests {
             (Section::Computer, "state", Some("restart")),
             (Section::Computer, "version", Some("update")),
             (Section::Computer, "agents-update", None),
-            (Section::Storage, "archived-sessions", Some("delete-archived")),
-            (Section::Storage, "old-sessions", Some("clean-up")),
+            (Section::Storage, "worktrees-folder", None),
+            (Section::Storage, "worktrees-done", Some("put-away")),
+            (Section::Storage, "worktrees-in-use", Some("put-away")),
+            (Section::Storage, "old-sessions", Some("delete")),
             (Section::Storage, "older-copies", Some("clear")),
-            (Section::Storage, "older-budget", None),
             (Section::Archived, "delete-all", Some("delete-all")),
             (Section::Archived, "session-ses_a", Some("delete")),
-            (Section::Worktrees, "unused-worktrees", Some("remove-unused")),
-            (Section::Worktrees, "tree-a", Some("remove")),
+            (Section::Worktrees, "projects-folder", None),
             (Section::Agents, "agents", Some("add")),
             (Section::Mcp, "servers", Some("add")),
             (Section::Skills, "install", Some("install")),
@@ -722,10 +720,10 @@ mod tests {
             assert_eq!(judged(section, "made-tomorrow", None, None), Mark::Asks, "{}", section.id());
             assert_eq!(judged(section, "made-tomorrow", Some("made-tomorrow"), None), Mark::Asks, "{}", section.id());
         }
-        let plain = json!({"id":"refresh","title":"Refresh"});
-        assert_eq!(judged(Section::Storage, "used", Some("refresh"), Some(&plain)), Mark::Does);
-        for warns in [json!({"id":"refresh","confirm":{"title":"Sure?"}}), json!({"id":"refresh","style":"destructive"}), json!({"id":"refresh","sheet":"x"})] {
-            assert_eq!(judged(Section::Storage, "used", Some("refresh"), Some(&warns)), Mark::Asks, "{warns}");
+        let plain = json!({"id":"undo","title":"Undo"});
+        assert_eq!(judged(Section::Storage, "deleted-downloads", Some("undo"), Some(&plain)), Mark::Does);
+        for warns in [json!({"id":"undo","confirm":{"title":"Sure?"}}), json!({"id":"undo","style":"destructive"}), json!({"id":"undo","sheet":"x"})] {
+            assert_eq!(judged(Section::Storage, "deleted-downloads", Some("undo"), Some(&warns)), Mark::Asks, "{warns}");
         }
     }
 

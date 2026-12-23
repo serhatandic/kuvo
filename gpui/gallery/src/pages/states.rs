@@ -63,6 +63,7 @@ fn list_places(cx: &App) -> impl IntoElement {
         cx,
         [
             ("Being read (its rows’ shapes, after 200 ms, still; as many as last time)", LoadingRows::new("g-rows-loading", "Loading skills", shape).count(3).into_any_element()),
+            ("Read, but a size in it still being measured", ListRow::new("g-rows-measuring", "14 worktrees still in use").end_slot(kuvo_ui::LoadingWords::new("g-measuring", "Measuring")).into_any_element()),
             (
                 "Read",
                 div()
