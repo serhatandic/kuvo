@@ -1,8 +1,9 @@
 //! What an agent proposes for the person to approve: a skill, a setting, later other things. The
 //! agent's tool returns at once; the proposal is kept (`run/proposals/<id>.json`) until the person
-//! answers its card in that conversation, also after a restart, and it never expires. The answer
+//! answers its card in that conversation, also after a restart, for three days: no work depends on
+//! it, so it then ends by itself, with a line there and nobody woken. The answer
 //! goes to the conversation as a message, which carries the card as it was answered: that's the
-//! record the conversation keeps. One turned down can be opened again from there for a month.
+//! record the conversation keeps. One turned down, or left, can be opened again from there for a month.
 //!
 //! A proposal says nothing of what it's about: its `ProposalKind` words the card as things are now
 //! and carries it out. Only the card's own answer does (`Proposals::reply`, from the app or a
@@ -18,7 +19,7 @@ use std::{
 };
 
 use http::StatusCode;
-use kuvo_engine::{BoxMessage, Engine, ExternalAsk, ExternalAskKind, ExternalCard, ExternalDecision, ExternalWaiting};
+use kuvo_engine::{Engine, ExternalAsk, ExternalAskKind, ExternalCard, ExternalDecision, ExternalWaiting, LateAnswer};
 use kuvo_server::{DispatchRequest, Refusal};
 use kuvo_store::now_ms;
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,10 @@ const TELL_AGAIN: Duration = Duration::from_secs(2);
 const TELL_FOR: i64 = 7 * 24 * 60 * 60 * 1000;
 /// How long one turned down can be opened again.
 const REOPEN_FOR: i64 = 30 * 24 * 60 * 60 * 1000;
+/// How long one waits for the person.
+const LIFE: i64 = 3 * 24 * 60 * 60 * 1000;
+/// The longest one sleep towards that end: a timer stands still while the computer sleeps.
+const LOOK: Duration = Duration::from_secs(60 * 60);
 /// The most of a card its record in the conversation carries; a larger one leaves out its texts.
 const RECORD_BYTES: usize = 64 * 1024;
 
@@ -74,6 +79,8 @@ pub struct View {
     /// What it asks, where that says more than its title ("Delete 14 archived sessions?"), and the
     /// line under that.
     pub asks: Option<(String, String)>,
+    /// What it asks where the card isn't seen, in a notice ("Add the skill Release notes?").
+    pub notice: Option<String>,
     /// What a yes does, where the button doesn't say it all.
     pub note: Option<String>,
     /// What has changed since it was proposed.
@@ -212,6 +219,9 @@ struct Answered {
     /// Its conversation has it. (One turned down is kept on, to open again.)
     #[serde(default)]
     delivered: bool,
+    /// Nobody answered: it ended by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    left: bool,
 }
 
 struct Inner {
@@ -259,9 +269,14 @@ impl Proposals {
         tokio::spawn(async move {
             loop {
                 let Some(inner) = kept.upgrade() else { return };
-                let pending = Self(inner).tell_answers(&engine).await;
+                let proposals = Self(inner);
+                proposals.end_left(now_ms()).await;
+                let pending = proposals.tell_answers(&engine).await;
+                let ends = proposals.next_end();
+                drop(proposals);
                 tokio::select! {
                     () = answered.notified() => {},
+                    () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkOfferEnd, ends.unwrap_or_default()), if ends.is_some() => {},
                     () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkLateAnswer, TELL_AGAIN), if pending => {},
                 }
             }
@@ -321,6 +336,7 @@ impl Proposals {
             Proposed { id, replaced }
         };
         self.changed();
+        self.0.answered.notify_one();
         Ok(made)
     }
 
@@ -385,6 +401,7 @@ impl Proposals {
                 at,
                 card: kept_card(&record, &view, json!({ "words": record.declined_words, "again": "Show Again" })),
                 delivered: false,
+                left: false,
             }
         } else {
             let kind = self.kind(&record.kind).ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, UNREAD))?;
@@ -411,7 +428,7 @@ impl Proposals {
             if let Some(open) = done.open { shown["open"] = json!(open); }
             if let Some(title) = done.title { record.title = title; }
             let card = kept_card(&record, &view, shown);
-            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false }
+            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false, left: false }
         };
         record.answered = Some(answered);
         {
@@ -444,7 +461,82 @@ impl Proposals {
             self.write(&record).map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't open it again: {error}")))?;
         }
         self.changed();
+        self.0.answered.notify_one();
         Ok(())
+    }
+
+    /// Ends those the person left for three days. One that only shows how things are just goes.
+    async fn end_left(&self, now: i64) {
+        let mut ended = false;
+        for record in self.open().into_iter().filter(|record| ends_at(record) <= now) {
+            if !self.0.applying.lock().expect("proposals").insert(record.id.clone()) {
+                continue;
+            }
+            let _claim = Claim(self.clone(), record.id.clone());
+            let view = self.view(&record).await.unwrap_or_default();
+            let _writing = self.0.writing.lock().expect("proposals");
+            // (Answered, proposed again or gone meanwhile.)
+            let Some(mut record) = self.open().into_iter().find(|now| now.id == record.id && now.revision == record.revision) else { continue };
+            ended = true;
+            if record.quiet {
+                self.remove(&record.id);
+                continue;
+            }
+            let line = format!("{}: {}, no answer in 3 days.", record.title, record.declined_words.to_lowercase());
+            let card = kept_card(&record, &view, json!({ "words": format!("{}: no answer in 3 days", record.declined_words), "again": "Show Again" }));
+            record.answered = Some(Answered { accepted: false, told: line.clone(), line, at: now, card, delivered: false, left: true });
+            if let Err(error) = self.write(&record) {
+                eprintln!("A proposal nobody answered couldn't be ended: {error}");
+            }
+        }
+        if ended {
+            self.changed();
+        }
+    }
+
+    /// How long until the next one ends, or is looked at again.
+    fn next_end(&self) -> Option<Duration> {
+        let next = self.open().iter().map(ends_at).min()?;
+        Some(Duration::from_millis(u64::try_from(next - now_ms()).unwrap_or_default()).clamp(TELL_AGAIN, LOOK))
+    }
+
+    /// The open ones the person is told of, as the bell has them.
+    pub fn offers(&self) -> Vec<Value> {
+        self.open().iter().filter(|record| !record.quiet)
+            .map(|record| json!({ "id": record.id, "session": record.session, "at": record.at, "group": record.group }))
+            .collect()
+    }
+
+    /// What an open one asks, said without its card.
+    pub async fn asks(&self, id: &str) -> Option<String> {
+        let record = self.open().into_iter().find(|record| record.id == id)?;
+        let view = self.view(&record).await.unwrap_or_default();
+        Some(view.notice.or(view.asks.map(|(asks, _)| asks)).unwrap_or(record.title))
+    }
+
+    /// A deleted conversation's own proposals go with it. (A bot's stay: its conversation can be
+    /// moving, and `forget_bot` ends them.)
+    pub fn forget_session(&self, session: &str) {
+        self.forget(|record| record.bot.is_none() && record.session == session);
+    }
+
+    /// The same for a deleted bot's.
+    pub fn forget_bot(&self, bot: &str) {
+        self.forget(|record| record.bot.as_deref() == Some(bot));
+    }
+
+    fn forget(&self, theirs: impl Fn(&Record) -> bool) {
+        {
+            let _writing = self.0.writing.lock().expect("proposals");
+            for record in self.kept().iter().filter(|record| theirs(record)) {
+                self.remove(&record.id);
+            }
+        }
+        self.changed();
+    }
+
+    fn remove(&self, id: &str) {
+        let _ = std::fs::remove_file(self.0.folder.join(format!("{id}.json")));
     }
 
     fn kind(&self, name: &str) -> Option<Arc<dyn ProposalKind>> {
@@ -490,32 +582,27 @@ impl Proposals {
             let age = now_ms() - answered.at;
             let mut told = answered.delivered;
             if !told && let Some(wake) = engine.agents_wake_engine() {
-                let mut kuvo = json!({
-                    "note": {"from": "Your answer", "line": answered.line},
-                    "answer": {"ask": record.id, "asked": record.at},
-                    "proposal": answered.card,
-                });
-                if let Some(group) = &record.group {
-                    kuvo["groupCard"] = json!(group);
-                }
-                told = wake.tell(&record.session, BoxMessage {
-                    // (One id for each answer: told again after a restart, it's taken once.)
-                    id: format!("msg_{}{}", record.id.trim_start_matches("prp_"), record.revision),
-                    text: format!("[The user answered] {}", answered.told),
-                    metadata: Some(json!({ "kuvo": kuvo })),
-                    from: "Your answer",
-                    words: &answered.line,
-                    steer: true,
-                }).await.is_ok();
+                let answer = LateAnswer {
+                    session: &record.session,
+                    ask: &record.id,
+                    again: &record.revision,
+                    asked: json!(record.at),
+                    told: &answered.told,
+                    line: &answered.line,
+                    card: Some(&answered.card),
+                    group: record.group.as_deref(),
+                };
+                told = if answered.left { wake.keep_unanswered(answer).await.is_ok() } else { wake.tell_answer(answer).await.is_ok() };
             }
             let _writing = self.0.writing.lock().expect("proposals");
-            // (Opened again meanwhile: it waits on the person, not on this.)
-            if self.kept().iter().any(|now| now.id == record.id && now.revision != record.revision) {
+            // (Opened again meanwhile: it waits on the person, not on this. Or gone with its
+            // conversation.)
+            if !self.kept().iter().any(|now| now.id == record.id && now.revision == record.revision) {
                 continue;
             }
             let keep_for = if !told { TELL_FOR } else if answered.accepted { 0 } else { REOPEN_FOR };
             if age >= keep_for {
-                let _ = std::fs::remove_file(self.0.folder.join(format!("{}.json", record.id)));
+                self.remove(&record.id);
             } else if told && !answered.delivered {
                 record.answered = Some(Answered { delivered: true, ..answered });
                 let _ = self.write(&record);
@@ -527,6 +614,12 @@ impl Proposals {
 }
 
 const UNREAD: &str = "Kuvo can't show this yet. It appears here once Kuvo has finished starting on this computer.";
+
+/// When an open one ends by itself.
+fn ends_at(record: &Record) -> i64 {
+    let given = std::env::var("KUVO_TEST_OFFER_LIFE_MS").ok().filter(|_| cfg!(debug_assertions)).and_then(|life| life.parse().ok());
+    i64::try_from(record.at).unwrap_or(i64::MAX).saturating_add(given.unwrap_or(LIFE))
+}
 
 struct Claim(Proposals, String);
 

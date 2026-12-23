@@ -742,7 +742,8 @@ Every ask says the same things in `shown`, and a card of any kind is drawn from 
 ask), `line` under it, who asks (`from: {name, provider?, bot?}`: a bot, or the coding agent), `about`
 (only for an icon: `command`, `files`, `folder`, `permission`, `page`, `question`, `vault`,
 `integration`, `reset`, `delete`, a proposal's kind or `other`; an unknown one gets a plain icon),
-`waits` (something stands still until it's answered), `at` (since when), `note` (what an answer does),
+`waits` (work stands still until it's answered: a step, or an agent that went on and has ended its
+turn; never an offer), `at` (since when), `note` (what an answer does),
 `until` (when it ends by itself) and, where it has no `choices`, its buttons' words, `yes` and `no`.
 `why` is the agent's own reason, which `line` quotes as the agent's words; without one the line says only
 who asks, never a reason of Kuvo's. What's special to a kind (a command, fields, choices) stays in that
@@ -773,8 +774,9 @@ the answer is told to the conversation, for the identical call to use once. The 
 A permission with `folder: {label, path}` takes a folder with its answer: show a field filled in with
 `path` and send it as `folder`. Without one the box uses `path`. A 400 leaves the card open.
 An `other` card with `proposal` (`sessions.asks.proposals`) is something an agent proposes (a skill, a
-setting) for the person to approve: nothing is done until they say yes. It leaves the agent working and
-never expires. With `edit`, show its texts to read first, and as fields once that's pressed. Draw `changes` in order, each by its `style`, and `note` and `warning` where given.
+setting) for the person to approve: nothing is done until they say yes. It's an offer: no work depends
+on it, so it isn't in `needsYou`, its notice has `quiet`, and after three days without an answer it ends
+by itself. The conversation then keeps the card in a `synthetic` row, as below, and its agent isn't woken. With `edit`, show its texts to read first, and as fields once that's pressed. Draw `changes` in order, each by its `style`, and `note` and `warning` where given.
 (`reason` is the agent's why, for a client that shows the card away from the conversation, where the
 agent has said it itself.) Answer `{answer:"once", version, edited?}` with the `version` the card said
 and the texts the person changed, by `key`; `{answer:"reject", version}` is not now. A 409 says in
@@ -890,6 +892,10 @@ carries `wakeAt`, when the wake-up is due in milliseconds since the epoch. Clien
 either from the step's text; from older boxes they show no answer and no time.
 A step the person was asked about carries `youAnswered`, what they answered in words ("You allowed it
 once"): show it on the step. Without it nobody was asked, or an older computer didn't keep it.
+One they didn't allow never ran: it carries `notDone` ("Didn’t run", "Didn’t make a project") in
+place of what it did, followed by its command or file where the client words the step itself, and
+none of what its agent wrote for a result. Clients draw it as neither run nor failed, with nothing
+to open. The group's counted line says it as "1 step not allowed".
 Completed `cancel_wake_up` and `queue_add` steps optionally carry `cancelSummary` (the
 wake-up's summary) and `queueNumber` (the new item's number). Missing fields mean no summary
 or number is known; clients never extract them from reply text.

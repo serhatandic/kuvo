@@ -308,8 +308,8 @@ impl Step {
         Step {
             key: if n == 0 { id.to_owned() } else { format!("{id}#{n}") },
             counted: part["type"] == "tool" && !shown_in_flow(part) && !refused(part),
-            under_way: under_way(part),
-            failed: matches!(part["state"]["status"].as_str(), Some("error" | "failed")),
+            under_way: under_way(part) && !not_allowed(part),
+            failed: matches!(part["state"]["status"].as_str(), Some("error" | "failed")) && !not_allowed(part),
             kind,
             file,
             run: run_kind(part),
@@ -574,8 +574,15 @@ fn under_way(part: &Value) -> bool {
     matches!(part["state"]["status"].as_str(), Some("running" | "streaming" | "pending"))
 }
 
+/// A step you didn't allow (`tool_words` says what it didn't do): it never ran, and didn't fail.
+fn not_allowed(part: &Value) -> bool {
+    part["notDone"].is_string()
+}
+
 #[derive(Clone, PartialEq)]
 enum Kind {
+    /// One you didn't allow, whatever it was to do.
+    NotAllowed,
     Read,
     Edited,
     Ran,
@@ -589,6 +596,9 @@ enum Kind {
 
 /// A step's kind as its group's line counts it, and the file it read or changed.
 fn kind_and_file(call: &Value) -> (Kind, Option<String>) {
+    if not_allowed(call) {
+        return (Kind::NotAllowed, None);
+    }
     let title = call["title"].as_str().filter(|title| !title.trim().is_empty());
     let input = &call["state"]["input"];
     let text = |field: &str| input[field].as_str().filter(|text| !text.trim().is_empty());
@@ -655,6 +665,7 @@ fn summary(kinds: &[(Kind, usize, HashSet<String>)]) -> String {
                 Kind::Fetched => format!("read {}", plural(*count, "web page", "web pages")),
                 Kind::Asked => format!("asked {}", plural(*count, "subagent", "subagents")),
                 Kind::Planned => "updated its plan".to_owned(),
+                Kind::NotAllowed => format!("{} not allowed", plural(*count, "step", "steps")),
                 Kind::Titled(title) if *count == 1 => lowered(title),
                 Kind::Titled(title) => format!("{} ×{count}", lowered(title)),
                 Kind::Other => format!("used {}", plural(*count, "tool", "tools")),
@@ -697,6 +708,18 @@ mod tests {
     }
     fn text(words: &str) -> Value {
         json!({ "type": "text", "text": words })
+    }
+
+    #[test]
+    fn a_step_you_didnt_allow_is_never_counted_as_run_or_failed() {
+        let mut refused = tool("t2", "shell", "error", json!({ "command": "rm -rf build" }));
+        refused["notDone"] = json!("Didn’t run");
+        let step = super::Step::of("a", 1, &refused);
+        assert!(!step.failed && !step.under_way);
+        let mut tally = super::Tally::default();
+        tally.add(&super::Step::of("a", 0, &tool("t1", "shell", "completed", json!({ "command": "ls" }))));
+        tally.add(&step);
+        assert_eq!(tally.line(), "Ran 1 command, 1 step not allowed");
     }
     fn step(id: &str, at: u64, content: Vec<Value>) -> Value {
         json!({ "type": "assistant", "id": id, "time": { "created": at }, "content": content })

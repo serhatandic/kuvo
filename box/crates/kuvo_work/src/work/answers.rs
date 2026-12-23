@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use kuvo_engine::BoxMessage;
+use kuvo_engine::LateAnswer;
 use kuvo_store::locks::{OnBusy, StaleLock};
 use serde_json::{Map, Value, json};
 
@@ -378,6 +378,14 @@ impl Work {
         }
     }
 
+    /// A deleted conversation's own asks go with it. (A bot's go with the bot.)
+    pub fn forget_session(&self, session: &str) {
+        let theirs = |ask: &Value| ask["bot"].is_null() && ask["session"] == session;
+        if self.kept_asks().iter().any(theirs) {
+            let _ = self.change_asks(|asks| asks.retain(|ask| !theirs(ask)));
+        }
+    }
+
     /// An answered one told to its conversation here (its tool has returned), and noted once
     /// it is. Not while it moves to or from another computer, nor while it can't be reached (nor
     /// where it isn't this engine's): tried again later.
@@ -398,33 +406,21 @@ impl Work {
         if !matches!(engine.session(session).await, Ok(Some(_))) {
             return;
         }
-        let line = format!("You answered: {text}");
         // (When it was last asked: what its conversation's starter asked of it then is re-opened
         // by it, `watch::turns::late_answer`.)
         let asked = ask.get("lastAsked").filter(|at| at.is_number()).unwrap_or(&ask["at"]);
-        let answer = json!({ "ask": id, "asked": asked });
-        let mut note = json!({ "kuvo": { "note": { "from": "Your answer", "line": line }, "answer": answer } });
-        if ask["answered"]["card"].is_object() {
-            note["kuvo"]["proposal"] = ask["answered"]["card"].clone();
-        }
-        // (Asked in a group chat's turn: what it goes on with is that group's.)
-        if let Some(group) = ask["group"].as_str() {
-            note["kuvo"]["groupCard"] = json!(group);
-        }
-        let said = format!("[The user answered] {text}");
-        let Ok(message_id) = engine.message_id() else {
-            return;
-        };
-        let (from, metadata, steer) = ("Your answer", Some(note), true);
-        let message = BoxMessage {
-            id: message_id,
-            text: said,
-            metadata,
-            from,
-            words: text,
-            steer,
-        };
-        if engine.tell(session, message).await.is_ok() {
+        let line = format!("You answered: {text}");
+        let told = engine.tell_answer(LateAnswer {
+            session,
+            ask: id,
+            again: "",
+            asked: asked.clone(),
+            told: text,
+            line: &line,
+            card: Some(&ask["answered"]["card"]).filter(|card| card.is_object()),
+            group: ask["group"].as_str(),
+        });
+        if told.await.is_ok() {
             let _ = self.change_asks(|asks| {
                 let kept = asks.iter_mut().filter(|each| each["id"] == id);
                 kept.for_each(|kept| kept["toldLate"] = json!(true));

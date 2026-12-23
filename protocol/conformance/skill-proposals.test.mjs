@@ -14,7 +14,7 @@ const ASKS = `kuvo/sessions/${SESSION}/asks`;
 const TEXT = "Follow these steps in order.\n\n## Steps\n1. Bump the version.\n2. Tag it.";
 
 /** A computer with one conversation that may use every tool without asking. */
-async function desk(t) {
+async function desk(t, env = {}) {
   const { computer } = await bench(t, { agents: true });
   const box = await computer("Studio");
   write(path.join(box.home, "box/opencode.json"), "{}");
@@ -30,7 +30,7 @@ async function desk(t) {
     skill: name => fs.readFileSync(path.join(desk.folder(name), "SKILL.md"), "utf8"),
     call: (...args) => call(...args),
     async start() {
-      resident = box.start();
+      resident = box.start(undefined, env);
       record = await resident.ready();
       call = box.connect(record);
     },
@@ -77,7 +77,7 @@ async function desk(t) {
     },
     answer: (card, body, headers = app) => call("POST", `${ASKS}/${card.id}`, body, headers),
     /** The conversation's record of the last answer, once it has it. */
-    record: words => until(async () => (await desk.rows()).filter(row => row.type === "user").map(row => row.metadata?.kuvo?.proposal)
+    record: words => until(async () => (await desk.rows()).filter(row => row.type === "user" || row.type === "synthetic").map(row => row.metadata?.kuvo?.proposal)
       .filter(Boolean).findLast(kept => kept.words.startsWith(words)), `The conversation never kept "${words}".`, 30000),
   };
   await desk.start();
@@ -193,4 +193,31 @@ test("a change shows only what differs, says what changed since, and turned down
   assert.equal((await d.answer(other, { answer: "reject", version: other.proposal.version })).status, 200);
   await d.record("Not added");
   assert.deepEqual(fs.readdirSync(path.dirname(d.folder("x"))), ["release"]);
+});
+
+test("an offer nobody answers needs nobody, ends by itself without waking its agent, and can be shown again", { timeout: 150000 }, async t => {
+  const life = 12000;
+  const d = await desk(t, { KUVO_TEST_OFFER_LIFE_MS: String(life) });
+  await d.agent([propose()]);
+  const card = await d.card();
+  assert.equal(card.shown.waits, false);
+  // In the bell, without a sound, and never among what needs the person.
+  const notice = async () => (await d.call("GET", "kuvo/notices", undefined, app)).json.notices.find(each => each.notice.data?.request === card.id)?.notice;
+  const told = await until(notice, "The offer has no notice.", 8000);
+  assert.deepEqual([told.category, told.data.quiet, told.body], ["permission", "1", "Add the skill Release checklist?"]);
+  const list = (await d.call("GET", "kuvo/sessions/list", undefined, app)).json;
+  assert.deepEqual([list.needsYou, list.sessions[SESSION].asked], [[], undefined]);
+
+  const turns = d.box.agents.prompts().length;
+  const record = await d.record("Not added: no answer in 3 days");
+  assert.equal(record.again, "Show Again");
+  assert.deepEqual(await d.cards(), []);
+  await until(async () => !await notice(), "The notice of an offer that ended stayed.", 8000);
+  assert.equal(d.box.agents.prompts().length, turns, "its agent was woken");
+  assert.equal(fs.existsSync(d.folder("release-checklist")), false);
+
+  assert.equal((await d.answer(record, { answer: "again" })).status, 200);
+  const again = await d.card();
+  assert.equal((await d.answer(again, { answer: "once", version: again.proposal.version })).status, 200);
+  await d.record("Added.");
 });

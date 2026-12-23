@@ -89,6 +89,13 @@ impl WorkAsks {
             .collect()
     }
 
+    /// A deleted conversation's own asks go with it.
+    pub fn forget_session(&self, session: &str) {
+        if let Some(work) = self.0.work.lock().expect("work asks").upgrade() {
+            work.forget_session(session);
+        }
+    }
+
     /// Read again and told, as the kept asks change.
     pub(super) fn changed(&self) {
         let open = self

@@ -166,6 +166,19 @@ impl State {
 }
 
 impl StandIn {
+    /// The open proposal of `session` ends by itself, as its box ends one left for three days, and the
+    /// chat goes on.
+    pub fn offer_left(&self, session: &str, now: f64) {
+        let mut state = self.state();
+        let card = state.asks.get_mut(session).expect("its asks").remove(0);
+        let mut kept = record(&card, false, &Value::Null);
+        kept["words"] = json!("Not added: no answer in 3 days");
+        state.proposals_kept.insert(card["id"].as_str().expect("its id").to_owned(), card);
+        state.messages.entry(session.to_owned()).or_default().push(json!({ "type": "synthetic", "id": "msg_skill_left", "time": { "created": now - 20_000. },
+            "text": "Release checklist: not added, no answer in 3 days.", "metadata": { "kuvo": { "notice": true, "proposal": kept } } }));
+        state.told(session, Followed::Asks);
+    }
+
     /// `session` as a chat in which its agent proposed `which`, and it waits.
     pub fn proposing(&self, session: &str, which: Proposal, now: f64) {
         let (asked, said) = match which {
