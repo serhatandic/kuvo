@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, isolatedEnv, openLine, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { providers, seedAcpSession } from "./acp.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
 // The box makes real checkouts with Git directly, and its conversations are the scripted Antigravity's,
@@ -119,9 +120,12 @@ test("the first worktree leaves staged files alone, followers see it and its las
     assert.equal(fs.existsSync(path.join(tree.root, "staged.txt")), false);
     let visible;
     do { visible = (await frames.next()).value; } while (!visible?.worktrees.some(row => row.root === tree.root));
-    // (A coding agent's conversation there.)
-    let id = "ses_firstTree";
-    here.agents.seed(id, { directory: tree.folder });
+    // Publish the whole conversation at once. The watcher only sees the folder arrive.
+    const id = "ses_firstTree";
+    const staging = path.join(here.home, "incoming");
+    seedAcpSession(staging, id, providers.agy, { directory: tree.folder });
+    const session = path.join("agents", "sessions", id);
+    fs.renameSync(path.join(staging, session), path.join(here.home, session));
     const records = () => JSON.parse(fs.readFileSync(path.join(here.home, "box", "worktrees.json"), "utf8"));
     await until(() => records().worktrees.some(row => row.root === tree.root && row.used), "the worktree to be used");
     // (Kuvo's own mark is kept with it, and told to no one.)

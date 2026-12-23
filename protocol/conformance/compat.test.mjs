@@ -426,6 +426,9 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     for (const [index, file] of summaryFiles.entries()) {
       write(path.join(home, "box", file), JSON.stringify(String(600000 + index * 100000)));
     }
+    write(path.join(home, "box/choices-before.json"), JSON.stringify({
+      formatVersion: 1, choices: { branch_prefix: "mine/" },
+    }));
     const summaryHeader = path.join(home, "agents/sessions/ses_golden/session.json");
     write(summaryHeader, JSON.stringify({ ...readJSON(summaryHeader), summarizeLimit: "900000" }));
     // Synthetic native records added after the TypeScript capture. The installation

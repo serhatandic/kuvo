@@ -1,7 +1,7 @@
 // The actual settings routes, with a private home and stored records.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeSync } from "node:fs";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -2287,7 +2287,7 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
     assert.equal(action(keyRow,"edit").form.fields.find(f=>f.id==="private_key").checkSecret,true);
     assert.match(keyRow.line,/Ed25519/);
     assert.match(keyRow.line,/SHA256:/);
-    assert.deepEqual(keyRow.tags,["Only on This Mac"],"My Bots, as usual: only where it's kept is said");
+    assert.deepEqual(keyRow.tags,["Only on "+vaultHere[0].toUpperCase()+vaultHere.slice(1)],"My Bots, as usual: only where it's kept is said");
     assert.equal(opened(keyRow,"edit").onlyHere,true);
     const forged=await v.check(keyRow,"edit",{...opened(keyRow,"edit"),keySource:"generate",private_key:"not a key"});
     assert.equal(forged.json.ready,false);
@@ -2425,8 +2425,13 @@ test("Vault access list loads existing grants and keeps new choices across resta
   // recipient fields as the standalone settings request.
   const tab = await openLine(v.record(),"","kuvo/settings/tabs/vault/events",CONFIRMS);
   try {
-    const first = (await tab.frames().next()).value;
-    const streamed = action(item(first.sections.find(s=>s.id==="vault"),id),"who").form;
+    let streamed;
+    for await (const frame of tab.frames()) {
+      const local = item(frame.sections.find(s=>s.id==="vault"),id);
+      streamed = local.actions.find(a=>a.id==="who")?.form;
+      if (streamed) break;
+    }
+    assert.ok(streamed);
     assert.equal(streamed.accessTitle,form.accessTitle);
     assert.deepEqual(streamed.fields,form.fields);
   } finally { tab.close(); }
@@ -2526,7 +2531,8 @@ test("Vault Pause stops every agent's use and lets a paused bot go on; the page 
   shown=(await v.act(item(shown,"paused-bot_scout"),"go-on")).json;
   assert.equal(item(shown,"paused-bot_scout"),undefined);
   assert.deepEqual((await v.ask("GET","kuvo/vault")).json.state.pausedBots??{},{});
-  const titles=row(shown,"activity").items.map(i=>i.title);
+  // A write only reads what it needs. Its activity arrives on the read path.
+  const titles=row(await v.page(),"activity").items.map(i=>i.title);
   assert.deepEqual(titles.slice(0,2),["Scout’s use of the Vault goes on again","The Vault was paused"]);
   const lines=await openLine(v.record(),"","kuvo/settings/vault/events",{"x-kuvo-from":"app"});
   try {
@@ -3193,6 +3199,23 @@ function codexWithKey(box) {
 // only the last known key, never the agent's name or its slot again.
 const UNCONFIRMED_CODEX = "Couldn’t check the sign-in · last known: OpenAI API key";
 
+function holdCodexConfig(codex) {
+  const config = path.join(codex, "config.toml");
+  execFileSync("mkfifo", [config]);
+  const held = openSync(config, "r+");
+  return () => {
+    try {
+      // Install the readable file atomically so the sign-in watcher sees
+      // a change even if it coalesces creation and removal of the pipe.
+      write(config + ".new", "\n");
+      renameSync(config + ".new", config);
+      writeSync(held, "\n");
+    } finally {
+      closeSync(held);
+    }
+  };
+}
+
 // The native account probe and its name lookup both read Codex's local settings.
 // A pipe holds that file read open until the tab has answered. Only the vendor
 // programs stand in. The resident serves integration, catalog and the whole tab.
@@ -3226,24 +3249,25 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
   assert.equal(known.value.chip, "API key");
   const healthy = row(before.sections[0], provider);
   assert.equal(healthy.value.state, "signedIn");
-  const config = path.join(codex, "config.toml");
-  execFileSync("mkfifo", [config]);
-  const held = openSync(config, "r+");
+  const release = holdCodexConfig(codex);
   let frames;
   try {
-    const integration = await read("kuvo/agents/api/integration?deferVersions=1");
+    // Observe the same held read through all three routes.
+    const [integration, delayed, stream] = await Promise.all([
+      read("kuvo/agents/api/integration?deferVersions=1"),
+      read("kuvo/accounts/catalog?layout=rows&deferVersions=1"),
+      openLine(record, "", tab + "/events"),
+    ]);
+    t.after(() => stream.close());
+    frames = stream.frames();
+    const pending = (await frames.next()).value;
     const raw = integration.data.find(entry => entry.id === "codex-cli");
     assert.equal(raw.metadata.unchecked, true);
     assert.deepEqual(raw.connections, []);
-    const delayed = await read("kuvo/accounts/catalog?layout=rows&deferVersions=1");
     assert.equal(delayed.agentsDown, undefined);
     const entry = delayed.agents.find(entry => entry.id === "codex-cli");
     assert.equal(entry.state, "unchecked");
     assert.deepEqual(entry.actions, []);
-    const stream = await openLine(record, "", tab + "/events");
-    t.after(() => stream.close());
-    frames = stream.frames();
-    const pending = (await frames.next()).value;
     assert.equal(pending.retryAfter, 2000);
     const account = row(pending.sections[0], agent);
     assert.deepEqual([known.title, known.value.glyph, known.value.chip], ["OpenAI", "key", "API key"]);
@@ -3264,8 +3288,7 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
     assert.notEqual(limits.tone, "warning");
     assert.equal(row(pending.sections[1], "cap-accounts-unavailable"), undefined);
   } finally {
-    rmSync(config);
-    closeSync(held);
+    release();
   }
   // Stay on the same open tab. A frame already being read may still be
   // unchecked, but it must never replace the known account with Sign In.
@@ -3280,7 +3303,8 @@ test("Accounts keeps a slow Codex sign-in read-only while other providers stay a
     assert.equal(recovered.title, known.title);
     assert.notEqual(recovered.tone, "warning");
     assert.deepEqual(recovered.actions, known.actions);
-    assert.equal(row(after.sections[1], "cap-accounts-waiting"), undefined);
+    if (row(after.sections[1], "cap-accounts-waiting")) continue;
+    assert.equal(row(after.sections[1], "cap-accounts-unavailable"), undefined);
     return;
   }
   assert.fail("The Accounts feed ended before the sign-in recovered.");
@@ -3319,9 +3343,7 @@ test("a slow Codex sign-in on another computer says what couldn't be checked, on
   const known = row(labBefore.sections[0], agent);
   assert.equal(known.value.state, "signedIn");
   const studioBefore = await read(main, tab);
-  const config = path.join(codex, "config.toml");
-  execFileSync("mkfifo", [config]);
-  const held = openSync(config, "r+");
+  const release = holdCodexConfig(codex);
   let frames;
   try {
     const stream = await openLine(record, "", tab + "/events");
@@ -3338,11 +3360,12 @@ test("a slow Codex sign-in on another computer says what couldn't be checked, on
     assert.equal(JSON.stringify(pending).split("Couldn’t check the sign-in").length, 2, "said once");
     // Studio's own Accounts don't take on Lab's delay.
     const studioDuring = await read(main, tab);
-    assert.deepEqual(warnings(studioDuring), warnings(studioBefore));
+    // Studio can finish reading providers while Lab is blocked.
+    const studioWarnings = page => warnings(page).filter(id => id !== "program-opencode-agent");
+    assert.deepEqual(studioWarnings(studioDuring), studioWarnings(studioBefore));
     assert.ok(!JSON.stringify(studioDuring).includes("Couldn’t check the sign-in"));
   } finally {
-    rmSync(config);
-    closeSync(held);
+    release();
   }
   for await (const after of frames) {
     const recovered = row(after.sections[0], agent);
@@ -3395,8 +3418,9 @@ test("a whole Accounts tab returns while OpenCode's providers are still being re
     const head = row(accounts, "program-opencode-agent");
     assert.equal(head.tone, "warning");
     assert.ok(!head.actions.some(action => action.id === "signIn"));
-    const notices = answer.json.sections[1].groups.find(g => g.id === "notices");
-    assert.ok(notices, answer.text);
+    const notices = answer.json.sections[1].groups.find(g => g.id === "notices")
+      ?? await until(async () => (await ask("GET","kuvo/settings/tabs/accounts")).json.sections[1].groups.find(g => g.id==="notices"),
+        "Usage notices never arrived while provider discovery was held");
     const almost = notices.rows.find(row => row.id === "underTenPercent");
     assert.equal(almost.kind, "switch", answer.text);
     assert.equal(typeof almost.value, "boolean", answer.text);

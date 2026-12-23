@@ -8,7 +8,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Cursor is now called Grok Build, with Grok’s logo, everywhere in Kuvo. It’s the same agent: your sign-in, settings, bots and conversations go on as they were, and searching for “cursor” still finds it.
 - Kuvo no longer runs Grok’s separate command line, which Grok Build replaces. Your old Grok conversations stay to read: choose another model to go on with one. Bots and defaults set to Grok ask for another model too. Past Grok usage stays in your totals, and the `grok` program and its sign-in on your computer aren’t touched. Grok models through OpenCode work as before.
+- If adding a Linux computer stops during sign-in, Kuvo can clean up the keys it copied there.
+- On Linux, Kuvo now notices when a session arrives with its whole folder and marks its worktree in use.
 - Settings lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
+- Vault has its own page in Settings. You can add an item while activity from another computer is still loading. Settings keeps what’s ready on screen and fills in the rest as it arrives.
+
 - On Linux, quitting Kuvo now stops the remaining agents even when one exits just as Kuvo asks it to stop.
 - On Linux, background services with extra permissions no longer prevent Kuvo from deleting browser downloads or clearing expired recovery copies.
 - On Linux, a background service with extra permissions no longer prevents Kuvo from putting away or removing unused worktrees.

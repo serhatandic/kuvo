@@ -447,22 +447,48 @@ function remoteOpenCode(t, account) {
   };
 }
 
+async function signedLinuxRelease(t, implementation, relay) {
+  const root = fs.realpathSync(scratch());
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const signer = keypair();
+  const { media, tree, version, pack, bytes, feed } = await linuxInstallMedia(t, implementation, root, signer,
+    `export KUVO_TEST_RELAY=${relay.url}\n`);
+  const selected = `versions/${version}-${pack.sha256.slice(0, 12)}`;
+  const install = folder => {
+    const tools = path.join(folder, "remote", "tools");
+    // The running release here, signed, with its pack: what an add gives a Linux computer.
+    const release = path.join(folder, "box", selected);
+    fs.cpSync(tree, release, { recursive: true });
+    write(path.join(release, "boxes.json"), fs.readFileSync(path.join(media, "boxes.json")));
+    write(path.join(release, "pack"), bytes);
+    fs.symlinkSync(`${selected}/bin`, path.join(folder, "box", "bin"));
+    // The remote account's crontab, a stand-in in its own folder.
+    write(path.join(tools, "table"), "30 7 * * * /bin/true\n");
+    write(path.join(tools, "crontab"), `#!/bin/sh
+case "$1" in -l) cat "$KUVO_TEST_UNINSTALL_TOOLS/table" ;; -) cat >"$KUVO_TEST_UNINSTALL_TOOLS/table" ;; *) exit 1 ;; esac
+`, { mode: 0o700 });
+    return { KUVO_TEST_RELEASE_KEY: signer.key, KUVO_TEST_UNINSTALL_TOOLS: tools, ...wslSession() };
+  };
+  return { selected, version, feed, install };
+}
+
 // `openCode`: the other computer has OpenCode installed (`remoteOpenCode`), as `opencode`.
-async function addBench(t, { openCode: withOpenCode = false, ...options } = {}, release = () => ({})) {
+async function addBench(t, { openCode: withOpenCode = false, signed = false, ...options } = {}, release = () => ({})) {
   const { computer, relay } = await bench(t, options);
   const implementation = boxBinary();
+  const linux = signed && process.platform === "linux" && await signedLinuxRelease(t, implementation, relay);
   let fake, remote, account, releaseMarker, openCode;
   const main = await computer("Studio", implementation, folder => {
     fake = path.join(folder, "ssh");
     remote = path.join(folder, "remote");
     account = path.join(folder, "account");
     fs.mkdirSync(remote, { recursive: true });
-    releaseMarker = addRelease(path.join(folder, "box"), implementation);
+    if (!linux) releaseMarker = addRelease(path.join(folder, "box"), implementation);
     const program = path.join(fake, "ssh");
     write(program, addSshStandIn, { mode: 0o700 });
     write(path.join(fake, "hostkey"), "ssh-ed25519 " + key(8));
     if (withOpenCode) openCode = remoteOpenCode(t, remote);
-    return { KUVO_TEST_SSH: program, FAKE_SSH: fake, FAKE_SSH_HOME: remote, ...release(path.join(folder, "box")),
+    return { KUVO_TEST_SSH: program, FAKE_SSH: fake, FAKE_SSH_HOME: remote, ...(linux ? linux.install(folder) : release(path.join(folder, "box"))),
       ...(openCode ? openCode.path(isolatedEnv(folder)) : {}) };
   });
   const ask = main.connect(await main.start().ready());
@@ -696,9 +722,9 @@ test("SSH Add refuses a pack or a release that doesn't pass its check and copies
 });
 
 test("SSH Add stops sending sign-ins when its paired device is revoked while OpenCode starts", {
-  skip: process.platform === "win32" || !fs.existsSync(wireFixture), timeout: 65_000,
+  skip: process.platform === "win32" || !fs.existsSync(wireFixture), timeout: 125_000,
 }, async t => {
-  const fixture = await addBench(t, { openCode: true });
+  const fixture = await addBench(t, { openCode: true, signed: true });
   const { main, ask, remote, page, relay, openCode } = fixture;
   const target = path.join(remote, ".kuvo-code");
   openCode.holdStart.on();
@@ -714,7 +740,7 @@ test("SSH Add stops sending sign-ins when its paired device is revoked while Ope
   const trusted = await fromDevice(`kuvo/computers/add/${id}/answer`, { answer: "trust", at: question.at });
   assert.equal(trusted.status, 200, JSON.stringify(trusted.json));
   try {
-    await until(() => openCode.pids().length > 0, "lab's OpenCode did not start.", 30_000);
+    await until(() => openCode.pids().length > 0, async () => (await current())?.failure?.message ?? "lab's OpenCode did not start.", 75_000);
     // Starting OpenCode shows as its own step, after installing it and before copying.
     const steps = Object.fromEntries((await until(async () => {
       const attempt = await current();
@@ -1729,35 +1755,18 @@ test("SSH Add installs a Linux computer from the signed release, with the keeper
 }, async t => {
   const implementation = boxBinary();
   const { computer, relay } = await bench(t);
-  const root = fs.realpathSync(scratch());
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const signer = keypair();
   const pin = readJSON(new URL("../../box/resources/shared/engine-pin.json", import.meta.url)).version;
-  const { media, tree, version, pack, bytes, feed } = await linuxInstallMedia(t, implementation, root, signer,
-    `export KUVO_TEST_RELAY=${relay.url}\n`);
-  const selected = `versions/${version}-${pack.sha256.slice(0, 12)}`;
+  const { selected, version, feed, install } = await signedLinuxRelease(t, implementation, relay);
   let remote, fake, tools;
   const main = await computer("Studio", implementation, folder => {
     fake = path.join(folder, "ssh");
     remote = path.join(folder, "remote");
     tools = path.join(remote, "tools");
-    // The running release here, signed, with its pack: what an add gives a Linux computer.
-    const release = path.join(folder, "box", selected);
-    fs.cpSync(tree, release, { recursive: true });
-    write(path.join(release, "boxes.json"), fs.readFileSync(path.join(media, "boxes.json")));
-    write(path.join(release, "pack"), bytes);
-    fs.symlinkSync(`${selected}/bin`, path.join(folder, "box", "bin"));
-    // The remote account's crontab, a stand-in in its own folder.
-    write(path.join(tools, "table"), "30 7 * * * /bin/true\n");
-    write(path.join(tools, "crontab"), `#!/bin/sh
-case "$1" in -l) cat "$KUVO_TEST_UNINSTALL_TOOLS/table" ;; -) cat >"$KUVO_TEST_UNINSTALL_TOOLS/table" ;; *) exit 1 ;; esac
-`, { mode: 0o700 });
     write(path.join(fake, "ssh"), addSshStandIn, { mode: 0o700 });
     write(path.join(fake, "hostkey"), "ssh-ed25519 " + key(8));
     return {
       KUVO_TEST_SSH: path.join(fake, "ssh"), FAKE_SSH: fake, FAKE_SSH_HOME: remote,
-      KUVO_TEST_RELEASE_KEY: signer.key, KUVO_TEST_UNINSTALL_TOOLS: tools,
-      ...wslSession(),
+      ...install(folder),
     };
   });
   const home = path.join(remote, ".kuvo-code");

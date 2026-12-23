@@ -753,6 +753,8 @@ test("Stop pauses a queued message ahead of Resume while a steer reaches its run
   assert.equal((await send("msg_next", "Next.", "steer")).status, 200);
   await until(() => here.agents.prompts().includes("Next."),
     () => "The steer never reached the running turn: " + JSON.stringify(here.agents.heard().slice(-8)), 20000);
+  await until(async () => (await queueItems(record, session))?.every(row => row.id !== "msg_next"),
+    "The running turn never took the steer.");
   const stopped = await request(record, "POST", base + "/stop", undefined, desktop);
   assert.equal(stopped.status, 200, stopped.text);
   assert.deepEqual(stopped.json, { paused: true, held: [] });

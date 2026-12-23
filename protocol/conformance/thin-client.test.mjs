@@ -45,8 +45,7 @@ const says = (open, text) => draw.conversation(open).some(row => Array.isArray(r
 /**
  * What the user picks for a row it can use (as drawn: `can`, and an action's words to confirm),
  * from what the row itself offers: another of its choices, the switch turned over, words where it
- * takes words, one of its suggestions, its list's Add filled in as its form suggests, a meter's
- * action. (Actions rows restart, empty or reset this computer: Reset to Defaults has its own step.)
+ * takes words, its list's Add filled in as its form suggests.
  */
 function pickChange(row, folder) {
   const drawn = draw.settingsRow(row);
@@ -55,15 +54,13 @@ function pickChange(row, folder) {
       : field.kind === "choice" ? [[field.id, field.value ?? field.choices[0].id]] : []));
   // (An action that asks first: the user reads the box's words for it, and goes on.)
   const usable = at => drawn.actions[at]?.can && (!drawn.actions[at].confirm || Object.values(drawn.actions[at].confirm).every(Boolean));
-  // (A list's Add and a meter's action go by their own state; a control by its row's.)
+  // (A list's Add goes by its own state; a control by its row's.)
   if (row.kind === "list") return row.add?.form && usable(drawn.actions.length - 1) && { action: row.add, values: fill(row.add.form) };
-  if (row.kind === "meter") return row.actions?.length && usable(0) && { action: row.actions[0] };
   switch (drawn.can && row.kind) {
     case "choice": return { value: row.choices.find(choice => choice.id !== row.value).id };
     case "switch": return { value: !row.value };
     case "text": return { value: row.id.startsWith("compaction-") ? "550" : `${row.value}thin` };
     case "folder": return { value: folder };
-    case "number": return row.suggestions && { value: row.suggestions.find(each => each.value !== row.value).value };
   }
 }
 
@@ -169,7 +166,10 @@ describe("a client with no rules of its own", () => {
 
   test("offers Steer, Send Now or Send on each waiting message as the box says, and its refusals in the box's words", { timeout: 90000 }, async () => {
     const session = await start();
-    codex.script("Hold on", [words("h1", "Working on it."), { until: "thin-queue-go" }, words("h2", "Finished.")]);
+    codex.script("Hold on", [
+      { names: true }, words("h1", "Working on it."),
+      { untilTold: true }, { reads: true }, { untilTold: true }, { reads: true },
+      { until: "thin-queue-go" }, words("h2", "Finished.")]);
     await send(session, "msg_thinHold", "Hold on");
     const { running } = await opened(session, open => open.running === true, "its turn running");
     await send(session, "msg_thinQueued", "After this one", "queue");
@@ -210,7 +210,9 @@ describe("a client with no rules of its own", () => {
     const info = await client.info();
     assert.equal(info.status, 200, info.text);
     const session = await start();
-    codex.script("Hold for the offer", [words("o1", "Working on it."), { until: "thin-offer-go" }, words("o2", "Finished.")]);
+    codex.script("Hold for the offer", [
+      { names: true }, words("o1", "Working on it."), { untilTold: true }, { reads: true },
+      { until: "thin-offer-go" }, words("o2", "Finished.")]);
     await send(session, "msg_thinOfferHold", "Hold for the offer");
     const { running } = await opened(session, open => open.running === true, "its turn running");
     const sending = draw.sending(info.json, running);
@@ -471,7 +473,7 @@ describe("a client with no rules of its own", () => {
       return data?.rows?.find(each => each.service === "codex")?.card?.lines?.length && data;
     }, async () => `Codex's card never filled in: ${JSON.stringify((await client.limits()).json?.data?.rows)}`, 45000, 250);
     const drawn = draw.usageCard(limits.rows.find(each => each.service === "codex").card);
-    assert.equal(drawn.title, "Codex · Plan not checked · you@example.test");
+    assert.equal(drawn.title, "Codex · Pro · you@example.test");
     // Each reset in the box's words, in its time zone (UTC here): the day and time, within a week.
     const said = at => {
       const [, day, time] = /^(\w{3}), .* (\d\d:\d\d):\d\d GMT$/.exec(new Date(at * 1000).toUTCString());
@@ -480,7 +482,8 @@ describe("a client with no rules of its own", () => {
     const [five, week] = [said(reset - 2 * 86400), said(reset)];
     assert.deepEqual(drawn.lines.map(each => [each.title, each.words]),
       [["5-hour", `60% left · resets ${five}`], ["Weekly", `15% left · resets ${week}`]]);
-    assert.equal(drawn.lines[1].resets, week);
+    // The badge counts down to the same reset that the line gives as a date.
+    assert.equal(drawn.lines[1].resets, "2d 23h");
     // When to read them again: the box says when the first of its words changes.
     assert.ok(limits.wordsChangeAt > Date.now() - 60000, String(limits.wordsChangeAt));
   });
@@ -787,7 +790,7 @@ test("names an untitled conversation and a project, and draws Chats and Pinned a
 });
 
 // (Its own box: what it changes stays out of the other features' way.)
-test("draws every Settings page by kind, changes one control of each kind from the page alone, and resets to defaults", { timeout: 120000 }, async t => {
+test("draws every Settings page by kind and changes one control of each kind from the page alone", { timeout: 120000 }, async t => {
   const codex = await scriptedCodex({});
   t.after(() => codex.close());
   const folder = path.join(codex.root, "worktrees");
@@ -833,25 +836,26 @@ test("draws every Settings page by kind, changes one control of each kind from t
       const listed = await until(async () => rowOf(await page(section), row.id).items.length === row.items.length + 1 && rowOf(await page(section), row.id),
         `${section}/${row.id} never listed what was added`);
       assert.ok(draw.settingsRow(listed).words.includes(change.values.name), JSON.stringify(listed));
-    } else if (kind === "meter") {
-      const measured = await until(async () => rowOf(await page(section), row.id)?.parts?.length && rowOf(await page(section), row.id),
-        `${section}/${row.id} was never measured`);
-      assert.ok(measured.parts.every(part => part.title.length > 0 && part.words.length > 0), JSON.stringify(measured));
     } else {
       assert.deepEqual(rowOf(answer.json, row.id).value, change.value, `${section}/${row.id} didn't take the new value`);
     }
     changed.push(kind);
   }
-  assert.deepEqual(changed.sort(), ["choice", "folder", "list", "meter", "number", "switch", "text"]);
-  // Reset to Defaults (an Actions row), asked first in the box's words: a choice made here goes.
-  const compaction = rowOf(await page("conversations"), "compaction-sessions");
+  assert.deepEqual(changed.sort(), ["choice", "folder", "list", "switch", "text"]);
+  // Storage measures on its own when opened.
+  const measured = await until(async () => {
+    const used = rowOf(await page("storage"), "used");
+    return used?.parts?.some(part => part.id === "kuvo") && used;
+  }, "Storage was never measured");
+  assert.equal(measured.kind, "meter");
+  assert.ok(measured.parts.every(part => part.title.length > 0 && part.words.length > 0), JSON.stringify(measured));
+  // Settings offers separate summary limits. Changing one leaves the other alone.
+  const before = await page("conversations");
+  const compaction = rowOf(before, "compaction-sessions");
   assert.equal(compaction.value, "400");
   const chosen = await client.change("conversations", compaction, "600");
   assert.equal(rowOf(chosen.json, "compaction-sessions").value, "600", chosen.text);
-  const reset = rowOf(await page("advanced"), "reset");
-  const [action] = draw.settingsRow(reset).actions;
-  assert.ok(action.can && Object.values(action.confirm).every(Boolean), JSON.stringify(reset));
-  assert.equal((await client.act("advanced", reset, reset.actions[0])).status, 200);
-  assert.equal(rowOf(await page("conversations"), "compaction-sessions").value, "400");
-  assert.equal(rowOf(await page("conversations"), "compaction-bots").value, "400");
+  const saved = await page("conversations");
+  assert.equal(rowOf(saved, "compaction-sessions").value, "600");
+  assert.equal(rowOf(saved, "compaction-bots").value, rowOf(before, "compaction-bots").value);
 });

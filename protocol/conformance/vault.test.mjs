@@ -357,6 +357,14 @@ test("a conversation lists and answers its child's vault ask through the live ho
   assert.ok(!JSON.stringify(card).includes(secret));
   const direct = await ask("GET", route);
   assert.deepEqual(direct.json.asks.find(ask => ask.id === card.id).choices, []);
+  assert.equal(card.posted, true);
+  assert.equal(card.shown.waits, false);
+  assert.equal((await ask("GET", "kuvo/waiting")).json.sessions, 0);
+  {
+    box.agents.go("child-vault-done");
+    const record=await proc.ready();
+    await until(async()=> (await box.agents.rows(record,root.id)).at(-1)?.type==="idle","The parent did not finish");
+  }
   await until(async () => (await ask("GET", "kuvo/waiting")).json.sessions === 1,
     "the vault question to count once for its conversation");
   const refused = await ask("POST", route + "/" + card.id, { answer: "once", item: item.id });
@@ -373,11 +381,6 @@ test("a conversation lists and answers its child's vault ask through the live ho
   assert.deepEqual((await ask("GET", route, undefined, header)).json.asks, []);
   await until(async () => (await ask("GET", "kuvo/waiting")).json.sessions === 0,
     "the answered vault question to leave the waiting total");
-  {
-    box.agents.go("child-vault-done");
-    const record=await proc.ready();
-    await until(async()=> (await box.agents.rows(record,root.id)).at(-1)?.type==="idle","The parent did not finish");
-  }
 });
 
 test("conversation vault cards offer a lasting grant only for a project", { timeout: 45000 }, async t => {
@@ -441,10 +444,10 @@ test("asks wait for the user, a grant is used once, and command output is masked
   assert.equal(pending.kind, "item");
   assert.equal(pending.session, session.id);
   assert.equal(pending.always, true);
+  const posted = await waiting;
+  assert.equal(posted.json.isError, false);
+  assert.ok(posted.json.text.startsWith(`Request ${pending.id} stays open, and the answer comes to this conversation as a message`), posted.text);
   assert.equal((await ask("POST", vault + "/asks/" + pending.id, { answer: "once", item: item.id }, header)).status, 200);
-  const supplied = await waiting;
-  assert.equal(supplied.json.isError, false);
-  assert.match(supplied.json.text, /for this once/);
 
   const command = { command: "printf '%s\\n' \"$VAULT_TEST\"; printf '%s' \"$VAULT_TEST\" | base64",
     variables: { VAULT_TEST: item.name }, why: args.why };

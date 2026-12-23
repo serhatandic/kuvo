@@ -44,6 +44,26 @@ impl Drop for ReadGuard<'_> {
 }
 
 impl Fleet {
+    fn activity_hosts(&self) -> Vec<(String, String, Option<Host>)> {
+        let view = self.peers.view();
+        let now = self.peers.now();
+        view.roster
+            .members_by_name()
+            .into_iter()
+            .map(|peer| {
+                let host = if view.relay_connected
+                    && !view.standing(peer.key, now).away()
+                    && view.advertises(&peer.key, ACTIVITY_FEATURE)
+                {
+                    self.host(&peer.key)
+                } else {
+                    None
+                };
+                (peer.name.clone(), encode(&peer.key), host)
+            })
+            .collect()
+    }
+
     pub async fn activity(&self, resident: &Resident, filter: Filter, by: String) -> Result<Value> {
         let view = self.peers.view();
         let local = view.roster.local();
@@ -60,23 +80,7 @@ impl Fleet {
         label(&mut entries, &local.name, &local.id);
         let mut notes = Vec::new();
         if let Some(setup) = self.setup.vault_setup() {
-            let now = self.peers.now();
-            let peers = view
-                .roster
-                .members_by_name()
-                .into_iter()
-                .map(|peer| {
-                    let host = if view.relay_connected
-                        && !view.standing(peer.key, now).away()
-                        && view.advertises(&peer.key, ACTIVITY_FEATURE)
-                    {
-                        self.host(&peer.key)
-                    } else {
-                        None
-                    };
-                    (peer.name.clone(), encode(&peer.key), host)
-                })
-                .collect::<Vec<_>>();
+            let peers = self.activity_hosts();
             // "mac" is the local app, not a setup-wide client identity. Only
             // a stable paired or signed client identity can match a peer row.
             let remote_by = if by == "mac" {
@@ -91,7 +95,13 @@ impl Fleet {
                     let by = remote_by.clone();
                     async move {
                         let reply = match host {
-                            Some(host) => self.ask_activity(host, setup, filter, by).await,
+                            Some(host) => tokio::time::timeout(
+                                READ_WITHIN,
+                                self.ask_activity(host, setup, filter, by),
+                            )
+                            .await
+                            .ok()
+                            .flatten(),
                             None => None,
                         };
                         (name, key, reply)
@@ -165,15 +175,10 @@ impl Fleet {
             filter,
             by,
         };
-        tokio::time::timeout(READ_WITHIN, async {
-            self.send(host, &json!({"kind":"activityQuery","query":query}))
-                .await
-                .ok()?;
-            read.await.ok()?
-        })
-        .await
-        .ok()
-        .flatten()
+        self.send(host, &json!({"kind":"activityQuery","query":query}))
+            .await
+            .ok()?;
+        read.await.ok()?
     }
 
     pub(super) async fn serve_activity(
@@ -251,5 +256,97 @@ pub(super) fn label(entries: &mut [Value], name: &str, key: &str) {
     for entry in entries {
         entry["computer"] = json!(name);
         entry["computerKey"] = json!(key);
+    }
+}
+
+/// Settings subscribes separately to each source. The ordinary one-shot
+/// activity API keeps its bounded network request for older clients.
+pub(crate) struct Source {
+    pub name: String,
+    pub key: String,
+    pub read:
+        Option<std::pin::Pin<Box<dyn Future<Output = std::result::Result<Value, String>> + Send>>>,
+}
+
+impl Resident {
+    pub(crate) fn activity_sources(
+        self: &Arc<Self>,
+        client: &super::super::VerifiedVaultClient,
+    ) -> Vec<Source> {
+        let filter = Filter::from_path("kuvo/vault/activity?limit=50");
+        let (name, key) = match self.fleet.get() {
+            Some(fleet) => {
+                let view = fleet.peers.view();
+                let local = view.roster.local();
+                (local.name.clone(), local.id.clone())
+            }
+            None => ("This computer".to_owned(), "here".to_owned()),
+        };
+        let resident = self.clone();
+        let mine = client.0.clone();
+        let listed = filter.clone();
+        let mut sources = vec![Source {
+            name,
+            key,
+            read: Some(Box::pin(async move {
+                let entries = resident
+                    .block(move |local| {
+                        local.vault.recover_if_pending()?;
+                        local
+                            .activity
+                            .list(listed, &mine, super::super::helper::millis())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Array(entries))
+            })),
+        }];
+        let Some(fleet) = self.fleet.get() else {
+            return sources;
+        };
+        let Some(setup) = fleet.setup.vault_setup() else {
+            return sources;
+        };
+        for (name, key, host) in fleet.activity_hosts() {
+            let mut source = Source {
+                name,
+                key,
+                read: None,
+            };
+            if let Some(host) = host {
+                let fleet = fleet.clone();
+                let id = setup.id.clone();
+                let by = if client.0 == "mac" {
+                    "another-computer".into()
+                } else {
+                    client.0.clone()
+                };
+                let filter = filter.clone();
+                source.read = Some(Box::pin(async move {
+                    let mut changes = fleet.peers.clone();
+                    let peer = host.key;
+                    let request = fleet.ask_activity(host, id.clone(), filter, by);
+                    tokio::pin!(request);
+                    loop {
+                        tokio::select! {
+                            answer = &mut request => {
+                                if !fleet.setup.vault_setup().is_some_and(|s| s.id==id) {
+                                    return Err("Your setup changed.".into());
+                                }
+                                return answer.map(Value::Array).ok_or_else(||"Activity couldn’t be read.".into());
+                            }
+                            heard = changes.changed() => {
+                                let view = changes.view();
+                                if heard.is_err() || !view.relay_connected || view.standing(peer,changes.now()).away() || fleet.host(&peer).is_none() {
+                                    return Err("This computer is away.".into());
+                                }
+                            }
+                        }
+                    }
+                }));
+            }
+            sources.push(source);
+        }
+        sources
     }
 }
