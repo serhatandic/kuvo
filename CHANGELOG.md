@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Adding a Vault item just after joining a setup no longer stalls while the computers exchange their lists.
 - Changing a setting here no longer briefly credits another computer or offers to undo its earlier change.
 - If adding a computer stops and you start work there, retrying now keeps that work in its own setup.
 - A dash, accented letter or emoji near a colon no longer stops a Codex reply. If Kuvo stops reading a reply, your next message can continue the same conversation.
