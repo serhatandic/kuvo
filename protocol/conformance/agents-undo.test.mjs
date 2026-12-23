@@ -71,6 +71,17 @@ test("Undo and Redo restore the turn's repository files without changing the Git
     assert.equal(read("other.txt"), "edited independently\n");
     assert.equal(git("ls-files", "--stage"), index);
 
+    // Redo leaves what you changed since the Undo, and says so.
+    assert.equal((await ask("POST", "/revert/stage", { messageID })).status, 200);
+    write("a.txt", "yours\n");
+    const left = await ask("DELETE", "/revert");
+    assert.equal(left.status, 200, left.text);
+    assert.deepEqual(left.json.data.left, ["a.txt"]);
+    assert.match(left.json.data.warning, /^a\.txt stays as it is now/);
+    assert.equal(read("a.txt"), "yours\n");
+    assert.equal(read("made.txt"), "new\n");
+    write("a.txt", "after\n");
+
     // The next prompt makes the staged Undo permanent and starts a fresh native conversation.
     const again = await ask("POST", "/revert/stage", { messageID });
     assert.equal(again.status, 200, again.text);

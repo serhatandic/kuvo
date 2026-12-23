@@ -242,8 +242,8 @@ pub(crate) fn register(
         let runs = redo.clone();
         async move {
             let session = session_id(call.param("id"))?;
-            runs.clear_revert(session).await.map_err(super::refuse)?;
-            Ok(RouteReply::json::<200>(serde_json::json!({})))
+            let answer = runs.clear_revert(session).await.map_err(super::refuse)?;
+            Ok(RouteReply::json::<200>(serde_json::json!({"data":answer})))
         }
     });
     let notes = runs.clone();

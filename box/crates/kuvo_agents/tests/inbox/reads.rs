@@ -104,10 +104,10 @@ impl Case {
     }
 
     /// `message` edited and sent again.
-    async fn edits(&mut self, id: &str, message: &str) {
+    async fn edits(&mut self, id: &str, message: &str) -> Value {
         self.with(|script| script.mode = Mode::Replies);
         let words = Input::new(format!("{message}_edited"), "other words".into(), vec![], Delivery::Queue);
-        self.runs.edit_resend(id.into(), message.into(), words, Arc::new(|text, _| (Vec::new(), text.into()))).await.unwrap();
+        self.runs.edit_resend(id.into(), message.into(), words, Arc::new(|text, _| (Vec::new(), text.into()))).await.unwrap()
     }
 
     async fn works(&mut self, id: &str, reads: Option<MessageRead>) {
@@ -690,8 +690,12 @@ async fn editing_one_leaves_the_files_you_changed_yourself() {
 
     let status = case.runs.revert_status(&id, "msg_test00000001").await.unwrap();
     assert_eq!((&status["paths"], &status["left"]), (&json!(["made.txt", "notes.txt"]), &json!(["both.txt", "yours.txt"])), "{status}");
-    assert_eq!(status["warning"], "both.txt and yours.txt stay as they are now: they have changes the agent didn’t make.");
-    case.edits(&id, "msg_test00000001").await;
+    assert_eq!(status["warning"], "both.txt and yours.txt stay as they are now: they may have changes the agent didn’t make.");
+    // The edit's answer says it too, also to who asks again after losing it.
+    for _ in 0..2 {
+        let answer = case.edits(&id, "msg_test00000001").await;
+        assert_eq!(answer, json!({"id": "msg_test00000001_edited", "warning": status["warning"], "left": status["left"]}));
+    }
     turn_idle(&mut case.events, &id).await;
     let now = |name: &str| std::fs::read_to_string(file(name)).ok();
     assert_eq!(now("notes.txt").as_deref(), Some("start"));

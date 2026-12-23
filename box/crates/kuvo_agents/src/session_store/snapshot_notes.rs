@@ -137,6 +137,35 @@ pub(super) fn written_by_you(marks: &Marks, text: &str) -> bool {
         || has_automated_opening(text))
 }
 
+/// What a staged Undo keeps for Redo: the tree from before it and when, the files it put back, and
+/// the tree each was put back from.
+pub(super) const REVERT: [&str; 4] = ["revertNow", "revertAt", "revertFiles", "revertTo"];
+
+/// The files the staged Undo `revert` put back, each with the tree that has it as Undo left it.
+/// (None where there was nothing to put back, or a restored backup left it out.)
+fn undone(agent: &Map<String, Value>, revert: &Value, notes: &BTreeMap<String, Note>) -> BTreeMap<String, String> {
+    if !agent.contains_key("revertNow") {
+        return BTreeMap::new();
+    }
+    let kept = |key: &str| agent.get(key).cloned().unwrap_or_default();
+    if let Ok(to) = serde_json::from_value(kept("revertTo")) {
+        return to;
+    }
+    // COMPAT(2027-03-23): An Undo staged before `revertTo` was kept put them all back from one tree.
+    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
+    let files: Vec<String> = serde_json::from_value(kept("revertFiles")).unwrap_or_default();
+    let before = revert["messageID"].as_str().and_then(|cut| notes.get(cut)?.before.clone());
+    before.map(|tree| files.into_iter().map(|path| (path, tree.clone())).collect()).unwrap_or_default()
+}
+
+/// `answer` names the files that stay, with why.
+fn say_left(answer: &mut Value, stay: &[String]) {
+    if let Some(staying) = whose_files::staying(stay) {
+        answer["warning"] = json!(staying);
+        answer["left"] = json!(stay);
+    }
+}
+
 pub(super) fn notes(agent: &Map<String, Value>) -> BTreeMap<String, Note> {
     agent
         .get("snapshots")
@@ -415,17 +444,19 @@ impl SessionStore {
         let gone = || io::Error::other("The repository is no longer here.");
         let until = crate::turn_projection::now();
         let messages = open.iter().map(|(message, _)| message.clone()).collect();
+        let since = open.iter().filter_map(|(_, note)| note.at).min().unwrap_or(0);
         let ended = async {
             let after = self.snapshots.take(&directory).await?.ok_or_else(gone)?;
             let top = self.snapshots.top(&directory).await?.ok_or_else(gone)?;
-            Ok::<_, io::Error>((after, top, self.at_work(id, messages).await?))
+            let work = self.at_work(id, messages, top.clone(), since).await?;
+            Ok::<_, io::Error>((after, top, work))
         }
         .await;
         for (_, note) in &mut open {
             let changed = match (&ended, note.before.as_deref()) {
-                (Ok((after, top, spans)), Some(before)) => {
+                (Ok((after, top, work)), Some(before)) => {
                     match self.snapshots.changed(&directory, before, after).await {
-                        Ok(paths) => whose_files::split(top.clone(), paths, note.at.unwrap_or(0), spans.clone()).await,
+                        Ok(paths) => whose_files::split(top.clone(), paths, note.at.unwrap_or(0), work.clone()).await,
                         Err(error) => Err(error),
                     }
                 }
@@ -693,10 +724,7 @@ impl SessionStore {
         if answer["canRestoreFiles"] == true {
             let now = self.files_now(&directory).await?;
             let split = self.going_back(id, &directory, &after, &notes, &now).await?;
-            if let Some(staying) = whose_files::staying(&split.others) {
-                answer["warning"] = json!(staying);
-                answer["left"] = json!(split.others);
-            }
+            say_left(&mut answer, &split.others);
             answer["paths"] = json!(split.agents);
         }
         Ok(answer)
@@ -718,16 +746,11 @@ impl SessionStore {
     ) -> io::Result<whose_files::Split> {
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?.into_fields();
         let agent = self.snapshot_agent(id).await?;
-        let staged = header.get("revert")
-            .and_then(|revert| notes.get(revert["messageID"].as_str()?)?.before.clone())
-            .zip(agent.get("revertNow").and_then(Value::as_str))
-            .map(|(before, now)| whose_files::Staged {
-                before,
-                now: now.to_owned(),
-                files: agent.get("revertFiles")
-                    .and_then(|files| serde_json::from_value(files.clone()).ok())
-                    .unwrap_or_default(),
-            });
+        let staged = header.get("revert").filter(|revert| !revert.is_null())
+            .and_then(|revert| Some(whose_files::Staged {
+                files: undone(&agent, revert, notes),
+                now: agent.get("revertNow")?.as_str()?.to_owned(),
+            }));
         let turns: Vec<_> = after.iter().filter_map(|row| notes.get(row)).collect();
         self.apart(directory, &turns, now, staged).await
     }
@@ -802,9 +825,7 @@ impl SessionStore {
         if can_restore {
             let files = self.files_now(&directory).await?;
             let split = self.going_back(id, &directory, &after, &notes, &files).await?;
-            if let Some(staying) = whose_files::staying(&split.others) {
-                availability["warning"] = json!(staying);
-            }
+            say_left(&mut availability, &split.others);
             paths = split.agents;
             now = Some(files);
         }
@@ -814,21 +835,18 @@ impl SessionStore {
             let tree = before.before.as_deref().expect("known tree");
             let prior_revert = header.get("revert").is_some_and(|value| !value.is_null());
             let saved = now.clone();
-            let union = paths.clone();
+            let mut to = header.get("revert").map(|revert| undone(&agent, revert, &notes)).unwrap_or_default();
+            to.extend(paths.iter().map(|path| (path.clone(), tree.to_owned())));
             self.snapshot_edit(id, move |agent| {
                 if !prior_revert {
-                    agent.remove("revertNow");
-                    agent.remove("revertAt");
-                    agent.remove("revertFiles");
+                    for key in REVERT {
+                        agent.remove(key);
+                    }
                 }
                 agent.entry("revertNow").or_insert(json!(saved));
                 agent.entry("revertAt").or_insert(json!(at));
-                let mut files: BTreeSet<String> = agent
-                    .get("revertFiles")
-                    .and_then(|value| serde_json::from_value(value.clone()).ok())
-                    .unwrap_or_default();
-                files.extend(union);
-                agent.insert("revertFiles".into(), json!(files));
+                agent.insert("revertFiles".into(), json!(to.keys().collect::<Vec<_>>()));
+                agent.insert("revertTo".into(), json!(to));
             })
             .await?;
             let restored = async {
@@ -851,7 +869,7 @@ impl SessionStore {
                         .await;
                     // Restore the earlier saved redo marks too.
                     self.snapshot_edit(id, move |saved| {
-                        for key in ["revertNow", "revertAt", "revertFiles"] {
+                        for key in REVERT {
                             if let Some(value) = agent.get(key) {
                                 saved.insert(key.into(), value.clone());
                             } else {
@@ -875,13 +893,16 @@ impl SessionStore {
         Ok(revert)
     }
 
-    pub(crate) async fn clear_revert(&self, id: &str) -> io::Result<()> {
+    /// Redo: the files Undo put back are again what they were before it, but not one that changed
+    /// since: that stays as it is, and the answer names it.
+    pub(crate) async fn clear_revert(&self, id: &str) -> io::Result<Value> {
+        let mut answer = json!({});
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
         let header = header.into_fields();
-        if header.get("revert").is_none_or(Value::is_null) {
-            return Ok(());
-        }
+        let Some(revert) = header.get("revert").filter(|revert| !revert.is_null()) else {
+            return Ok(answer);
+        };
         let _pin = self.snapshots.pin(&directory).await?;
         let agent = self.snapshot_agent(id).await?;
         if committing_revert(&header, &agent) {
@@ -891,16 +912,23 @@ impl SessionStore {
             ));
         }
         if let Some(tree) = agent.get("revertNow").and_then(Value::as_str) {
-            let files: Vec<String> = agent
-                .get("revertFiles")
-                .and_then(|value| serde_json::from_value(value.clone()).ok())
-                .unwrap_or_default();
+            let undone = undone(&agent, revert, &notes(&agent));
             if agent
                 .get("revertAt")
                 .and_then(Value::as_u64)
                 .is_none_or(|at| at >= crate::snapshots::cutoff(crate::turn_projection::now()))
                 && self.snapshots.available(&directory, tree).await?
             {
+                let now = self.files_now(&directory).await?;
+                let mut files: Vec<String> = undone.keys().cloned().collect();
+                let mut stay = self.differ(&directory, &undone, &now).await?;
+                stay.extend(self.snapshots.unkept(&directory, &now, &files).await?);
+                // (One that's again what Redo would make it is done.)
+                let again = undone.keys().map(|path| (path.clone(), tree.to_owned())).collect();
+                let differs = self.differ(&directory, &again, &now).await?;
+                stay.retain(|path| differs.contains(path));
+                files.retain(|path| !stay.contains(path));
+                say_left(&mut answer, &stay.into_iter().collect::<Vec<_>>());
                 self.snapshots
                     .restore(
                         &directory,
@@ -921,11 +949,12 @@ impl SessionStore {
         })
         .await?;
         self.snapshot_edit(id, |agent| {
-            for key in ["revertNow", "revertAt", "revertFiles"] {
+            for key in REVERT {
                 agent.remove(key);
             }
         })
-        .await
+        .await?;
+        Ok(answer)
     }
 
     pub(crate) async fn recover_revert(
@@ -993,7 +1022,7 @@ impl SessionStore {
                 whose_files::ends_at(&mut notes, &cut_row);
                 notes.retain(|id, _| !removed.contains(id.as_str()));
                 agent.insert("snapshots".into(), json!(notes));
-                for key in ["revertNow", "revertAt", "revertFiles"] {
+                for key in REVERT {
                     agent.remove(key);
                 }
                 // The durable plan is the forward recovery record. If the
@@ -1593,5 +1622,193 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "after\n");
         store.edit_resend(id, "msg_first", replacement("Start over"), None, None).await.unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "before\n");
+    }
+
+    /// A turn under way in a Git project whose files are `files`.
+    struct Turn {
+        scratch: tempfile::TempDir,
+        project: PathBuf,
+        store: SessionStore,
+        writer: Projection,
+    }
+    impl Turn {
+        const ID: &str = "ses_turn";
+        async fn new(files: &[(&str, &str)]) -> Self {
+            let scratch = tempfile::tempdir().unwrap();
+            let project = scratch.path().join("project");
+            std::fs::create_dir_all(&project).unwrap();
+            git(&project, &["init", "-q"]);
+            for (name, words) in files {
+                std::fs::write(project.join(name), words).unwrap();
+            }
+            let store = conversation(scratch.path(), Self::ID, &project, json!({}), vec![user("msg_first", "Start")]).await;
+            assert!(store.snapshot_start(Self::ID, "msg_first", &project).await.unwrap());
+            let input = TurnInput {
+                id: "msg_first".into(),
+                kind: TurnKind::AgentStarted,
+                model: ModelRef { provider: "codex-cli".into(), id: "one".into(), variant: None },
+                instructions: String::new(),
+                permissions: PermissionMode::AskFirst,
+                plan: false,
+                start_cancel: Default::default(),
+                bot: false,
+            };
+            let writer = Projection::start(store.clone(), Self::ID.into(), "build".into(), &input, None, None).await.unwrap()
+                .with_snapshots(TurnSnapshots::new(project.clone(), vec!["msg_first".into()]));
+            Self { scratch, project, store, writer }
+        }
+        async fn says(&mut self, event: TurnEvent) {
+            self.writer.apply(&EventEnvelope { position: None, delivery: Delivery::Live, event }).await.unwrap();
+        }
+        async fn tool(&mut self, name: &str, done: bool) {
+            let input = json!({"command": "make"});
+            let state = if done { crate::session::ToolState::Completed { input, content: vec![] } } else { crate::session::ToolState::Running { input } };
+            self.says(TurnEvent::Tool { id: name.into(), name: "shell".into(), state, metadata: Default::default() }).await;
+        }
+        async fn ends(&mut self) {
+            self.says(TurnEvent::Finished(TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] })).await;
+        }
+        fn file(&self, name: &str) -> PathBuf {
+            self.project.join(name)
+        }
+        fn read(&self, name: &str) -> Option<String> {
+            std::fs::read_to_string(self.file(name)).ok()
+        }
+        async fn status(&self) -> Value {
+            self.store.revert_status(Self::ID, "msg_first").await.unwrap()
+        }
+    }
+
+    // You change a file while the agent thinks, and then it does too: only who was last is known, so
+    // Undo goes back to the turn's start. Redo brings back exactly what the two of you made of it.
+    #[tokio::test]
+    async fn a_file_you_and_then_the_agent_changed_comes_back_with_redo() {
+        let mut turn = Turn::new(&[("notes.txt", "start\n")]).await;
+        std::fs::write(turn.file("notes.txt"), "start\nyours\r\n").unwrap();
+        turn.tool("one", false).await;
+        std::fs::write(turn.file("notes.txt"), "start\nyours\r\nthe agent's").unwrap();
+        turn.tool("one", true).await;
+        turn.ends().await;
+        turn.store.stage_revert(Turn::ID, "msg_first").await.unwrap();
+        assert_eq!(turn.read("notes.txt").as_deref(), Some("start\n"));
+        assert_eq!(turn.store.clear_revert(Turn::ID).await.unwrap(), json!({}));
+        assert_eq!(turn.read("notes.txt").as_deref(), Some("start\nyours\r\nthe agent's"));
+    }
+
+    // Redo looks at what changed since the Undo, as Undo does at what changed since the turn: one you
+    // changed stays, one you made where Undo took one away too, and the answer names them.
+    #[tokio::test]
+    async fn redo_leaves_what_you_changed_since_the_undo() {
+        let mut turn = Turn::new(&[("notes.txt", "start\n"), ("other.txt", "start\n")]).await;
+        turn.tool("one", false).await;
+        for name in ["notes.txt", "other.txt", "made.txt"] {
+            std::fs::write(turn.file(name), "the agent's\n").unwrap();
+        }
+        turn.tool("one", true).await;
+        turn.ends().await;
+        turn.store.stage_revert(Turn::ID, "msg_first").await.unwrap();
+        assert_eq!((turn.read("notes.txt").as_deref(), turn.read("made.txt")), (Some("start\n"), None));
+        std::fs::write(turn.file("notes.txt"), "yours\n").unwrap();
+        std::fs::write(turn.file("made.txt"), "yours\n").unwrap();
+        // (Undone again meanwhile: yours is no more the agent's than before.)
+        let again = turn.store.stage_revert(Turn::ID, "msg_first").await.unwrap();
+        assert_eq!(again["left"], json!(["made.txt", "notes.txt"]), "{again}");
+        let redone = turn.store.clear_revert(Turn::ID).await.unwrap();
+        assert_eq!(redone["left"], json!(["made.txt", "notes.txt"]), "{redone}");
+        assert_eq!(redone["warning"], "made.txt and notes.txt stay as they are now: they may have changes the agent didn’t make.");
+        assert_eq!(turn.read("notes.txt").as_deref(), Some("yours\n"));
+        assert_eq!(turn.read("made.txt").as_deref(), Some("yours\n"));
+        assert_eq!(turn.read("other.txt").as_deref(), Some("the agent's\n"));
+    }
+
+    // While a command runs, nobody can tell what it changes from what you do. So all that Undo
+    // overwrites or deletes then comes back with Redo, to the byte.
+    #[tokio::test]
+    async fn what_undo_takes_back_from_a_running_commands_time_comes_back_whole() {
+        let mut turn = Turn::new(&[("notes.txt", "start\n"), ("gone.txt", "start\n"), ("folder.txt", "start\n")]).await;
+        turn.tool("build", false).await;
+        let yours: Vec<u8> = (0..=255u8).cycle().take(300_000).chain(*b"\r\nlast\r").collect();
+        std::fs::write(turn.file("notes.txt"), &yours).unwrap();
+        std::fs::remove_file(turn.file("gone.txt")).unwrap();
+        std::fs::remove_file(turn.file("folder.txt")).unwrap();
+        std::fs::create_dir_all(turn.file("folder.txt/deep")).unwrap();
+        std::fs::write(turn.file("folder.txt/deep/new.txt"), &yours).unwrap();
+        std::fs::write(turn.file("run.sh"), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(turn.file("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink("notes.txt", turn.file("link")).unwrap();
+        }
+        turn.tool("build", true).await;
+        turn.ends().await;
+        turn.store.stage_revert(Turn::ID, "msg_first").await.unwrap();
+        for name in ["notes.txt", "gone.txt", "folder.txt"] {
+            assert_eq!(turn.read(name).as_deref(), Some("start\n"), "{name}");
+        }
+        assert!(!turn.file("run.sh").exists());
+        assert_eq!(turn.store.clear_revert(Turn::ID).await.unwrap(), json!({}));
+        assert_eq!(std::fs::read(turn.file("notes.txt")).unwrap(), yours);
+        assert_eq!(std::fs::read(turn.file("folder.txt/deep/new.txt")).unwrap(), yours);
+        assert!(!turn.file("gone.txt").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_ne!(std::fs::metadata(turn.file("run.sh")).unwrap().permissions().mode() & 0o100, 0);
+            assert_eq!(std::fs::read_link(turn.file("link")).unwrap(), Path::new("notes.txt"));
+        }
+    }
+
+    // A file nothing keeps (the agent had Git ignore it) is in the place of one that would go back,
+    // or that Redo would: it couldn't be put back once overwritten, so it stays.
+    #[tokio::test]
+    async fn a_file_that_isnt_kept_is_never_overwritten() {
+        let mut turn = Turn::new(&[("cache.txt", "start\n")]).await;
+        turn.tool("one", false).await;
+        std::fs::remove_file(turn.file("cache.txt")).unwrap();
+        std::fs::write(turn.file(".gitignore"), "cache.txt\n").unwrap();
+        turn.tool("one", true).await;
+        turn.ends().await;
+        std::fs::write(turn.file("cache.txt"), "yours\n").unwrap();
+        let undone = turn.store.stage_revert(Turn::ID, "msg_first").await.unwrap();
+        assert_eq!(undone["left"], json!(["cache.txt"]), "{undone}");
+        assert_eq!((turn.read("cache.txt").as_deref(), turn.read(".gitignore")), (Some("yours\n"), None));
+    }
+    #[tokio::test]
+    async fn redo_never_overwrites_a_file_that_isnt_kept() {
+        let mut turn = Turn::new(&[]).await;
+        turn.tool("one", false).await;
+        std::fs::write(turn.file("made.txt"), "the agent's\n").unwrap();
+        turn.tool("one", true).await;
+        turn.ends().await;
+        turn.store.stage_revert(Turn::ID, "msg_first").await.unwrap();
+        std::fs::write(turn.file(".gitignore"), "made.txt\n").unwrap();
+        std::fs::write(turn.file("made.txt"), "yours\n").unwrap();
+        let redone = turn.store.clear_revert(Turn::ID).await.unwrap();
+        assert_eq!(redone["left"], json!(["made.txt"]), "{redone}");
+        assert_eq!(turn.read("made.txt").as_deref(), Some("yours\n"));
+    }
+
+    // Another conversation's tool runs in the same repository as the agent's own: what changes then
+    // can be either's, so it stays. One at work in another folder doesn't matter.
+    #[tokio::test]
+    async fn what_changes_while_another_session_works_here_too_stays() {
+        for here in [true, false] {
+            let mut turn = Turn::new(&[("notes.txt", "start\n"), ("src.txt", "start\n")]).await;
+            let folder = if here { turn.project.join("inside") } else { turn.scratch.path().join("elsewhere") };
+            std::fs::create_dir_all(&folder).unwrap();
+            conversation(turn.scratch.path(), "ses_other", &folder, json!({}), vec![
+                json!({"type": "assistant", "id": "msg_works", "time": {"created": now()}, "content": [
+                    {"type": "tool", "id": "build", "name": "shell", "state": {"status": "running"}, "time": {"created": now(), "ran": now()}}]}),
+            ]).await;
+            turn.tool("one", false).await;
+            std::fs::write(turn.file("notes.txt"), "someone's\n").unwrap();
+            turn.tool("one", true).await;
+            turn.ends().await;
+            let status = turn.status().await;
+            let named = json!(["notes.txt"]);
+            let wanted = if here { (&json!([]), &named) } else { (&named, &Value::Null) };
+            assert_eq!((&status["paths"], &status["left"]), wanted, "{status}");
+        }
     }
 }

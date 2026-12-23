@@ -32,10 +32,19 @@ files it changed, a command's least of all, so one rule serves every agent:
 - A file that differs between one turn's after-tree and the next one's before-tree, or now, was
   changed by someone else since: it stays too. What an Edit or an Undo itself put back isn't
   counted (`ends_at`, `Staged`).
+- What changes while a tool of another conversation runs in the same repository, as one of the
+  agent's own does, can be either's: it stays.
+- A file whose present contents no tree has (ignored by Git since, say) is never overwritten.
 
-What stays is named before the Undo (`left`, `warning`). Two limits: a file the person saves
-while a command of the agent's runs can't be told from the command's own, so it goes back; and
-notes from before `after` was kept say nothing of what changed since, for the week they last.
+Redo has the same rule: a file that isn't as Undo left it (`revertTo`: the tree each was put back
+from) stays as it is, and its answer names it.
+
+What stays is named by Undo, Redo and Edit, and before Undo and Edit (`left`, `warning`). Three
+limits. A file the person saves while a command of the agent's runs can't be told from the
+command's own, so it goes back. A file the person changed during the turn and the agent changed
+after them goes back to the turn's start, without the person's part: Redo brings all of it back to
+the byte, but an Edit has no Redo. And notes from before `after` was kept say nothing of what
+changed since, for the week they last.
 
 The store's `kuvo-snapshot-roots.json` records the latest time each distinct tree
 was captured, including before/after and Redo trees; a reused tree need only be

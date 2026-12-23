@@ -709,8 +709,8 @@ contract. Ask
 `GET kuvo/agents/api/session/<id>/revert/status/<messageID>` before confirming Undo.
 Its `data` contains `canRestoreFiles` and `canRestoreConversation` (booleans), and
 `warning` when there is something to explain. When files can be restored, `paths` lists
-the affected repository-relative paths for confirmation: those only the agent changed. Files that
-changed meanwhile or since in another way stay as they are: `left` lists them, and `warning` names
+the affected repository-relative paths for confirmation: those the agent changed last. Files that
+someone else changed last, or may have, stay as they are: `left` lists them, and `warning` names
 them in words. A box from before this puts them back too, and says no `left`. If the files are no longer kept, it says:
 "Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now."
 
@@ -722,7 +722,8 @@ The next accepted prompt commits the cutoff and resumes the native conversation 
 the cut when the agent supports it; otherwise it starts from the surviving transcript.
 `DELETE kuvo/agents/api/session/<id>/revert` clears the stage
 and restores the saved files if any were changed; it refuses if those Redo files
-are no longer kept. Send all three requests to the owning computer, using its
+are no longer kept. A file that changed since the Undo stays as it is: the answer's `data` has
+`left` and `warning` for those, as above. (A box from before this overwrites it, and has no `data`.) Send all three requests to the owning computer, using its
 ordinary authenticated connection (including through the relay).
 
 For computers advertising `agents.edit-resend`, each user entry returned by the
@@ -745,7 +746,8 @@ the snapshot, stops any running turn, restores the affected files, and cuts
 the original message and everything following it, including waiting messages.
 The accepted reply is `{data:{id}}`: the replacement is durably in the delivery
 line and resumes the native conversation at the cut when possible, otherwise starting
-from the retained transcript.
+from the retained transcript. Where files stayed as they were, `data` also has `left` and
+`warning`, as Undo's answer does (and again to a retry).
 No staged revert is shown. Before acceptance, an interrupted edit rolls back
 the cut and file restoration; an already-stopped turn remains stopped. After
 acceptance ordinary prompt delivery and agent failures follow the usual rules. Retry with the same replacement ID

@@ -8,7 +8,7 @@ use kuvo_store::{files, now_ms_u64 as now, sqlite};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -28,8 +28,16 @@ pub(super) struct Split {
     pub others: Vec<String>,
 }
 
-/// While something of the agent's ran that can change files, in milliseconds.
+/// While something of an agent's ran that can change files, in milliseconds.
 type Span = (u64, u64);
+
+/// When tools ran that can have changed files: the agent's own with its subagents', and those of
+/// other conversations in the same repository.
+#[derive(Clone, Default)]
+pub(super) struct AtWork {
+    own: Vec<Span>,
+    elsewhere: Vec<Span>,
+}
 
 /// A tool waited for the person to allow it: nothing of it ran, however long that took.
 #[derive(Clone, Deserialize, Serialize)]
@@ -113,6 +121,54 @@ fn changed_at(top: &Path, path: &str, since: u64) -> Option<u64> {
     }
 }
 
+/// The tools of a step's row.
+fn of_step(row: &Value) -> impl Iterator<Item = Ran> + '_ {
+    row["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "tool").map(|part| {
+        let (words, time) = (|value: &Value| value.as_str().map(str::to_owned), &part["time"]);
+        Ran {
+            call: words(&part["id"]).unwrap_or_default(),
+            name: words(&part["name"]).unwrap_or_default(),
+            created: time["created"].as_u64(),
+            ran: time["ran"].as_u64(),
+            completed: time["completed"].as_u64(),
+            child: words(&part["state"]["metadata"]["sessionID"]),
+        }
+    })
+}
+
+/// The tools another conversation, in `folder`, can have run since `since`.
+fn tools_since(folder: &Path, since: u64) -> io::Result<Vec<Ran>> {
+    // (One that has run since long ago is found too; nothing runs in one left alone for a day.)
+    let day = since.saturating_sub(24 * 60 * 60 * 1000);
+    let db = folder.join(TRANSCRIPT);
+    let touched = [folder.join("messages-v1.sqlite-wal"), db.clone()].iter()
+        .filter_map(|path| milliseconds(std::fs::metadata(path).and_then(|meta| meta.modified()))).max();
+    if touched.is_none_or(|at| at < day) {
+        return Ok(Vec::new());
+    }
+    let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
+    let mut statement = db.prepare("SELECT body FROM message ORDER BY position DESC").map_err(io::Error::other)?;
+    let mut rows = statement.query([]).map_err(io::Error::other)?;
+    let mut tools = Vec::new();
+    while let Some(row) = rows.next().map_err(io::Error::other)? {
+        let row: Value = serde_json::from_str(&row.get::<_, String>(0).map_err(io::Error::other)?)?;
+        tools.extend(of_step(&row));
+        // (The step under way then can still have run.)
+        if matches!(row["type"].as_str(), Some("assistant" | "idle")) && row["time"]["created"].as_u64().is_some_and(|at| at < since) {
+            break;
+        }
+    }
+    Ok(tools)
+}
+
+/// Whether `directory` is in the repository at `top`, and in none inside it.
+fn in_repository(top: &Path, directory: &Path) -> bool {
+    crate::snapshots::canonical(directory).is_ok_and(|directory| {
+        directory.starts_with(top)
+            && !directory.ancestors().take_while(|folder| *folder != top).any(|folder| folder.join(".git").symlink_metadata().is_ok())
+    })
+}
+
 /// The tools in the conversation in `folder`, from the first of `messages` on (all, with none).
 fn tools(folder: &Path, messages: &BTreeSet<String>) -> io::Result<Vec<Ran>> {
     let db = folder.join(TRANSCRIPT);
@@ -121,20 +177,7 @@ fn tools(folder: &Path, messages: &BTreeSet<String>) -> io::Result<Vec<Ran>> {
         // Goes when supported upgrades, restores and rollbacks no longer need the old records.
         let rows: Vec<Value> = files::read_json(&folder.join("messages.json"))?.unwrap_or_default();
         let first = rows.iter().position(|row| row["id"].as_str().is_some_and(|id| messages.contains(id))).unwrap_or(0);
-        return Ok(rows[first..].iter().filter_map(|row| row["content"].as_array()).flatten()
-            .filter(|part| part["type"] == "tool")
-            .map(|part| {
-                let (words, time) = (|value: &Value| value.as_str().map(str::to_owned), &part["time"]);
-                Ran {
-                    call: words(&part["id"]).unwrap_or_default(),
-                    name: words(&part["name"]).unwrap_or_default(),
-                    created: time["created"].as_u64(),
-                    ran: time["ran"].as_u64(),
-                    completed: time["completed"].as_u64(),
-                    child: words(&part["state"]["metadata"]["sessionID"]),
-                }
-            })
-            .collect());
+        return Ok(rows[first..].iter().flat_map(of_step).collect());
     }
     let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
     let messages = serde_json::to_string(messages)?;
@@ -198,8 +241,9 @@ impl SessionStore {
     }
 
     /// While tools of `session`, or of its subagents, ran that can change files, from the first
-    /// of `messages` on.
-    pub(super) async fn at_work(&self, session: &str, messages: BTreeSet<String>) -> io::Result<Vec<Span>> {
+    /// of `messages` on; and while those of other conversations in the repository at `top` did,
+    /// since `since`.
+    pub(super) async fn at_work(&self, session: &str, messages: BTreeSet<String>, top: PathBuf, since: u64) -> io::Result<AtWork> {
         let headers = self.listing().await?;
         let mut family = vec![session.to_owned()];
         let mut at = 0;
@@ -212,6 +256,11 @@ impl SessionStore {
             at += 1;
         }
         let folders: Vec<PathBuf> = family.iter().filter_map(|id| self.folder(id)).collect();
+        // (What one left mid-turn by an earlier Kuvo says still runs may not.)
+        let unrepaired: BTreeSet<String> = self.unrepaired.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).keys().cloned().collect();
+        let others: Vec<_> = headers.iter().filter(|header| !family.iter().any(|known| known == header.id()))
+            .filter_map(|header| Some((self.folder(header.id())?, PathBuf::from(header.directory()?), !unrepaired.contains(header.id()))))
+            .collect();
         tokio::task::spawn_blocking(move || {
             let waits: Vec<Wait> = folders.first().map(|folder| read_agent(folder)).transpose()?
                 .and_then(|agent| Vec::deserialize(agent.get(WAITS)?).ok())
@@ -226,18 +275,42 @@ impl SessionStore {
                     }
                 }
             }
-            Ok(spans)
+            let mut inside: HashMap<PathBuf, bool> = HashMap::new();
+            let mut elsewhere = Vec::new();
+            for (folder, directory, live) in others {
+                if !*inside.entry(directory).or_insert_with_key(|directory| in_repository(&top, directory)) {
+                    continue;
+                }
+                // (One that can't be read doesn't cost this one its Undo.)
+                let ran = tools_since(&folder, since).unwrap_or_else(|error| {
+                    eprintln!("Kuvo could not read what ran in {}: {error}", folder.display());
+                    Vec::new()
+                });
+                if ran.is_empty() {
+                    continue;
+                }
+                let waits: Vec<Wait> = read_agent(&folder).ok()
+                    .and_then(|agent| Vec::deserialize(agent.get(WAITS)?).ok())
+                    .unwrap_or_default();
+                for tool in ran.iter().filter(|tool| tool.child.is_none() && (live || tool.completed.is_some())) {
+                    elsewhere.extend(tool.spans(&waits, end));
+                }
+            }
+            Ok(AtWork { own: spans, elsewhere })
         }).await?
     }
 }
 
+fn within(spans: &[Span], at: u64) -> bool {
+    spans.iter().any(|(from, to)| (*from..=*to).contains(&at))
+}
+
 /// `paths` of the repository at `top`, changed since `since`: the agent's, which were changed last
-/// in one of `spans`, and everyone else's.
-pub(super) async fn split(top: PathBuf, paths: Vec<String>, since: u64, spans: Vec<Span>) -> io::Result<Split> {
+/// while its tools ran (and no other conversation's), and everyone else's.
+pub(super) async fn split(top: PathBuf, paths: Vec<String>, since: u64, work: AtWork) -> io::Result<Split> {
     Ok(tokio::task::spawn_blocking(move || {
         let (agents, others) = paths.into_iter().partition(|path| {
-            changed_at(&top, path, since)
-                .is_some_and(|at| spans.iter().any(|(from, to)| (*from..=*to).contains(&at)))
+            changed_at(&top, path, since).is_some_and(|at| within(&work.own, at) && !within(&work.elsewhere, at))
         });
         Split { agents, others }
     }).await?)
@@ -245,11 +318,10 @@ pub(super) async fn split(top: PathBuf, paths: Vec<String>, since: u64, spans: V
 
 /// An Undo there already, which another goes on from.
 pub(super) struct Staged {
-    /// What the files it put back are now.
-    pub before: String,
+    /// The files it put back, each to how this tree has it.
+    pub files: BTreeMap<String, String>,
     /// What there was before it.
     pub now: String,
-    pub files: BTreeSet<String>,
 }
 
 impl SessionStore {
@@ -273,15 +345,31 @@ impl SessionStore {
                     None => since.extend(self.snapshots.changed(directory, after, now).await?),
                     Some(staged) => {
                         since.extend(self.snapshots.changed(directory, after, &staged.now).await?);
-                        since.extend(self.snapshots.changed(directory, after, now).await?.into_iter().filter(|path| !staged.files.contains(path)));
-                        since.extend(self.snapshots.changed(directory, &staged.before, now).await?.into_iter().filter(|path| staged.files.contains(path)));
+                        since.extend(self.snapshots.changed(directory, after, now).await?.into_iter().filter(|path| !staged.files.contains_key(path)));
+                        since.extend(self.differ(directory, &staged.files, now).await?);
                     }
                 },
             }
         }
         stay.extend(agents.intersection(&since).cloned());
         agents.retain(|path| !stay.contains(path));
+        // Nothing is overwritten that couldn't be put back.
+        let going: Vec<String> = agents.iter().cloned().collect();
+        for path in self.snapshots.unkept(directory, now, &going).await? {
+            agents.remove(&path);
+            stay.insert(path);
+        }
         Ok(Split { agents: agents.into_iter().collect(), others: stay.into_iter().collect() })
+    }
+
+    /// Those of `files` that aren't in the tree `now` as their own trees have them.
+    pub(super) async fn differ(&self, directory: &Path, files: &BTreeMap<String, String>, now: &str) -> io::Result<BTreeSet<String>> {
+        let mut differ = BTreeSet::new();
+        for tree in files.values().collect::<BTreeSet<_>>() {
+            let changed = self.snapshots.changed(directory, tree, now).await?;
+            differ.extend(changed.into_iter().filter(|path| files.get(path) == Some(tree)));
+        }
+        Ok(differ)
     }
 }
 
@@ -295,15 +383,15 @@ pub(super) fn ends_at(notes: &mut BTreeMap<String, Note>, cut: &str) {
     }
 }
 
-/// What's said before Undo or Edit of the files that stay.
+/// What's said of the files that Undo, Edit or Redo leave.
 pub(super) fn staying(paths: &[String]) -> Option<String> {
     const NAMED: usize = 3;
     let named = paths.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>();
     Some(match (named.as_slice(), paths.len().saturating_sub(NAMED)) {
         ([], _) => return None,
-        ([one], _) => format!("{one} stays as it is now: it has changes the agent didn’t make."),
-        ([first @ .., last], 0) => format!("{} and {last} stay as they are now: they have changes the agent didn’t make.", first.join(", ")),
-        (_, more) => format!("{} and {more} more stay as they are now: they have changes the agent didn’t make.", named.join(", ")),
+        ([one], _) => format!("{one} stays as it is now: it may have changes the agent didn’t make."),
+        ([first @ .., last], 0) => format!("{} and {last} stay as they are now: they may have changes the agent didn’t make.", first.join(", ")),
+        (_, more) => format!("{} and {more} more stay as they are now: they may have changes the agent didn’t make.", named.join(", ")),
     })
 }
 
@@ -358,12 +446,12 @@ mod tests {
         assert!(store.write_messages("ses_child", vec![step("own", json!([tool("edit", 20_000, 21_000, Value::Null)]))]).await.unwrap());
         // (As an older release kept it, and in the database.)
         std::fs::write(parent.join("messages.json"), json!(rows).to_string()).unwrap();
-        let mut spans = store.at_work("ses_parent", BTreeSet::from(["msg_here".into()])).await.unwrap();
+        let mut spans = store.at_work("ses_parent", BTreeSet::from(["msg_here".into()]), home.path().into(), 0).await.unwrap().own;
         spans.sort_unstable();
         assert_eq!(spans, [(19_000, 22_000), (90_000, 96_000)]);
         std::fs::remove_file(parent.join("messages.json")).unwrap();
         assert!(store.write_messages("ses_parent", rows).await.unwrap());
-        let mut spans = store.at_work("ses_parent", BTreeSet::from(["msg_here".into()])).await.unwrap();
+        let mut spans = store.at_work("ses_parent", BTreeSet::from(["msg_here".into()]), home.path().into(), 0).await.unwrap().own;
         spans.sort_unstable();
         assert_eq!(spans, [(19_000, 22_000), (90_000, 96_000)]);
     }
@@ -372,8 +460,8 @@ mod tests {
     fn the_files_that_stay_are_named_up_to_three() {
         let words = |names: &[&str]| staying(&names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>());
         assert_eq!(words(&[]), None);
-        assert_eq!(words(&["a"]).unwrap(), "a stays as it is now: it has changes the agent didn’t make.");
-        assert_eq!(words(&["a", "b", "c"]).unwrap(), "a, b and c stay as they are now: they have changes the agent didn’t make.");
-        assert_eq!(words(&["a", "b", "c", "d", "e"]).unwrap(), "a, b, c and 2 more stay as they are now: they have changes the agent didn’t make.");
+        assert_eq!(words(&["a"]).unwrap(), "a stays as it is now: it may have changes the agent didn’t make.");
+        assert_eq!(words(&["a", "b", "c"]).unwrap(), "a, b and c stay as they are now: they may have changes the agent didn’t make.");
+        assert_eq!(words(&["a", "b", "c", "d", "e"]).unwrap(), "a, b, c and 2 more stay as they are now: they may have changes the agent didn’t make.");
     }
 }

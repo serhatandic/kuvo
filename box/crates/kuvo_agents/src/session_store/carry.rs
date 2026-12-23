@@ -1253,7 +1253,7 @@ fn place_now(
         }
         place_header(&mut header, directory, chat);
         let mut agent = read_agent(&source)?;
-        for key in ["snapshots", "revertNow", "revertAt", "revertFiles", super::native_earlier::KEY] {
+        for key in ["snapshots", super::native_earlier::KEY].into_iter().chain(super::snapshot_notes::REVERT) {
             agent.remove(key);
         }
         let threads = agent

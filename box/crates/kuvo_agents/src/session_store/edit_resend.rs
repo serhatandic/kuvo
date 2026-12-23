@@ -1,7 +1,7 @@
 //! Edit-and-resend uses the durable inbox as its delivery boundary. Before it
 //! accepts the new input, a rollback record covers both the repository and the
 //! removed transcript. No native turn is started while that record exists.
-use super::snapshot_notes::{FILES_GONE, Going, Marks, NOT_EDITABLE, notes, written_by_you};
+use super::snapshot_notes::{FILES_GONE, Going, Marks, NOT_EDITABLE, REVERT, notes, written_by_you};
 use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, write_messages};
 use crate::{inbox::Input, session_runs::EditNameLookup};
 use kuvo_store::files;
@@ -11,6 +11,9 @@ use std::{
     io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
+
+/// In `agent.json`, beside the receipt of the last edit: what it says of the files it left.
+const LEFT: &str = "editResendLeft";
 
 pub(super) const JOURNAL: &str = "edit-resend-v1.json";
 
@@ -83,6 +86,14 @@ impl SessionStore {
             }).await??;
         }
         Ok(matches)
+    }
+
+    /// The answer to the edit that sent `input`, asked again too: the files it left, as Undo says it.
+    pub(crate) async fn edit_answer(&self, id: &str, input: &str) -> io::Result<Value> {
+        let agent = self.snapshot_agent(id).await?;
+        let mut answer = agent.get(LEFT).filter(|left| left["id"] == input).cloned().unwrap_or_else(|| json!({}));
+        answer["id"] = json!(input);
+        Ok(answer)
     }
 
     pub(crate) fn edit_pending(&self, id: &str) -> bool {
@@ -214,6 +225,7 @@ impl SessionStore {
         }
         let _pin = self.snapshots.pin(&directory).await?;
         // The files go back too where they're kept (a Git repository); elsewhere they stay.
+        let mut left = Value::Null;
         let restoring = match self.edit_candidates(id, message, false).await? {
             Some(Going::Words(editable)) if editable.contains(message) => None,
             Some(Going::Words(_)) => {
@@ -232,6 +244,9 @@ impl SessionStore {
                     return Err(io::Error::new(ErrorKind::InvalidInput, FILES_GONE));
                 }
                 let paths: Vec<String> = serde_json::from_value(status["paths"].clone())?;
+                if !status["left"].is_null() {
+                    left = json!({"id": input.id, "left": status["left"], "warning": status["warning"]});
+                }
                 let marks = notes(&self.snapshot_agent(id).await?);
                 let mark = marks.get(message).ok_or(ErrorKind::NotFound)?;
                 let before = mark.before.clone().ok_or(ErrorKind::NotFound)?;
@@ -319,10 +334,11 @@ impl SessionStore {
                         waiting
                     })
                     .collect();
-                for key in ["inboxHeld", "inboxInTurn", "revertNow", "revertAt", "revertFiles"] { agent.remove(key); }
+                for key in ["inboxHeld", "inboxInTurn", LEFT].into_iter().chain(REVERT) { agent.remove(key); }
                 let line: Vec<Input> = std::iter::once(input).chain(others).collect();
                 agent.insert("inbox".into(), json!(line));
                 agent.insert("editResendReceipt".into(), receipt);
+                if !left.is_null() { agent.insert(LEFT.into(), left); }
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 tx.commit().map_err(io::Error::other)?;
                 retire_settled(folder)

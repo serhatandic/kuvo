@@ -1471,14 +1471,14 @@ impl SessionRuns {
         .await
     }
 
-    pub async fn clear_revert(&self, session: String) -> io::Result<()> {
+    /// The answer names the files that stay as they are, as Undo's does.
+    pub async fn clear_revert(&self, session: String) -> io::Result<Value> {
         self.call(|reply| Command::Revert {
             session,
             message: None,
             reply,
         })
         .await
-        .map(|_| ())
     }
 
     /// Delete a conversation as the bridge does: no turn starts meanwhile, the
@@ -2369,7 +2369,7 @@ impl Service {
                             if let Some(message) = message {
                                 service.store.stage_revert(&session, &message).await
                             } else {
-                                service.store.clear_revert(&session).await.map(|_| serde_json::json!({}))
+                                service.store.clear_revert(&session).await
                             }
                         }
                         .await;
@@ -2449,7 +2449,7 @@ impl Service {
                 let directory = match preflight {
                     Ok(Some(directory)) => directory,
                     Ok(None) => {
-                        let _ = reply.send(Ok(serde_json::json!({"id":input.id})));
+                        let _ = reply.send(self.store.edit_answer(&session, &input.id).await);
                         return;
                     }
                     Err(error) => {
@@ -2537,7 +2537,9 @@ impl Service {
                     // (What it keeps of the message it replaces goes with it.)
                     let (input, result) = match result {
                         Ok(accepted) => {
-                            let answer = serde_json::json!({"id":accepted.id});
+                            // (It's done, whatever its answer can say of it.)
+                            let answer = service.store.edit_answer(&session, &accepted.id).await
+                                .unwrap_or_else(|_| serde_json::json!({"id":accepted.id}));
                             (Box::new(accepted), Ok(answer))
                         }
                         Err(error) => (input, Err(error)),
