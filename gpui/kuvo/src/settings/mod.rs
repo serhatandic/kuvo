@@ -105,6 +105,9 @@ pub struct OpenIntegration {
     pub computer: Option<String>,
 }
 
+/// The topic with your accounts on all your computers.
+pub const ACCOUNTS: &str = "yours/accounts";
+
 /// The key of one of your own settings' sections.
 pub(crate) fn yours_key(id: &str) -> String {
     format!("yours/{id}")
@@ -200,6 +203,14 @@ impl Draft {
         };
         row
     }
+}
+
+/// What's asked of Accounts from elsewhere, of an account on one of your computers (its key).
+enum AskedOfAccounts {
+    /// Its sign-in opened (none: on the window's computer).
+    SignIn { account: String, computer: Option<String> },
+    /// The page at its row (empty: the window's computer).
+    Show { account: String, computer: String },
 }
 
 /// What a confirm asks before it does it.
@@ -317,9 +328,9 @@ pub struct SettingsView {
     sign_in: Option<Entity<SignIn>>,
     added_sign_in: Option<String>,
     sign_in_closed: Option<Subscription>,
-    /// A sign-in asked for from elsewhere (Chief's conversation): opened once Accounts is read,
-    /// while it's still the page on screen.
-    sign_in_when_read: Option<String>,
+    /// What was asked of Accounts from elsewhere (Chief's conversation, a plan's circle): done
+    /// once it's read, while it's still the page on screen.
+    asked_of_accounts: Option<AskedOfAccounts>,
     /// A form the box asked to be filled in, as a sheet, and what it says as it ends.
     form: Option<Entity<FormSheet>>,
     form_events: Option<Subscription>,
@@ -367,7 +378,6 @@ pub struct SettingsView {
     old_sign_ins: Option<kuvo_box::vault::SignIns>,
     why_skipped: bool,
     logs: Option<LogPreview>,
-    update_details: Option<kuvo_box::settings_pages::UpdateDetails>,
     /// Where each page was scrolled to as it was left, by its place: it opens there again.
     scrolled: HashMap<String, gpui::ListOffset>,
     /// Where the page just opened goes back to, once it has the items to be scrolled there.
@@ -598,7 +608,7 @@ impl SettingsView {
             sign_in: None,
             added_sign_in: None,
             sign_in_closed: None,
-            sign_in_when_read: None,
+            asked_of_accounts: None,
             form: None,
             form_events: None,
             vault_sheet: None,
@@ -628,7 +638,6 @@ impl SettingsView {
             old_sign_ins: None,
             why_skipped: false,
             logs: None,
-            update_details: None,
             scrolled: HashMap::new(),
             scroll_back: None,
             left: HashMap::new(),
@@ -986,7 +995,6 @@ impl SettingsView {
         self.form = None;
         self.why_skipped = false;
         self.logs = None;
-        self.update_details = None;
         self.form_events = None;
         self.codes.clear();
     }
@@ -1114,7 +1122,6 @@ impl SettingsView {
             // (A form open for the page left goes with it, and what was typed in it.)
             self.why_skipped = false;
             self.logs = None;
-            self.update_details = None;
             self.form = None;
             self.form_events = None;
             self.folder_picker = None;
@@ -1241,19 +1248,6 @@ impl SettingsView {
     /// How the described section `section` is drawn now.
     fn drawing<'a>(&'a self, section: &'a str) -> described::Drawing<'a> {
         described::Drawing { section, listed: self.listed(), busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some(), lists: Some(&self.lists), page_stamp: self.page_stamp }
-    }
-
-    /// What the box's action `id` on the account `account` does here, as its row on Accounts
-    /// offers it: none where the box doesn't offer it now (for the shots, which press no button).
-    pub fn account_act(&self, account: &str, id: &str) -> Option<Act> {
-        let Some(Reading::Ready(page)) = self.pages.get("accounts") else { return None };
-        self.account_act_on(page, account, id)
-    }
-
-    /// The same, on Accounts as `page` describes it (for the shots, before the tab is read here).
-    pub fn account_act_on(&self, page: &Page, account: &str, id: &str) -> Option<Act> {
-        let row = page.rows().find(|row| row.value.as_ref().and_then(|value| value.get("id")).and_then(Value::as_str) == Some(account) && row.find_action(id).is_some())?;
-        described::push(row, row.find_action(id)?, &self.drawing("accounts")).act
     }
 
     /// A page's own blocks: a topic's, or each of a tab's sections' in turn.
@@ -1613,7 +1607,7 @@ impl SettingsView {
                                 // first on its page, under the page's name.
                                 let own_heading = rows.first().is_some_and(|row| row.layout == rows::Layout::Heading);
                                 let in_card = rows.iter().any(|row| row.layout == rows::Layout::Beside);
-                                let separate_card = rows.first().is_some_and(|row| row.apart || matches!(row.account_layout, Some(rows::AccountLayout::Program { .. } | rows::AccountLayout::Banner)));
+                                let separate_card = rows.first().is_some_and(|row| row.apart || matches!(row.account_layout, Some(rows::AccountLayout::Banner)));
                                 let (label, joins) = match label {
                                     label if !label.is_empty() || !words.is_empty() || own_heading || separate_card || !in_card => (label, false),
                                     _ => match items.last_mut() {
@@ -2746,26 +2740,47 @@ impl SettingsView {
         {
             updates.update(cx, |updates, cx| updates.chosen(page, cx));
         }
-        let accounts = section == "accounts" && matches!(page, Reading::Ready(_));
+        let accounts = section == layout::EVERY_ACCOUNT;
         self.pages.insert(section, page);
-        if accounts && let Some(account) = self.sign_in_when_read.take() {
-            self.sign_in_to(&account, cx);
+        if accounts {
+            self.do_asked_of_accounts(cx);
         }
     }
 
-    /// The agent `account`'s sign-in, as its row on Accounts opens it, once Accounts is read; none
-    /// where its row offers none (an agent to install first: its row says so), or while Accounts
-    /// is no longer the page on screen.
-    pub fn sign_in_to(&mut self, account: &str, cx: &mut Context<Self>) {
-        if self.sign_in.is_some() || !self.place().ends_with("/accounts") {
+    /// The agent `account`'s sign-in on `computer` (its key; none: the window's), as Accounts opens
+    /// it; none where it offers none there (an agent to install first), or once Accounts is no
+    /// longer the page on screen.
+    pub fn sign_in_to(&mut self, account: &str, computer: Option<&str>, cx: &mut Context<Self>) {
+        self.asked_of_accounts = Some(AskedOfAccounts::SignIn { account: account.to_owned(), computer: computer.map(str::to_owned) });
+        self.do_asked_of_accounts(cx);
+    }
+
+    /// What was asked of Accounts, once it says (a computer it's still asking may be the one).
+    fn do_asked_of_accounts(&mut self, cx: &mut Context<Self>) {
+        if self.asked_of_accounts.is_none() {
             return;
         }
-        let Some(Reading::Ready(page)) = self.pages.get("accounts") else {
-            self.sign_in_when_read = Some(account.to_owned());
+        if self.sign_in.is_some() || self.place() != ACCOUNTS {
+            self.asked_of_accounts = None;
             return;
-        };
-        if let Some(act @ Act::SignIn { .. }) = ["signIn", "signInAgain"].into_iter().find_map(|id| self.account_act_on(page, account, id)) {
-            self.act(act, cx);
+        }
+        let Reading::Ready(page) = &self.accounts else { return };
+        let asking = page.row("checking").is_some();
+        let found = self.asked_of_accounts.as_ref().and_then(|asked| match asked {
+            AskedOfAccounts::SignIn { account, computer } => described::sign_in_sheet(page, account, computer.as_deref()).map(Ok),
+            AskedOfAccounts::Show { account, computer } => described::account_row(page, account, computer).map(Err),
+        });
+        if found.is_some() || !asking {
+            self.asked_of_accounts = None;
+        }
+        match found {
+            Some(Ok(act)) => self.act(act, cx),
+            Some(Err(row)) => {
+                self.reveal = Some((ACCOUNTS.to_owned(), row));
+                self.reveal_found();
+                cx.notify();
+            }
+            None => {}
         }
     }
 
@@ -3484,12 +3499,7 @@ impl SettingsView {
     fn open_sign_in_titled(&mut self, side: AccountSide, account: &str, name: &str, title: String, on: rows::SheetOn, cx: &mut Context<Self>) {
         let Some(client) = self.sheet_client(&on) else { return self.no_sheet(cx) };
         let signs_in = client.clone();
-        // (Its agent's mark beside the title, as the box gives it for the account's row.)
-        let mark = match self.pages.get("accounts") {
-            Some(Reading::Ready(page)) => page.rows().find(|row| row.value.as_ref().and_then(|value| value.get("id")).and_then(Value::as_str) == Some(account)).and_then(|row| row.mark.clone()),
-            _ => None,
-        };
-        let sheet = cx.new(|cx| SignIn::new(client, self.live, side, account, name, cx).sheet_title(title).mark(on.mark.or(mark)).note(on.note));
+        let sheet = cx.new(|cx| SignIn::new(client, self.live, side, account, name, cx).sheet_title(title).mark(on.mark).note(on.note));
         // Closed, however it ended (a key may have gone in as it closed): Accounts read again.
         self.sign_in_closed = Some(cx.subscribe(&sheet, move |this: &mut SettingsView, _, closed: &sign_in::Closed, cx| {
             this.sign_in = None;

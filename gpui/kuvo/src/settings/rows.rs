@@ -38,7 +38,7 @@ pub const YOURS: &[Listed] = &[
     listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
     listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install"),
-    listed("accounts", "Accounts", IconName::Key, "", "sign in sign out plan subscription provider api key coding agents add account"),
+    listed("accounts", "Accounts", IconName::Key, "", "sign in sign out plan subscription provider api key coding agents add account limits"),
     listed("agents", "Agents", IconName::Bot, "", "instructions every session use the work queue items status archive inactive merged pull request default model thinking subagents titles branch commit"),
     listed("vault", "Vault", IconName::Hand, "", "sign-ins keys passwords secrets activity"),
     listed("permissions", "Permissions", IconName::Shield, "", "allow ask don't allow rules commands files what agents may do"),
@@ -446,8 +446,6 @@ pub enum Leading {
     None,
     /// A service's mark, by the box's service id.
     Mark(String),
-    /// An OpenCode sign-in, by its provider ID.
-    OpenCodeProvider(String),
     /// The name's first letter, in a round tile.
     Initial(String),
     /// A picture the box keeps (an integration's), by its route; its name's first letter until
@@ -465,8 +463,6 @@ pub enum Leading {
     Failed,
     /// A bot, by its face.
     Face { bot: String, look: kuvo_box::areas::Look },
-    /// A person or key in a quiet round disc: a signed-in account's glyph.
-    Disc(IconName),
 }
 
 /// What's said of a row's value, and what takes it back.
@@ -479,11 +475,6 @@ pub struct Said {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountLayout {
     Banner,
-    /// An agent's program: what an update that didn't work printed, and a chip beside its version.
-    Program { details: Option<Box<kuvo_box::settings_pages::UpdateDetails>>, chip: Option<String> },
-    SignIn,
-    /// A healthy signed-in row: a person or key disc before its name, and a quiet chip after it.
-    SignedIn { glyph: IconName, chip: Option<String> },
     /// An account on all your computers: a quiet chip after its name, a check where it's ready to
     /// use, and what's wrong with it on which computer.
     Everywhere { chip: Option<String>, ready: bool, troubles: Vec<Trouble> },

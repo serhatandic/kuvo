@@ -688,10 +688,9 @@ fn with_no_account_an_empty_ring_goes_to_sign_in(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     settings.read_with(cx, |view, _| {
-        assert_eq!(view.side(), kuvo::settings::Side::Computer);
-        assert_eq!(view.section(), "accounts");
+        assert_eq!(view.place(), kuvo::settings::ACCOUNTS);
     });
-    assert!(bounds(cx, "row-account-agents-cursor-sign-in").is_some());
+    assert!(bounds(cx, "row-add-account-add-account").is_some());
 }
 
 #[gpui::test]

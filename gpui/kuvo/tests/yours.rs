@@ -1901,13 +1901,13 @@ fn usage_notice_without_a_destination_has_no_open_button(cx: &mut TestAppContext
 
 #[gpui::test]
 fn usage_notice_for_a_plan_off_the_rail_opens_accounts(cx: &mut TestAppContext) {
-    // A computer's Settings tab answers on its own thread.
+    // Settings answers on its own thread.
     cx.executor().allow_parking();
     let (notifier, cx) = home_over(cx, StandIn::at(Replies::Never, NOW));
     notifier.update(cx, |notifier, cx| notifier.clicked("ntc_1|||usage:claude#gone||account-agents-claude-code", cx));
     cx.run_until_parked();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !shown(cx, "row-account-agents-claude-code") {
+    while !shown(cx, "row-account-claude-sam@example.com-plan") {
         assert!(std::time::Instant::now() < deadline, "Accounts never showed Claude");
         std::thread::sleep(std::time::Duration::from_millis(1));
         cx.run_until_parked();

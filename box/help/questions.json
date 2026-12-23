@@ -948,10 +948,9 @@
     "path": [
       "Sidebar",
       "Settings",
-      "{computer}",
       "Accounts",
+      "Add Account…",
       "{account}",
-      "Sign In",
       "Sign in with ChatGPT"
     ],
     "platforms": [
@@ -978,10 +977,8 @@
     "path": [
       "Sidebar",
       "Settings",
-      "{computer}",
       "Accounts",
-      "{account}",
-      "Sign In"
+      "Add Account…"
     ],
     "platforms": [
       "mac",

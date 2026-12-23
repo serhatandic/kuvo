@@ -1,6 +1,6 @@
 //! A computer's Settings tabs, each answered whole (`settings.tabs`), as the box answers them
 //! (`box/crates/kuvo_services/src/settings/tabs.rs`, `model_settings.rs`): its sections read
-//! together, and Accounts, Models and Usage described as pages, built from the stand-in's own raw
+//! together, and Models and Usage described as pages, built from the stand-in's own raw
 //! routes as the box builds them from its own. A test can hold the tabs' answers back, as a slow
 //! computer does.
 
@@ -40,7 +40,8 @@ const TABS: &[(&str, &[&str])] = &[
 /// The sections drawn on no tab: on a topic, or elsewhere in the app.
 const OFF_TABS: &[&str] = &["clock", "instructions", "activity", "models", "new-sessions", "git", "agents", "browser", "rules", "archived", "skills", "mcp", "every-account"];
 
-/// Accounts, Models and Usage in `kuvo/settings`: the sections it describes besides the rest.
+/// Accounts (each computer's own, as a box tells older apps), Models and Usage in `kuvo/settings`:
+/// the sections it describes besides the rest.
 const DESCRIBED: &[(&str, &str, &str, Option<&str>, &str)] = &[
     ("accounts", "Accounts", "user", Some("accounts"), "Coding agents and providers, and how each is signed in."),
     ("models", "Models", "sparkle", None, "Models used by default, on every computer."),
@@ -115,14 +116,7 @@ impl StandIn {
         let id = kuvo_box::paths::segment(account.unwrap_or_default());
         let (method, path, sent) = match action {
             "startAgents" => ("POST", "kuvo/agents/start".into(), Some(json!({}))),
-            "checkUpdates" => ("POST", "kuvo/agents/check-updates".into(), Some(account.map_or(json!({}), |id| json!({ "provider": id })))),
-            "earlyOn" | "earlyOff" | "goBack" => {
-                let what = match action { "earlyOn" => "on", "earlyOff" => "off", _ => "back" };
-                ("POST", "kuvo/agents/early-versions".into(), Some(json!({ "provider": account, "do": what })))
-            }
-            "updateAll" => ("POST", "kuvo/agents/api/kuvo/updates".into(), Some(json!({}))),
             "install" => ("POST", format!("kuvo/agents/api/integration/{id}/install"), Some(json!({}))),
-            "update" => ("POST", format!("kuvo/agents/api/kuvo/updates/{id}"), Some(json!({}))),
             "rename" if label.as_str().is_none_or(|label| label.trim().is_empty()) => return Err((400, Some("Give the account a name.".into()))),
             "rename" => ("PATCH", format!("kuvo/agents/api/kuvo/accounts/{id}"), Some(json!({ "label": label }))),
             "disconnect" => ("POST", format!("kuvo/accounts/{id}/forget"), Some(json!({}))),
@@ -203,9 +197,9 @@ impl StandIn {
                     page["groups"]=json!([]);
                     page["notes"]=json!([{"words":"Legacy deadline","tone":"warning"}]);
                 }
-                Some(answer(200, json!({ "id": tab, "sections": pages, "retryAfter": if tab == "accounts" { 2000 } else { 10000 } })))
+                Some(answer(200, json!({ "id": tab, "sections": pages, "retryAfter": 10000 })))
             }
-            ("GET", ["kuvo", "settings", id @ ("accounts" | "models" | "usage")]) => {
+            ("GET", ["kuvo", "settings", id @ ("models" | "usage")]) => {
                 note(self);
                 Some(answer(200, self.page(id)))
             }
@@ -241,36 +235,6 @@ impl StandIn {
                 self.inside(Request { method: "PUT".into(), path: "kuvo/agents/api/kuvo/usage/settings".into(), headers: Vec::new(), body: Some(json!({ "notifications": notifications, "based": { "notifications": based } })) });
                 Some(answer(200, self.page("usage")))
             }
-            // (A form's values checked as they're typed: Accounts' are ready as they are, as the
-            // box says of every section that checks nothing of its own.)
-            ("POST", ["kuvo", "settings", "accounts", row, action, "check"]) => {
-                note(self);
-                let (row, action) = (decoded(row), decoded(action));
-                let accounts = self.page("accounts");
-                let offered = rows(&accounts).find(|each| each["id"] == row.as_str()).and_then(|each| each["actions"].as_array()?.iter().find(|act| act["id"] == action.as_str() && act.get("form").is_some()).cloned());
-                Some(match offered {
-                    Some(_) => answer(200, json!({ "fields": [], "ready": true })),
-                    None => answer(404, json!({ "message": "That has no form to check." })),
-                })
-            }
-            ("POST", ["kuvo", "settings", "accounts", row, action]) => {
-                note(self);
-                let row = decoded(row);
-                let accounts = self.page("accounts");
-                let Some(found) = rows(&accounts).find(|each| each["id"] == row.as_str()) else {
-                    return Some(answer(404, json!({ "message": "There's no such account." })));
-                };
-                if let Err((status, why)) = self.account_change(action, found["value"]["id"].as_str(), &body["values"]["label"]) {
-                    return Some(answer(status, json!({ "message": why.unwrap_or_else(|| "That couldn’t be done.".into()) })));
-                }
-                let mut page = self.page("accounts");
-                // (Installed: on to its sign-in, where the row offers one now.)
-                let next = rows(&page).find(|each| each["id"] == row.as_str()).and_then(|each| each["actions"].as_array()?.iter().find(|act| act["id"] == "signIn" && act["accountAction"].is_object()).cloned());
-                if let Some(next) = next.filter(|_| *action == "install") {
-                    page["nextAction"] = json!({ "row": row, "action": next["id"] });
-                }
-                Some(answer(200, page))
-            }
             _ => None,
         }
     }
@@ -278,7 +242,6 @@ impl StandIn {
     /// A section's page, as the box reads it inside a tab.
     fn page(&self, id: &str) -> Value {
         let mut page = match id {
-            "accounts" => self.accounts_page(),
             "models" => self.models_page(),
             "new-sessions" => self.with_start(self.inside(Request::get("kuvo/settings/new-sessions"))),
             "usage" => self.usage_page(),
@@ -301,18 +264,6 @@ impl StandIn {
         if page["groups"][0]["note"].is_string() {
             let offered = self.inside(Request::get("kuvo/models/offered"));
             page["groups"][0]["note"] = json!(kuvo_protocol::settings_pages::new_sessions::start_note(&offered));
-        }
-        page
-    }
-
-    fn accounts_page(&self) -> Value {
-        let catalog = match self.asked(Request::get("kuvo/accounts/catalog?layout=rows&deferVersions=1")) {
-            Ok(catalog) => catalog,
-            Err(why) => return json!({ "id": "accounts", "title": "Accounts", "groups": [unavailable("coding-agents", "Coding Agents", &why.unwrap_or_else(|| "Accounts couldn’t be read.".into()))] }),
-        };
-        let mut page = kuvo_protocol::settings_pages::accounts::page(&catalog, !self.state().elsewhere);
-        for row in kuvo_protocol::settings_pages::rows_mut(&mut page) {
-            row["revision"] = json!(format!("{}-{}", row["id"], row["value"]["state"]));
         }
         page
     }

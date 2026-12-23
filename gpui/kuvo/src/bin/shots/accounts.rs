@@ -28,6 +28,8 @@ const SIGN_IN: (f32, f32) = (1100., 222.);
 /// What's in the first's menu.
 const CODEX_ITEM: (f32, f32) = (911., 160.);
 const GROK_ITEM: (f32, f32) = (906., 317.);
+/// "Install" in the sheet Grok opens.
+const INSTALL: (f32, f32) = (852., 568.);
 /// In "menu" the second account's "…", and what's in its menu.
 const MENU: (f32, f32) = (1126., 258.);
 const SIGN_IN_ON_DEVBOX: (f32, f32) = (933., 322.);
@@ -65,6 +67,7 @@ const SHOTS: &[Shot] = &[
     Shot { presses: &[MENU, SIGN_OUT], ..shot("menu-sign-out") },
     Shot { presses: &[ADD, CODEX_ITEM], ..shot("add-where") },
     Shot { presses: &[ADD, GROK_ITEM], ..shot("add-installs") },
+    Shot { presses: &[ADD, GROK_ITEM, INSTALL], ..shot("installing") },
 ];
 
 const SAM: Own = Own { agent: "claude-code", label: None, who: "sam@example.com", plan: Some("Max"), ended: false };
@@ -209,6 +212,12 @@ pub fn take(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path,
             for _ in 0..2 {
                 cx.advance_clock(Duration::from_secs(1));
                 cx.run_until_parked();
+            }
+            if ["checking", "never-told", "installing"].iter().any(|state| slug.ends_with(state)) {
+                // (What it's still waiting for is said after a quiet moment too.)
+                cx.update_window(window.into(), |_, window, _| window.refresh())?;
+                cx.capture_screenshot(window.into())?;
+                std::thread::sleep(Duration::from_millis(400));
             }
         }
         cx.update_window(window.into(), |_, window, _| window.refresh())?;

@@ -95,7 +95,7 @@ fn your_settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 /// on all your computers, on its topic).
 fn section(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, name: &str) -> Entity<SettingsView> {
     let id = name.to_lowercase().replace(' ', "-");
-    if let Some((topic, _)) = kuvo::settings::layout::SHARED.iter().find(|(_, shared)| *shared == id) {
+    if let Some(topic) = kuvo::settings::layout::SHARED.iter().find(|(_, shared)| *shared == id).map(|(topic, _)| *topic).or_else(|| kuvo::settings::layout::topic_of(&id)) {
         let view = side(workspace, cx, Side::Yours);
         click(cx, &format!("setting-{topic}"));
         return view;
@@ -128,10 +128,32 @@ fn tick(cx: &mut VisualTestContext) {
     park(cx);
 }
 
-/// Signs in to another of OpenCode's accounts from its row, as to any agent's: its sign-in sheet,
-/// searched for `typed`, the first one found.
+/// "Add Account…" on Accounts, and `agent` picked from it.
+fn add_account(cx: &mut VisualTestContext, agent: &str) {
+    click(cx, "row-add-account-add-account");
+    click(cx, &format!("menu-item-{agent}"));
+}
+
+/// The row of the account of `service` (an agent's, or one of OpenCode's providers) on Accounts.
+fn account(view: &Entity<SettingsView>, cx: &mut VisualTestContext, service: &str) -> Option<String> {
+    let start = format!("row-account-{service}-");
+    view.read_with(cx, |view, _| view.page_rows()).into_iter().find(|key| key.starts_with(&start) || key.starts_with("row-account-opencode-") && key.contains(service))
+}
+
+/// Its row, one there is.
+fn has(view: &Entity<SettingsView>, cx: &mut VisualTestContext, service: &str) -> String {
+    account(view, cx, service).unwrap_or_else(|| panic!("{service} in {:?}", view.read_with(cx, |view, _| view.page_rows())))
+}
+
+/// This computer has the agents, and none is signed in.
+fn none_signed_in(stand_in: &StandIn) {
+    stand_in.settings(|settings| settings.accounts_are(&[], &["claude-code", "codex-cli", "antigravity", "cursor"]));
+}
+
+/// Signs in to another of OpenCode's providers: its sign-in sheet, searched for `typed`, the first
+/// one found.
 fn choose_opencode_provider(cx: &mut VisualTestContext, typed: &str) {
-    click(cx, "row-program-opencode-agent-add-provider");
+    add_account(cx, "OpenCode provider");
     assert!(shown(cx, "sign-in-search"), "searched first");
     cx.simulate_input(typed);
     park(cx);
@@ -141,7 +163,7 @@ fn choose_opencode_provider(cx: &mut VisualTestContext, typed: &str) {
 /// What was sent to an account's action on Accounts, as the box describes it (`row`: the
 /// account's row there).
 fn acted(stand_in: &StandIn, row: &str, action: &str) -> Vec<serde_json::Value> {
-    let route = format!("kuvo/settings/accounts/{}/{action}", kuvo_box::paths::segment(row));
+    let route = format!("kuvo/settings/every-account/{}/{action}", kuvo_box::paths::segment(row));
     stand_in.seen_at("POST", &route).into_iter().map(|seen| seen.body.unwrap_or_default()).collect()
 }
 
@@ -173,14 +195,14 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Overview"));
     // Only the tab on screen asks the box anything.
     assert!(stand_in.seen_at("GET", "kuvo/settings/tabs/permissions").is_empty());
-    for (tab, row) in [("accounts", "row-account-agents-claude-code"), ("advanced", "row-logs-folder"), ("permissions", "row-default-mode")] {
+    for (tab, row) in [("advanced", "row-logs-folder"), ("permissions", "row-default-mode")] {
         click(cx, &format!("settings-tab-{tab}"));
         assert!(shown(cx, row), "{tab} shows {row}");
     }
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Permissions"));
     // Archived sessions are the sessions list's filter, skills Marketplace's; the browser's
-    // choices are General's.
-    for gone in ["archived", "skills", "clock", "browser"] {
+    // choices are General's, and its accounts are with every other computer's.
+    for gone in ["archived", "skills", "clock", "browser", "accounts"] {
         assert!(!shown(cx, &format!("settings-tab-{gone}")), "no {gone} tab");
     }
     // Back goes to the tab before; the Settings button keeps where it was.
@@ -289,13 +311,7 @@ fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut Te
     click(cx, "row-other-computers-switch");
     assert_eq!(bodies(&devbox, "PATCH", "kuvo/settings/computer").len(), 1);
     assert!(stand_in.seen_at("PATCH", "kuvo/settings/computer").is_empty());
-    // Its Accounts are that box's too: its whole tab, read from it, nothing of this Mac's.
-    section(&workspace, cx, "Accounts");
-    assert_eq!(devbox.seen_at("GET", "kuvo/settings/tabs/accounts").len(), 1, "one Accounts tab from devbox");
-    assert!(stand_in.seen_at("GET", "kuvo/settings/tabs/accounts").is_empty());
-    assert!(shown(cx, "row-account-agents-claude-code"));
     // Back goes to this Mac's settings again.
-    section(&workspace, cx, "Computer");
     pick(&workspace, cx, "This Mac");
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "This Mac");
     assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-no-agent")), None);
@@ -346,10 +362,10 @@ fn the_rails_accounts_and_usage_are_the_windows_computers_whichever_settings_sho
     pick(&workspace, cx, "studio-mini");
     assert!(shown(cx, "settings-unreached"));
     click(cx, "rail-sessions");
-    // Accounts, from anywhere in the window, is this window's computer's.
+    // Accounts, from anywhere in the window, is every computer's, as the window's tells them.
     cx.dispatch_action(kuvo::area::ShowAccounts);
     park(cx);
-    assert!(shown(cx, "row-account-agents-claude-code") && !shown(cx, "settings-away") && !shown(cx, "settings-unreached"));
+    assert!(shown(cx, "row-add-account-add-account") && !shown(cx, "settings-away") && !shown(cx, "settings-unreached"));
     assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.computer_name()), "This Mac");
 }
 
@@ -375,18 +391,6 @@ fn a_computer_removed_while_its_settings_show_gives_way_to_the_windows(cx: &mut 
     cx.simulate_keystrokes("cmd-[");
     park(cx);
     assert!(!shown(cx, "settings-away") && !shown(cx, "note-sections"));
-}
-
-/// Accounts is the computer's accounts and their notices: no link to Insights (it's in the rail),
-/// and nothing about a service Kuvo hasn't (#5175, #5210).
-#[gpui::test]
-fn accounts_has_no_insights_link_and_says_nothing_of_devin(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Accounts");
-    assert!(shown(cx, "row-account-agents-claude-code") && !shown(cx, "row-underTenPercent"));
-    assert!(!shown(cx, "settings-open-insights"));
-    assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Devin"));
 }
 
 #[gpui::test]
@@ -578,8 +582,8 @@ fn every_section_a_box_has_is_placed_on_purpose() {
     for section in kuvo_protocol::settings_pages::sections::SECTIONS {
         let off_tabs = ELSEWHERE.contains(&section.id) || SHARED.iter().any(|(_, shared)| *shared == section.id);
         // Computers still serve these on tabs for older apps. Here they
-        // live on Notifications and the shared Vault topic.
-        let tab = if matches!(section.id, "usage" | "vault") { None } else { section.tab };
+        // live on Notifications and the shared Vault and Accounts topics.
+        let tab = if matches!(section.id, "usage" | "vault" | "accounts") { None } else { section.tab };
         assert_eq!(tab_for(section.id, &[]).map(|tab| tab.id), tab, "{}", section.id);
         assert_eq!(off_tabs, tab.is_none(), "{} is on a tab, or placed off them", section.id);
     }
@@ -862,101 +866,6 @@ fn a_result_opens_its_page_at_its_row_on_its_computer(cx: &mut TestAppContext) {
 
 // MARK: Accounts
 
-#[gpui::test]
-fn accounts_lists_the_agents_and_their_accounts_as_the_box_says_them(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Accounts");
-    assert!(shown(cx, "settings-title") && !shown(cx, "settings-whose"));
-    let rows = ["row-program-claude-code", "row-account-agents-claude-code", "row-account-agents-claude-code@w0rk1a2b",
-        "row-program-codex-cli", "row-account-agents-codex-cli", "row-program-antigravity", "row-account-agents-antigravity",
-        "row-program-cursor", "row-account-agents-cursor", "row-program-opencode-agent", "row-account-engine-github-copilot",
-        "row-account-engine-openrouter", "row-account-engine-gitlab", "row-account-agents-grok-cli"];
-    let listed: Vec<String> = view.read_with(cx, |view, _| view.page_rows()).into_iter()
-        .filter(|key| key.starts_with("row-account-") || key.starts_with("row-program-")).collect();
-    assert_eq!(listed, rows);
-    assert!(shown(cx, "row-program-claude-code-add-account"));
-    for left_out in ["row-account-engine-anthropic", "row-account-engine-groq", "row-account-engine-openai", "row-account-engine-amazon-bedrock"] {
-        assert!(!shown(cx, left_out), "{left_out}: not signed in, it's the sign-in sheet's");
-    }
-    let page = view.read_with(cx, |view, _| view.page_words());
-    assert!(!page.contains("Add a Provider") && !page.contains("Providers"), "no sections apart: {page}");
-
-    // Only those the box says Accounts lists (`listed`): a web search service, an MCP server's
-    // sign-in and the engine's own way to Claude's plan are left out, as it says.
-    for left_out in ["row-account-engine-tavily", "row-account-engine-linear", "row-account-engine-claude-agent"] {
-        assert!(!shown(cx, left_out), "{left_out}");
-    }
-    for marked in ["row-program-claude-code", "row-program-codex-cli", "row-program-opencode-agent",
-        "row-account-engine-gitlab"] {
-        assert!(shown(cx, &format!("{marked}-mark")), "{marked}");
-    }
-    // Healthy sign-in rows lead with their own person or key glyph, not the provider's mark
-    // (the ended one above is a warning, drawn as it was).
-    for glyph in ["row-account-engine-github-copilot", "row-account-engine-openrouter"] {
-        assert!(shown(cx, &format!("{glyph}-glyph")) && !shown(cx, &format!("{glyph}-mark")), "{glyph}");
-    }
-    assert!(!shown(cx, "row-account-agents-claude-code-mark") && !shown(cx, "row-account-agents-claude-code-initial"));
-    // Signed in, ended, never: each says so, with the box's ways.
-    assert!(shown(cx, "row-account-agents-antigravity-sign-in-again"), "an agent whose sign-in ended");
-    assert!(shown(cx, "row-account-engine-gitlab-sign-in-again") && shown(cx, "row-account-engine-gitlab-menu"), "an engine plan the box says ended");
-    // One that ended says so inside its own row, as the one notice (#339): its warning glyph and
-    // the box's line, not amber words.
-    assert!(shown(cx, "row-account-engine-gitlab-needs-you") && shown(cx, "row-account-engine-gitlab-needs-you-icon"), "the ended sign-in's notice in its row");
-    assert!(!shown(cx, "row-account-agents-codex-cli-needs-you"), "none on one that's fine");
-    assert!(shown(cx, "row-account-agents-cursor-sign-in"));
-    assert!(shown(cx, "row-account-agents-grok-cli-install"));
-    assert!(shown(cx, "row-program-opencode-agent-add-provider"));
-    // What each offers is the box's `actions`, no more: the agent's own sign-in has no Remove
-    // Account (only one you added does), and one signed in from where nothing's kept, no Disconnect.
-    click(cx, "row-account-agents-claude-code-menu");
-    assert!(shown(cx, "menu-item-Sign In Again…") && !shown(cx, "menu-item-Remove Account…"));
-    cx.simulate_keystrokes("escape");
-    click(cx, "row-account-engine-github-copilot-menu");
-    // An active plan offers both refreshing the current sign-in and disconnecting it.
-    assert!(shown(cx, "menu-item-Disconnect…") && shown(cx, "menu-item-Sign In Again…"));
-    cx.simulate_keystrokes("escape");
-    // The coding agents not running: the box's words, and OpenCode's accounts still.
-    stand_in.agents_running(false);
-    section(&workspace, cx, "Usage");
-    section(&workspace, cx, "Accounts");
-    assert!(shown(cx, "row-coding-agents-unavailable"));
-    assert!(shown(cx, "row-account-engine-github-copilot"));
-}
-
-/// No agent has a row or a sheet of its own: OpenCode's row is built as Codex's (its mark, its line,
-/// its version beside it, the box's buttons, which open the one sign-in sheet), and its accounts, the
-/// providers it's signed in to, are rows under it offering what any signed-in account does, as
-/// Claude Code's added account under Claude Code's.
-#[gpui::test]
-fn opencodes_row_has_the_same_structure_as_codexs(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Accounts");
-    for (row, name, version) in [("row-program-codex-cli", "Codex", "0.98.0"), ("row-program-opencode-agent", "OpenCode", "2.4.4")] {
-        assert!(shown(cx, &format!("{row}-mark")), "{row}");
-        assert_eq!(view.read_with(cx, |view, _| view.row_title(row)).as_deref(), Some(name));
-        // (Its version in its own slot beside the row, as its box gives it.)
-        assert!(view.read_with(cx, |view, _| view.row_detail(row)).is_some_and(|detail| !detail.contains(version)), "{row}");
-        assert_eq!(view.read_with(cx, |view, _| view.row_aside(row)).as_deref(), Some(version));
-        assert!(shown(cx, &format!("{row}-aside")), "{row}");
-    }
-    // Its accounts: each a row with a menu of the box's actions, as an added account's.
-    for account in ["row-account-agents-claude-code@w0rk1a2b", "row-account-engine-github-copilot", "row-account-engine-openrouter"] {
-        assert!(shown(cx, &format!("{account}-menu")), "{account}");
-    }
-    // One sheet for both: the box's title, nothing else of OpenCode's.
-    click(cx, "row-account-agents-codex-cli-menu");
-    click(cx, "menu-item-Sign In Again…");
-    assert!(shown(cx, "sign-in"));
-    assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Sign In to Codex".into()));
-    cx.simulate_keystrokes("escape");
-    park(cx);
-    click(cx, "row-program-opencode-agent-add-provider");
-    assert!(shown(cx, "sign-in"));
-    assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Sign In to OpenCode".into()));
-}
-
 /// The sign-in sheet of an account signed in to through others (OpenCode, through its providers)
 /// searches first: a few to choose from, the rest found by typing; one chosen is signed in to by
 /// its own ways, and Back returns to choosing.
@@ -965,7 +874,7 @@ fn the_sign_in_sheet_searches_the_accounts_to_choose_from_first(cx: &mut TestApp
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    click(cx, "row-program-opencode-agent-add-provider");
+    add_account(cx, "OpenCode provider");
     assert_eq!(step(&view, cx), Some(Step::Choose));
     assert!(shown(cx, "sign-in-search") && shown(cx, "sign-in-choice-0"));
     let sheet = view.read_with(cx, |view, _| view.sign_in().cloned().unwrap());
@@ -1010,39 +919,9 @@ fn the_sign_in_sheet_searches_the_accounts_to_choose_from_first(cx: &mut TestApp
     assert!(shown(cx, "sign-in-search"));
 }
 
-/// A healthy sign-in row leads with a person or key glyph, says who in its name, and shows a
-/// known plan (or that it is a key) as a quiet chip. An unknown plan says nothing; unchecked and
-/// ended rows keep their warning look.
-#[gpui::test]
-fn account_rows_name_the_sign_in_and_chip_its_plan_or_key(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Accounts");
-    // A known plan: the login is the row's name, the plan is a quiet chip (the added account
-    // keeps its label in the name).
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-account-agents-claude-code")).as_deref(), Some("sam@example.com"));
-    assert!(shown(cx, "row-account-agents-claude-code-glyph") && shown(cx, "row-account-agents-claude-code-chip"));
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-account-agents-claude-code@w0rk1a2b")).as_deref(), Some("sam@studio.example · Work"));
-    assert!(shown(cx, "row-account-agents-claude-code@w0rk1a2b-glyph") && shown(cx, "row-account-agents-claude-code@w0rk1a2b-chip"));
-    // An unknown plan: the login alone, a person glyph, no chip and no "Plan not checked".
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-account-agents-codex-cli")).as_deref(), Some("sam@example.com"));
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-account-agents-codex-cli")).as_deref(), Some(""));
-    assert!(shown(cx, "row-account-agents-codex-cli-glyph") && !shown(cx, "row-account-agents-codex-cli-chip"));
-    // An API-key provider: a key glyph and its chip; the key's own label stays a quiet line.
-    assert_eq!(view.read_with(cx, |view, _| view.row_title("row-account-engine-openrouter")).as_deref(), Some("OpenRouter"));
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-account-engine-openrouter")).as_deref(), Some("Team key"));
-    assert!(shown(cx, "row-account-engine-openrouter-glyph") && shown(cx, "row-account-engine-openrouter-chip"));
-    // The warning state is as it was: its notice, and no account glyph or chip.
-    assert!(shown(cx, "row-account-engine-gitlab-needs-you"));
-    assert!(!shown(cx, "row-account-engine-gitlab-glyph") && !shown(cx, "row-account-engine-gitlab-chip"));
-    let page = view.read_with(cx, |view, _| view.page_words());
-    assert!(!page.contains("Plan not checked"), "{page}");
-}
-
 /// The coding agents not running on a computer (PROTOCOL.md, "The coding agents' state"): Accounts
 /// says the box's sentence in its words in place of their accounts, with no words of the app's in
-/// front of it, OpenCode's accounts still listed; Usage says it in place of its notices, rather
-/// than an error of its own. Read again, it's as the box says it then, and once they run their
+/// front of it, OpenCode's accounts still listed. Read again, it's as the box says it then, and once they run their
 /// accounts are back.
 #[gpui::test]
 fn the_coding_agents_down_say_the_boxs_sentence_in_its_words(cx: &mut TestAppContext) {
@@ -1057,9 +936,8 @@ fn the_coding_agents_down_say_the_boxs_sentence_in_its_words(cx: &mut TestAppCon
     assert_eq!(view.read_with(cx, |view, _| view.row_title("row-coding-agents-unavailable")).as_deref(), Some(words));
     assert!(shown(cx, "row-coding-agents-unavailable-try-again"));
     // The engine's accounts are still there.
-    assert!(shown(cx, "row-account-engine-github-copilot") && !shown(cx, "row-account-agents-claude-code"));
-    assert!(!shown(cx, "row-notices-unavailable"));
-    assert!(!page.contains("couldn’t be read") && !shown(cx, "row-underTenPercent"), "{page}");
+    assert!(account(&view, cx, "github copilot").is_some() && account(&view, cx, "claude").is_none());
+    assert!(!page.contains("couldn’t be read"), "{page}");
 
     // Read again: its sentence as the box says it now.
     let later = "The coding agents didn't finish starting.";
@@ -1074,7 +952,7 @@ fn the_coding_agents_down_say_the_boxs_sentence_in_its_words(cx: &mut TestAppCon
     stand_in.agents_running(true);
     section(&workspace, cx, "Browser");
     section(&workspace, cx, "Accounts");
-    assert!(!shown(cx, "row-coding-agents-unavailable") && shown(cx, "row-account-agents-claude-code") && !shown(cx, "row-underTenPercent"));
+    assert!(!shown(cx, "row-coding-agents-unavailable") && account(&view, cx, "claude").is_some());
 }
 
 #[gpui::test]
@@ -1082,7 +960,8 @@ fn signing_in_in_the_browser_follows_the_box_until_it_goes_through(cx: &mut Test
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    click(cx, "row-account-engine-gitlab-sign-in-again");
+    let gitlab = has(&view, cx, "gitlab");
+    click(cx, &format!("{gitlab}-trouble-0-button"));
     // Its one way starts at once: the page opens, and it waits.
     assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })));
     // Started through the box, which starts it on its engine.
@@ -1100,29 +979,30 @@ fn signing_in_in_the_browser_follows_the_box_until_it_goes_through(cx: &mut Test
     click(cx, "sign-in-done");
     assert!(!shown(cx, "sign-in"));
     // Read again: signed in, no longer ended, and its notice gone by itself.
-    assert!(!shown(cx, "row-account-engine-gitlab-sign-in-again"));
-    assert!(!shown(cx, "row-account-engine-gitlab-needs-you"));
-    click(cx, "row-account-engine-gitlab-menu");
-    assert!(shown(cx, "menu-item-Disconnect…"));
+    let gitlab = has(&view, cx, "gitlab");
+    assert!(!shown(cx, &format!("{gitlab}-trouble-0")));
+    click(cx, &format!("{gitlab}-menu"));
+    assert!(shown(cx, "menu-item-Sign Out…"));
 }
 
 #[gpui::test]
-fn a_device_code_is_shown_and_copied_after_disconnecting(cx: &mut TestAppContext) {
+fn a_device_code_is_shown_and_copied_after_signing_out(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Accounts");
-    // Disconnect is asked first, then goes to the box's route.
-    click(cx, "row-account-engine-github-copilot-menu");
-    click(cx, "menu-item-Disconnect…");
+    let view = section(&workspace, cx, "Accounts");
+    // Signing out is asked first, then goes to the box's route.
+    let copilot = has(&view, cx, "github copilot");
+    let id = copilot.trim_start_matches("row-").to_owned();
+    click(cx, &format!("{copilot}-menu"));
+    click(cx, "menu-item-Sign Out…");
     assert!(shown(cx, "settings-confirm"));
-    assert!(acted(&stand_in, "account-engine-github-copilot", "disconnect").is_empty());
+    assert!(acted(&stand_in, &id, "signOut").is_empty());
     click(cx, "confirm-go");
-    assert_eq!(acted(&stand_in, "account-engine-github-copilot", "disconnect").len(), 1);
-    // Signed out, it's no row: signed in to again from OpenCode's, with its device code, as the
+    assert_eq!(acted(&stand_in, &id, "signOut").len(), 1);
+    // Signed out, it's no row: signed in to again as another provider, with its device code, as the
     // box says it apart when it starts the sign-in (the engine leaves it in its page's address,
     // which this never reads).
-    assert!(!shown(cx, "row-account-engine-github-copilot"));
-    let view = settings(&workspace, cx);
+    assert!(!shown(cx, &copilot));
     choose_opencode_provider(cx, "copilot");
     click(cx, "sign-in-continue");
     assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 1);
@@ -1158,10 +1038,10 @@ fn a_device_code_is_shown_and_copied_after_disconnecting(cx: &mut TestAppContext
 fn a_code_sign_in_shows_a_focused_field_at_once_and_one_without_shows_none(cx: &mut TestAppContext) {
     use gpui::Focusable as _;
     let stand_in = StandIn::at(Replies::Never, NOW);
+    none_signed_in(&stand_in);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    click(cx, "row-account-agents-claude-code-menu");
-    click(cx, "menu-item-Sign In Again…");
+    add_account(cx, "Claude Code");
     assert!(shown(cx, "sign-in-code") && shown(cx, "sign-in-send-code"), "the field and Continue, at once");
     let sheet = view.read_with(cx, |view, _| view.sign_in().cloned().expect("the sign-in"));
     assert!(cx.update(|window, cx| sheet.read(cx).code_field().focus_handle(cx).is_focused(window)), "focused, to paste straight in");
@@ -1175,8 +1055,7 @@ fn a_code_sign_in_shows_a_focused_field_at_once_and_one_without_shows_none(cx: &
     assert_eq!(step(&view, cx), Some(Step::Done));
     click(cx, "sign-in-done");
 
-    click(cx, "row-account-agents-codex-cli-menu");
-    click(cx, "menu-item-Sign In Again…");
+    add_account(cx, "Codex");
     click(cx, "sign-in-way-0");
     assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })));
     assert!(!shown(cx, "sign-in-code") && !shown(cx, "sign-in-send-code"), "nothing to paste");
@@ -1201,8 +1080,7 @@ fn browser_comes_back(port: u16, target: &str) -> String {
 
 /// Codex's sign-in, started from Accounts: the attempt it waits on.
 fn sign_in_to_codex(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> kuvo_box::accounts::Attempt {
-    click(cx, "row-account-agents-codex-cli-menu");
-    click(cx, "menu-item-Sign In Again…");
+    add_account(cx, "Codex");
     click(cx, "sign-in-way-0");
     let Some(Step::Waiting { attempt, .. }) = step(view, cx) else { panic!("the sign-in should be waiting") };
     attempt
@@ -1213,6 +1091,7 @@ fn sign_in_to_codex(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> 
 #[gpui::test]
 fn a_sign_in_on_another_computer_finishes_by_itself_when_its_page_is_passed_back(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    none_signed_in(&stand_in);
     stand_in.set_elsewhere(true);
     let port = free_port();
     stand_in.set_sign_in_return_port(port);
@@ -1243,6 +1122,7 @@ fn a_sign_in_on_another_computer_finishes_by_itself_when_its_page_is_passed_back
 fn a_sign_in_on_another_computer_opens_the_field_with_why_when_its_page_cant_be_passed_back(cx: &mut TestAppContext) {
     use gpui::Focusable as _;
     let stand_in = StandIn::at(Replies::Never, NOW);
+    none_signed_in(&stand_in);
     stand_in.set_elsewhere(true);
     let busy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = busy.local_addr().unwrap().port();
@@ -1272,6 +1152,7 @@ fn a_sign_in_on_another_computer_opens_the_field_with_why_when_its_page_cant_be_
 fn a_page_return_the_other_computer_turns_down_opens_the_field_with_why(cx: &mut TestAppContext) {
     use gpui::Focusable as _;
     let stand_in = StandIn::at(Replies::Never, NOW);
+    none_signed_in(&stand_in);
     stand_in.set_elsewhere(true);
     let port = free_port();
     stand_in.set_sign_in_return_port(port);
@@ -1294,11 +1175,12 @@ fn a_page_return_the_other_computer_turns_down_opens_the_field_with_why(cx: &mut
 #[gpui::test]
 fn a_code_sign_in_on_another_computer_keeps_its_field_at_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    none_signed_in(&stand_in);
     stand_in.set_elsewhere(true);
     stand_in.set_sign_in_return_port(free_port());
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    click(cx, "row-account-agents-antigravity-sign-in-again");
+    add_account(cx, "Antigravity");
     let Some(Step::Waiting { attempt, .. }) = step(&view, cx) else { panic!("the sign-in should be waiting") };
     assert_eq!(attempt.mode, "code");
     assert_eq!(attempt.browser_return, None, "its page doesn't come back to this computer");
@@ -1311,8 +1193,7 @@ fn a_code_sign_in_on_another_computer_keeps_its_field_at_once(cx: &mut TestAppCo
     assert_eq!(step(&view, cx), Some(Step::Done));
     click(cx, "sign-in-done");
 
-    click(cx, "row-account-agents-claude-code-menu");
-    click(cx, "menu-item-Sign In Again…");
+    add_account(cx, "Claude Code");
     let Some(Step::Waiting { attempt, .. }) = step(&view, cx) else { panic!("the sign-in should be waiting") };
     assert_eq!(attempt.browser_return, Some(kuvo_box::accounts::BrowserReturn::Waiting));
     assert!(!shown(cx, "sign-in-code") && shown(cx, "sign-in-paste-instead"), "Claude Code's own page comes back here");
@@ -1321,10 +1202,10 @@ fn a_code_sign_in_on_another_computer_keeps_its_field_at_once(cx: &mut TestAppCo
 #[gpui::test]
 fn a_code_pasted_back_finishes_an_agents_sign_in(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    none_signed_in(&stand_in);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    click(cx, "row-account-agents-claude-code-menu");
-    click(cx, "menu-item-Sign In Again…");
+    add_account(cx, "Claude Code");
     assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })));
     let started: Vec<String> = stand_in.seen_at("POST", "kuvo/sign-in/start").into_iter().map(|seen| seen.path).collect();
     assert_eq!(started, vec!["kuvo/sign-in/start?integration=claude-code&agents=1".to_owned()], "through the box, on the agents' bridge");
@@ -1344,8 +1225,8 @@ fn a_code_pasted_back_finishes_an_agents_sign_in(cx: &mut TestAppContext) {
 #[gpui::test]
 fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    section(&workspace, cx, "Accounts");
-    click(cx, "row-program-opencode-agent-add-provider");
+    let view = section(&workspace, cx, "Accounts");
+    add_account(cx, "OpenCode provider");
     assert!(shown(cx, "sign-in"));
     // The sidebar waits under the dimming, which covers the whole window: a section clicked there
     // isn't opened. (The press dismisses the sheet, as Escape does, and goes no further: #5475.)
@@ -1353,13 +1234,14 @@ fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     assert_eq!(bounds(cx, "settings-sheet").map(|dim| (dim.origin, dim.size)), Some((gpui::Point::default(), window)));
     click(cx, "setting-appearance");
     assert!(!shown(cx, "sign-in") && !shown(cx, "row-theme"));
-    click(cx, "row-program-opencode-agent-add-provider");
+    add_account(cx, "OpenCode provider");
     assert!(shown(cx, "sign-in"));
     cx.simulate_keystrokes("escape");
     park(cx);
     assert!(!shown(cx, "sign-in"));
-    click(cx, "row-account-engine-github-copilot-menu");
-    click(cx, "menu-item-Disconnect…");
+    let copilot = has(&view, cx, "github copilot");
+    click(cx, &format!("{copilot}-menu"));
+    click(cx, "menu-item-Sign Out…");
     cx.simulate_keystrokes("escape");
     park(cx);
     assert!(!shown(cx, "settings-confirm"));
@@ -1370,7 +1252,8 @@ fn a_sign_in_the_engine_forgot_is_given_up_after_a_while(cx: &mut TestAppContext
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    click(cx, "row-account-engine-gitlab-sign-in-again");
+    let gitlab = has(&view, cx, "gitlab");
+    click(cx, &format!("{gitlab}-trouble-0-button"));
     stand_in.forget_sign_ins();
     for _ in 0..9 {
         tick(cx);
@@ -1380,92 +1263,22 @@ fn a_sign_in_the_engine_forgot_is_given_up_after_a_while(cx: &mut TestAppContext
     assert_eq!(step(&view, cx), Some(Step::Failed("The engine started over while you were signing in. Try again.".into())));
 }
 
-/// What an account says and offers is the box's answer, drawn as it comes: its line, its buttons'
-/// words, and a confirm in the box's words. An action that needs this computer is offered only
-/// here.
-#[gpui::test]
-fn an_account_is_drawn_from_the_boxs_state_line_and_actions(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let again = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        section(workspace, cx, "Usage");
-        section(workspace, cx, "Accounts")
-    };
-    let asks = json!({ "id": "disconnect", "label": "Forget This Plan", "confirm": { "title": "Forget it?", "message": "The box’s own words.", "label": "Forget" } });
-    // A plan that isn't signed in, said by the box to have ended, with words of its own.
-    stand_in.set_account_said("anthropic", json!({ "state": "ended", "line": "The box’s line", "actions": [{ "id": "signInAgain", "label": "Sign In Once More", "sheetTitle": "Continue with Anthropic" }, asks] }));
-    let view = again(&workspace, cx);
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-account-engine-anthropic")).as_deref(), Some("The box’s line"));
-    assert!(shown(cx, "row-account-engine-anthropic-sign-in-once-more"));
-    click(cx, "row-account-engine-anthropic-menu");
-    click(cx, "menu-item-Forget This Plan…");
-    assert_eq!(view.read_with(cx, |view, _| view.confirm_words()), Some(("Forget it?".into(), "The box’s own words.".into(), "Forget".into())));
-    assert!(acted(&stand_in, "account-engine-anthropic", "disconnect").is_empty(), "nothing sent until it's confirmed");
-    cx.simulate_keystrokes("escape");
-
-    click(cx, "row-account-engine-anthropic-sign-in-once-more");
-    assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Continue with Anthropic".into()));
-    cx.simulate_keystrokes("escape");
-
-    // Signed in with several: a menu, the one that asks first marked by this app, not in its label.
-    stand_in.set_account_said("anthropic", json!({ "state": "signedIn", "line": "Signed in", "actions": [{ "id": "signInAgain", "label": "Sign In Again", "sheetTitle": "Sign In to Anthropic" }, asks] }));
-    again(&workspace, cx);
-    click(cx, "row-account-engine-anthropic-menu");
-    assert!(shown(cx, "menu-item-Sign In Again…") && shown(cx, "menu-item-Forget This Plan…"));
-    cx.simulate_keystrokes("escape");
-
-    stand_in.set_account_said("github-copilot", json!({ "actions": [
-        { "id": "addAnother", "label": "Add Another Account", "sheetTitle": "Add a Copilot Account" }
-    ] }));
-    again(&workspace, cx);
-    click(cx, "row-account-engine-github-copilot-menu");
-    assert!(!shown(cx, "menu-item-Disconnect…"));
-    click(cx, "menu-item-Add Another Account…");
-    assert_eq!(view.read_with(cx, |view, cx| view.sign_in().map(|sheet| sheet.read(cx).title())), Some("Add a Copilot Account".into()));
-    click(cx, "sign-in-continue");
-    let started = stand_in.seen_at("POST", "kuvo/sign-in/start");
-    assert_eq!(started.last().map(|seen| seen.path.as_str()), Some("kuvo/sign-in/start?integration=github-copilot"));
-    cx.simulate_keystrokes("escape");
-
-    // A sign-in whose page comes back to the box's computer: only where this app runs there.
-    stand_in.set_account_said("cursor", json!({ "actions": [{ "id": "signIn", "label": "Sign In", "sheetTitle": "Sign In to Cursor", "here": true }] }));
-    again(&workspace, cx);
-    assert!(shown(cx, "row-account-agents-cursor-sign-in"));
-    stand_in.set_elsewhere(true);
-    again(&workspace, cx);
-    assert!(shown(cx, "row-account-agents-cursor") && !shown(cx, "row-account-agents-cursor-sign-in"));
-}
-
-/// An action a newer box offers, that this app doesn't know, keeps the box's label.
-#[gpui::test]
-fn a_newer_boxs_account_action_keeps_its_label(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.newer_than_today();
-    stand_in.set_account_said("github-copilot", json!({ "actions": [
-        { "id": "somethingNew", "label": "A Newer Thing" },
-        { "id": "addAnother", "label": "Add Another Account", "sheetTitle": "Add a Copilot Account" }
-    ] }));
-    let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Accounts");
-    click(cx, "row-account-engine-github-copilot-menu");
-    assert!(shown(cx, "menu-item-A Newer Thing") && shown(cx, "menu-item-Add Another Account…"));
-}
-
 #[gpui::test]
 fn an_added_account_can_be_renamed(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Accounts");
-    let row = "account-agents-claude-code@w0rk1a2b";
+    let key = "row-account-claude-sam@studio.example-plan";
+    let row = key.trim_start_matches("row-");
     // Rename…: the box's form, its name as it is; Escape sends nothing.
-    click(cx, "row-account-agents-claude-code@w0rk1a2b-menu");
+    click(cx, &format!("{key}-menu"));
     click(cx, "menu-item-Rename…");
     assert!(shown(cx, "settings-form") && shown(cx, "settings-form-label-field"));
     cx.simulate_keystrokes("escape");
     park(cx);
     assert!(acted(&stand_in, row, "rename").is_empty());
     assert!(!shown(cx, "settings-form"));
-    click(cx, "row-account-agents-claude-code@w0rk1a2b-menu");
+    click(cx, &format!("{key}-menu"));
     click(cx, "menu-item-Rename…");
     click(cx, "settings-form-label-field");
     cx.simulate_keystrokes("cmd-a backspace");
@@ -1474,7 +1287,7 @@ fn an_added_account_can_be_renamed(cx: &mut TestAppContext) {
     click(cx, "settings-form-submit");
     assert_eq!(acted(&stand_in, row, "rename").iter().map(|sent| sent["values"]["label"].clone()).collect::<Vec<_>>(), [json!("Studio")]);
     assert!(!shown(cx, "settings-form"));
-    assert!(view.read_with(cx, |view, _| view.row_title("row-account-agents-claude-code@w0rk1a2b")).is_some_and(|name| name.ends_with("Studio")));
+    assert!(view.read_with(cx, |view, _| view.row_title(key)).is_some_and(|name| name.ends_with("Studio")));
 }
 
 /// The app's way: the box asked off the window's thread, its answers coming in later.
@@ -1548,7 +1361,7 @@ mod live {
         let _ = host;
     }
 
-    fn open_accounts(cx: &mut TestAppContext, client: BoxClient) -> (Entity<Host>, &mut VisualTestContext) {
+    fn open_live(cx: &mut TestAppContext, client: BoxClient) -> (Entity<Host>, &mut VisualTestContext) {
             cx.executor().allow_parking();
         cx.update(|cx| {
             Theme::init(Appearance::Light, cx);
@@ -1574,7 +1387,7 @@ mod live {
     fn storage_confirms_only_what_it_asked_about_when_the_page_changes_under_the_question(cx: &mut TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, NOW);
         describe_storage(&stand_in, 2);
-        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
+        let (host, cx) = open_live(cx, BoxClient::new(RequestBox(stand_in.clone())));
         let view = host.read_with(cx, |host, _| host.settings.clone());
         view.update(cx, |view, cx| view.set_place("Storage", cx));
         park(cx);
@@ -1601,7 +1414,7 @@ mod live {
         let stand_in = StandIn::at(Replies::Never, NOW);
         let (section, mut page) = storage_described(Storage::Usual);
         stand_in.add_settings_section(section.clone(), page.clone());
-        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
+        let (host, cx) = open_live(cx, BoxClient::new(RequestBox(stand_in.clone())));
         let view = host.read_with(cx, |host, _| host.settings.clone());
         view.update(cx, |view, cx| view.set_place("Storage", cx));
         park(cx);
@@ -1617,49 +1430,9 @@ mod live {
         assert_eq!(button(cx).as_deref(), Some("Put 1 Away"));
     }
 
-    fn outdated_agent(stand_in: &StandIn) {
-        stand_in.set_agent_metadata("claude-code", json!({ "latestVersion": "2.4.2", "outdated": true, "updates": true }));
-    }
-
-    fn program_update(stand_in: &StandIn, state: serde_json::Value) {
-        stand_in.set_agent_metadata("claude-code", json!({ "programUpdate": state }));
-    }
-
     fn advance(cx: &mut VisualTestContext, seconds: u64) {
         cx.executor().advance_clock(std::time::Duration::from_secs(seconds));
         park(cx);
-    }
-
-    /// While the box says the coding agents restart, Accounts is read again when the box says (its
-    /// tab's `retryAfter`), by itself, and lists them once they're back: the box's line never stays
-    /// after they are.
-    #[gpui::test]
-    fn accounts_read_again_while_the_agents_restart_and_list_them_once_back(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        stand_in.agents_restarting();
-        let (_host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
-        assert!(shown(cx, "row-coding-agents-unavailable") && !shown(cx, "row-account-agents-claude-code"));
-        // Back: read again a moment on, by itself.
-        stand_in.agents_running(true);
-        advance(cx, 2);
-        assert!(shown(cx, "row-account-agents-claude-code") && !shown(cx, "row-coding-agents-unavailable"));
-    }
-
-    #[gpui::test]
-    fn try_again_on_a_provider_refusal_reads_accounts_immediately(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        let refusal = "OpenCode didn't start: try again.";
-        stand_in.providers_failed(refusal);
-        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
-        let view = host.read_with(cx, |host, _| host.settings.clone());
-        assert!(view.read_with(cx, |view, _| view.page_words()).contains(refusal));
-        assert!(!shown(cx, "row-program-opencode-agent-add-provider"));
-        let retry = "row-program-opencode-agent-needs-you-action";
-        assert!(shown(cx, retry), "the refusal needs Try Again beside it");
-        stand_in.providers_reading(false);
-        click(cx, retry);
-        assert!(shown(cx, "row-account-engine-openrouter"));
-        assert!(!shown(cx, retry));
     }
 
     #[gpui::test]
@@ -1669,7 +1442,7 @@ mod live {
             .find(|(section, _)| section["id"] == "storage").unwrap();
         page["notes"] = json!([{"tone":"warning","words":"Couldn’t check storage. Try again."}]);
         stand_in.add_settings_section(section, page);
-        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
+        let (host, cx) = open_live(cx, BoxClient::new(RequestBox(stand_in.clone())));
         host.update(cx, |host, cx| host.settings.update(cx, |view, cx| view.set_place("Storage", cx)));
         park(cx);
         assert!(shown(cx, "note-storage-0"));
@@ -1678,182 +1451,6 @@ mod live {
         click(cx, "note-storage-0-action");
         assert!(!shown(cx, "note-storage-0"));
         assert!(shown(cx, "row-older-copies"));
-    }
-
-    /// While the box says it's still reading its providers, Accounts says the box's sentence, is
-    /// read again when the box says, and lists them once they come.
-    #[gpui::test]
-    fn accounts_are_read_again_while_the_providers_are_read_and_list_them_once_read(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        stand_in.providers_reading(true);
-        let (_host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
-        assert!(shown(cx, "row-program-opencode-agent-needs-you"));
-        assert!(!shown(cx, "row-program-opencode-agent-add-provider"));
-        assert!(!shown(cx, "row-account-engine-openrouter"));
-        let reads = stand_in.seen_at("GET", "kuvo/settings/tabs/accounts").len();
-        advance(cx, 1);
-        assert_eq!(stand_in.seen_at("GET", "kuvo/settings/tabs/accounts").len(), reads, "not before the box says");
-        // Read: the list comes on the next ask.
-        stand_in.providers_reading(false);
-        advance(cx, 1);
-        assert_eq!(stand_in.seen_at("GET", "kuvo/settings/tabs/accounts").len(), reads + 1, "asked again as the box said");
-        assert!(shown(cx, "row-account-engine-openrouter") && !shown(cx, "row-program-opencode-agent-needs-you"));
-    }
-
-    /// Update, from an agent's row: sent once (its row is busy at once, nothing to press again),
-    /// the box's Updating… while it says so, then the new version beside the row once it reports it.
-    #[gpui::test]
-    fn an_agent_update_shows_progress_until_the_new_version_is_reported(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        outdated_agent(&stand_in);
-        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
-        let view = host.read_with(cx, |host, _| host.settings.clone());
-        assert!(shown(cx, "row-account-agents-claude-code-menu"));
-        click(cx, "row-program-claude-code-update-to-2.4.2");
-        assert_eq!(acted(&stand_in, "program-claude-code", "update").len(), 1);
-        assert!(shown(cx, "row-program-claude-code-busy-label"));
-        assert!(!shown(cx, "row-program-claude-code-update-to-2.4.2"), "nothing to press again");
-
-        stand_in.set_agent_metadata("claude-code", json!({
-            "outdated": false, "programUpdate": { "state": "updated", "version": "2.4.2", "at": 2 }
-        }));
-        advance(cx, 2);
-        assert!(!shown(cx, "row-program-claude-code-busy-label"));
-        assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-program-claude-code")).as_deref(), Some("2.4.2"));
-    }
-
-    /// Every agent checked from the heading: each card says how it went beside its version, and
-    /// more than one update is offered together. The cards stay where they are.
-    #[gpui::test]
-    fn a_check_for_updates_says_how_each_agent_stands_without_moving_the_cards(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        let (_host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
-        let place = bounds(cx, "row-program-codex-cli");
-        assert!(!shown(cx, "row-program-claude-code-standing"), "nothing's claimed before a check");
-        click(cx, "row-agents-updates-check-for-updates");
-        assert_eq!(acted(&stand_in, "agents-updates", "checkUpdates").len(), 1);
-        assert!(shown(cx, "row-program-claude-code-busy-label"));
-        assert_eq!(bounds(cx, "row-program-codex-cli"), place);
-
-        let said = |id: &str, more: serde_json::Value| stand_in.set_agent_metadata(id, more);
-        said("claude-code", json!({ "latestVersion": "2.4.1", "updateCheck": { "state": "checked", "at": 2 } }));
-        said("codex-cli", json!({ "updateCheck": { "state": "failed", "at": 2 } }));
-        said("opencode-agent", json!({ "updateCheck": { "state": "checked", "at": 2 } }));
-        advance(cx, 2);
-        assert!(shown(cx, "row-program-claude-code-standing") && shown(cx, "row-program-opencode-agent-standing"));
-        assert!(shown(cx, "row-program-codex-cli-notice") && !shown(cx, "row-program-codex-cli-standing"));
-        click(cx, "row-program-codex-cli-try-again");
-        assert_eq!(acted(&stand_in, "program-codex-cli", "checkUpdates").len(), 1);
-
-        for id in ["claude-code", "codex-cli"] {
-            said(id, json!({ "latestVersion": "9.0.0", "outdated": true, "updates": true, "updateAll": true, "updateCheck": { "state": "checked", "at": 3 } }));
-        }
-        advance(cx, 2);
-        assert!(shown(cx, "row-agents-updates-words") && !shown(cx, "row-agents-updates-check-for-updates"));
-        click(cx, "row-agents-updates-update-all");
-        assert_eq!(acted(&stand_in, "agents-updates", "updateAll").len(), 1);
-        assert!(shown(cx, "row-program-claude-code-busy-label") && shown(cx, "row-program-codex-cli-busy-label"));
-    }
-
-    /// Early versions are turned on in the agent's menu, for the computer whose page it is; on one,
-    /// its card says so and the same menu goes back.
-    #[gpui::test]
-    fn early_versions_are_turned_on_and_left_in_an_agents_menu(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        stand_in.set_agent_metadata("codex-cli", json!({ "earlyVersions": false }));
-        let (_host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
-        assert!(!shown(cx, "row-program-codex-cli-chip"));
-        click(cx, "row-program-codex-cli-menu");
-        click(cx, "menu-item-Early Versions");
-        assert_eq!(acted(&stand_in, "program-codex-cli", "earlyOn").len(), 1);
-
-        stand_in.set_agent_metadata("codex-cli", json!({ "early": true, "goBack": "1.2.2" }));
-        advance(cx, 2);
-        assert!(shown(cx, "row-program-codex-cli-chip"));
-        click(cx, "row-program-codex-cli-menu");
-        assert!(shown(cx, "menu-item-Early Versions-check"));
-        click(cx, "menu-item-Go Back to 1.2.2");
-        assert_eq!(acted(&stand_in, "program-codex-cli", "goBack").len(), 1);
-        assert!(shown(cx, "row-program-codex-cli-busy-label"));
-    }
-
-    /// An update started elsewhere shows on Accounts as the box reads it again, by itself; Accounts
-    /// left, it's asked for no more.
-    #[gpui::test]
-    fn an_update_started_elsewhere_shows_as_accounts_are_read_again_and_not_once_left(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        outdated_agent(&stand_in);
-        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
-        let view = host.read_with(cx, |host, _| host.settings.clone());
-        assert!(shown(cx, "row-program-claude-code-update-to-2.4.2"));
-        program_update(&stand_in, json!({ "state": "updating", "at": 1 }));
-        advance(cx, 2);
-        assert!(shown(cx, "row-program-claude-code-busy-label"));
-        assert!(!shown(cx, "row-program-claude-code-update-to-2.4.2"));
-
-        let route = "kuvo/settings/tabs/accounts";
-        let reads = stand_in.seen_at("GET", route).len();
-        view.update(cx, |view, cx| view.set_place("Clock", cx));
-        advance(cx, 30);
-        assert_eq!(stand_in.seen_at("GET", route).len(), reads);
-    }
-
-    #[gpui::test]
-    fn failed_update_details_open_only_from_the_program_head(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        outdated_agent(&stand_in);
-        program_update(&stand_in, json!({"state":"failed","at":2,"message":"diagnostic-fixture"}));
-        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in)));
-        let view = host.read_with(cx, |host, _| host.settings.clone());
-        assert!(!view.read_with(cx, |view, _| view.page_words()).contains("diagnostic-fixture"));
-        assert!(!shown(cx, "row-account-agents-claude-code-details"));
-        assert!(shown(cx, "row-program-claude-code-details"));
-        click(cx, "row-program-claude-code-details");
-        assert!(shown(cx, "update-details-copy"));
-        click(cx, "update-details-close");
-        assert!(!shown(cx, "update-details-copy"));
-    }
-
-    /// An update that failed says so in its row, naming the agent and the box's reason for it
-    /// (`programUpdate.reason`), never what the program printed; its installed version kept beside it.
-    #[gpui::test]
-    fn a_failed_agent_update_names_the_agent_and_keeps_its_installed_version(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        outdated_agent(&stand_in);
-        program_update(&stand_in, json!({ "state": "failed", "at": 2,
-            "message": "Claude Code is still 2.4.1 after “claude update”.\n\nEACCES /Users/someone/.claude\nANTHROPIC_API_KEY=sk-fixture",
-            "reason": "Claude Code is still 2.4.1 after “claude update”." }));
-        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in)));
-        let view = host.read_with(cx, |host, _| host.settings.clone());
-        assert!(!shown(cx, "row-program-claude-code-busy-label"));
-        assert!(shown(cx, "row-program-claude-code-notice"));
-        let words = view.read_with(cx, |view, _| view.page_words());
-        assert!(shown(cx, "row-program-claude-code-try-again"));
-        assert!(!words.contains("EACCES") && !words.contains("someone") && !words.contains("sk-fixture"), "{words}");
-        assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-program-claude-code")).as_deref(), Some("2.4.1"));
-    }
-
-    /// A failure the box gives no reason for (a box from before it did) says only that it failed:
-    /// the program's diagnostic is never the reason. A retry that updates it takes the notice away.
-    #[gpui::test]
-    fn a_failed_update_without_a_reason_is_plain_and_a_retry_clears_it(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        outdated_agent(&stand_in);
-        program_update(&stand_in, json!({ "state": "failed", "message": "spawn npm ENOENT", "at": 2 }));
-        let (host, cx) = open_accounts(cx, BoxClient::new(RequestBox(stand_in.clone())));
-        let view = host.read_with(cx, |host, _| host.settings.clone());
-        let words = view.read_with(cx, |view, _| view.page_words());
-        assert!(words.contains("Couldn’t update Claude Code\n") && !words.contains("ENOENT"), "{words}");
-
-        click(cx, "row-program-claude-code-try-again");
-        assert_eq!(acted(&stand_in, "program-claude-code", "update").len(), 1);
-        stand_in.set_agent_metadata("claude-code", json!({
-            "outdated": false, "programUpdate": { "state": "updated", "version": "2.4.2", "at": 3 }
-        }));
-        advance(cx, 2);
-        assert!(!shown(cx, "row-program-claude-code-notice"));
-        assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Couldn’t update"));
-        assert_eq!(view.read_with(cx, |view, _| view.row_aside("row-program-claude-code")).as_deref(), Some("2.4.2"));
     }
 
     /// Install in the app's own way, its answers coming in later: installed, the sign-in opens,
@@ -1875,9 +1472,9 @@ mod live {
         cx.simulate_resize(size(px(1280.), px(1400.)));
         host.update(cx, |host, cx| host.settings.update(cx, |settings, cx| settings.set_place("Accounts", cx)));
         park(cx);
-        click(cx, "row-account-agents-grok-cli-install");
+        add_account(cx, "Grok");
         park(cx);
-        assert_eq!(acted(&stand_in, "account-agents-grok-cli", "install").len(), 1);
+        assert_eq!(acted(&stand_in, "add-account", "add-grok").len(), 1);
         assert!(shown(cx, "sign-in"), "on to signing in");
         assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 1, "its sign-in started");
     }
@@ -2226,7 +1823,7 @@ fn storage_says_whats_free_and_opens(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, _| view.place()), "box//storage");
 }
 
-/// A computer where no coding agent is signed in says so, and its button opens Accounts there.
+/// A computer where no coding agent is signed in says so, and its button opens Accounts.
 #[gpui::test]
 fn a_computer_no_agent_can_work_on_says_so_and_opens_accounts(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -2235,7 +1832,7 @@ fn a_computer_no_agent_can_work_on_says_so_and_opens_accounts(cx: &mut TestAppCo
     let view = section(&workspace, cx, "Computer");
     assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-no-agent")).as_deref(), Some("Sign in to a coding agent here."));
     click(cx, "row-no-agent-sign-in");
-    assert_eq!(view.read_with(cx, |view, _| view.place()), "box//accounts");
+    assert_eq!(view.read_with(cx, |view, _| view.place()), "yours/accounts");
 }
 
 /// On another Mac's page, Allow… is asked of that Mac, which opens the pane on its own screen:
@@ -3505,7 +3102,8 @@ fn no_settings_row_names_a_section_settings_does_not_show() {
         }
     }
     assert!(listed.contains(&"storage"), "Storage's page is read");
-    for id in &listed {
+    // (A computer's own Accounts is only for older apps: this one never reads it.)
+    for id in listed.iter().filter(|id| **id != "accounts") {
         let page = client.settings_page(id).unwrap_or_else(|e| panic!("{id}: {e}"));
         let mut opens = Vec::new();
         for group in &page.groups {
@@ -3531,8 +3129,7 @@ fn added_agent_cancel(cx: &mut TestAppContext, completed: bool) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "accounts");
-    assert!(view.read_with(cx, |view, _| view.account_act("codex-cli", "addAnother").is_some()));
-    click(cx, "row-program-codex-cli-add-account");
+    add_account(cx, "Codex");
     park(cx);
     assert!(view.read_with(cx, |view, _| view.sign_in().is_some()));
     // Codex offers two ways (its browser sign-in and an API key): the browser's is picked.

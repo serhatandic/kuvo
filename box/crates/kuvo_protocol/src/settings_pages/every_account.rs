@@ -422,6 +422,10 @@ fn account(account: &Account, service: &str, agent: &str, computers: &[Computer]
     }
     let on: Vec<Value> = account.on.iter().map(|found| {
         let mut on = json!({ "computer": computers[found.at].id, "account": found.entry["id"], "side": found.entry["side"].as_str().unwrap_or("agents"), "rename": found.action("rename").is_some() });
+        // (By this, a client finds the row of an account it knows from the computer it asked.)
+        if computers[found.at].here {
+            on["here"] = true.into();
+        }
         if let Some(out) = found.sign_out() {
             on["out"] = out["id"].clone();
         }
@@ -524,6 +528,11 @@ fn agents(computers: &[Computer]) -> Vec<(String, String, bool)> {
             Some((_, _, has)) => *has |= installed(entry),
             None => agents.push((service.to_owned(), text(entry, "name").to_owned(), installed(entry))),
         }
+    }
+    // (OpenCode's providers are listed also where its program isn't told on.)
+    let provider = |entry: &Value| entry["side"] == "engine";
+    if !agents.iter().any(|(service, _, _)| service == "opencode") && computers.iter().filter_map(|computer| computer.rows).flatten().any(provider) {
+        agents.push(("opencode".into(), "OpenCode".into(), true));
     }
     agents.sort_by_key(|(service, _, _)| rank(service));
     agents

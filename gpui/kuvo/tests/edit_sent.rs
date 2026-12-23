@@ -577,7 +577,7 @@ fn resending_the_first_failed_message_leaves_one_bubble_when_the_reply_streams_f
 }
 
 #[gpui::test]
-fn a_failed_resend_on_another_computer_opens_that_computers_accounts(cx: &mut TestAppContext) {
+fn a_failed_resend_on_another_computer_opens_your_accounts(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
     let there = stand_in.peer_box(THERE).unwrap();
@@ -589,8 +589,7 @@ fn a_failed_resend_on_another_computer_opens_that_computers_accounts(cx: &mut Te
     click(cx, "continue-engine-0");
     workspace.read_with(cx, |workspace, cx| {
         let settings = workspace.area_view(kuvo::area::Area::Settings).unwrap().read(cx).settings().unwrap().read(cx);
-        assert_eq!(settings.computer_name(), "devbox");
-        assert_eq!(settings.section(), "accounts");
+        assert_eq!(settings.place(), kuvo::settings::ACCOUNTS);
     });
 }
 

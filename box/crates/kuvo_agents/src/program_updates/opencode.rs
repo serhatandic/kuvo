@@ -38,14 +38,14 @@ pub(super) async fn compatibility(
 ) -> (Option<String>, bool) {
     let Some(version) = version else {
         return (
-            Some("OpenCode didn’t report a version. Check its installation in Settings › Accounts.".into()),
+            Some("OpenCode didn’t report a version. Check for updates in Settings › Updates.".into()),
             true,
         );
     };
     if compare_versions(version, MINIMUM).is_lt() {
         return (
             Some(format!(
-                "OpenCode {version} is too old. Install version {MINIMUM} or newer from Settings › Accounts."
+                "OpenCode {version} is too old. Install version {MINIMUM} or newer from Settings › Updates."
             )),
             false,
         );
@@ -110,7 +110,7 @@ pub(super) async fn compatibility(
         }) {
             return (
                 Some(
-                    "OpenCode is missing compatible commands. Check for updates in Settings › Accounts."
+                    "OpenCode is missing compatible commands. Check for updates in Settings › Updates."
                         .into(),
                 ),
                 false,
@@ -167,7 +167,7 @@ pub(super) async fn probe_api(executable: &Path, version: &str, home: &Path) -> 
             .timeout(Duration::from_secs(10)).build().map_err(io::Error::other)?;
         let request = |path: &str| client.get(format!("http://127.0.0.1:{port}/{path}"))
             .basic_auth("opencode", Some(&password));
-        let incompatible = || io::Error::other("OpenCode didn’t answer the compatibility check. Check for updates in Settings › Accounts.");
+        let incompatible = || io::Error::other("OpenCode didn’t answer the compatibility check. Check for updates in Settings › Updates.");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         loop {
             if request("api/session?limit=1").timeout(Duration::from_secs(1)).send().await

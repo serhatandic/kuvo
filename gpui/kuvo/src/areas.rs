@@ -274,7 +274,7 @@ impl AreaView {
                         BotsEvent::File { bot, session, path } => cx.emit(Go::BotFile { bot: bot.clone(), session: session.clone(), path: path.clone() }),
                         BotsEvent::AskChief { bot, session, text } => cx.emit(Go::AskBot { bot: bot.clone(), session: session.clone(), text: text.clone() }),
                         BotsEvent::Started { started, text } => cx.emit(Go::Started { started: started.clone(), text: text.clone() }),
-                        BotsEvent::Accounts => cx.emit(Go::Setting(crate::settings::box_key("", "accounts"))),
+                        BotsEvent::Accounts => cx.emit(Go::Setting(crate::settings::ACCOUNTS.into())),
                         BotsEvent::Session(session) => cx.emit(Go::Session(session.clone())),
                         BotsEvent::Select(Some(key)) => this.pick(key.clone(), cx),
                         BotsEvent::Select(None) => {

@@ -467,24 +467,9 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
     }
     drawn.badge = described.badge.as_ref().map(|badge| (badge.words.clone(), badge.tone));
     use super::rows::AccountLayout;
-    let account = described.value.as_ref().filter(|_| matches!(drawing.section, "accounts" | super::layout::EVERY_ACCOUNT));
+    let account = described.value.as_ref().filter(|_| drawing.section == super::layout::EVERY_ACCOUNT);
     drawn.account_layout = match account.and_then(|value| value["layout"].as_str()) {
         Some("agentsDown") => Some(AccountLayout::Banner),
-        Some("program") => Some(AccountLayout::Program {
-            details: account.and_then(|value| value.get("details")).and_then(|details| serde_json::from_value(details.clone()).ok()),
-            chip: account.and_then(|value| value["chip"].as_str()).filter(|chip| !chip.is_empty()).map(str::to_owned),
-        }),
-        Some("signIn") => match account.and_then(|value| value["glyph"].as_str()) {
-            Some("person") => Some(AccountLayout::SignedIn {
-                glyph: kuvo_ui::IconName::User,
-                chip: account.and_then(|value| value["chip"].as_str()).filter(|chip| !chip.is_empty()).map(str::to_owned),
-            }),
-            Some("key") => Some(AccountLayout::SignedIn {
-                glyph: kuvo_ui::IconName::Key,
-                chip: account.and_then(|value| value["chip"].as_str()).filter(|chip| !chip.is_empty()).map(str::to_owned),
-            }),
-            _ => Some(AccountLayout::SignIn),
-        },
         Some("everyAccount") => Some(AccountLayout::Everywhere {
             chip: account.and_then(|value| value["chip"].as_str()).filter(|chip| !chip.is_empty()).map(str::to_owned),
             ready: account.is_some_and(|value| value["ready"] == true),
@@ -496,16 +481,8 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
         }),
         _ => None,
     };
-    if let Some(AccountLayout::SignedIn { glyph, .. }) = &drawn.account_layout {
-        let glyph = *glyph;
-        drawn = drawn.leading(Leading::Disc(glyph));
-    } else if matches!(drawn.account_layout, Some(AccountLayout::SignIn | AccountLayout::Banner)) {
-        // The card head identifies the agent. Only OpenCode's sign-ins have their own marks.
-        if matches!(drawn.account_layout, Some(AccountLayout::SignIn))
-            && let Some(provider) = account.filter(|v| v["side"] == "engine").and_then(|v| v["id"].as_str())
-        {
-            drawn = drawn.leading(Leading::OpenCodeProvider(provider.to_owned()));
-        }
+    if matches!(drawn.account_layout, Some(AccountLayout::Banner)) {
+        // (Its own sign is all it has.)
     } else if let Some(mark) = &described.mark {
         drawn = drawn.leading(Leading::Mark(mark.clone()));
     } else if let Some(route) = &described.logo {
@@ -515,7 +492,7 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
     } else if let Some(icon) = &described.icon {
         let icon = super::rows::icon_named(icon);
         drawn = drawn.leading(if described.plain_icon { Leading::Plain(icon) } else { Leading::Icon(icon) });
-    } else if matches!(drawing.section, "accounts" | super::layout::EVERY_ACCOUNT) && described.kind == Kind::Actions {
+    } else if drawing.section == super::layout::EVERY_ACCOUNT && described.kind == Kind::Actions {
         // (An account whose service has no mark: its name's first letter, so the rows line up.)
         drawn = drawn.leading(Leading::Initial(described.title.clone()));
     }
@@ -527,11 +504,6 @@ pub(super) fn row(described: &Described, drawing: &Drawing) -> Row {
     }
     drawn.tags = described.tags.clone();
     drawn.standing = described.standing.as_ref().map(|standing| (standing.words.clone(), standing.icon.as_deref().map(super::rows::icon_named)));
-    // (Over every agent's card: it heads them, on the page itself.)
-    if account.and_then(|value| value["layout"].as_str()) == Some("updates") {
-        drawn.layout = Layout::Heading;
-        drawn.leading = Leading::None;
-    }
     // A program's version (or that it's being checked) in its own slot beside the row: the row
     // never grows a line as it comes.
     if drawn.aside.is_none() {
@@ -628,6 +600,30 @@ pub(super) fn account_act(account: &kuvo_box::settings_pages::AccountAction, tit
     } else {
         Act::SignIn { side, account: id, name, sheet_title, on }
     }
+}
+
+/// The sheet that signs in to `account` on `computer` (none: the window's), as Accounts offers it:
+/// on a row that has it there, in one's menu, or by Add Account….
+pub(super) fn sign_in_sheet(page: &Page, account: &str, computer: Option<&str>) -> Option<Act> {
+    let actions = || page.rows().flat_map(|row| &row.actions).flat_map(|action| std::iter::once(action).chain(&action.menu));
+    let own = actions().filter_map(|action| action.account_action.as_ref().map(|sheet| (sheet, action.title.as_str())));
+    let choices = actions().flat_map(|action| {
+        let fields = action.form.iter().flat_map(|form| &form.fields);
+        fields.flat_map(|field| &field.choices).filter_map(|choice| choice.account_action.as_ref()).map(|sheet| (sheet, action.title.as_str()))
+    });
+    own.chain(choices)
+        .find(|(sheet, _)| sheet.kind == "signIn" && sheet.account == account && sheet.computer.as_deref() == computer)
+        .map(|(sheet, title)| account_act(sheet, title))
+}
+
+/// The key of the row with the account `known` (`account-agents-codex-cli`) of `computer` (its key;
+/// empty: the window's).
+pub(super) fn account_row(page: &Page, known: &str, computer: &str) -> Option<String> {
+    let is_it = |on: &Value| {
+        let there = if computer.is_empty() { on["here"] == true } else { on["computer"] == computer };
+        there && format!("account-{}-{}", on["side"].as_str().unwrap_or_default(), on["account"].as_str().unwrap_or_default()) == known
+    };
+    page.rows().find(|row| row.value.as_ref().and_then(|value| value["on"].as_array()).into_iter().flatten().any(is_it)).map(|row| key(&row.id))
 }
 
 fn shown_value(row: &Described) -> String {

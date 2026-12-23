@@ -24,7 +24,6 @@ const fn tab(id: &'static str, title: &'static str, icon: IconName, sections: &'
 /// Advanced, so nothing it says is lost.
 pub(crate) const TABS: &[Tab] = &[
     tab("overview", "Overview", IconName::Computer, &["computer"], "running restart version devices connect macos allows helper"),
-    tab("accounts", "Accounts", IconName::User, &["accounts"], "sign in plan provider api key coding agents limits"),
     tab("agents", "Agents", IconName::Bot, &["conversations"], "summarize"),
     tab("permissions", "Permissions", IconName::Shield, &["permissions"], "mode new sessions full access ask"),
     tab("projects", "Projects", IconName::Folder, &["worktrees"], "new projects folder"),
@@ -55,8 +54,13 @@ pub const SHARED: &[(&str, &str)] = &[
 /// A computer's box sections drawn elsewhere in the app, not in Settings: archived sessions are
 /// the sessions list's filter; skills and servers are in Marketplace (the Agents tab points there).
 /// The usage switches in older Accounts pages are superseded by Notifications. What computers that
-/// are away keep for themselves is on each one's own Overview.
-pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp", "usage", AWAY];
+/// are away keep for themselves is on each one's own Overview. A computer's own Accounts, which its
+/// box still tells older apps, is on `EVERY_ACCOUNT` with every other's.
+pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp", "usage", AWAY, OWN_ACCOUNTS];
+
+/// The section with one computer's own accounts: what names it (a computer's row, a place kept from
+/// before) opens the Accounts topic.
+const OWN_ACCOUNTS: &str = "accounts";
 
 /// The section with your accounts on all your computers, each once.
 pub const EVERY_ACCOUNT: &str = "every-account";
@@ -81,7 +85,7 @@ pub fn tab_of(section: &str, given: Option<&str>) -> &'static Tab {
 /// Whether Settings draws `section` anywhere (on a tab, a topic, or Advanced for one it can't
 /// place): a row may open only such a section, never one drawn elsewhere in the app.
 pub fn drawn_in_settings(section: &str) -> bool {
-    !ELSEWHERE.contains(&section)
+    !ELSEWHERE.contains(&section) || shared_topic(section).is_some()
 }
 
 /// Whether `section` is drawn on one of the topics or elsewhere, rather than on a tab.
@@ -89,8 +93,9 @@ pub(crate) fn off_tabs(section: &str) -> bool {
     ELSEWHERE.contains(&section) || shared_topic(section).is_some()
 }
 
-/// The topic `section` is drawn on, where it's the same on all your computers.
+/// The topic that opens for `section`, where what it's about is the same on all your computers.
 pub(crate) fn shared_topic(section: &str) -> Option<&'static str> {
+    let section = if section == OWN_ACCOUNTS { EVERY_ACCOUNT } else { section };
     SHARED.iter().find(|(_, shared)| *shared == section).map(|(topic, _)| *topic)
 }
 

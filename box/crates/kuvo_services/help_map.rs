@@ -27,7 +27,6 @@ const SYSTEMS: &[&str] = &["mac", "linux", "windows"];
 /// The session menu's actions, shared with the app's stand-in.
 const SESSION_MENU: &str = "box/crates/kuvo_protocol/src/session_menu.rs";
 pub const COMPUTER_WORDS: &str = "box/crates/kuvo_peers/src/computer_words.rs";
-const ACCOUNT_FACTS: &str = "box/crates/kuvo_work/src/accounts/account_facts.rs";
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for file in fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display())) {
@@ -180,6 +179,15 @@ impl Navigation {
             }
         }
         let layout = parse(root, &format!("{APP}/settings/layout.rs"));
+        // (A section it names by a word of its own.)
+        let named: BTreeMap<String, String> = layout.items.iter().filter_map(|item| match item {
+            Item::Const(c) => Some((c.ident.to_string(), lit(&c.expr)?)),
+            _ => None,
+        }).collect();
+        let section_of = |e: &Expr| lit(e).or_else(|| match e {
+            Expr::Path(path) => named.get(&path.path.get_ident()?.to_string()).cloned(),
+            _ => None,
+        });
         for item in &layout.items {
             let Item::Const(c) = item else { continue };
             for each in array(&c.expr) {
@@ -201,13 +209,13 @@ impl Navigation {
                     ("SHARED", Expr::Tuple(tuple)) => {
                         if let (Some(topic), Some(section)) = (
                             tuple.elems.first().and_then(lit),
-                            tuple.elems.iter().nth(1).and_then(lit),
+                            tuple.elems.iter().nth(1).and_then(section_of),
                         ) {
                             nav.shared.insert(section, topic);
                         }
                     }
                     ("ELSEWHERE", e) => {
-                        if let Some(id) = lit(e) {
+                        if let Some(id) = section_of(e) {
                             nav.elsewhere.insert(id);
                         }
                     }
@@ -259,26 +267,6 @@ impl Navigation {
                     .unwrap_or_else(|| panic!("Help parent {id} moved or disappeared")),
             );
         }
-        let account_facts = parse(root, ACCOUNT_FACTS);
-        let sign_in =
-            account_facts
-                .items
-                .iter()
-                .find_map(|item| {
-                    if let Item::Const(c) = item
-                        && c.ident == "SIGN_IN_WORDS"
-                        && let Expr::Struct(words) = &*c.expr
-                    {
-                        return words.fields.iter().find_map(|field| {
-                    if matches!(&field.member, syn::Member::Named(member) if member == "first") {
-                        lit(&field.expr)
-                    } else { None }
-                });
-                    }
-                    None
-                })
-                .expect("Help sign-in button moved or disappeared");
-        nav.parent_labels.insert("Sign In".into(), sign_in);
         for (key, value) in &nav.market {
             nav.parent_labels.insert(key.clone(), value.clone());
         }
@@ -360,14 +348,10 @@ impl Navigation {
                 "{computer}".into(),
             ];
         }
+        // (An agent's ways in, listed in the sheet that adds an account.)
         if source == "box/crates/kuvo_agents/src/account_rows.rs" {
-            let mut path = self.settings("accounts", false);
-            path.extend(["{account}".into(), self.parent_labels["Sign In"].clone()]);
-            return path;
-        }
-        if source == ACCOUNT_FACTS {
-            let mut path = self.settings("accounts", false);
-            path.push("{account}".into());
+            let mut path = self.settings("every-account", false);
+            path.extend(["Add Account…".into(), "{account}".into()]);
             return path;
         }
         if source.starts_with("box/crates/kuvo_services/src/marketplace/") {
@@ -434,7 +418,7 @@ impl Navigation {
                 if let Some(section) = section {
                     self.settings(section, function == "yours")
                 } else if matches!(file, "settings/sign_in.rs") {
-                    self.settings("accounts", false)
+                    self.settings("every-account", false)
                 } else if file == "settings/mod.rs" && function == "pointer" {
                     // (What a computer's Agents tab says is in Marketplace.)
                     self.settings("agents", false)
@@ -510,7 +494,7 @@ impl Navigation {
             ("panel/process.rs", _) => &["Process"],
             ("browser_view/element.rs" | "browser_view/mod.rs", _) => &["Browser"],
             ("terminal/element.rs" | "terminal/mod.rs", _) => &["Terminal"],
-            ("settings/sign_in.rs", _) => &["{account}", "Sign In"],
+            ("settings/sign_in.rs", _) => &["Add Account…", "{account}"],
             ("marketplace.rs", "app_sheet") => &["Apps", "{app}"],
             ("marketplace.rs", "agent_sheet") => &["Agents", "{agent}"],
             ("marketplace.rs", "skill_sheet" | "preview_sheet") => &["Skills", "{skill}"],
@@ -620,10 +604,9 @@ impl Scanner<'_> {
         if self.source.ends_with("/panel/new_tab.rs") && self.function == "tiles" {
             keywords.push("open".into());
         }
-        // An account row's own actions (Sign In, Sign In Again…) are a coding agent's account,
-        // as people ask for them; their labels alone say only "Sign In".
-        if self.source == ACCOUNT_FACTS && kind == "control" {
-            keywords.push("coding agent".into());
+        // People ask for a coding agent's sign-in; the page's own labels say "Account".
+        if self.source == format!("{PAGES}/every_account.rs") && matches!(label.as_str(), "Add Account…" | "Sign In…") {
+            keywords.push("sign in to a coding agent".into());
         }
         if self.source.ends_with("/kuvo_peers/src/manage.rs")
             && self.function == "actions"
@@ -1141,10 +1124,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         }
         for field in &node.fields {
             if let syn::Member::Named(name) = &field.member
-                && (matches!(name.to_string().as_str(), "label" | "title")
-                    || self.source == ACCOUNT_FACTS
-                        && node.path.is_ident("Words")
-                        && matches!(name.to_string().as_str(), "first" | "again" | "another"))
+                && matches!(name.to_string().as_str(), "label" | "title")
                 // (A bot's Delete row says its name.)
                 && let Some(label) = lit(&field.expr).or_else(|| formatted(&field.expr).filter(|_| self.function == "delete_row"))
             {
@@ -1154,24 +1134,6 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         visit::visit_expr_struct(self, node);
     }
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
-        if self.source == ACCOUNT_FACTS
-            && self.function == "state"
-            && node.path.is_ident("format")
-            && let Ok(text) = syn::parse2::<syn::LitStr>(node.tokens.clone())
-            && text.value().starts_with("Sign In to ")
-        {
-            // Sheet title template. The account name is selected, never guessed.
-            let mut path = self.path();
-            path.push(self.nav.parent_labels["Sign In"].clone());
-            self.emit_at(
-                path,
-                text.value(),
-                "heading",
-                text.span(),
-                &self.platforms.clone(),
-                Vec::new(),
-            );
-        }
         let view = self.source.starts_with(SETTINGS)
             || self.source.starts_with(PAGES)
             || self.source.ends_with("/marketplace/routes.rs")
@@ -1211,7 +1173,6 @@ pub fn generate(root: &Path, version: &str) -> Value {
             "box/crates/kuvo_peers/src/manage.rs",
             COMPUTER_WORDS,
             "box/crates/kuvo_agents/src/account_rows.rs",
-            ACCOUNT_FACTS,
         ]
         .map(|source| root.join(source)),
     );

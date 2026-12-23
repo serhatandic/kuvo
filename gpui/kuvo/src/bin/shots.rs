@@ -24,7 +24,6 @@ use kuvo::groups::{Act as GroupAct, GroupsView};
 use kuvo::queue::{Act as QueueAct, Field, Filter, QueueView, Target};
 use kuvo::settings::{SettingsView, sign_in::SignIn};
 use kuvo::{Workspace, bind_keys};
-use kuvo_box::accounts::Side;
 use kuvo_box::BoxClient;
 use kuvo_ui::{Appearance, Assets, Theme};
 
@@ -171,9 +170,9 @@ fn ui1127_create_project_empty(workspace: &mut Workspace, window: &mut Window, c
     workspace.add_project(window, cx);
 }
 
-/// A computer's settings left at Accounts, then Sessions, then the Settings button: back at Accounts.
+/// A computer's settings left at Storage, then Sessions, then the Settings button: back at Storage.
 fn ui1127_settings_back(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.show_setting("box//accounts", window, cx);
+    workspace.show_setting("box//storage", window, cx);
     workspace.show_area(kuvo::area::Area::Sessions, window, cx);
     workspace.open_settings(window, cx);
 }
@@ -1550,7 +1549,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1129-privacy", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_privacy) },
     Screen { slug: "settings1129-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "settings1129-this-mac-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_overview) },
-    Screen { slug: "settings1129-this-mac-accounts", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
     Screen { slug: "settings1129-this-mac-permissions", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_permissions) },
     Screen { slug: "settings1129-this-mac-projects", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_projects) },
     // New Folder… in the folder chooser (Worktree folder), the name being typed in place.
@@ -1560,10 +1558,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings5799-vault", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings5799_vault) },
     Screen { slug: "settings1129-this-mac-vault", width: 1280., height: 2700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_vault) },
     Screen { slug: "settings1129-this-mac-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
-    // Settings' tabs read whole (#5807), from a box that answers them so: Accounts with Usage,
-    // Agents with Models, and Storage, each whole and as it's read (one quiet line, nothing else).
-    Screen { slug: "tabs5807-accounts", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
-    Screen { slug: "tabs5807-accounts-reading", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
+    // Settings' tabs read whole (#5807), from a box that answers them so: Agents with
+    // Models, and Storage, each whole and as it's read (one quiet line, nothing else).
     Screen { slug: "tabs5807-models", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "tabs5807-models-reading", width: 1280., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "tabs5807-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
@@ -1630,12 +1626,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "chip5533-unavailable", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "chip5533-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
     Screen { slug: "picker5579-signed-out", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
-    // #993: a coding agent removed from its computer: Remove in each agent's ⋯ menu, its sheet in
-    // the box's words, the agent under Add a Coding Agent, and a conversation on it offering Add Back.
-    Screen { slug: "remove993-menu", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    Screen { slug: "remove993-sheet", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove993_sheet) },
-    Screen { slug: "remove993-sheet-kept", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove993_sheet_kept) },
-    Screen { slug: "remove993-removed", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove993_removed) },
+    // #993: a conversation on a coding agent removed from its computer, offering Add Back.
     Screen { slug: "remove993-composer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_unavailable) },
     Screen { slug: "remove993-composer-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chip5533_picker) },
     Screen { slug: "wake5532-replies", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(wake5532_replies) },
@@ -1867,24 +1858,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-a-yours-later", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_later) },
     Screen { slug: "settings-a-clock", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(clock) },
     Screen { slug: "settings-no-whose-line", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(clock) },
-    Screen { slug: "settings-a-accounts", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    Screen { slug: "accounts-opencode", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts_opencode) },
-    Screen { slug: "accounts-update-available", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    Screen { slug: "accounts-updating", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    // Codex's update failed as the box's offline agents-updates scenario fails it: its reason under
-    // the notice, never what the updater printed; then the retry that worked, the notice gone.
-    Screen { slug: "accounts-check-under-way", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    Screen { slug: "accounts-check-done", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    Screen { slug: "accounts-check-updates", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    Screen { slug: "accounts-early", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    Screen { slug: "accounts-early-menu", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    Screen { slug: "accounts-update-failed", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    Screen { slug: "accounts-update-retried", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    // The coding agents not running (PROTOCOL.md, "The coding agents' state"): Accounts, Usage,
+    // The coding agents not running (PROTOCOL.md, "The coding agents' state"): Usage,
     // the rail's rings (their card open) and the line over a conversation's composer.
-    Screen { slug: "agents-accounts-down", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    Screen { slug: "agents-accounts-down-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
-    Screen { slug: "agents-accounts-restarting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     Screen { slug: "agents-usage-down", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "agents-usage-restarting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "agents-rail-down", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
@@ -1893,7 +1868,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "warn-failed-send", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(warn_failed_send) },
     Screen { slug: "warn-stopped-turn", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "warn-early-version", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "warn-account-ended", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(accounts) },
     Screen { slug: "warn-bot-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-move-failed-notifications", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_notifications) },
     Screen { slug: "bot-move-done-notifications", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_notifications) },
@@ -2027,7 +2001,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "sign-in-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_failed) },
     Screen { slug: "feedback", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(feedback) },
     Screen { slug: "feedback-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(feedback_unread) },
-    Screen { slug: "sign-in-disconnect", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(disconnect) },
     // The session menu (Draft B: row hover buttons, right-click & title-bar menus, popovers,
     // pinned ordering, archived filter, and held sessions).
     Screen { slug: "session-menu-row-hover", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(session_menu_row_hover) },
@@ -3950,7 +3923,6 @@ settings_shot!(settings1129_keyboard, "yours/shortcuts", "");
 settings_shot!(settings1129_privacy, "yours/privacy", "");
 settings_shot!(settings1129_agents, "yours/agents", "");
 settings_shot!(settings1129_this_mac_overview, "box//overview", "");
-settings_shot!(settings1129_this_mac_accounts, "box//accounts", "");
 settings_shot!(settings1129_this_mac_permissions, "box//permissions", "");
 settings_shot!(settings1129_this_mac_projects, "box//projects", "");
 /// The folder chooser of This Mac's Worktree folder, in ~/Projects, with New Folder… open and a
@@ -4244,31 +4216,6 @@ fn chip5533_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     if let Some((_, view)) = workspace.bot_chat() {
         view.read(cx).composer().clone().update(cx, |composer, cx| composer.open_model_picker(window, cx));
     }
-}
-
-/// Remove's sheet for an agent (#993), in its box's words: `account`'s.
-fn remove993_asked(w: &mut Workspace, account: &str, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "Accounts", window, cx);
-    let page = w.client().settings_page("accounts").ok();
-    view.update(cx, |view, cx| {
-        if let Some(act) = page.as_ref().and_then(|page| view.account_act_on(page, account, "remove")) {
-            view.act(act, cx);
-        }
-    });
-}
-/// Codex, installed by Kuvo Code: one line, removed from the computer altogether (#5569).
-fn remove993_sheet(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    remove993_asked(w, "codex-cli", window, cx);
-}
-/// Claude Code, installed with Homebrew: one line more, that it stays installed.
-fn remove993_sheet_kept(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    remove993_asked(w, "claude-code", window, cx);
-}
-/// Codex removed: under Add a Coding Agent, with Add.
-fn remove993_removed(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let _ = w.client().remove_agent_account("codex-cli");
-    let _ = w.client().remove_agent_account("grok-cli");
-    settings(w, "Accounts", window, cx);
 }
 
 /// Mira woken twice by a session still working. Each turn has its own reply without a note between them.
@@ -4644,9 +4591,6 @@ fn this_mac_open_files(w: &mut Workspace, window: &mut Window, cx: &mut Context<
 fn clock(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     settings(w, "Clock", window, cx);
 }
-fn accounts(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    settings(w, "Accounts", window, cx);
-}
 /// The coding agents down, as the box says over a conversation it couldn't read again.
 fn conversation_agents_down(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     let down = br#"{"message":"The coding agents keep stopping. Kuvo tries again in about 5 minutes.","reason":"agentsDown","action":{"label":"Try Again","route":"kuvo/agents/start"}}"#;
@@ -4704,21 +4648,10 @@ fn stale(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
 fn kinds(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     settings(w, "samples", window, cx);
 }
-/// Signing in to `account`, its sheet open.
+/// Signing in to `account`, its sheet open, as Accounts opens it.
 fn signing_in(w: &mut Workspace, account: &str, window: &mut Window, cx: &mut Context<Workspace>) -> gpui::Entity<SignIn> {
-    let view = settings(w, "Accounts", window, cx);
-    let page = w.client().settings_page("accounts").ok();
-    // The sheet its row's sign-in names, opened straight away (Add Another Account's too, without
-    // the account it first adds).
-    view.update(cx, |view, cx| {
-        let act = ["signIn", "signInAgain", "addAnother"].into_iter().find_map(|id| view.account_act_on(page.as_ref()?, account, id)).map(|act| match act {
-            kuvo::settings::Act::AddAgent { account, name, sheet_title, on } => kuvo::settings::Act::SignIn { side: Side::Agents, account, name, sheet_title, on },
-            act => act,
-        });
-        if let Some(act) = act {
-            view.act(act, cx);
-        }
-    });
+    let view = settings(w, kuvo::settings::ACCOUNTS, window, cx);
+    view.update(cx, |view, cx| view.sign_in_to(account, None, cx));
     view.read(cx).sign_in().cloned().expect("the sheet")
 }
 /// Signing in to one of OpenCode's providers not signed in to: chosen in OpenCode's sheet.
@@ -4747,11 +4680,6 @@ fn sign_in_opencode_search(w: &mut Workspace, window: &mut Window, cx: &mut Cont
     search.update(cx, |search, cx| search.set_text("mi", cx));
     window.focus(&search.focus_handle(cx), cx);
 }
-/// Accounts with OpenCode signed in to two providers, each a row under it.
-fn accounts_opencode(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let _ = w.client().forget_account("gitlab");
-    settings(w, "Accounts", window, cx);
-}
 /// A key, turned down.
 fn sign_in_key(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let sheet = signing_in_through_opencode(w, "openai", window, cx);
@@ -4770,11 +4698,11 @@ fn sign_in_form(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
 }
 /// In the browser, waiting.
 fn sign_in_browser(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in(w, "gitlab", window, cx);
+    signing_in_through_opencode(w, "gitlab", window, cx);
 }
 /// A device code to enter on the page.
 fn sign_in_device(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    signing_in(w, "github-copilot", window, cx).update(cx, |sheet, cx| sheet.submit_form(cx));
+    signing_in_through_opencode(w, "github-copilot", window, cx).update(cx, |sheet, cx| sheet.submit_form(cx));
 }
 /// Claude Code's, which ends on a code to paste back: the field there at once, focused.
 fn sign_in_code(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4812,17 +4740,6 @@ fn sign_in_done(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
 fn sign_in_failed(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let sheet = signing_in_through_opencode(w, "poe", window, cx);
     sheet.update(cx, |sheet, cx| sheet.ask_now(cx));
-}
-/// Disconnect, asked first.
-fn disconnect(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "Accounts", window, cx);
-    let page = w.client().settings_page("accounts").ok();
-    // As its row's Disconnect asks it: the box's action, with the box's confirm.
-    view.update(cx, |view, cx| {
-        if let Some(act) = page.as_ref().and_then(|page| view.account_act_on(page, "github-copilot", "disconnect")) {
-            view.act(act, cx);
-        }
-    });
 }
 
 /// In a narrow window, the Sessions sidebar brought out by its button.
@@ -7024,12 +6941,6 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_look(serde_json::json!({ "at": NOW, "agents": { "claude-code": lines, "claude-code@w0rk1a2b": lines, "antigravity": lines }, "others": lines, "all": lines, "new": new }));
             },
             _ if screen.slug.starts_with("remove993") => {
-                // Each agent's own row offers Remove (#993), and says where its program is.
-                for agent in ["claude-code", "codex-cli", "antigravity", "cursor", "grok-cli", "opencode-agent"] {
-                    stand_in.set_agent_metadata(agent, serde_json::json!({ "removable": true }));
-                }
-                stand_in.set_agent_metadata("claude-code", serde_json::json!({ "signOutShared": true, "program": { "path": "/opt/homebrew/bin/claude" } }));
-                stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "program": { "path": "~/.local/bin/codex" } }));
                 stand_in.set_model_state("ses_mira", serde_json::json!({
                     "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "runs": false, "missing": "removed",
                     "account": { "id": "claude-code", "name": "Claude Code" }, "refusal": "Claude Code was removed from this computer: add it back to use opus, or choose another model.",
@@ -7596,38 +7507,6 @@ fn main() -> anyhow::Result<()> {
                 }), None);
             },
             "queue-new-many-labels" => stand_in.many_labels(),
-            "accounts-update-failed" => {
-                stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "version": "1.0.0", "latestVersion": "2.0.0", "outdated": true, "updates": true,
-                    "programUpdate": { "state": "failed", "version": "1.0.0", "at": 2,
-                        "message": "Codex is still 1.0.0 after “codex update”.\n\nEACCES /Users/someone/.codex/auth.json\nOPENAI_API_KEY=sk-fixture-secret\nno network",
-                        "reason": "Codex is still 1.0.0 after “codex update”." } }));
-            },
-            "accounts-check-under-way" | "accounts-check-done" | "accounts-check-updates" => {
-                let (claude, codex, opencode) = match screen.slug {
-                    "accounts-check-under-way" => (("checking", false), ("checking", false), ("checking", false)),
-                    "accounts-check-done" => (("checked", false), ("failed", false), ("checked", true)),
-                    _ => (("checked", true), ("checked", true), ("checked", false)),
-                };
-                for (id, (state, outdated)) in [("claude-code", claude), ("codex-cli", codex), ("opencode-agent", opencode)] {
-                    let latest = if outdated { "9.0.0" } else { "0.0.1" };
-                    stand_in.set_agent_metadata(id, serde_json::json!({ "latestVersion": latest, "outdated": outdated, "updates": true, "updateAll": outdated, "updateCheck": { "state": state, "at": 1 } }));
-                }
-            },
-            "accounts-early" | "accounts-early-menu" => {
-                stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "version": "0.180.0-alpha.19", "latestVersion": "0.180.0-alpha.19", "outdated": false, "updates": true,
-                    "early": true, "earlyVersions": true, "goBack": "0.179.0" }));
-            },
-            "accounts-update-retried" => {
-                stand_in.set_agent_metadata("codex-cli", serde_json::json!({ "version": "2.0.0", "latestVersion": "2.0.0", "outdated": false, "updates": true,
-                    "programUpdate": { "state": "updated", "version": "2.0.0", "at": 3 } }));
-            },
-            "accounts-update-available" | "accounts-updating" => {
-                let mut metadata = serde_json::json!({ "latestVersion": "2.4.2", "outdated": true, "updates": true });
-                if screen.slug == "accounts-updating" {
-                    metadata["programUpdate"] = serde_json::json!({ "state": "updating", "at": 1 });
-                }
-                stand_in.set_agent_metadata("claude-code", metadata);
-            },
             // A machine still joining: just started, waiting (why and when), trying again now.
             _ => if let Some(state) = screen.slug.strip_prefix("small1128-joining-") {
                 let state = if state == "started" { "starting" } else { state };
@@ -8463,8 +8342,7 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             _ => match screen.slug {
-                "agents-accounts-down" | "agents-accounts-down-narrow" | "agents-usage-down" | "agents-rail-down" => stand_in.agents_down("The coding agents keep stopping. Kuvo tries again in about 5 minutes.", true),
-                "agents-accounts-restarting" => stand_in.agents_restarting(),
+                "agents-usage-down" | "agents-rail-down" => stand_in.agents_down("The coding agents keep stopping. Kuvo tries again in about 5 minutes.", true),
                 _ => {}
             },
             _ => if let Some(scene) = screen.slug.strip_prefix("site-") {
@@ -9150,10 +9028,6 @@ fn main() -> anyhow::Result<()> {
                 "settings-a-models-picker" => Some(gpui::point(px(1056.), px(246.))),
                 // A computer's Agents › New Sessions › Agent: its menu (#5209).
                 "settings1130-agent-menu" => Some(gpui::point(px(1057.), px(534.))),
-                // Accounts › Cursor's ⋯, Remove in it, though it isn't signed in (#993).
-                "remove993-menu" => Some(gpui::point(px(1126.), px(542.))),
-                // Accounts › Codex's ⋯, on an early version.
-                "accounts-early-menu" => Some(gpui::point(px(1127.), px(440.))),
                 // Appearance › Light theme: its menu (#5268).
                 "themes1202-trying" => Some(gpui::point(px(1037.), px(267.))),
                 // The Vault's Add… (#5656).
@@ -10012,7 +9886,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     }
                     if slug == "settings-mac-machine" {
                         home.workspace().clone().update(cx, |workspace, cx| {
-                            workspace.show_setting(&kuvo::settings::box_key("key_devbox", "accounts"), window, cx);
+                            workspace.show_setting(&kuvo::settings::box_key("key_devbox", "permissions"), window, cx);
                         });
                     }
                     if slug == "insights-needs-update" {

@@ -142,7 +142,7 @@ fn with_api_status(definition: &Definition, folder: &Path, stamp: &FileStamp, mu
         && std::fs::read(check_file(&folder.join("api-failure"), &definition.executable)).ok()
             .and_then(|bytes| serde_json::from_slice::<FileStamp>(&bytes).ok()).as_ref() == Some(stamp)
     {
-        value.compatibility = Some("OpenCode didn’t pass its compatibility check. Check for updates in Settings › Accounts.".into());
+        value.compatibility = Some("OpenCode didn’t pass its compatibility check. Check for updates in Settings › Updates.".into());
     }
     value
 }

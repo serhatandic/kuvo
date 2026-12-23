@@ -233,7 +233,7 @@ impl Engine {
         let engine = self.clone();
         let start = tokio::spawn(async move { engine.opencode(Demand::Start).await });
         start.await.ok().flatten().ok_or_else(|| {
-            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode couldn’t start. Check OpenCode in Settings › Accounts and finish any update before signing in.")
+            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode couldn’t start. Check OpenCode in Settings › Updates and finish any update before signing in.")
         })
     }
 

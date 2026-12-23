@@ -106,8 +106,7 @@ fn signing_out_is_done_on_every_computer_that_has_the_account(cx: &mut TestAppCo
     click(cx, "menu-item-Sign Out…");
     assert!(shown(cx, "settings-confirm"), "it asks first");
     assert_eq!(devbox.agent_stands("codex-cli"), "signedIn", "nothing before the answer");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    click(cx, "confirm-go");
     for (name, computer) in [("This Mac", &mac), ("devbox", &devbox)] {
         assert_eq!(computer.agent_stands("codex-cli"), "signedOut", "{name}");
     }

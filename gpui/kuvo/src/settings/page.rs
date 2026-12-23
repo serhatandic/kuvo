@@ -202,11 +202,9 @@ impl SettingsView {
             Item::Row { row, first, last } => {
                 // (With no heading over it, the room one would have.)
                 let apart = first && row.apart;
-                let gap = first && matches!(row.account_layout, Some(AccountLayout::Program { .. }))
-                    && matches!(ix.checked_sub(1).and_then(|i| self.items.get(i)), Some(Item::Row { row, .. }) if row.layout != Layout::Heading);
                 let beside_marks = matches!(row.leading, Leading::Plain(_) | Leading::Going | Leading::Done | Leading::Failed) && self.beside_marks(ix);
                 let element = self.row(*row, first, last, beside_marks, cx);
-                if apart { div().pt(space::S6).child(element).into_any_element() } else if gap { div().pt(space::S4).child(element).into_any_element() } else { element }
+                if apart { div().pt(space::S6).child(element).into_any_element() } else { element }
             }
             Item::PickHead { back, title, line } => self.pick_head(back, title, line, cx),
             Item::Pick { item, on, first, last } => self.pick_row(item, on, first, last, cx),
@@ -276,11 +274,10 @@ impl SettingsView {
         if let Control::Parts(parts) = &row.control {
             return parts_card(&row, parts, first, last, cx);
         }
-        let Row { key, leading, title, detail, said, tone, why, mut control, badge, notice, notice_act, flow, aside, measuring, tags, standing, mut account_layout, .. } = row;
+        let Row { key, leading, title, detail, said, tone, why, control, badge, notice, notice_act, flow, aside, measuring, tags, standing, mut account_layout, .. } = row;
         // A failed read can arrive as a warning from any computer, including
         // earlier releases. Keep its words and retry the view, never a write.
-        let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_))
-            || matches!(account_layout, Some(AccountLayout::Program { .. })));
+        let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_)));
         if matches!(account_layout, Some(AccountLayout::Banner)) {
             let banner = kuvo_ui::Notice::said(key.clone(), kuvo_ui::Tone::Warning, title);
             let banner = if retry {
@@ -290,27 +287,13 @@ impl SettingsView {
             };
             return div().pt(space::S4).child(banner).into_any_element();
         }
-        let program = matches!(account_layout, Some(AccountLayout::Program { .. }));
-        // What a program is doing (Updating…), beside its version.
-        let doing = match &mut control {
-            Control::Thing { busy, .. } if program => busy.take(),
-            _ => None,
-        };
-        let sign_in = matches!(account_layout, Some(AccountLayout::SignIn));
-        let mut sign_in_chip = match &account_layout {
-            Some(AccountLayout::SignedIn { chip, .. }) => chip.as_ref().map(|chip| kuvo_ui::Chip::new(SharedString::from(format!("{key}-chip")), chip.clone()).small().pill().quiet().into_any_element()),
-            Some(AccountLayout::Program { chip: Some(chip), .. }) => Some(kuvo_ui::Chip::new(SharedString::from(format!("{key}-chip")), chip.clone()).small().pill().quiet().into_any_element()),
-            _ => None,
-        };
         // An account on all your computers: what's wrong with it where, and that it's ready.
         let everywhere = matches!(account_layout, Some(AccountLayout::Everywhere { .. }));
         let (chip, ready, troubles) = match &mut account_layout {
             Some(AccountLayout::Everywhere { chip, ready, troubles }) => (chip.take(), *ready, std::mem::take(troubles)),
             _ => (None, false, Vec::new()),
         };
-        if let Some(chip) = chip {
-            sign_in_chip = Some(kuvo_ui::Chip::new(SharedString::from(format!("{key}-chip")), chip).small().pill().quiet().into_any_element());
-        }
+        let chip = chip.map(|chip| kuvo_ui::Chip::new(SharedString::from(format!("{key}-chip")), chip).small().pill().quiet());
         let troubles: Vec<AnyElement> = troubles.into_iter().enumerate().map(|(ix, trouble)| {
             let id = format!("{key}-trouble-{ix}");
             let end = match (trouble.push, trouble.why) {
@@ -325,13 +308,12 @@ impl SettingsView {
                 None => notice.into_any_element(),
             }
         }).collect();
-        let signed_in = !program && sign_in_chip.is_some() || matches!(account_layout, Some(AccountLayout::SignedIn { .. }));
         // A list with nothing in it (or nothing that matches): the empty state, as its card's row.
-        if !retry && !sign_in && !signed_in && title.is_empty() && matches!(control, Control::None) && matches!(leading, Leading::None) && !detail.is_empty() && notice.is_none() && flow.is_none() {
+        if !retry && title.is_empty() && matches!(control, Control::None) && matches!(leading, Leading::None) && !detail.is_empty() && notice.is_none() && flow.is_none() {
             return Empty::new(SharedString::from(key.clone()), detail).selector(key).in_card(first, last).into_any_element();
         }
         // A folded line: its chevron at its end, pressed whole to open or fold it.
-        let (leading, mut control, folds) = match control {
+        let (leading, control, folds) = match control {
             Control::Fold { open, act } => (Leading::None, Control::None, Some((open, act))),
             control => (leading, control, None),
         };
@@ -340,13 +322,12 @@ impl SettingsView {
         // the whole of it in a tooltip.)
         let one_line = matches!(leading, Leading::Icon(_));
         // (A title that says something in words wraps in a narrow window; an item's name is cut.)
-        let says = !program && matches!(leading, Leading::None | Leading::Plain(_) | Leading::Going | Leading::Done | Leading::Failed);
+        let says = matches!(leading, Leading::None | Leading::Plain(_) | Leading::Going | Leading::Done | Leading::Failed);
         let line_id = SharedString::from(format!("{key}-line"));
         let (mark, letter) = (format!("{key}-mark"), format!("{key}-initial"));
         let indent = if matches!(leading, Leading::None) { px(0.) } else { tile };
         let leading: Option<AnyElement> = match leading {
             Leading::None => None,
-            Leading::OpenCodeProvider(id) => Some(opencode_provider_mark(&id, mark)),
             Leading::Mark(service) => Some(match kuvo_ui::icon::Mark::of_service(&service) {
                 Some(drawn) => kuvo_ui::AvatarFrame::new(tile).selector(mark).child(drawn.size(space::S5)).into_any_element(),
                 // A service a newer box names, with no mark here: its first letter.
@@ -382,10 +363,6 @@ impl SettingsView {
                 let id = format!("{key}-face");
                 Some(kuvo_ui::AvatarFrame::new(tile).selector(id).child(crate::bot_face::bot_face(&bot, &look, kuvo_ui::AvatarSize::Medium.pixels())).into_any_element())
             }
-            Leading::Disc(icon) => {
-                let id = format!("{key}-glyph");
-                Some(kuvo_ui::AvatarFrame::new(tile).edge().selector(id).child(Icon::new(icon).size(IconSize::Nav).color(c.icon)).into_any_element())
-            }
         };
         // A list's search, across its card's row.
         if matches!(&control, Control::Field { save: Act::Filter, .. }) {
@@ -399,35 +376,13 @@ impl SettingsView {
             let tone = if tone == Tone::Warning { kuvo_ui::Tone::Warning } else { kuvo_ui::Tone::Info };
             let (what, why) = words.split_once('\n').map_or((words.clone(), None), |(what, why)| (what.to_owned(), Some(why.to_owned())));
             let notice = kuvo_ui::Notice::inline(format!("{key}-notice"), tone, what).detail_opt(why);
-            let Some(AccountLayout::Program { details, .. }) = account_layout else {
-                let buttons = self.buttons(&key, notice_act.into_iter().collect(), cx);
-                if buttons.is_empty() {
-                    return notice.into_any_element();
-                }
-                // (In a narrow window its button goes under its words, which keep their room.)
-                return div().w_full().min_w_0().flex().flex_wrap().items_center().gap_x(space::S2)
-                    .child(div().flex_1().min_w(px(200.)).max_w_full().child(notice)).children(buttons).into_any_element();
-            };
-            // (Its Try Again is the notice's own: the update's, or the check's.)
-            let again = if details.is_some() { "update" } else { "checkUpdates" };
-            let retry = match &mut control {
-                Control::Buttons(buttons) | Control::Thing { buttons, .. } => {
-                    buttons.iter().position(|button| matches!(&button.act, Some(Act::Do { action, .. }) if action == again))
-                        .map(|ix| buttons.remove(ix))
-                }
-                _ => None,
-            };
-            let buttons = self.buttons(&key, retry.into_iter().collect(), cx);
-            let Some(details) = details else {
-                return notice.trailing(div().flex().items_center().gap(space::S2).children(buttons)).into_any_element();
-            };
-            let show = Button::new(SharedString::from(format!("{key}-details")), details.label.clone())
-                .size(ButtonSize::Row).ghost().on_click(cx.listener(move |this, _, window, cx| {
-                    this.update_details = Some(*details.clone());
-                    this.confirm_focus.focus(window, cx);
-                    cx.notify();
-                }));
-            notice.trailing(div().flex().items_center().gap(space::S2).children(buttons).child(show)).into_any_element()
+            let buttons = self.buttons(&key, notice_act.into_iter().collect(), cx);
+            if buttons.is_empty() {
+                return notice.into_any_element();
+            }
+            // (In a narrow window its button goes under its words, which keep their room.)
+            div().w_full().min_w_0().flex().flex_wrap().items_center().gap_x(space::S2)
+                .child(div().flex_1().min_w(px(200.)).max_w_full().child(notice)).children(buttons).into_any_element()
         });
         let flow = flow.map(|flow| self.flow(&key, flow, cx));
         // A row that opens a page is pressed whole, its › at the end; a folded line, its ⌄ or ⌃ there.
@@ -442,7 +397,7 @@ impl SettingsView {
         };
         let aside = aside.map(|words| {
             let selector = format!("{key}-aside");
-            div().debug_selector(move || selector).flex_none().text_ui(if folds.is_some() || program || everywhere { TypeSize::Small } else { TypeSize::Body }).when(program, |d| d.tabular()).text_color(c.text_muted).child(words).into_any_element()
+            div().debug_selector(move || selector).flex_none().text_ui(if folds.is_some() || everywhere { TypeSize::Small } else { TypeSize::Body }).text_color(c.text_muted).child(words).into_any_element()
         }).or_else(|| measuring.then(|| kuvo_ui::LoadingWords::new(format!("{key}-measuring"), "Measuring").into_any_element()));
         // What isn't as usual, quietly, each apart.
         let tags = (!tags.is_empty()).then(|| {
@@ -481,16 +436,12 @@ impl SettingsView {
             None => line,
         };
         let why = why.map(|why| Empty::new(SharedString::from(format!("{key}-why")), why).icon(IconName::Info).reason());
-        let kept = sign_in && !title.is_empty();
-        let (doing_key, standing_selector) = (key.clone(), format!("{key}-standing"));
+        let (ready_selector, standing_selector) = (format!("{key}-ready"), format!("{key}-standing"));
         let mut drawn = ListRow::new(SharedString::from(key.clone()), title.clone()).selector(key).in_card(first, last);
         if says {
             drawn = drawn.wrap_title();
         }
-        if kept {
-            drawn = drawn.body(div().min_w_0().text_ui(TypeSize::Body).text_color(c.text)
-                .child(kuvo_ui::EndKept::new(title).size(TypeSize::Body)).children(line));
-        } else if let Some(line) = line {
+        if let Some(line) = line {
             drawn = drawn.description_element(line);
         }
         // A folded line: its chevron last at its end, pressed whole to open or fold it.
@@ -503,7 +454,7 @@ impl SettingsView {
         if let Some(badge) = badge {
             drawn = drawn.title_extra(badge);
         }
-        if !program && let Some(chip) = sign_in_chip.take() {
+        if let Some(chip) = chip {
             drawn = drawn.title_extra(chip);
         }
 
@@ -524,15 +475,9 @@ impl SettingsView {
             drawn = drawn.end_slot(tags);
         }
         if let Some(aside) = aside {
-            drawn = if program { drawn.title_extra(aside) } else { drawn.end_slot(aside) };
+            drawn = drawn.end_slot(aside);
         }
-        // (Beside the version it's about.)
-        if let Some(chip) = sign_in_chip {
-            drawn = drawn.title_extra(chip);
-        }
-        if let Some(doing) = doing {
-            drawn = drawn.title_extra(self.control(&doing_key, Control::Busy(doing), cx));
-        } else if let Some((words, icon)) = standing {
+        if let Some((words, icon)) = standing {
             drawn = drawn.title_extra(
                 div().debug_selector(move || standing_selector).flex_none().flex().items_center().gap(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted)
                     .children(icon.map(|icon| Icon::new(icon).size(IconSize::Nav).color(c.text_muted))).child(words),
@@ -545,8 +490,7 @@ impl SettingsView {
             drawn = drawn.end_slot(div().flex_none().max_w(px(360.)).child(control));
         }
         if ready {
-            let selector = format!("{}-ready", doing_key);
-            drawn = drawn.end_slot(div().debug_selector(move || selector).flex_none().child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.success)));
+            drawn = drawn.end_slot(div().debug_selector(move || ready_selector).flex_none().child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.success)));
         }
         drawn = match presses {
             Some((act, true)) => drawn.opens(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))),
@@ -763,7 +707,7 @@ impl SettingsView {
                 let leads = push.leads();
                 let button = if copied { Button::new(id, "Copied").icon(IconName::Check) } else { Button::new(id, push.label).leads(leads) }.size(ButtonSize::Row);
                 let button = if push.removes { button.removal() }
-                    else if matches!(&push.act, Some(Act::AddAgent { .. })) || key.starts_with("row-program-") && matches!(&push.act, Some(Act::SignIn { .. })) { button.ghost() }
+                    else if matches!(&push.act, Some(Act::AddAgent { .. })) { button.ghost() }
                     else { button.outlined() };
                 match push.act {
                     Some(act) if key=="vault-recipient" => button.ghost().icon(IconName::Plus).on_click(cx.listener(move |this,_,window,cx|{
@@ -1358,28 +1302,6 @@ impl Render for SettingsView {
             let close = sheet.clone();
             sheet_keyed(sheet.clone().into_any_element(), ("vault-sheet", sheet.entity_id().as_u64()), move |_, cx| close.update(cx, |this, cx| this.dismissed(cx)), cx)
         });
-        let update_details = self.update_details.clone().map(|details| {
-            let close = |this: &mut SettingsView, cx: &mut Context<SettingsView>| {
-                this.update_details = None;
-                cx.notify();
-            };
-            let card = kuvo_ui::Modal::new("update-details", details.title)
-                .width(kuvo_ui::ModalWidth::Large)
-                .max_h(window.viewport_size().height - space::S6 * 2.)
-                .track_focus(&self.confirm_focus)
-                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" { close(this, cx); }
-                }))
-                .child(div().text_ui(TypeSize::Body).child(details.summary))
-                .child(div().id("update-output").max_h(window.viewport_size().height * 0.4).overflow_scroll()
-                    .p(space::S3).bg(c.sunken).text_mono(TypeSize::Small).child(details.output.clone()))
-                .button(Button::new("update-details-copy", details.copy).on_click(cx.listener(move |this, _, _, cx| {
-                    this.act(Act::Copy(details.output.clone()), cx);
-                })))
-                .button(Button::new("update-details-close", details.close).primary().on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
-                .into_any_element();
-            sheet_keyed(card, "update-details", crate::overlay::closing(cx, move |this: &mut Self, _, cx| close(this, cx)), cx)
-        });
         let logs = self.logs.as_ref().map(|preview| {
             let close = |this: &mut SettingsView, cx: &mut Context<SettingsView>| {
                 this.logs = None;
@@ -1461,7 +1383,6 @@ impl Render for SettingsView {
             .children(vault_sheet)
             .children(folder_picker)
             .children(why_skipped)
-            .children(update_details)
             .children(logs)
             .children(computer_page)
     }

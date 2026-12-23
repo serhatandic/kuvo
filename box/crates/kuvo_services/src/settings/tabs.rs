@@ -205,6 +205,8 @@ impl Context {
 
 const TABS: &[(&str, &[Section])] = &[
     ("overview", &[Section::Computer]),
+    // COMPAT(2027-06-23): apps and boxes from before Accounts was one page for all computers read
+    // each computer's own; the page itself is made from it too.
     ("accounts", &[Section::Accounts, Section::Usage]),
     ("agents", &[Section::Conversations]),
     ("permissions", &[Section::Permissions]),
