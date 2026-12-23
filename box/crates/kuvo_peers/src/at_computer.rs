@@ -370,7 +370,16 @@ impl AtComputer {
                 changed = directory.changed() => if changed.is_err() { break },
                 changed = app_lines.changed(), if !routes_gone => routes_gone = changed.is_err(),
                 () = due.wait((self.0.clock)()) => {},
-                event = async { match mail.as_mut() { Some(mail) => mail.recv().await, None => std::future::pending().await } } => match event {
+                event = async {
+                    let Some(mail) = mail.as_mut() else { return std::future::pending().await };
+                    loop {
+                        match mail.recv().await {
+                            // (Nearly all of it is about something else.)
+                            Ok(event) if !matches!(event.as_ref(), RelayEvent::Mail { envelope, .. } if envelope.0.contains_key(FIELD)) => {}
+                            said => return said,
+                        }
+                    }
+                } => match event {
                     Ok(event) => if let RelayEvent::Mail { key, envelope, .. } = event.as_ref()
                         && let Some(given) = envelope.0.get(FIELD)
                         && directory.view().roster.member(key).is_some()
