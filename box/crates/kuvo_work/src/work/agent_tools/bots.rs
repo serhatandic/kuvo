@@ -8,7 +8,7 @@ use http::StatusCode;
 use kuvo_engine::folded;
 use kuvo_peers::{calls::BOTS_FEATURE, directory::Member};
 use kuvo_server::Refusal;
-use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, ProposalKind, Style, View, refused_text};
+use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, Named, ProposalKind, Style, View, refused_text};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -22,6 +22,27 @@ pub const KIND: &str = "bot";
 const NOT_HERE: &str = "Bots can't be changed from this computer.";
 const NEW_BOT: &str = "Tell the user so in words: they can make it in New Bot (+ beside Bots)";
 const GONE: &str = "It’s deleted already.";
+
+/// Why one of the bots' doings didn't come about.
+struct Failed {
+    why: String,
+    /// Nothing was done. Otherwise it isn't known: it may have been.
+    sure: bool,
+}
+
+impl Failed {
+    fn sure(why: impl Into<String>) -> Self {
+        Self { why: why.into(), sure: true }
+    }
+}
+
+fn not_created(name: &str) -> Named {
+    Named { title: name.into(), declined: format!("The bot {name} wasn’t created."), declined_words: "Not created".into() }
+}
+
+fn not_deleted(name: &str) -> Named {
+    Named { title: name.into(), declined: format!("The bot {name} wasn’t deleted."), declined_words: "Not deleted".into() }
+}
 
 /// One of the person's bots, and the other computer it's on.
 struct Found {
@@ -55,9 +76,21 @@ fn line(key: &str, title: &str, now: &str) -> Change {
 impl Work {
     /// Bots' proposals are the person's to answer from here on.
     pub fn propose_bots(&self) {
-        if let Some((proposals, _)) = &self.proposing {
-            proposals.register(KIND, std::sync::Arc::new(BotProposals(self.clone())));
-        }
+        let Some((proposals, _)) = self.proposing.clone() else { return };
+        proposals.register(KIND, std::sync::Arc::new(BotProposals(self.clone())));
+        // (An open card says how its bot is now, so it's read again once one is renamed or gone.)
+        let (work, mut changed) = (self.clone(), self.list.changes());
+        tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while changed.changed().await.is_ok() {
+                if proposals.waiting().borrow().is_empty() { continue; }
+                let now: Vec<(Value, Value)> = work.all_bots().iter().map(|row| (row["id"].clone(), row["name"].clone())).collect();
+                if now != seen {
+                    seen = now;
+                    proposals.changed();
+                }
+            }
+        });
     }
 
     fn member(&self, key: &str) -> Option<Member> {
@@ -105,26 +138,26 @@ impl Work {
     }
 
     /// One of the bots' own doings (`Bots::for_agent`), on the computer the bot is on.
-    async fn bots_do(&self, there: Option<&Member>, caller: Option<&Caller>, what: &str, mut args: Map<String, Value>) -> Result<Value, String> {
+    async fn bots_do(&self, there: Option<&Member>, caller: Option<&Caller>, what: &str, mut args: Map<String, Value>) -> Result<Value, Failed> {
         args.insert("do".into(), json!(what));
         let Some(peer) = there else {
-            return self.list.for_agent(&args).await.map_err(|(_, why)| why);
+            return self.list.for_agent(&args).await.map_err(|(_, why)| Failed { why, sure: false });
         };
         let name = name_of(peer);
         let older = format!("{name} can’t do this from here yet: its Kuvo has to update first, or it hasn’t answered since this computer started.");
         if !self.peers.view().advertises(&peer.key, BOTS_FEATURE) {
-            return Err(older);
+            return Err(Failed::sure(older));
         }
-        let caller = caller.ok_or("Only a conversation on this computer can reach another.")?;
+        let caller = caller.ok_or_else(|| Failed::sure("Only a conversation on this computer can reach another."))?;
         match self.call_peer(peer, "bots", args, caller, Keep::No, None).await {
-            Went::Answer(answer) if answer.refused => Err(answer.text),
+            Went::Answer(answer) if answer.refused => Err(Failed { why: answer.text, sure: false }),
             Went::Answer(answer) => serde_json::from_str::<Value>(&answer.text).ok().filter(|answer| answer.get("rows").is_none())
-                .ok_or_else(|| format!("{name} answered, but its answer was too long to read here.")),
-            Went::Failed(why) => Err(why),
-            Went::Older => Err(older),
-            Went::Offline { .. } => Err(self.offline_words(&name)),
-            Went::Away { why, sent: false, .. } if why == AWAY_WORDS => Err(format!("{name} isn’t answering, so nothing was done. Try again once it’s back.")),
-            Went::Away { .. } => Err(format!("{name} didn’t answer in time, so it isn’t certain. Try again: nothing is done twice.")),
+                .ok_or_else(|| Failed { why: format!("{name} answered, but its answer was too long to read here."), sure: false }),
+            Went::Failed(why) => Err(Failed { why, sure: false }),
+            Went::Older => Err(Failed::sure(older)),
+            Went::Offline { .. } => Err(Failed::sure(self.offline_words(&name))),
+            Went::Away { why, sent: false, .. } if why == AWAY_WORDS => Err(Failed::sure(format!("{name} isn’t answering, so nothing was done. Try again once it’s back."))),
+            Went::Away { .. } => Err(Failed { why: format!("{name} didn’t answer in time, so it isn’t certain. Try again: nothing is done twice."), sure: false }),
         }
     }
 
@@ -137,7 +170,7 @@ impl Work {
             let given = Map::from_iter([("bot".to_owned(), json!(found.id))]);
             return match self.bots_do(found.there.as_ref(), caller, "read", given).await {
                 Ok(read) => said(read["text"].as_str().unwrap_or_default()),
-                Err(why) => refused(why),
+                Err(failed) => refused(failed.why),
             };
         }
         let rows: Vec<String> = self.all_bots().iter().map(|row| {
@@ -166,6 +199,10 @@ impl Work {
             let name = folded(payload["plan"]["name"].as_str().unwrap_or_default());
             [text(args, "replaces"), text(args, "name")].into_iter().flatten().any(|given| folded(given) == name)
         });
+        // (Said yes to, and cut short: only that bot is still made from it.)
+        if let Some(name) = before.as_ref().filter(|before| before["accepted"] == true).and_then(|before| before["plan"]["name"].as_str()) {
+            return refused(format!("The user already said yes to {name}, and creating it was cut short: its card finishes it. Tell them to press Create there again; change it after that with bot_change."));
+        }
         let mut given = args.clone();
         for field in ["id", "look"] {
             given.remove(field);
@@ -178,7 +215,7 @@ impl Work {
         }
         let plan = match self.bots_do(there.as_ref(), Some(caller), "plan", given).await {
             Ok(plan) => plan,
-            Err(why) => return refused(match &there {
+            Err(Failed { why, .. }) => return refused(match &there {
                 Some(peer) => format!("{why} {NEW_BOT}, with {} under Runs on.", name_of(peer)),
                 None => why,
             }),
@@ -188,12 +225,13 @@ impl Work {
         if let Some(peer) = &there {
             payload["computer"] = json!({ "key": kuvo_wire::keys::encode(&peer.key), "name": name_of(peer) });
         }
+        let Named { title, declined, declined_words } = not_created(&name);
         let draft = Draft {
             kind: KIND,
             key: format!("bot:{}", payload["plan"]["id"].as_str().unwrap_or_default()),
-            declined: format!("The bot {name} wasn’t created."),
-            title: name,
-            declined_words: "Not created".into(),
+            title,
+            declined,
+            declined_words,
             quiet: false,
             reason: text(args, "why").map(str::to_owned),
             payload,
@@ -215,15 +253,16 @@ impl Work {
             Ok(found) => found,
             Err(why) => return refused(why),
         };
+        let Named { title, declined, declined_words } = not_deleted(&found.name);
         let draft = Draft {
             kind: KIND,
             key: format!("bot:{}", found.id),
-            title: found.name.clone(),
-            declined: format!("The bot {} wasn’t deleted.", found.name),
-            declined_words: "Not deleted".into(),
+            title,
+            declined,
+            declined_words,
             quiet: false,
             reason: text(args, "why").map(str::to_owned),
-            payload: json!({ "do": "delete", "bot": found.id, "name": found.name }),
+            payload: json!({ "do": "delete", "bot": found.id }),
         };
         match proposals.propose(asker(caller), draft).await {
             Ok(_) => said("Asked the user, on a card in this conversation. It isn't deleted until they say so there. You get their answer as a message, so go on or end your turn. If they see no card, their Kuvo is older: they can delete it from its menu under Bots."),
@@ -234,8 +273,8 @@ impl Work {
     pub(super) async fn bot_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
         let Some((proposals, _)) = &self.proposing else { return refused(NOT_HERE) };
         let Some(caller) = own(caller) else { return refused("Only a conversation on this computer can change a bot here.") };
-        if !matches!(self.list.engine().delegation(&caller.session, "", None).await, kuvo_engine::group_turn::Delegation::Ordinary) {
-            return refused("A discussion or report cannot change a bot.");
+        if !self.list.engine().can_change_job(&caller.session).await {
+            return refused("Only the user can change a bot: ask them, and change it when they answer.");
         }
         let found = match self.bot_named(text(args, "bot"), Some(caller)) {
             Ok(found) => found,
@@ -246,7 +285,7 @@ impl Work {
         given.insert("bot".into(), json!(found.id));
         let done = match self.bots_do(found.there.as_ref(), Some(caller), "change", given).await {
             Ok(done) => done,
-            Err(why) => return refused(match &found.there {
+            Err(Failed { why, .. }) => return refused(match &found.there {
                 Some(_) => format!("{why} The user can also change it on its page."),
                 None => why,
             }),
@@ -268,20 +307,32 @@ impl Work {
             "job" => "its job".to_owned(),
             _ => format!("{} “{}”, was “{}”", change.title.to_lowercase(), short(&change.now), short(&change.was)),
         }).collect();
+        let payload = json!({ "bot": found.id, "name": name, "was": done["was"], "now": done["now"], "session": caller.session });
         let kept = proposals.done_at_once(asker(caller), AtOnce {
             kind: KIND,
             title: name.clone(),
             words: "Changed.".into(),
             changes,
             open: Some(format!("bot:{}", found.id)),
-            payload: json!({ "bot": found.id, "name": name, "was": done["was"], "now": done["now"], "session": caller.session }),
+            payload: payload.clone(),
         });
-        let mut answer = said(match &kept {
-            Ok(_) => format!("Changed {name}: {}. The user can undo it here.", told.join("; ")),
-            Err(why) => format!("Changed {name}: {}. {why}", told.join("; ")),
-        });
-        answer.wake.changed = kept.ok();
+        let step = match kept {
+            Ok(step) => step,
+            // (Without its Undo a change doesn't stay.)
+            Err(why) => return refused(match self.take_back(found.there.as_ref(), Some(caller), &payload).await {
+                Ok(_) => format!("{name} wasn't changed. {why}"),
+                Err(failed) => format!("{why} {name} is changed, and couldn't be changed back: {} Tell the user what changed: {}.", failed.why, told.join("; ")),
+            }),
+        };
+        let stopped = done["stopped"].as_str().map(|why| format!(" The rest wasn't changed: {why}")).unwrap_or_default();
+        let mut answer = said(format!("Changed {name}: {}. The user can undo it here.{stopped}", told.join("; ")));
+        answer.wake.changed = Some(step);
         answer
+    }
+
+    async fn take_back(&self, there: Option<&Member>, caller: Option<&Caller>, payload: &Value) -> Result<Value, Failed> {
+        let given = Map::from_iter(["bot", "was", "now"].map(|field| (field.to_owned(), payload[field].clone())));
+        self.bots_do(there, caller, "undo", given).await
     }
 
     /// The conversation a card is in, as its calls to another computer are made for it.
@@ -294,12 +345,19 @@ impl Work {
         let plan = &payload["plan"];
         let field = |key: &str| plan[key].as_str();
         let name = field("name").ok_or("Kuvo couldn't read this proposal.")?;
+        // (Said yes to, and cut short: what was said yes to is what's made.)
+        let accepted = payload["accepted"] == true;
         let mut changes = vec![
-            Change { style: Style::Title, editable: true, ..line("name", "Name", name) },
-            Change { style: Style::Markdown, editable: true, ..line("job", "Job", plan["job"]["details"].as_str().unwrap_or_default()) },
+            Change { style: Style::Title, editable: !accepted, ..line("name", "Name", name) },
+            Change { style: Style::Markdown, editable: !accepted, ..line("job", "Job", plan["job"]["details"].as_str().unwrap_or_default()) },
         ];
-        let wakes: Vec<&str> = plan["wakes"].as_array().into_iter().flatten().filter_map(|wake| wake["words"].as_str()).collect();
-        if !wakes.is_empty() { changes.push(line("wakes", "Works", &wakes.join("\n"))); }
+        let wakes: Vec<(&str, &str)> = plan["wakes"].as_array().into_iter().flatten()
+            .filter_map(|wake| Some((wake["words"].as_str()?, wake["note"].as_str()?))).collect();
+        if !wakes.is_empty() {
+            changes.push(line("wakes", "Works", &wakes.iter().map(|(when, _)| *when).collect::<Vec<_>>().join("\n")));
+        }
+        // (What it's told each time, whole: the person says yes to that too.)
+        changes.extend(wakes.iter().enumerate().map(|(at, (when, note))| Change { style: Style::Text, ..line(&format!("wake:{at}"), when, note) }));
         changes.push(line("first", "First", "Starts on its job right after you create it."));
         changes.push(line("model", "Model", field("modelWords").unwrap_or_default()));
         let provider = plan["model"]["providerID"].as_str().unwrap_or_default();
@@ -313,12 +371,23 @@ impl Work {
         }
         let left = payload["computer"]["key"].as_str().is_some_and(|key| self.member(key).is_none());
         let taken = self.all_bots().iter().any(|row| row["id"] != plan["id"] && row["name"].as_str().is_some_and(|each| folded(each) == folded(name)));
+        let there_now = accepted && self.all_bots().iter().any(|row| row["id"] == plan["id"]);
         Ok(View {
+            named: Some(if there_now {
+                Named { title: name.into(), declined: format!("You left the bot {name} as it is: it’s there, but it may not have started on its job."), declined_words: "Left as it is".into() }
+            } else {
+                not_created(name)
+            }),
+            base: if accepted { "accepted" } else { "" }.into(),
             line: Some("New bot".into()),
             look: Some(plan["look"].clone()),
             verb: (!left).then(|| "Create".to_owned()),
             warning: taken.then(|| format!("You already have a bot called {name}.")),
-            stale: left.then(|| format!("{} isn’t one of your computers any more. Ask for the bot on another.", there.unwrap_or("That computer"))),
+            stale: if left {
+                Some(format!("{} isn’t one of your computers any more. Ask for the bot on another.", there.unwrap_or("That computer")))
+            } else {
+                accepted.then(|| "Creating it was cut short. Create finishes it.".into())
+            },
             changes,
             ..View::default()
         })
@@ -337,6 +406,7 @@ impl Work {
         View {
             look: found.row.get("look").cloned(),
             verb: Some("Delete Bot".into()),
+            named: Some(not_deleted(&found.name)),
             base: found.name,
             changes,
             ..shown
@@ -345,6 +415,7 @@ impl Work {
 
     async fn make_proposed(&self, payload: &Value, answer: &Answer) -> Result<Done, Refusal> {
         let mut plan = payload["plan"].clone();
+        let again = payload["accepted"] == true;
         if let Some(name) = answer.edited.get("name") {
             let name = crate::bots::here::plain_name(name);
             if name.is_empty() { return Err(refused_text("name", kuvo_protocol::bot_words::NEEDS_NAME)); }
@@ -359,12 +430,32 @@ impl Work {
             Some(key) => Some(self.member(key).ok_or_else(|| Refusal::new(StatusCode::CONFLICT, "That isn’t one of your computers any more."))?),
         };
         let caller = self.asking(payload["session"].as_str().unwrap_or_default()).await;
+        // What's made is kept first: cut short, it's this that's finished, not what the card said
+        // before the person changed it. Where it's certain that there's no bot, it's theirs to
+        // change again.
+        let mut accepted = payload.clone();
+        accepted["plan"] = plan.clone();
+        accepted["accepted"] = json!(true);
+        if !answer.edited.is_empty() { accepted["edited"] = json!(true); }
+        if !again { answer.keep.payload(accepted.clone())?; }
         let given = Map::from_iter([("plan".to_owned(), plan.clone())]);
-        self.bots_do(there.as_ref(), caller.as_ref(), "make", given).await.map_err(|why| Refusal::new(StatusCode::CONFLICT, why))?;
+        let refuse = |why: String| Err(Refusal::new(StatusCode::CONFLICT, why));
+        match self.bots_do(there.as_ref(), caller.as_ref(), "make", given).await {
+            Ok(made) if made["made"] == false => {
+                let open = if again { let mut open = payload.clone(); open["accepted"] = json!(false); open } else { payload.clone() };
+                answer.keep.payload(open)?;
+                return refuse(made["why"].as_str().unwrap_or("The bot couldn’t be made. Try again.").to_owned());
+            }
+            Ok(_) => {}
+            Err(failed) => {
+                if failed.sure && !again { answer.keep.payload(payload.clone())?; }
+                return refuse(failed.why);
+            }
+        }
         let name = plan["name"].as_str().unwrap_or_default();
         let id = plan["id"].as_str().unwrap_or_default();
         let on = there.as_ref().map(|peer| format!(" on {}", name_of(peer))).unwrap_or_default();
-        let fixed = if answer.edited.is_empty() { "" } else { " The user changed the text first: bot_read has it." };
+        let fixed = if accepted["edited"] != true { "" } else { " The user changed the text first: bot_read has it." };
         Ok(Done {
             line: format!("You created the bot {name}."),
             words: "Created. It’s starting on its job.".into(),
@@ -375,7 +466,8 @@ impl Work {
     }
 
     async fn delete_proposed(&self, payload: &Value, answer: &Answer) -> Result<Done, Refusal> {
-        let name = payload["name"].as_str().unwrap_or_default();
+        // (The name they saw: an answer to an older one isn't taken.)
+        let name = answer.base.as_str();
         let waits = match self.list.delete_for(payload["bot"].as_str().unwrap_or_default(), &answer.request.caller).await {
             Ok(waits) => waits,
             // (Gone already: a first answer that was cut short.)
@@ -400,8 +492,7 @@ impl Work {
         let id = payload["bot"].as_str().unwrap_or_default();
         let found = self.bot_named(Some(id), None).map_err(|_| Refusal::new(StatusCode::NOT_FOUND, "That bot isn’t there any more."))?;
         let caller = self.asking(payload["session"].as_str().unwrap_or_default()).await;
-        let given = Map::from_iter(["bot", "was", "now"].map(|field| (field.to_owned(), payload[field].clone())));
-        let done = self.bots_do(found.there.as_ref(), caller.as_ref(), "undo", given).await.map_err(no)?;
+        let done = self.take_back(found.there.as_ref(), caller.as_ref(), payload).await.map_err(|failed| no(failed.why))?;
         let name = done["name"].as_str().unwrap_or(&found.name).to_owned();
         Ok(Done {
             line: format!("You undid the change to {name}."),

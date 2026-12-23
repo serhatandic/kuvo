@@ -164,7 +164,8 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
     });
     let here = bots.clone();
     // (No agent makes or deletes a bot by itself, whatever its approval: it proposes that on a
-    // card, `bot_propose` and `bot_delete`. Only the person's own app or paired device comes here.)
+    // card, `bot_propose` and `bot_delete`. It changes one only with `bot_change`, which keeps the
+    // Undo. Only the person's own app or paired device comes to these three.)
     routes.register::<make::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let bots = here.clone();
         let market = marketplace.clone();
@@ -175,7 +176,7 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
         }
     });
     let here = bots.clone();
-    routes.register::<change::Spec, _, _>(Access::Any, move |call| {
+    routes.register::<change::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let bots = here.clone();
         async move {
             let id = bot_of(&call)?;

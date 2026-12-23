@@ -226,7 +226,7 @@ impl Bots {
 
     /// The planned bot, made with its first piece of work begun. Its id is the plan's, so asked
     /// again (an answer that was lost, a box that stopped partway) it's the same bot, and its work
-    /// begins once.
+    /// begins once. `made: false`, with why, only where it's certain that there's no bot.
     async fn make_planned(&self, plan: &Value) -> Told {
         let Some(id) = plan["id"].as_str().filter(|id| bot_id(id)) else {
             return no(400, "That isn’t a bot to make.");
@@ -235,7 +235,11 @@ impl Bots {
         let session = match BotHere::read(&self.inner.bots, id) {
             Some(here) => here.session,
             None => {
-                let job = job_from(plan["job"]["details"].as_str().unwrap_or_default())?;
+                let not_made = |why: String| Ok(json!({ "made": false, "why": why }));
+                let job = match job_from(plan["job"]["details"].as_str().unwrap_or_default()) {
+                    Ok(job) => job,
+                    Err((_, why)) => return not_made(why),
+                };
                 let zone = self.zone_here();
                 let wakes = plan["wakes"].as_array().cloned().unwrap_or_default();
                 let prepare = move |folder: &std::path::Path, _: &std::path::Path| {
@@ -254,7 +258,9 @@ impl Bots {
                     "project": plan["project"], "job": { "line": "", "details": job.details },
                 });
                 let setup = Setup { job, prepare: Box::new(prepare) };
-                self.make_new(given, Some(setup), MadeAs::Planned(id)).await?;
+                if let Err((status, why)) = self.make_new(given, Some(setup), MadeAs::Planned(id)).await {
+                    return if BotHere::read(&self.inner.bots, id).is_none() { not_made(why) } else { no(status, why) };
+                }
                 kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed { feature: Some(kuvo_telemetry::catalog::Feature::BotCreated) });
                 BotHere::read(&self.inner.bots, id).ok_or((503, "The bot couldn’t be made. Try again.".to_owned()))?.session
             }
@@ -277,7 +283,11 @@ impl Bots {
         Ok(json!({ "bot": id }))
     }
 
+    /// Said with what each field it changed was and is now, for the Undo: read under the same turn
+    /// as the change, so what someone else changes meanwhile is never taken for the agent's.
     async fn change_by_agent(&self, id: &str, args: &Map<String, Value>) -> Told {
+        let session = self.state_of(id)?.here.session;
+        let _one = self.one_at_a_time(&session).await;
         let before = self.state_of(id)?;
         let mut patch = Map::new();
         if let Some(name) = text(args, "name") {
@@ -301,12 +311,15 @@ impl Bots {
         if patch.is_empty() && paused.is_none() {
             return no(400, "Say what changes: name, job, personality, model, effort or paused.");
         }
-        self.change_and_pause(&before.here, patch, paused).await?;
+        let mine: Vec<String> = patch.keys().map(|field| if field == "effort" { "model" } else { field.as_str() })
+            .chain(paused.map(|_| "paused")).map(str::to_owned).collect();
+        // (Stopped partway, what was changed is still said, with its Undo.)
+        let stopped = self.change_and_pause(&before.here, patch, paused).await.err();
         let after = self.state_of(id)?;
         let (mut was, mut now, mut changes) = (Map::new(), Map::new(), Vec::new());
         for (field, then) in &before.fields {
             let value = &after.fields[field];
-            if value == then {
+            if value == then || !mine.contains(field) {
                 continue;
             }
             was.insert(field.clone(), then.clone());
@@ -322,10 +335,13 @@ impl Bots {
                 "was": self.said_value(field, then).await, "now": self.said_value(field, value).await }));
         }
         let name = after.here.listed_name();
+        if let Some(stopped) = stopped.clone().filter(|_| changes.is_empty()) {
+            return Err(stopped);
+        }
         if changes.is_empty() {
             return no(400, format!("{name} is that way already. Nothing changed."));
         }
-        Ok(json!({ "name": name, "changes": changes, "was": was, "now": now }))
+        Ok(json!({ "name": name, "changes": changes, "was": was, "now": now, "stopped": stopped.map(|(_, why)| why) }))
     }
 
     async fn said_value(&self, field: &str, value: &Value) -> String {
@@ -343,12 +359,13 @@ impl Bots {
         }
     }
 
+    /// Under the bot's turn (`one_at_a_time`).
     async fn change_and_pause(&self, here: &BotHere, patch: Map<String, Value>, paused: Option<bool>) -> Result<(), (u16, String)> {
         if !patch.is_empty() {
             if patch.contains_key("model") {
                 self.forget_model_names();
             }
-            self.change(&here.id, Value::Object(patch)).await?;
+            self.change_locked(&here.id, Value::Object(patch), None).await?;
         }
         if let Some(paused) = paused {
             self.inner.wakes.pause(&here.session, paused).await?;
@@ -359,7 +376,10 @@ impl Bots {
 
     /// A change by an agent taken back, where nothing else has changed it since.
     async fn undo_by_person(&self, args: &Map<String, Value>) -> Told {
-        let state = self.state_of(text(args, "bot").unwrap_or_default())?;
+        let id = text(args, "bot").unwrap_or_default();
+        let session = self.state_of(id)?.here.session;
+        let _one = self.one_at_a_time(&session).await;
+        let state = self.state_of(id)?;
         let name = state.here.listed_name();
         let (Some(was), now) = (args.get("was").and_then(Value::as_object), &args["now"]) else {
             return no(400, "That isn’t a change to a bot.");

@@ -188,7 +188,7 @@
     },
     "PATCH kuvo/bots/:id": {
       "area": "bots",
-      "description": "Changes a bot. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409."
+      "description": "Changes a bot, for the person’s app or a paired device; an agent uses bot_change, which keeps an Undo. Ordinary edits for another computer are held for it (202). A desktop saves memory alone on the bot’s own computer with memory containing file, revision and text. The reply names the file in memorySaved. A changed file returns 409."
     },
     "DELETE kuvo/bots/:id": {
       "area": "bots",

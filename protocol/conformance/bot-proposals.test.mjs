@@ -12,6 +12,8 @@ import { bench } from "./bench.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const SESSION = "ses_chief";
+/** A session that one started. */
+const CHILD = "ses_child";
 const ASKS = `kuvo/sessions/${SESSION}/asks`;
 const JOB = "Watch the release board and tell me what slipped.\n\nLook at every open release. Never change one.";
 const kit = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -22,6 +24,14 @@ const prepared = box => {
   write(path.join(box.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
 };
 const by = (changes, key) => changes.find(change => change.key === key);
+const pause = ms => new Promise(done => setTimeout(done, ms));
+/** What changes this bot waits from here until it's let go: the box takes one change at a time by this claim. */
+const holdChanges = (box, id) => {
+  const lock = path.join(box.home, "run/bots-deleting", `${id}.lock`);
+  fs.mkdirSync(lock, { recursive: true });
+  fs.writeFileSync(path.join(lock, `owner-${process.pid}-0123456789abcdef`), "");
+  return () => fs.rmSync(lock, { recursive: true, force: true });
+};
 const propose = (over = {}) => ["bot_propose", { name: "Scout", job: JOB, ...over }];
 
 /** A computer with a conversation that may use every tool without asking. */
@@ -32,6 +42,7 @@ async function desk(t, { ready = () => {} } = {}) {
   const directory = path.join(box.home, "..", "work");
   fs.mkdirSync(directory, { recursive: true });
   box.agents.seed(SESSION, { title: "Bots for me", directory, metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } });
+  box.agents.seed(CHILD, { title: "Helping", directory, metadata: { kuvo: { startedBy: SESSION, line: [SESSION], depth: 1, approval: "fullAccess", applied: "fullAccess" } } });
   ready(box);
   let resident, record, call, turns = 0;
   const bots = () => fs.existsSync(path.join(box.home, "bots"))
@@ -49,7 +60,10 @@ async function desk(t, { ready = () => {} } = {}) {
     stop: () => resident.stop(),
     async restart() { await resident.stop(); await d.start(); },
     /** One turn in which the agent runs these tools through its own tool server, and what each said. */
-    async agent(...calls) {
+    agent: (...calls) => d.agentIn(SESSION, ...calls),
+    /** The agent has its next turn, about to call its tools. */
+    turnBegins: () => { const text = `turn ${turns + 1}`; return () => until(() => box.agents.prompts().some(prompt => prompt.includes(text)), "The turn never began.", 30000); },
+    async agentIn(session, ...calls) {
       const text = `turn ${++turns}`;
       const before = box.agents.heard().filter(line => line.mcp).length;
       box.agents.script(text, calls.flatMap(([name, args], at) => {
@@ -62,26 +76,26 @@ async function desk(t, { ready = () => {} } = {}) {
         ];
       }));
       const id = `msg_turn${String(turns).padStart(4, "0")}`;
-      const sent = await request(record, "POST", `kuvo/agents/api/session/${SESSION}/prompt`, { id, text }, app, 45000);
+      const sent = await request(record, "POST", `kuvo/agents/api/session/${session}/prompt`, { id, text }, app, 45000);
       assert.equal(sent.status, 200, sent.text);
       const said = await until(() => {
         const heard = box.agents.heard().filter(line => line.mcp).slice(before);
         return heard.length >= calls.length && heard.map(line => line.mcp);
       }, () => "The agent's tools never answered. " + resident.log().slice(-2000), 60000);
       await until(async () => {
-        const rows = await d.rows();
+        const rows = await d.rows(session);
         return rows.slice(rows.findIndex(row => row.id === id)).some(row => row.type === "idle");
       }, "The turn never ended.", 30000);
       return said;
     },
     rows: (session = SESSION) => box.agents.rows(record, session),
-    async cards() {
-      const said = await call("GET", ASKS, undefined, app);
+    async cards(session = SESSION) {
+      const said = await call("GET", `kuvo/sessions/${session}/asks`, undefined, app);
       assert.equal(said.status, 200, said.text);
       return said.json.asks;
     },
-    async card() {
-      const cards = await d.cards();
+    async card(session) {
+      const cards = await d.cards(session);
       assert.equal(cards.length, 1, JSON.stringify(cards));
       return cards[0];
     },
@@ -114,15 +128,27 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.deepEqual(Object.keys(card.proposal.look).sort(), ["color", "face", "shape"]);
   assert.equal(by(card.proposal.changes, "job").now, JOB, "the real job, not a summary of it");
   assert.equal(by(card.proposal.changes, "wakes").now, "Weekdays at 09:00");
+  const told = by(card.proposal.changes, "wake:0");
+  assert.deepEqual([told?.title, told?.now], ["Weekdays at 09:00", "Look at the board"], "what it's told each time, before the person says yes");
   assert.equal(by(card.proposal.changes, "personality").now, "Pragmatist");
   assert.ok(by(card.proposal.changes, "model").now && by(card.proposal.changes, "first").now);
 
-  // Nothing an agent has makes it: its tools, the routes, or the card's own answer.
+  // Nothing an agent has makes it: its tools, the routes, or the card's own answer. (`answer_ask`
+  // is for what a session it started asks: that one's proposal isn't its to answer either.)
+  await d.agentIn(CHILD, propose({ name: "Helper" }));
+  const childs = await d.card(CHILD);
+  const reason = "They want it";
+  for (const said of await d.agent(
+    ["answer_ask", { session: CHILD, ask: childs.id, reason, decision: "allow" }],
+    ["answer_ask", { session: CHILD, ask: childs.id, reason, answer: "Create" }],
+  )) {
+    assert.equal(said.isError, true, said.text);
+    assert.match(said.text, /doesn't ask prp_/, "refused for what it is, not for whose session it's in");
+  }
+  assert.equal((await d.card(CHILD)).id, childs.id, "it still waits for the person");
+  assert.deepEqual(d.bots(), []);
   const model = { providerID: "grok-cli", id: (await d.call("GET", "kuvo/models/offered", undefined, app)).json.models[0].id };
-  await d.agent(
-    ["answer_ask", { session: SESSION, ask: card.id, answer: "once" }],
-    propose({ wakes, personality: "pragmatist", answer: "once", create: true, do: "make" }),
-  );
+  await d.agent(propose({ wakes, personality: "pragmatist", answer: "once", create: true, do: "make" }));
   card = await d.card();
   const yes = { answer: "once", version: card.proposal.version };
   for (const headers of [{}, { "x-kuvo-from": "agent" }]) {
@@ -165,11 +191,19 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
     const alone = await d.call("DELETE", `kuvo/bots/${id}`, undefined, headers);
     assert.equal(alone.status, 403, alone.text);
   }
+  // Renamed while the card is open: it asks about the bot by the name it has now, and a yes to the
+  // old name isn't taken.
+  const before = await d.card();
+  assert.equal(before.title, "Ranger");
+  assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { name: "Harbor" }, app, 30000)).status, 200);
+  assert.equal((await d.yes(before)).status, 409);
   const deletion = await d.card();
+  assert.deepEqual([deletion.title, deletion.shown.title], ["Harbor", "Harbor"]);
   assert.deepEqual([deletion.proposal.destructive, deletion.proposal.accept], [true, "Delete Bot"]);
   assert.match(by(deletion.proposal.changes, "deletes").now, /conversation is deleted/);
   assert.equal((await d.answer(deletion, { answer: "reject", version: deletion.proposal.version })).status, 200);
   const kept = await d.record("Not deleted");
+  assert.equal(kept.title, "Harbor");
   assert.deepEqual(d.bots(), [id]);
   assert.equal((await d.answer(kept, { answer: "again" })).status, 200);
   const deleted = await d.yes(await d.card());
@@ -195,6 +229,45 @@ test("a Create cut short makes that same bot when it's pressed days later", { ti
   assert.equal(again.status, 200, again.text);
   assert.deepEqual(d.bots(), [id]);
   await d.record("Created.");
+  assert.equal((await d.begun(bot)).length, 1, "its job began once");
+});
+
+test("a Create cut short after the person changed the card finishes that bot, and only that one", { timeout: 180000 }, async t => {
+  const d = await desk(t);
+  await d.agent(propose());
+  const card = await d.card();
+  const file = path.join(d.box.home, "run/proposals", `${card.id}.json`);
+  // What's on disk while the bot is being made: what a box that stops then starts again from.
+  let kept;
+  const watching = setInterval(() => {
+    const now = fs.existsSync(file) && fs.readFileSync(file, "utf8");
+    if (now && !d.bots().length) kept = now;
+  }, 1);
+  const edited = { name: "Harbor", job: "Only read the board." };
+  const made = await d.answer(card, { answer: "once", version: card.proposal.version, edited });
+  clearInterval(watching);
+  assert.equal(made.status, 200, made.text);
+  const [id] = d.bots();
+  const bot = await d.bot(id);
+  await d.begun(bot);
+  await d.stop();
+  fs.writeFileSync(file, kept);
+  await d.start();
+
+  const again = await d.card();
+  assert.deepEqual([again.title, by(again.proposal.changes, "job").now], [edited.name, edited.job], "the card is what they said yes to");
+  assert.ok(again.proposal.accept && again.proposal.note);
+  const other = { name: "Lagoon", job: "Do something else." };
+  assert.notEqual((await d.answer(card, { answer: "once", version: card.proposal.version, edited: other })).status, 200);
+  assert.notEqual((await d.answer(again, { answer: "once", version: again.proposal.version, edited: other })).status, 200);
+  const [refused] = await d.agent(propose({ replaces: "Harbor", ...other }));
+  assert.equal(refused.isError, true, "nor does the agent put another in its place");
+  const finished = await d.yes(again);
+  assert.equal(finished.status, 200, finished.text);
+  assert.equal((await d.record("Created.")).title, "Harbor");
+  assert.deepEqual(d.bots(), [id]);
+  const now = await d.bot(id);
+  assert.deepEqual([now.name, now.jobDetails], [edited.name, edited.job]);
   assert.equal((await d.begun(bot)).length, 1, "its job began once");
 });
 
@@ -235,6 +308,12 @@ test("a bot is changed and paused at once, and the person can undo it until some
   assert.match(read.text, /personality: Mentor\n[^]*paused[^]*wake-up: Every day at [^]*job: Only read the board\./);
 
   assert.equal((await d.answer(step, { answer: "undo" }, {})).status, 403, "the person's, not an agent's");
+  // The route keeps no Undo, so it isn't an agent's.
+  for (const headers of [{}, { "x-kuvo-from": "agent" }]) {
+    const around = await d.call("PATCH", `kuvo/bots/${id}`, { name: "Around" }, headers, 30000);
+    assert.equal(around.status, 403, around.text);
+  }
+  assert.equal((await d.bot(id)).name, "Ranger");
   await d.restart();
   const undone = await d.answer(step, { answer: "undo" });
   assert.equal(undone.status, 200, undone.text);
@@ -250,6 +329,46 @@ test("a bot is changed and paused at once, and the person can undo it until some
   const late = await d.answer(second, { answer: "undo" });
   assert.equal(late.status, 409, late.text);
   assert.equal((await d.bot(id)).name, "Mine");
+});
+
+test("Undo takes back only what the agent changed, whatever the person changes at the same moment", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  await d.agent(propose());
+  assert.equal((await d.yes(await d.card())).status, 200);
+  await d.record("Created.");
+  const [id] = d.bots();
+  const rename = name => d.call("PATCH", `kuvo/bots/${id}`, { name }, app, 30000);
+
+  // The person's new name is on its way when the agent changes the job.
+  const begins = d.turnBegins();
+  let letGo = holdChanges(d.box, id);
+  const mine = rename("Mine");
+  await pause(500);
+  const agents = d.agent(["bot_change", { bot: id, job: "Only read the board." }]);
+  await begins();
+  await pause(1500);
+  letGo();
+  assert.equal((await mine).status, 200);
+  const [changed] = await agents;
+  assert.equal(changed.isError, false, changed.text);
+  const step = await d.step();
+  assert.deepEqual(step.changes.map(change => change.key), ["job"]);
+  assert.equal((await d.answer(step, { answer: "undo" })).status, 200);
+  let bot = await d.bot(id);
+  assert.deepEqual([bot.name, bot.jobDetails], ["Mine", JOB]);
+
+  // And when the person takes back the agent's name.
+  await d.agent(["bot_change", { bot: id, name: "Ranger" }]);
+  const second = await d.step();
+  letGo = holdChanges(d.box, id);
+  const theirs = rename("Harbor");
+  await pause(500);
+  const undone = d.answer(second, { answer: "undo" });
+  await pause(1000);
+  letGo();
+  assert.equal((await theirs).status, 200);
+  assert.equal((await undone).status, 409);
+  assert.equal((await d.bot(id)).name, "Harbor");
 });
 
 /** Another of the person's computers, joined to `d`'s through the relay. */

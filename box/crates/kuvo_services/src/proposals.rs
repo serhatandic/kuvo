@@ -64,9 +64,19 @@ pub trait ProposalKind: Send + Sync {
     }
 }
 
+/// A proposal's title, and what's said once it's turned down (as in `Draft`).
+#[derive(Clone, Debug, Default)]
+pub struct Named {
+    pub title: String,
+    pub declined: String,
+    pub declined_words: String,
+}
+
 /// What a card shows of its proposal.
 #[derive(Clone, Debug, Default)]
 pub struct View {
+    /// How it's called now, where what it's about has changed since it was proposed.
+    pub named: Option<Named>,
     /// What it is or where it goes, in a line under the title ("New skill").
     pub line: Option<String>,
     /// A bot's face (`{color, shape, face}`).
@@ -136,6 +146,27 @@ pub struct Answer {
     pub base: String,
     /// Their own request.
     pub request: DispatchRequest,
+    pub keep: Keep,
+}
+
+/// Where a kind keeps what it's about to carry out, before it does: cut short, the card is that
+/// from then on, and only that is carried out when it's answered again.
+pub struct Keep {
+    proposals: Proposals,
+    id: String,
+    revision: String,
+}
+
+impl Keep {
+    /// This payload in place of the proposal's own, on disk before it returns.
+    pub fn payload(&self, payload: Value) -> Result<(), Refusal> {
+        let unsaved = |error: std::io::Error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Your answer couldn't be kept, so nothing was done: {error}"));
+        let _writing = self.proposals.0.writing.lock().expect("proposals");
+        let mut record = self.proposals.open().into_iter().find(|record| record.id == self.id && record.revision == self.revision)
+            .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, GONE))?;
+        record.payload = payload;
+        self.proposals.write(&record).map_err(unsaved)
+    }
 }
 
 /// What came of it.
@@ -225,6 +256,14 @@ struct Record {
     payload: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answered: Option<Answered>,
+}
+
+impl Record {
+    fn named(&mut self, view: &View) {
+        if let Some(Named { title, declined, declined_words }) = view.named.clone() {
+            (self.title, self.declined, self.declined_words) = (title, declined, declined_words);
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -392,13 +431,8 @@ impl Proposals {
         if let Some(open) = done.open { shown["open"] = json!(open); }
         let _writing = self.0.writing.lock().expect("proposals");
         let old = u64::try_from(now_ms() - REOPEN_FOR).unwrap_or_default();
-        for name in kuvo_store::files::list_of(&self.0.folder) {
-            let file = self.0.folder.join(&name);
-            if name.to_str().is_some_and(|name| name.starts_with("und_"))
-                && kuvo_store::files::read_json::<Record>(&file).ok().flatten().is_some_and(|kept| kept.version == VERSION && kept.at < old)
-            {
-                let _ = std::fs::remove_file(file);
-            }
+        for (file, _) in self.undos().into_iter().filter(|(_, kept)| kept.at < old) {
+            let _ = std::fs::remove_file(file);
         }
         self.keep(&format!("und_{tail}.json"), &record).map_err(|error| format!("Couldn't keep how to undo it: {error}"))?;
         Ok(kept_card(&record, &view, shown))
@@ -441,8 +475,9 @@ impl Proposals {
     /// The open proposals of `sessions`, as their cards.
     pub async fn cards(&self, sessions: &[String]) -> Vec<ExternalAsk> {
         let mut cards = Vec::new();
-        for record in self.open().into_iter().filter(|record| sessions.contains(&record.session)) {
+        for mut record in self.open().into_iter().filter(|record| sessions.contains(&record.session)) {
             let view = self.view(&record).await;
+            if let Ok(view) = &view { record.named(view); }
             match serde_json::from_value(card(&record, view)) {
                 Ok(card) => cards.push(ExternalAsk { at: record.at, card: ExternalCard::Proposal(card) }),
                 Err(error) => eprintln!("A proposal's card couldn't be made: {error}"),
@@ -492,6 +527,7 @@ impl Proposals {
                 return Err(stale());
             }
             let view = self.view(&record).await.unwrap_or_default();
+            record.named(&view);
             Answered {
                 accepted: false,
                 line: record.declined.clone(),
@@ -521,7 +557,8 @@ impl Proposals {
                 }
             }
             let base = view.base.clone();
-            let done = kind.apply(&record.payload, Answer { edited, base, request }).await.inspect_err(|_| self.changed())?;
+            let keep = Keep { proposals: self.clone(), id: record.id.clone(), revision: record.revision.clone() };
+            let done = kind.apply(&record.payload, Answer { edited, base, request, keep }).await.inspect_err(|_| self.changed())?;
             let mut shown = json!({ "words": done.words });
             if let Some(open) = done.open { shown["open"] = json!(open); }
             if let Some(title) = done.title { record.title = title; }
@@ -576,6 +613,7 @@ impl Proposals {
             // (Answered, proposed again or gone meanwhile.)
             let Some(mut record) = self.open().into_iter().find(|now| now.id == record.id && now.revision == record.revision) else { continue };
             ended = true;
+            record.named(&view);
             if record.quiet {
                 self.remove(&record.id);
                 continue;
@@ -607,8 +645,9 @@ impl Proposals {
 
     /// What an open one asks, said without its card.
     pub async fn asks(&self, id: &str) -> Option<String> {
-        let record = self.open().into_iter().find(|record| record.id == id)?;
+        let mut record = self.open().into_iter().find(|record| record.id == id)?;
         let view = self.view(&record).await.unwrap_or_default();
+        record.named(&view);
         Some(view.notice.or(view.asks.map(|(asks, _)| asks)).unwrap_or(record.title))
     }
 
@@ -628,6 +667,9 @@ impl Proposals {
             let _writing = self.0.writing.lock().expect("proposals");
             for record in self.kept().iter().filter(|record| theirs(record)) {
                 self.remove(&record.id);
+            }
+            for (file, record) in self.undos() {
+                if theirs(&record) { let _ = std::fs::remove_file(file); }
             }
         }
         self.changed();
@@ -660,6 +702,18 @@ impl Proposals {
             .collect();
         kept.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
         kept
+    }
+
+    /// What can still be taken back, and its file.
+    fn undos(&self) -> Vec<(PathBuf, Record)> {
+        kuvo_store::files::list_of(&self.0.folder).into_iter()
+            .filter(|name| name.to_str().is_some_and(|name| name.starts_with("und_") && name.ends_with(".json")))
+            .filter_map(|name| {
+                let file = self.0.folder.join(name);
+                let record = kuvo_store::files::read_json::<Record>(&file).ok().flatten()?;
+                (record.version == VERSION).then_some((file, record))
+            })
+            .collect()
     }
 
     fn open(&self) -> Vec<Record> {
