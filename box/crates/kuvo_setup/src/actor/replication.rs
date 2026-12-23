@@ -129,7 +129,8 @@ impl Owner {
     }
 
     /// (Chief's report and decision never hold up the lease: a failure is retried next tick.)
-    async fn primary_bot_tick(&mut self) {
+    pub(super) async fn primary_bot_tick(&mut self) {
+        self.primary_bot_dirty = false;
         if let Err(error) = self.primary_bot_work().await {
             eprintln!("checking the setup's Chief: {error}");
         }
