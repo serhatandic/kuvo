@@ -886,6 +886,7 @@ pub async fn run(
     kuvo_keeper::note_startup(home, generation, "Restoring Marketplace integrations and skills");
     let skill_notices = kuvo_work::notices::Notices::new(home);
     let skill_notices_told = skill_notices.clone();
+    let looked_told = skill_notices.clone();
     let resident_marketplace = kuvo_services::marketplace::ResidentMarketplace::start(
         &mut routes,
         home,
@@ -912,6 +913,17 @@ pub async fn run(
                 data,
                 ..Default::default()
             })
+        }),
+        Arc::new(move |notice: kuvo_services::marketplace::LookedNotice| {
+            let mut data = serde_json::Map::new();
+            data.insert("open".into(), serde_json::json!(notice.open));
+            looked_told.tell(kuvo_work::notices::Notice {
+                title: notice.title,
+                body: Some(notice.body),
+                category: "skill-found".into(),
+                data,
+                ..Default::default()
+            });
         }),
     )
     .await;

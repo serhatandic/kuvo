@@ -87,7 +87,7 @@ type Panel = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 /// from before and one away, and where Cloudflare and the others stand in each step.
 fn market_fleet(stand_in: &StandIn, step: &str) {
     use kuvo::stand_in::marketplace::Layout;
-    stand_in.marketplace_fleet(if step == "9-one" { Layout::One } else { Layout::Five });
+    stand_in.marketplace_fleet(if matches!(step, "9-one" | "10-token") { Layout::One } else { Layout::Five });
     if step != "1-add" {
         stand_in.marketplace_cloudflare();
     }
@@ -1953,6 +1953,49 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-look-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-look-looking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-look-wait", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-wait-row", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-wait-row-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-collections", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-collections-narrow", width: 820., height: 1900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-offer", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-checking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-checked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-update", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-update", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-deleted", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-removed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-restored", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-offer", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-public", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-waiting", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-connected", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-needs", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-command", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-on", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-chosen", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-partly", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-service-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-command-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-update-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-key-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-app-waiting-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-import-chosen-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-deleted-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-look-skill-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-look-list-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // #5737: Integrations as its list stands with the main computer: confirmed, being checked, the
@@ -6749,7 +6792,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1339);
+    assert_eq!(screens(&[]).count(), 1382);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -7168,9 +7211,16 @@ fn main() -> anyhow::Result<()> {
             _ if screen.slug.starts_with("market-") => {
                 use kuvo::stand_in::marketplace::Sample;
                 stand_in.marketplace_sample(if screen.slug == "market-empty" { Sample::Fresh } else { Sample::InUse });
-                stand_in.marketplace_older(screen.slug == "market-older");
+                stand_in.marketplace_older(screen.slug == "market-older" || screen.slug.starts_with("market-add-"));
                 if screen.slug == "market-late" {
                     stand_in.marketplace_list_state(Some("unanswered"));
+                }
+                match screen.slug.trim_start_matches("market-page-").trim_end_matches("-narrow") {
+                    "skill-update" | "update" => stand_in.marketplace_skill_update("pr-checklist"),
+                    "import-partly" => stand_in.marketplace_import_fail_on(Some("release")),
+                    "import-none" => stand_in.marketplace_import_empty(true),
+                    "import-failed" => stand_in.marketplace_import_fails(true),
+                    _ => {}
                 }
                 if let Some(step) = screen.slug.strip_prefix("market-fleet-") {
                     market_fleet(&stand_in, step);
@@ -8903,7 +8953,7 @@ fn main() -> anyhow::Result<()> {
                 shell.pty_exit("pty_1", 0);
                 cx.run_until_parked();
             }
-            if screen.slug.starts_with("market-look-") {
+            if ["market-look-", "market-page-", "market-add-"].iter().any(|states| screen.slug.starts_with(states)) {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
                     workspace.read(cx).marketplace().clone().update(cx, |view, cx| view.sample_next(screen.slug, window, cx));
@@ -9435,7 +9485,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             // (The rows' shapes come only once a read is slow.)
-            if screen.slug == "market-loading" {
+            if screen.slug == "market-loading" || screen.slug.starts_with("market-page-") && screen.slug.ends_with("-loading") {
                 cx.advance_clock(std::time::Duration::from_millis(250));
             }
             if screen.slug=="settings-vault-topic-unanswered" {

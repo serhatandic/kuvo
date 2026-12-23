@@ -96,7 +96,7 @@ fn one_you_have_opens_and_one_whose_name_is_taken_is_added_under_another(cx: &mu
     paste(cx, "have");
     assert!(shown(cx, "market-found-open") && !shown(cx, "market-found-add"));
     click(cx, "market-found-open");
-    assert!(shown(cx, "market-skill-sheet"));
+    assert!(shown(cx, "market-skill-page"));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     paste(cx, "clash");
@@ -171,23 +171,27 @@ fn one_too_large_says_so_and_offers_nothing_to_add(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_service_and_a_command_go_on_to_adding_them(cx: &mut TestAppContext) {
-    let (_, _, cx) = open(cx);
-    // One Kuvo knows opens as from its row.
+fn a_service_and_a_command_are_added_where_they_were_pasted(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx);
+    let added = |stand_in: &StandIn| bodies(stand_in, "kuvo/marketplace/apps/custom").into_iter().filter(|body| body["check"] == json!(false)).collect::<Vec<_>>();
+    // One Kuvo knows is its own page, as from its row.
     paste(cx, "known");
     click(cx, "market-found-service");
-    assert!(shown(cx, "market-app-sheet"));
+    assert!(shown(cx, "market-app-page"));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    // Another, and a command, are added from what was pasted: not typed again.
+    // Another, and a command, are added right under the field: not typed again.
     paste(cx, "service");
-    click(cx, "market-found-service");
-    assert!(shown(cx, "market-add-sheet") && shown(cx, "market-add-web"));
-    click(cx, "market-sheet-close");
+    assert!(shown(cx, "market-add-form") && shown(cx, "market-api-key") && added(&stand_in).is_empty());
+    click(cx, "market-add-submit");
+    assert_eq!(added(&stand_in)[0]["input"], json!(looks::typed("market-look-service").unwrap()));
     paste(cx, "command");
-    assert!(shown(cx, "market-found-runs"), "what it runs is shown before anything runs");
-    click(cx, "market-found-command");
-    assert!(shown(cx, "market-add-sheet") && shown(cx, "market-add-local"));
+    assert!(shown(cx, "market-found-runs") && shown(cx, "market-runs-on-here-key"), "what runs, and where, before anything runs");
+    click(cx, "market-runs-on-mini-key");
+    click(cx, "market-add-submit");
+    let sent = added(&stand_in);
+    assert_eq!((sent.len(), sent[1]["computer"].clone()), (2, json!("mini-key")));
+    assert!(shown(cx, "market-found-added") && shown(cx, "market-found-try") && !shown(cx, "market-add-submit"));
 }
 
 #[gpui::test]
@@ -207,10 +211,36 @@ fn nothing_there_says_what_would_work_and_a_failure_can_be_tried_again(cx: &mut 
     cx.run_until_parked();
     assert_eq!(bodies(&stand_in, LOOK).len(), asked + 1);
     assert!(shown(cx, "market-found-wait"), "still waiting, said the same way");
-    // Escape: the page again, with nothing in the field.
+    // Escape: the page again, with nothing in the field, and the link first among the skills.
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(shown(cx, "market-tabs") && !shown(cx, "market-found"));
+    assert!(shown(cx, "market-item-wait:waits") && shown(cx, "market-stop-wait:waits"));
+    // Its row opens it where it was, and Stop lets go of it.
+    click(cx, "market-item-wait:waits");
+    assert!(shown(cx, "market-found-wait"));
+    click(cx, "market-found-stop");
+    assert!(shown(cx, "market-tabs") && !shown(cx, "market-item-wait:waits"));
+    paste(cx, "wait");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    click(cx, "market-stop-wait:waits");
+    assert!(!shown(cx, "market-item-wait:waits"));
+    assert_eq!(bodies(&stand_in, "kuvo/marketplace/look/stop").len(), 2);
+}
+
+/// Other people's collections close Browse: pressing one looks at its link, and Clear leads back.
+#[gpui::test]
+fn a_collection_by_others_opens_as_its_link_would(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx);
+    click(cx, "market-tab-browse");
+    click(cx, "market-item-collection:northlight/skills");
+    assert!(shown(cx, "market-found"));
+    assert_eq!(bodies(&stand_in, LOOK).last().unwrap()["text"], "https://github.com/northlight/skills");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).half()), kuvo::marketplace::Half::Browse);
+    assert!(shown(cx, "market-item-collection:northlight/skills"));
 }
 
 /// A link typed by hand is looked at from its text as it's typed, and followed only once typing

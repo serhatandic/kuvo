@@ -107,7 +107,8 @@ pub struct Open {
     /// A Work Queue item, by its id (`item=`): items are every computer's, so none is named.
     pub item: Option<String>,
     /// A named page on that computer, e.g. `"bot-import"` for Bring Your Bots Over or
-    /// `"marketplace-skills"` for the Marketplace, at what you have.
+    /// `"marketplace-skills"` for the Marketplace, at what you have; `look:<text>` opens it on
+    /// what that text leads to.
     pub open: Option<String>,
 }
 
@@ -120,6 +121,8 @@ pub(crate) enum Destination<'a> {
     Usage { row: &'a str, computer: &'a str, account: &'a str },
     Import,
     MarketplaceSkills,
+    /// The Marketplace, on what this text leads to.
+    Look(&'a str),
 }
 
 impl Open {
@@ -141,6 +144,7 @@ impl Open {
         match target.split_once(':') {
             Some(("group", id)) if !id.is_empty() => Some(Group(id)),
             Some(("item", id)) if !id.is_empty() => Some(Item(id)),
+            Some(("look", text)) if !text.is_empty() => Some(Look(text)),
             Some(("usage", plan)) => {
                 let (row, fallback) = plan.split_once('|')?;
                 let (computer, account) = fallback.split_once('|')?;

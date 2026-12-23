@@ -90,7 +90,7 @@ fn whose(item: &Value) -> Option<String> {
     }
 }
 
-fn skill(item: &Value) -> Value {
+pub(super) fn skill(item: &Value) -> Value {
     let id = str_at(item, "id");
     let kuvos = opt(item, "origin") == Some("catalog") || item["location"] == "Built in";
     let mut row = json!({
@@ -125,8 +125,9 @@ fn section(id: &str, title: &str, line: &str, mut rows: Vec<Value>, items: &Hash
     json!({ "id": id, "title": title, "line": line, "rows": rows })
 }
 
-/// `apps` and `skills`: the areas' items before anything filters them.
-pub(super) fn page(apps: &[Value], skills: &[Value], list: &list_state::ListState) -> Value {
+/// `apps` and `skills`: the areas' items before anything filters them. `waits`: what's still
+/// looked for, over the skills that are there.
+pub(super) fn page(apps: &[Value], skills: &[Value], list: &list_state::ListState, waits: Vec<Value>) -> Value {
     let known = list.confirmed();
     let items: HashMap<String, Value> = apps.iter().chain(skills).map(|i| (str_at(i, "id").to_owned(), i.clone())).collect();
     let had = |item: &&Value| item["installed"] == true;
@@ -158,6 +159,8 @@ pub(super) fn page(apps: &[Value], skills: &[Value], list: &list_state::ListStat
             section("kuvo-skills", "Skills by Kuvo", "Short and general, for every agent", skills.iter().filter(|i| !had(i)).map(new_skill).collect(), &items),
         ],
     });
+    if let Some(rows) = page["yours"][1]["rows"].as_array_mut() { rows.splice(0..0, waits); }
+    if let Some(browse) = page["browse"].as_array_mut() { browse.push(collections::section()); }
     if let Some(late) = list.late() { page["late"] = json!(late); }
     page
 }

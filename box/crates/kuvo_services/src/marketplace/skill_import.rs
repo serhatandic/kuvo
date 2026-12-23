@@ -669,15 +669,9 @@ impl MarketplaceService {
                     );
                 }
                 (false, Some("keepBoth")) => alternative_name(&name, agent_id, &reserved),
-                (false, _) => {
-                    if reserved.contains(&name) {
-                        return refshape(
-                            409,
-                            &format!("Two chosen skills are named {name}. Rename or skip one of them."),
-                        );
-                    }
-                    name.clone()
-                }
+                // (Two agents each have one by this name: both come, the second named after its agent.)
+                (false, _) if reserved.contains(&name) => alternative_name(&name, agent_id, &reserved),
+                (false, _) => name.clone(),
             };
             if reserved.contains(&target) || std::fs::symlink_metadata(self.skills.skills_dir.join(&target)).is_ok() {
                 return refshape(409, &format!("A skill named {target} already exists in Kuvo."));
@@ -1284,7 +1278,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_picks_with_the_same_name_are_refused() {
+    async fn two_picks_with_the_same_name_are_both_added_under_names_of_their_own() {
         let tmp = tempfile::tempdir().unwrap();
         let svc = service(tmp.path());
         assert_eq!(
@@ -1293,10 +1287,10 @@ mod tests {
                 .0,
             200
         );
-        // Keep Both would rename the first to frontend-design-cursor; the second already has that name.
+        // Keep Both renames the first to frontend-design-cursor, the name the second already has.
         write_skill(&tmp.path().join("home/.cursor/skills/frontend-design"), "frontend-design", "First", &[]);
         write_skill(&tmp.path().join("home/.cursor/skills/frontend-design-cursor"), "frontend-design-cursor", "Second", &[]);
-        let (status, refused) = apply(
+        let (status, done) = apply(
             &svc,
             json!({ "picks": [
                 { "agent": "cursor", "skill": "frontend-design", "choice": "keepBoth" },
@@ -1304,11 +1298,11 @@ mod tests {
             ] }),
         )
         .await;
-        assert_eq!(status, 409, "{refused}");
-        assert_eq!(refused["message"], "Two chosen skills are named frontend-design-cursor. Rename or skip one of them.");
-        let state = svc.installations.read().unwrap();
-        assert_eq!(state.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["frontend-design"]);
-        assert!(!tmp.path().join("box/config/opencode/skills/frontend-design-cursor").exists());
+        assert_eq!(status, 200, "{done}");
+        let names: Vec<&str> = done["copied"].as_array().unwrap().iter().map(|copied| copied["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["frontend-design-cursor", "frontend-design-cursor-cursor"]);
+        let kept = |name: &str| std::fs::read_to_string(tmp.path().join(format!("box/config/opencode/skills/{name}/SKILL.md"))).unwrap();
+        assert!(kept("frontend-design-cursor").contains("First") && kept("frontend-design-cursor-cursor").contains("Second"));
     }
 
     #[tokio::test]

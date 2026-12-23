@@ -85,7 +85,7 @@ pub(crate) fn plain_title(name: &str) -> String {
     letters.next().map(|first| first.to_uppercase().collect::<String>() + letters.as_str()).unwrap_or_default()
 }
 
-fn is_script(path: &str) -> bool {
+pub(crate) fn is_script(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, end)| ["sh", "bash", "zsh", "py", "js", "mjs", "cjs", "ts", "rb", "pl", "ps1", "bat", "cmd"].contains(&end.to_ascii_lowercase().as_str()))
 }
 

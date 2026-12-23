@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::bots::Bots;
 
+mod about;
 mod editor;
 mod fleet;
 pub(crate) mod import;
@@ -80,6 +81,8 @@ pub struct Market {
     pub(super) older: bool,
     /// The skill whose adding fails, as one GitHub doesn't answer for does.
     pub(super) look_fails_on: Option<String>,
+    /// Links GitHub makes this computer wait for, as Yours lists them.
+    pub waits: Vec<Value>,
 }
 
 impl Default for Market {
@@ -112,6 +115,7 @@ impl Default for Market {
             import_fail_on: None,
             older: false,
             look_fails_on: None,
+            waits: Vec::new(),
             next: 1,
         }
     }
@@ -189,7 +193,7 @@ impl Market {
         self.skills.push(json!({
             "id": "pr-checklist", "title": "pr-checklist", "summary": "Walk a diff for edge cases, error handling, missing tests and regressions.",
             "category": "Your skills", "origin": "github", "source": { "repository": "acme/agent-skills", "path": "pr-checklist", "commit": "3f2c9a1d0b7e" },
-            "files": [file("SKILL.md", &skill_md("pr-checklist", "Walk a diff for edge cases, error handling, missing tests and regressions.", PR_CHECKLIST))],
+            "files": [file("SKILL.md", &skill_md("pr-checklist", "Walk a diff for edge cases, error handling, missing tests and regressions.", PR_CHECKLIST)), file("examples/review-template.md", "## What I checked\n\n- Edge cases:\n- Errors:\n- Tests:\n- Regressions:\n")],
         }));
         self.skills.push(json!({
             "id": "release", "title": "release", "summary": "Write release notes from the commits since the last tag.", "category": "Your skills", "origin": "local",
@@ -208,7 +212,7 @@ impl Market {
         }));
         self.found.push(json!({ "id": "pdf", "title": "pdf", "summary": "Read, fill and merge PDF files.", "category": "Your skills", "origin": "found", "location": "~/.claude/skills/pdf" }));
         self.disabled.insert("pdf".into());
-        self.deleted.push(json!({ "id": "1794600000000-meeting-notes", "title": "meeting-notes", "summary": "Turn a meeting transcript into decisions and next steps." }));
+        self.deleted.push(json!({ "id": "meeting-notes-1794600000", "title": "meeting-notes", "summary": "Turn a meeting transcript into decisions and next steps." }));
         self.other = Some(("mini-key".into(), "Studio Mini".into()));
         self.locals.push(json!({ "computer": "here-key", "server": "filesystem", "transport": "local", "connection": "running", "words": "Running", "tone": "good" }));
         self.locals.push(json!({ "computer": "mini-key", "server": "postgres", "transport": "local", "connection": "running", "words": "Running", "tone": "good" }));
@@ -282,7 +286,8 @@ impl Market {
             "id": format!("local:{computer}:{server}"), "title": server, "category": "", "summary": "",
             "kind": "local", "transport": local["transport"], "origin": "custom", "installed": true, "added": true,
             "connection": local["connection"], "status": { "words": local["words"], "tone": local["tone"] },
-            "actions": [{ "id": "remove", "title": "Remove", "style": "destructive" }],
+            "actions": [{ "id": "remove", "title": "Remove", "style": "destructive", "confirm": {
+                "title": format!("Remove {server}?"), "body": format!("Agents on {} can’t reach it any more.", self.computer_name(computer, here).unwrap_or_default()), "button": "Remove" } }],
             "server": server, "computer": computer, "computerName": self.computer_name(computer, here).unwrap_or_default(),
         })
     }
@@ -457,9 +462,9 @@ impl Market {
                 }
             }
             let removed = if vault {
-                "It's removed from all your computers. Agents can't use it until you add it again."
+                "Agents can’t reach it any more, on any computer."
             } else {
-                "It's removed from all your computers, with each computer's sign-in. Agents can't use it until you add it again."
+                "Agents can’t reach it any more, on any computer. The sign-in is deleted."
             };
             actions.push(json!({ "id": "remove", "title": "Remove from All Computers", "style": "destructive", "confirm": {
                 "title": format!("Remove {}?", app["title"].as_str().unwrap_or_default()),
@@ -730,6 +735,13 @@ impl Market {
         card["readAgainIn"] = json!(if state == "checking" { 1000 } else { 5000 });
     }
 
+    /// An integration's details, with what its page says (a newer box does).
+    fn told(&self, card: &mut Value) {
+        if !self.older {
+            card["about"] = about::integration(card);
+        }
+    }
+
     fn skill_details(&self, id: &str, name: &str) -> Option<Value> {
         let mine = self.skills.iter().find(|skill| skill["id"] == json!(id)).cloned();
         let listed = self.catalog_skill(id);
@@ -746,6 +758,7 @@ impl Market {
         }
         shown.as_object_mut().map(|skill| (skill.remove("onlyHere"), skill.remove("ownHere")));
         shown["installed"] = json!(mine.is_some());
+        if mine.is_some() { shown["enabled"] = json!(!self.disabled.contains(id)); }
         if shown["revision"].is_null() { shown["revision"] = json!(format!("rev-{id}")); }
         if let Some(available) = self.updates.get(id) {
             shown["available"] = available.clone();
@@ -756,7 +769,7 @@ impl Market {
             None => json!([{ "id": "add", "title": "Install Skill" }]),
             Some(skill) => {
                 let mut actions = vec![json!({ "id": "remove", "title": "Remove", "style": "destructive", "confirm": {
-                    "title": format!("Remove {}?", skill["title"].as_str().unwrap_or(id)), "body": "It's removed from all your computers. You can install it again later.", "button": "Remove" } })];
+                    "title": format!("Remove {}?", skill["title"].as_str().unwrap_or(id)), "body": if skill["origin"] == json!("catalog") { "No agent uses it any more, on any computer. You can add it again from Browse." } else { "No agent uses it any more, on any computer. You can restore it for 30 days." }, "button": "Remove" } })];
                 if skill.get("source").is_some_and(Value::is_object) {
                     actions.push(json!({ "id": "update-preview", "title": "Check for Update" }));
                 } else if skill["origin"] != json!("catalog") {
@@ -764,13 +777,13 @@ impl Market {
                     let body = text.splitn(3, "---").nth(2).unwrap_or_default().trim().to_owned();
                     actions.push(json!({ "id": "edit", "title": "Edit", "form": edit_form(skill["title"].as_str().unwrap_or(id), skill["summary"].as_str().unwrap_or_default(), &body) }));
                 }
-                if skill["origin"] == json!("local") {
-                    actions[0]["title"] = json!("Delete");
-                    actions[0]["confirm"] = json!({ "title": format!("Delete {id}?"), "body": "Its folder, with anything else in it, is kept for 30 days in Recently Deleted, where you can restore it.", "button": "Delete" });
-                }
                 json!(actions)
             }
         };
+        if !self.older {
+            shown["about"] = about::skill(&shown);
+            about::update(&mut shown);
+        }
         Some(shown)
     }
 
@@ -829,7 +842,7 @@ impl Market {
                             let mut value = json!({
                                 "id": skill.name,
                                 "name": skill.name,
-                                "description": "",
+                                "description": import::description(skill.name),
                                 "synced": skill.synced,
                                 "clash": clash,
                             });
@@ -923,7 +936,15 @@ impl Market {
         let missing = || json_answer(404, json!({ "message": "There’s no Marketplace item here." }));
         match (method, parts.as_slice()) {
             ("GET", []) => json_answer(200, self.browse(query, name)),
-            ("POST", ["look"]) if !self.older => json_answer(200, self.look(body, name)),
+            ("POST", ["look"]) if !self.older => {
+                let answer = self.look(body, name);
+                self.keep_wait(body, &answer);
+                json_answer(200, answer)
+            }
+            ("POST", ["look", "stop"]) if !self.older => {
+                self.waits.retain(|wait| wait["look"] != body["text"]);
+                json_answer(200, json!({}))
+            }
             ("POST", ["look", "add"]) if !self.older => {
                 let done = self.look_add(body);
                 json_answer(200, done)
@@ -940,7 +961,11 @@ impl Market {
             }
             ("GET", ["apps", id]) if id.starts_with("local:") => {
                 match self.locals.iter().find(|local| format!("local:{}:{}", local["computer"].as_str().unwrap_or_default(), local["server"].as_str().unwrap_or_default()) == *id) {
-                    Some(local) => json_answer(200, self.local_card(local, name)),
+                    Some(local) => {
+                        let mut card = self.local_card(local, name);
+                        self.told(&mut card);
+                        json_answer(200, card)
+                    }
                     None => missing(),
                 }
             }
@@ -958,12 +983,14 @@ impl Market {
                     if let Some(computer) = query("computer") {
                         fleet::focus_card(&mut card, &computer);
                     }
+                    self.told(&mut card);
                     json_answer(200, card)
                 }
                 None => match self.catalog_app(id) {
                     Some(app) => {
                         let mut card = self.app_card(&app, false, false, true);
                         self.not_known(&mut card);
+                        self.told(&mut card);
                         json_answer(200, card)
                     }
                     None => missing(),
@@ -1122,6 +1149,16 @@ impl Market {
                 let (status, value) = self.preview(body);
                 json_answer(status, value)
             }
+            ("POST", ["skills", id, "update-preview"]) => {
+                let Some(skill) = self.skills.iter().find(|each| each["id"] == json!(id)) else { return missing() };
+                if self.look_fails_on.as_deref() == Some(*id) {
+                    return json_answer(502, json!({ "message": "GitHub didn’t answer. Try again." }));
+                }
+                let mut shown = json!({ "id": id, "name": skill["title"], "description": skill["summary"], "origin": skill["origin"], "source": skill["source"], "installed": true });
+                shown["revision"] = json!(format!("rev-{id}"));
+                let staged = self.updates.get(*id).and_then(|update| update["preview"].as_str().map(str::to_owned));
+                json_answer(200, json!({ "preview": staged.clone().unwrap_or_else(|| format!("preview-same-{id}")), "skill": shown, "installed": true, "files": [], "action": { "id": "install", "title": "Update" }, "current": staged.is_none() }))
+            }
             ("POST", ["skills", "install"]) => {
                 let Some(preview) = body["preview"].as_str().and_then(|id| self.previews.remove(id)) else {
                     return json_answer(400, json!({ "message": "Preview the skill again first." }));
@@ -1223,8 +1260,8 @@ impl Market {
             ("DELETE", ["skills", id]) => {
                 let Some(at) = self.skills.iter().position(|each| each["id"] == json!(id)) else { return missing() };
                 let skill = self.skills.remove(at);
-                if skill["origin"] == json!("local") {
-                    self.deleted.push(json!({ "id": format!("{}-{id}", now as u64), "title": id, "summary": skill["summary"] }));
+                if skill["origin"] != json!("catalog") {
+                    self.deleted.push(json!({ "id": format!("{id}-{}", now as u64 / 1000), "title": id, "summary": skill["summary"] }));
                 }
                 json_answer(200, json!({ "installed": false }))
             }

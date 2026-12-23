@@ -8,6 +8,7 @@ use crate::skills::{
     store::{SkillFailureReason, SkillPackage},
     web,
 };
+use super::super::waits::{Outcome, Wait};
 use url::Url;
 
 /// How many skills one Add takes, and how many are downloaded at a time.
@@ -53,15 +54,6 @@ pub(super) fn first_sentence(text: &str) -> String {
 
 fn count(n: usize, one: &str, many: &str) -> String { if n == 1 { format!("1 {one}") } else { format!("{n} {many}") } }
 
-fn inside(offer: &Offer) -> Option<String> {
-    (offer.files > 0).then(|| {
-        let mut words = count(offer.files, "file", "files");
-        if offer.scripts > 0 { words.push_str(&format!(", {}", count(offer.scripts, "script", "scripts"))); }
-        if offer.size >= 1024 * 1024 { words.push_str(&format!(", {}", crate::skills::store::megabytes(offer.size))); }
-        words
-    })
-}
-
 /// A service's address, told from any page's by how it's written.
 fn like_a_service(url: &Url) -> bool {
     url.host_str().is_some_and(|h| h.starts_with("mcp.")) || url.path().trim_end_matches('/').rsplit('/').next().is_some_and(|last| matches!(last, "mcp" | "sse"))
@@ -98,10 +90,35 @@ impl MarketplaceService {
             Ok(look) => look,
             Err(e) => {
                 let url = match what { Pasted::Page(url) | Pasted::Zip(url) => Some(url.to_string()), Pasted::Repository(place) => Some(format!("https://github.com/{}", place.id())), Pasted::Owner(owner) => Some(format!("https://github.com/{owner}")), _ => None };
-                return (200, unfound(e, url, text));
+                let card = unfound(e, url, text);
+                match card["until"].as_i64() {
+                    // Looked at again then, whether or not this page is still open.
+                    Some(until) => self.waits.wait(text, str_at(&card, "title"), opt(&card, "picture").map(str::to_owned), until, kuvo_store::now_ms()),
+                    None if card["kind"] == "nothing" => { self.waits.done(text); }
+                    None => {}
+                }
+                return (200, card);
             }
         };
+        self.waits.done(text);
         (200, self.look_card(request, look).await)
+    }
+
+    /// What was waited for, looked at with nobody there: what to tell, and nothing is added.
+    pub(in crate::marketplace) async fn look_later(&self, wait: Wait) -> Outcome {
+        match self.skill_library.look(&wait.text, &self.account_home).await {
+            Ok(Look { found: Found::Skills { offers, .. }, .. }) => match offers.as_slice() {
+                [one] => Outcome::Found { title: format!("{} is ready to add", one.title), line: "Kuvo found it. Nothing is added yet.".into() },
+                many => Outcome::Found { title: format!("{} is ready", wait.title), line: format!("{} to choose from. Nothing is added yet.", count(many.len(), "skill", "skills")) },
+            },
+            Ok(Look { found: Found::Nothing { line, .. }, .. }) => Outcome::Found { title: format!("No skill found in {}", wait.title), line },
+            Ok(_) => Outcome::Found { title: format!("{} is ready", wait.title), line: "Kuvo found what it leads to.".into() },
+            Err(e) => match e.reason {
+                Some(SkillFailureReason::GitHubLimit { until }) => Outcome::Until(until),
+                _ if e.status < 500 => Outcome::Found { title: format!("No skill found in {}", wait.title), line: e.message },
+                _ => Outcome::Failed,
+            },
+        }
     }
 
     async fn look_card(&self, request: &kuvo_server::DispatchRequest, look: Look) -> Value {
@@ -148,7 +165,10 @@ impl MarketplaceService {
             "name": offer.name, "title": offer.title, "line": first_sentence(&offer.description), "description": offer.description, "from": offer.from, "add": offer.add,
         });
         if let Some(by) = &offer.by { card["by"] = json!(by); card["picture"] = json!(picture_route(by)); }
-        if let Some(inside) = inside(offer) { card["inside"] = json!(inside); }
+        if let Some((inside, scripts)) = about::inside(offer.files, offer.scripts, offer.size) {
+            card["inside"] = json!(inside);
+            if let Some(scripts) = scripts { card["insideNote"] = json!(scripts); }
+        }
         for (key, value) in [("note", &offer.note), ("refused", &offer.refused), ("text", &offer.text)] { if let Some(value) = value { card[key] = json!(value); } }
         if let Some(had) = names.installed(offer) {
             card["installed"] = json!(had.name);

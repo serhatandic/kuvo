@@ -11,7 +11,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // `add` goes back as it came: it names exactly the files that were looked at.
     let skill = json!({"object":{
         "name":"string","title":"string","line":"string","description":"string","from":"string","add":"any",
-        "by?":"string","picture?":"string","inside?":"string","note?":"string","refused?":"string","text?":"string",
+        "by?":"string","picture?":"string","inside?":"string","insideNote?":"string","note?":"string","refused?":"string","text?":"string",
         "installed?":"string","as?":"string","clash?":"string"
     }});
     let kind = json!({"oneOf":[
@@ -43,6 +43,10 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "body":{"object":{"skills":{"list":{"object":{"add":"any","as?":"string","name?":"string"}}}}},
             "answers":{"200":{"object":{"added":{"list":added},"failed":{"list":failed},"problems":{"list":"any"}}}}
         }),
+        json!({
+            "route":"POST kuvo/marketplace/look/stop","feature":"marketplace.look",
+            "body":{"object":{"text":"string"}},"answers":{"200":{"object":{}}}
+        }),
         json!({"route":"GET kuvo/marketplace/makers/:id","feature":"marketplace.look","answers":{"200":"bytes"}}),
     ] {
         answers.routes.push(serde_json::from_value::<Route>(route)?);
@@ -52,6 +56,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // details are its item's, by id, in `areas`.
     let row = json!({"object":{
         "id":"string","kind":"string","title":"string","by?":"string","line":"string","needs?":"bool","picture?":"string","icon?":"string",
+        // `look`: the text pressing it looks at. A `wait`'s line has `{time}` where `until` goes.
+        "look?":"string","until?":"number",
         "state?":"string","action?":{"object":{"id":"string","title":"string"}},"on?":"bool","onWhy?":"string","find":"string"
     }});
     let sections = json!({"list":{"object":{"id":"string","title":"string","line":"string","rows":{"list":row}}}});

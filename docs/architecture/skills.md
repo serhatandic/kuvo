@@ -139,6 +139,16 @@ The list answer's `page` has the rows as they are drawn: Yours, with what needs 
 Browse. `late` says what of it isn't confirmed; nothing is offered to add until it is. A maker's
 picture is fetched once by the box and served from `makers/:owner`, so no client asks GitHub.
 
+When GitHub's allowance is used up, `look` answers `wait` with `until`, and that computer keeps the
+text in `run/marketplace-waits.json`. It looks again 30 seconds after that time, tells the person
+once with a notice that opens the text (`look:<text>`), and never adds anything. Its row (`wait`)
+comes first among Yours' skills until someone looks at the text or stops it (`look/stop`). A look
+that fails for another reason is tried again after 5 minutes, then up to an hour apart, for three
+days.
+
+A skill's or an integration's own answer has `about` for its page: what's inside, where it came
+from, where it runs, and what needs the person, each in words a client shows as they are.
+
 ## Proposed in a chat
 
 Every agent has `skill_read` and `skill_propose`. Neither saves. A proposal is a record on the

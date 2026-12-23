@@ -59,7 +59,7 @@ async fn several_skills_are_added_together_and_then_known_as_had() {
     let list = bench.look("acme/kit").await;
     assert_eq!((&list["kind"], &list["title"], &list["line"], &list["picture"]), (&json!("skills"), &json!("3 skills by acme"), &json!("github.com/acme/kit"), &json!("kuvo/marketplace/makers/acme")));
     let notes = &list["skills"][1];
-    assert_eq!((&notes["title"], &notes["line"], &notes["inside"]), (&json!("Notes"), &json!("Turns a meeting into notes."), &json!("2 files, 1 script")));
+    assert_eq!((&notes["title"], &notes["line"], &notes["inside"]), (&json!("Notes"), &json!("Turns a meeting into notes."), &json!("Instructions and 1 more file")));
     // Read one of them, then add two.
     let read = bench.post("look", json!({ "skill": notes["add"] })).await;
     assert!(read["skill"]["text"].as_str().unwrap().contains("# notes"));
@@ -188,6 +188,36 @@ async fn nothing_there_and_not_being_able_to_look_are_different_answers() {
     let wait = bench.look("acme/kit").await;
     assert_eq!((&wait["kind"], &wait["title"], &wait["owner"], &wait["line"]), (&json!("wait"), &json!("kit"), &json!("acme"), &json!("by acme")), "{wait}");
     assert!(wait["until"].as_i64().unwrap() > kuvo_store::now_ms(), "{wait}");
+}
+
+#[tokio::test]
+async fn what_github_makes_wait_stays_in_yours_until_its_looked_at_or_stopped() {
+    let busy = bench(kit().limited()).await;
+    let until = busy.look("acme/kit").await["until"].clone();
+    let page = busy.page().await;
+    let row = rows(&page, "yours", "skills")[0];
+    assert_eq!((&row["kind"], &row["title"], &row["look"], &row["until"]), (&json!("wait"), &json!("kit"), &json!("acme/kit"), &until), "{row}");
+    assert_eq!((&row["line"], &row["action"]["id"]), (&json!("GitHub is busy. Kuvo looks again at {time}."), &json!("stop")));
+    busy.post("look/stop", json!({ "text": "acme/kit" })).await;
+    assert!(rows(&busy.page().await, "yours", "skills").iter().all(|row| row["kind"] == "skill"));
+
+    // GitHub answers again: it's looked at with nobody there, and nothing is added.
+    let open = bench(kit()).await;
+    open.service.waits.wait("acme/kit", "kit", None, 1, 1);
+    let wait = open.service.waits.all().remove(0);
+    assert_eq!(open.service.look_later(wait).await, crate::marketplace::waits::Outcome::Found { title: "kit is ready".into(), line: "3 skills to choose from. Nothing is added yet.".into() });
+    assert!(open.installed().is_empty());
+    // Whoever looks at it themselves has seen what it leads to.
+    open.look("acme/kit").await;
+    assert!(open.service.waits.all().is_empty());
+}
+
+#[tokio::test]
+async fn browse_ends_with_skills_by_others_and_says_nobody_checked_them() {
+    let page = bench(kit()).await.page().await;
+    let last = page["browse"].as_array().unwrap().last().unwrap();
+    assert_eq!((&last["id"], &last["title"], &last["line"]), (&json!("collections"), &json!("Skills by others"), &json!("Published on GitHub. Kuvo hasn’t checked them.")));
+    assert!(last["rows"].as_array().unwrap().iter().all(|row| row["kind"] == "collection" && row["look"].is_string() && row.get("action").is_none()));
 }
 
 #[test]

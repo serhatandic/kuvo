@@ -64,8 +64,12 @@ pub mod skill_proposals;
 mod skill_import;
 #[path = "look.rs"]
 mod look;
+#[path = "about.rs"]
+mod about;
 #[path = "page.rs"]
 mod page;
+#[path = "collections.rs"]
+mod collections;
 #[path = "list_state.rs"]
 pub(super) mod list_state;
 
@@ -138,6 +142,14 @@ pub struct SkillUpdatesNotice { pub title: String, pub body: String, pub names: 
 pub type SkillUpdatesTeller = Arc<dyn Fn(SkillUpdatesNotice) -> bool + Send + Sync>;
 struct SkillsHere { can_switch: bool, denied: HashSet<String>, deleted: Vec<Value>, places: Vec<String> }
 
+impl SkillsHere {
+    /// Whether agents here use an installed skill, and why that can't be changed if it can't.
+    fn switch(&self, skill: &mut Value) {
+        skill["enabled"] = Value::Bool(!self.denied.contains(str_at(skill, "id")));
+        if !self.can_switch && skill.get("switchWhy").is_none() { skill["switchWhy"] = json!("Permissions are set as something other than a list. Change them in the settings file."); }
+    }
+}
+
 pub struct MarketplaceService {
     pub home: PathBuf,
     pub account_home: PathBuf,
@@ -169,6 +181,8 @@ pub struct MarketplaceService {
     pub(super) tool_relay: std::sync::OnceLock<kuvo_agents::tool_relay::ToolRelay>,
     /// Whether this computer's copy of the list is known to be the main computer's.
     pub(super) list: list_state::ListCheck,
+    /// What's looked at again once GitHub takes requests.
+    pub(super) waits: super::waits::Waits,
 }
 
 /// How long the page waits for another computer's part of it (its sign-ins, its own servers).
@@ -186,7 +200,7 @@ impl MarketplaceService {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
             config, peers, uploads: Default::default(), previews: Mutex::new(HashMap::new()), skill_updates: Mutex::new(HashMap::new()), same_at: Default::default(), skill_updates_teller: std::sync::OnceLock::new(), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), proposals: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
-            list: Default::default(),
+            list: Default::default(), waits: super::waits::Waits::new(home),
         }
     }
 
@@ -486,9 +500,9 @@ impl MarketplaceService {
                 if conn == Some("ready") { list.push(json!({ "id": "disconnect", "title": "Disconnect on This Computer" })); }
             }
             let removed = if app.vault_header.is_some() {
-                "It's removed from all your computers. Agents can't use it until you add it again."
+                "Agents can’t reach it any more, on any computer."
             } else {
-                "It's removed from all your computers, with each computer's sign-in. Agents can't use it until you add it again."
+                "Agents can’t reach it any more, on any computer. The sign-in is deleted."
             };
             list.push(json!({
                 "id": "remove", "title": "Remove from All Computers", "style": "destructive",
@@ -591,7 +605,7 @@ impl MarketplaceService {
         let places = settings.get("skills").and_then(Value::as_array)
             .map(|a| a.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).collect()).unwrap_or_default();
         let deleted = self.skills.skill_trash_entries().into_iter()
-            .map(|e| json!({ "id": str_at(&e, "id"), "title": str_at(&e, "name"), "summary": str_at(&e, "description") })).collect();
+            .map(|e| json!({ "id": str_at(&e, "id"), "title": crate::skills::look::plain_title(str_at(&e, "name")), "summary": str_at(&e, "description"), "detail": days_left(e["goes"].as_i64().unwrap_or_default() - now_secs()) })).collect();
         Ok(SkillsHere { can_switch: perms.is_none() || perms.is_some_and(Value::is_array), denied, deleted, places })
     }
 
@@ -704,8 +718,7 @@ impl MarketplaceService {
         if let Ok(ref h) = here {
             for item in &mut skill_cards {
                 if item.get("installed").and_then(Value::as_bool) == Some(true) {
-                    item["enabled"] = Value::Bool(!h.denied.contains(str_at(item, "id")));
-                    if !h.can_switch && item.get("switchWhy").is_none() { item["switchWhy"] = json!("Permissions are set as something other than a list. Change them in the settings file."); }
+                    h.switch(item);
                 }
             }
         }
@@ -746,7 +759,7 @@ impl MarketplaceService {
             card
         }).collect();
 
-        let page = page::page(&apps, &skill_cards, &list);
+        let page = page::page(&apps, &skill_cards, &list, self.waits.rows());
         let mut skills_area = build_area("skills", "Skills", skill_cards, query, json!([
             { "id": "preview", "title": "Add from Link or Folder", "form": preview_form() },
             { "id": "create", "title": "New Skill", "form": create_form() },
@@ -1278,6 +1291,17 @@ impl MarketplaceService {
     }
 
     async fn skill_get(&self, id: &str) -> (u16, Value) {
+        let (status, mut card) = self.skill_details(id).await;
+        if status == 200 {
+            if card["installed"] == true && let Ok(here) = self.skills_here() { here.switch(&mut card); }
+            let words = about::skill(&card);
+            about::update(&mut card);
+            card["about"] = words;
+        }
+        (status, card)
+    }
+
+    async fn skill_details(&self, id: &str) -> (u16, Value) {
         // An older one of this computer's own is shared as it's opened; one another computer has
         // differently by its name stays here, and its page says which has which.
         let mut different = None;
@@ -1559,6 +1583,14 @@ fn card_skill(skill: &InstalledSkill, installed: Option<&Installations>) -> Valu
     v
 }
 
+/// How long a deleted skill can still be restored.
+fn days_left(seconds: i64) -> String {
+    match (seconds + 86_399) / 86_400 {
+        ..=1 => "Last day".into(),
+        days => format!("{days} days left"),
+    }
+}
+
 fn skill_text(skill: &InstalledSkill) -> String {
     skill.files.iter().find(|f| f.path == "SKILL.md")
         .and_then(|f| STANDARD.decode(&f.data).ok())
@@ -1690,10 +1722,11 @@ enum SkillRemoval<'a> {
 }
 
 fn remove_action(title: &str, removal: SkillRemoval<'_>) -> Value {
+    let title = crate::skills::look::plain_title(title);
     let (scope, body) = match removal {
-        SkillRemoval::Computer(name) => ("computer", format!("Remove this skill from {name} only?")),
-        SkillRemoval::Shared => ("all", "This skill will be removed from all your computers. You can restore its files from Recently Deleted for 30 days.".into()),
-        SkillRemoval::Builtin => ("all", "This built-in skill will be removed from all your computers. You can add it again from the Kuvo catalog.".into()),
+        SkillRemoval::Computer(name) => ("computer", format!("No agent on {name} uses it any more.")),
+        SkillRemoval::Shared => ("all", "No agent uses it any more, on any computer. You can restore it for 30 days.".into()),
+        SkillRemoval::Builtin => ("all", "No agent uses it any more, on any computer. You can add it again from Browse.".into()),
     };
     json!({ "id": "remove", "title": "Remove", "style": "destructive", "confirm": { "scope": scope, "title": format!("Remove {title}?"), "button": "Remove", "body": body } })
 }
@@ -1868,6 +1901,10 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         let service = looks.clone();
         async move { reply(service.look(&call.request, &parse_body(&call.request.body)).await) }
     });
+    reg!(routes, svc, post_kuvo_marketplace_look_stop::Spec, |s, _q, b| {
+        s.waits.done(str_at(&b, "text").trim());
+        (200, json!({}))
+    });
     reg!(routes, svc, post_kuvo_marketplace_look_add::Spec, |s, _q, b| s.look_add(&b).await);
     {
         let s = svc.clone();
@@ -1912,7 +1949,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                 let id = decode_uri_component(raw.as_deref().unwrap_or("")).ok_or_else(|| pair_refusal(no(400, "That item name isn’t valid.")))?;
                 if custom::local_id(&id).is_some() {
                     return reply(s.integration_cards().await.into_iter().find(|card| card["id"] == id)
-                        .map_or_else(|| no(404, MISSING), |card| (200, card)));
+                        .map_or_else(|| no(404, MISSING), |mut card| { card["about"] = about::integration(&card); (200, card) }));
                 }
                 if !is_item_id(&id) { return reply((404, json!({}))); }
                 // (As the page reads it: this computer's own copy, and whether it's confirmed.)
@@ -1938,6 +1975,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                     for action in card["actions"].as_array_mut().into_iter().flatten() { action["enabled"] = json!(false); }
                     card["readAgainIn"] = json!(list.read_again_in());
                 }
+                card["about"] = about::integration(&card);
                 reply((200, card))
             }
         });

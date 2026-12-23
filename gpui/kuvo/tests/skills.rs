@@ -270,8 +270,8 @@ fn edit_opens_a_skill_of_yours_on_its_page(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, &[]);
     click(cx, "rail-marketplace");
     click(cx, "market-item-release");
-    click(cx, "market-skill-edit");
-    assert!(shown(cx, "skill-editor") && !shown(cx, "market-skill-sheet"));
+    click(cx, "market-page-change");
+    assert!(shown(cx, "skill-editor") && !shown(cx, "market-skill-page"));
     assert!(stand_in.seen_at("GET", "kuvo/marketplace/skill-editor").iter().any(|seen| seen.path.contains("skill=release")));
     assert_eq!(title(&workspace, cx), (Some("release".into()), Some("Marketplace".into())));
     let (name, description, instructions) = written(&workspace, cx);
@@ -317,7 +317,7 @@ fn a_skill_conflict_on_an_older_computer_keeps_the_draft_and_refreshes_the_revis
     let (stand_in, _, cx) = open(cx, &[kuvo_box::marketplace::SKILL_EDITOR]);
     click(cx, "rail-marketplace");
     click(cx, "market-item-release");
-    click(cx, "market-skill-edit");
+    click(cx, "market-page-change");
     type_into(cx, "market-field-instructions", "draft");
     let other = BoxClient::new(stand_in.clone());
     other.edit_skill("release", "new description", "remote", Some("rev-release")).unwrap();

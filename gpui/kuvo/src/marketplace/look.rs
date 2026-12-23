@@ -2,12 +2,13 @@
 //! service, a command, or nothing and what would work. The box looks and says all of it; this
 //! draws it in the page, so nothing covers the link it came from.
 
-use kuvo_box::marketplace::look::{Added, Kind, Look, Offer};
+use kuvo_box::marketplace::look::{Added, Kind, Look, Offer, Row};
 use kuvo_ui::markdown::Markdown;
 use kuvo_ui::small::Checkbox;
 use kuvo_ui::{Card, LoadingRows};
 
-use super::home::{Half, MarketEvent, TILE_LARGE, added, in_columns, row_shape, ruled, try_words};
+use super::home::{Half, MarketEvent, TILE_LARGE, added, in_columns, row_shape, ruled};
+use super::pages::notice;
 use super::*;
 
 /// A list this long gets a filter of its own.
@@ -28,9 +29,25 @@ pub(super) struct Found {
     adding: bool,
     added: Option<Added>,
     problem: Option<String>,
+    /// The service or command added from here, by the name it got.
+    done: Option<String>,
 }
 
 impl Found {
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The service or command this adds in place: one Kuvo doesn't know, and that isn't added yet.
+    fn to_add(&self) -> Option<&str> {
+        match self.look.kind {
+            _ if self.done.is_some() => None,
+            Kind::Service if self.look.app.is_none() => Some(&self.text),
+            Kind::Command => Some(self.look.command.as_deref().unwrap_or(&self.text)),
+            _ => None,
+        }
+    }
+
     pub(super) fn looking(&self) -> bool {
         self.look.kind == Kind::Looking
     }
@@ -76,12 +93,31 @@ impl MarketplaceView {
         let filter = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Filter"));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
         self.home.cursor = None;
-        self.home.found = Some(Found { text: text.clone(), look, chosen: HashSet::new(), filter, read: None, adding: false, added: None, problem: None });
+        self.home.found = Some(Found { text: text.clone(), look, chosen: HashSet::new(), filter, read: None, adding: false, added: None, problem: None, done: None });
         self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
         if goes {
             self.go_look(text, window, cx);
         }
+        self.resume_add(window, cx);
         cx.notify();
+    }
+
+    /// What's found is a service or a command to add: what that takes shows under it, now and when
+    /// a page that was over it is left.
+    pub(super) fn resume_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.is_some() || self.import.is_some() || !self.looks() {
+            return;
+        }
+        if let Some(text) = self.home.found.as_ref().and_then(Found::to_add).map(str::to_owned) {
+            self.begin_add(&text, window, cx);
+        }
+    }
+
+    /// Added from under the field: said there, with what's next.
+    pub(super) fn added_here(&mut self, title: String) {
+        if let Some(found) = &mut self.home.found {
+            found.done = Some(title);
+        }
     }
 
     fn go_look(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -96,7 +132,10 @@ impl MarketplaceView {
                 found.look = look;
                 if let Some(until) = until {
                     this.look_at_time(text, until, window, cx);
+                    // (Its row is in Yours by now, for when this is left.)
+                    this.read_now(cx);
                 }
+                this.resume_add(window, cx);
                 cx.notify();
             })
             .ok();
@@ -116,6 +155,34 @@ impl MarketplaceView {
             })
             .ok();
         }));
+    }
+
+    /// Lets go of a link GitHub makes Kuvo wait for: one of the rows', or the one in the field.
+    pub(super) fn stop_looking(&mut self, row: Option<&Row>, cx: &mut Context<Self>) {
+        let text = match row {
+            Some(row) => row.look.clone(),
+            None => self.home.found.as_ref().map(|found| found.text.clone()),
+        };
+        let Some(text) = text else { return };
+        if row.is_none() {
+            self.clear_field(cx);
+        }
+        self.problem = None;
+        let client = self.client.clone();
+        let task = cx.background_executor().spawn(async move { client.market_stop_looking(&text) });
+        cx.spawn(async move |this, cx| {
+            let done = task.await;
+            this.update(cx, |this, cx| {
+                if let Err(error) = done {
+                    this.problem = Some(kuvo_box::accounts::said(&error));
+                }
+                this.read_now(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     fn look_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -256,18 +323,21 @@ impl MarketplaceView {
         cx.notify();
     }
 
-    /// A service or a command: one Kuvo knows opens as from its row; another is added from what
-    /// was pasted, with its key or its settings where it needs them.
+    /// A service or a command: one Kuvo knows opens its page (connecting, where it isn't here
+    /// yet); another is added right here.
     fn add_service(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(found) = &self.home.found else { return };
-        if let Some(app) = &found.look.app {
-            let id = app.item.id.clone();
-            self.open_app(&id, window, cx);
-            return;
+        match found.look.app.as_ref().map(|app| app.item.id.clone()) {
+            Some(id) if self.has_app(&id) => self.open_app(&id, window, cx),
+            Some(id) => self.connect_app(&id, window, cx),
+            None if found.done.is_none() => self.add_integration(window, cx),
+            None => {}
         }
-        let text = found.look.command.clone().unwrap_or_else(|| found.text.clone());
-        self.open_add(window, cx);
-        self.type_add(&text, cx);
+    }
+
+    /// Whether the service found is in the setup, as the list says now, else as looking did.
+    fn has_app(&self, id: &str) -> bool {
+        self.app_item(id).or_else(|| self.home.found.as_ref()?.look.app.as_ref().map(|app| &app.item)).is_some_and(|item| item.installed)
     }
 
     // ---- Drawn ----
@@ -275,7 +345,7 @@ impl MarketplaceView {
     /// What was found, and the bar at the page's foot where there's a choice to confirm.
     pub(super) fn found_view(&mut self, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
         let Some(found) = &self.home.found else { return (div().into_any_element(), None) };
-        let look = found.look.clone();
+        let (look, done) = (found.look.clone(), found.done.clone());
         let mut out = Vec::new();
         if !look.trail.is_empty() && found.read.is_none() {
             out.push(self.trail(&look, cx));
@@ -287,6 +357,8 @@ impl MarketplaceView {
                 foot = Some(self.list_foot(cx));
             }
             Kind::Skill | Kind::Skills => out.push(self.skill_view(cx)),
+            Kind::Command => out.push(self.add_in_place(&look, done.as_deref(), cx)),
+            Kind::Service if look.app.is_none() => out.push(self.add_in_place(&look, done.as_deref(), cx)),
             _ => out.push(self.other_view(&look, cx)),
         }
         (div().debug_selector(|| "market-found".into()).pt(space::S5).flex().flex_col().gap(space::S4).children(out).into_any_element(), foot)
@@ -307,7 +379,7 @@ impl MarketplaceView {
         div().debug_selector(|| "market-trail".into()).flex().flex_col().gap(space::S1).children(steps).into_any_element()
     }
 
-    fn found_head(&self, tile: AnyElement, title: String, line: String, actions: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn found_head(&self, tile: AnyElement, title: String, line: String, actions: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         div()
             .flex()
@@ -328,7 +400,7 @@ impl MarketplaceView {
             .into_any_element()
     }
 
-    fn fact(&self, name: &'static str, value: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn fact(&self, name: SharedString, value: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         div()
             .flex()
@@ -348,7 +420,7 @@ impl MarketplaceView {
     }
 
     /// A value with a quieter line under it.
-    fn told(&self, words: String, under: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn told(&self, words: String, under: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         div().flex().flex_col().child(words).children(under.map(|under| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(under))).into_any_element()
     }
@@ -395,10 +467,10 @@ impl MarketplaceView {
         }
         out.push(self.found_head(tile, offer.title.clone(), line, actions, cx));
         if let Some(refused) = &offer.refused {
-            out.push(Notice::said("market-found-refused", Tone::Warning, refused.clone()).into_any_element());
+            out.push(notice("market-found-refused", Tone::Warning, refused.clone()).into_any_element());
         }
         if let Some(problem) = problem {
-            out.push(Notice::said("market-found-problem", Tone::Error, problem).into_any_element());
+            out.push(notice("market-found-problem", Tone::Error, problem).into_any_element());
         }
         if just {
             out.push(
@@ -412,18 +484,18 @@ impl MarketplaceView {
         }
         let mut facts = vec![Divider::horizontal().into_any_element()];
         if !offer.from.is_empty() {
-            facts.push(self.fact("From", self.told(offer.from.clone(), None, cx), cx));
+            facts.push(self.fact("From".into(), self.told(offer.from.clone(), None, cx), cx));
         }
         if let Some(inside) = &offer.inside {
-            facts.push(self.fact("Inside", self.told(inside.clone(), offer.note.clone(), cx), cx));
+            facts.push(self.fact("Inside".into(), self.told(inside.clone(), offer.inside_note.clone().or(offer.note.clone()), cx), cx));
         }
         if let Some(clash) = offer.clash.clone().filter(|_| !just) {
-            facts.push(self.fact("Name", div().text_color(c.warning_text).child(clash).into_any_element(), cx));
+            facts.push(self.fact("Name".into(), div().text_color(c.warning_text).child(clash).into_any_element(), cx));
         }
         if let Some(others) = others {
             let more = others.text.clone();
             let see = Button::new("market-found-others", others.title).ghost().hanging().size(ButtonSize::Small).opens().on_click(cx.listener(move |this, _, window, cx| this.look_at(more.clone(), window, cx)));
-            facts.push(self.fact("Also there", div().flex().child(see).into_any_element(), cx));
+            facts.push(self.fact("Also there".into(), div().flex().child(see).into_any_element(), cx));
         }
         out.push(div().flex().flex_col().children(facts).into_any_element());
         match (&offer.text, failed, reading) {
@@ -562,12 +634,12 @@ impl MarketplaceView {
         self.home.mark(ids);
     }
 
-    /// Looking, a service, a command, nothing there, or it couldn't look.
+    /// Looking, a service Kuvo knows, nothing there, or it couldn't look.
     fn other_view(&mut self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let mut out = Vec::new();
         let mut actions = Vec::new();
-        let mut line = look.line.clone();
+        let line = look.line.clone();
         let mut title = look.title.clone();
         let tile = match (&look.app, look.kind) {
             (Some(app), _) => {
@@ -575,32 +647,14 @@ impl MarketplaceView {
                 self.picture_tile(TILE_LARGE, app.item.logo.as_deref(), true, Some("globe"), None, cx)
             }
             (_, Kind::Looking | Kind::Wait) => self.picture_tile(TILE_LARGE, None, false, Some(look.icon.as_deref().unwrap_or("globe")), look.owner.as_deref(), cx),
-            (_, Kind::Command) => self.picture_tile(TILE_LARGE, None, false, Some("terminal"), None, cx),
             _ => self.picture_tile(TILE_LARGE, None, false, Some("globe"), None, cx),
         };
         match look.kind {
             Kind::Service => {
-                if let Some(custom) = &look.custom {
-                    title = custom.title.clone().or_else(|| custom.host.clone()).unwrap_or_else(|| "A service".into());
-                }
-                let label = match &look.app {
-                    Some(app) if app.item.installed => "Open",
-                    _ => "Connect",
-                };
+                let label = if look.app.as_ref().is_some_and(|app| self.has_app(&app.item.id)) { "Open" } else { "Connect" };
                 actions.push(Button::new("market-found-service", label).when(label == "Connect", Button::primary).on_click(cx.listener(|this, _, window, cx| this.add_service(window, cx))).into_any_element());
                 if let Some(app) = look.app.as_ref().filter(|app| !app.item.summary.is_empty()) {
                     out.push(div().text_role(TextRole::Reading).text_color(c.text).child(app.item.summary.clone()).into_any_element());
-                }
-                if look.custom.as_ref().is_some_and(|custom| custom.needs_key) {
-                    line.push_str(" It asks for a key.");
-                }
-            }
-            Kind::Command => {
-                actions.push(Button::new("market-found-command", "Add…").primary().on_click(cx.listener(|this, _, window, cx| this.add_service(window, cx))).into_any_element());
-                let runs = kuvo_ui::code_block::CodeBlock::new("market-found-command-line", look.command.clone().unwrap_or_default()).compact().wrap(true);
-                out.push(div().debug_selector(|| "market-found-runs".into()).child(runs).into_any_element());
-                if let Some(note) = &look.note {
-                    out.push(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(note.clone()).into_any_element());
                 }
             }
             Kind::Nothing => {
@@ -610,10 +664,11 @@ impl MarketplaceView {
             }
             Kind::Wait => {
                 let words = match look.until {
-                    Some(until) => format!("GitHub asked Kuvo to wait. Kuvo looks again at {}, while this page is open.", crate::time::clock_after(until)),
-                    None => "GitHub asked Kuvo to wait. Kuvo looks again soon, while this page is open.".to_owned(),
+                    Some(until) => format!("GitHub asked Kuvo to wait. Kuvo looks again at {}.", crate::time::clock_after(until)),
+                    None => "GitHub asked Kuvo to wait. Kuvo looks again soon.".to_owned(),
                 };
-                out.push(Notice::inline("market-found-wait", Tone::Warning, words).into_any_element());
+                out.push(Notice::inline("market-found-wait", Tone::Info, words).callout().icon(IconName::Clock).detail("You can leave this page. Kuvo tells you when it’s ready, and you decide then.").into_any_element());
+                actions.push(Button::new("market-found-stop", "Stop Looking").on_click(cx.listener(|this, _, _, cx| this.stop_looking(None, cx))).into_any_element());
             }
             Kind::Failed => actions.push(Button::new("market-found-retry", "Try Again").on_click(cx.listener(|this, _, window, cx| this.look_again(window, cx))).into_any_element()),
             _ => {}
@@ -627,7 +682,7 @@ impl MarketplaceView {
 }
 
 /// A SKILL.md's instructions: what's before them (its name and description) is said over them.
-fn without_front(text: &str) -> &str {
+pub(super) fn without_front(text: &str) -> &str {
     let Some(rest) = text.trim_start_matches('\u{feff}').strip_prefix("---") else { return text };
     rest.split_once("\n---").map_or(text, |(_, body)| body.trim_start_matches('-').trim_start())
 }

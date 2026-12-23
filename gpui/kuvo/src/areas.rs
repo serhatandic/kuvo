@@ -48,6 +48,15 @@ pub enum Reading<T> {
     Failed(String),
 }
 
+impl<T> Reading<T> {
+    pub fn ready(&self) -> Option<&T> {
+        match self {
+            Self::Ready(read) => Some(read),
+            _ => None,
+        }
+    }
+}
+
 /// The latest answer from a source, independently of the data retained for display.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Reachability {

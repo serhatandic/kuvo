@@ -122,6 +122,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - **Marketplace is one page with one field.** Paste whatever you have for a skill: a repository on GitHub, someone’s page there, a website that offers one, or a line that starts with `npx skills add`. Kuvo shows what it is and what’s inside before you add it. Where there are several, you tick the ones you want. It takes a service’s address or a command too, and words search what you have and what there is to add. A folder or a ZIP can be dropped on the page.
 - **Yours** has everything you added, and what needs you to sign in or has an update comes first. **Browse** has what you can still add.
 - When a skill’s folder is too large and its author offers a smaller ZIP, Kuvo takes the ZIP and says so.
+- In Marketplace, a skill, an integration, an update and Recently Deleted each open as a page with a way back, not as a dialog. An integration’s page shows its sign-in, its address and which computers have it, and **Connect** opens the browser at once. After you add something, **Try It** starts a session with it. Only removing still asks first, and a skill you removed comes back with **Undo**.
+- **From Your Other Agents…** in Marketplace is a page too: tick the skills you want, and each one says how it went.
+- When GitHub takes no more requests for a while, Kuvo keeps your pasted link in **Yours** and looks again by itself, also after you leave the page or quit the app. Then it tells you what it found, and you decide. **Stop** ends it.
+- **Browse** in Marketplace also lists collections of skills by others, like Anthropic’s, OpenAI’s and Vercel’s. Kuvo hasn’t checked them, and says so.
 - Marketplace takes larger skills from GitHub: up to 2,000 files and 20 MB, the same as one from a folder. A computer that hasn’t updated yet keeps and uses them too.
 
 - A session its bot stopped while it waited at a usage limit stays stopped when the limit resets, and its row says it’s stopped. **Stop All** stops the sessions waiting at a limit too. A message, or Resume, starts one again. A bot’s own schedule isn’t touched.

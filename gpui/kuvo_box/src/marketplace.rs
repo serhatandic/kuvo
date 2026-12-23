@@ -2,6 +2,7 @@
 //! skills, free, for the whole setup. The box serves the catalog, its categories and counts, each
 //! item's state and the words of every action; a client draws what it says and sends what you do.
 
+pub mod about;
 pub mod look;
 
 use serde::{Deserialize, Serialize};
@@ -716,6 +717,9 @@ pub struct AppDetails {
     /// milliseconds. Older boxes don't say.
     #[serde(default, rename = "readAgainIn")]
     pub read_again_in: Option<u64>,
+    /// What its page says over its actions.
+    #[serde(default)]
+    pub about: Option<about::About>,
 }
 
 /// What Connect answered: connected (or still to sign in), or a sign-in to open in the browser.
@@ -906,6 +910,9 @@ pub struct SkillPreview {
     #[serde(default)]
     pub files: Vec<SkillFile>,
     pub action: MarketAction,
+    /// It's the version that's installed: nothing newer is out.
+    #[serde(default)]
+    pub current: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -944,6 +951,9 @@ pub struct SkillDetails {
     /// A local skill's whole text (`kuvo/skills/<id>`).
     #[serde(default)]
     pub text: Option<String>,
+    /// What its page says over its files.
+    #[serde(default)]
+    pub about: Option<about::About>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -957,6 +967,11 @@ pub struct Available {
     /// A GitHub skill update's staged preview, to install those exact bytes.
     #[serde(default)]
     pub preview: Option<String>,
+    /// Whose it is and which version, then what changes, in words.
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub words: Option<String>,
 }
 
 /// One file an update adds, changes or removes, with its unified diff where it's text.

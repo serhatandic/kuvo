@@ -6,6 +6,7 @@ use kuvo_box::marketplace::look::{self as market_look, Kind, Look, Page, Row};
 use kuvo_ui::{CouldntLoad, Empty, LoadingRows, PageLine, RowShape, Tab, UnderlineTabs};
 
 use super::look::Found;
+use super::pages::notice;
 use super::*;
 
 /// The page's two halves.
@@ -70,6 +71,8 @@ pub(super) struct Home {
     pub(super) focus: FocusHandle,
     /// Try Again is under way.
     trying: bool,
+    /// What the last thing done ended in, and the skill it deleted, which Undo brings back.
+    said: Option<(String, Option<String>)>,
 }
 
 impl Home {
@@ -86,7 +89,12 @@ impl Home {
             cursor: None,
             focus: cx.focus_handle(),
             trying: false,
+            said: None,
         }
+    }
+
+    pub(super) fn say(&mut self, words: String, undo: Option<String>) {
+        self.said = Some((words, undo));
     }
 
     /// Lets go of what the field led to, and of anything still on its way for it.
@@ -103,6 +111,7 @@ impl Home {
         self.just.clear();
         self.kept.clear();
         self.cursor = None;
+        self.said = None;
     }
 
     /// The page couldn't be read this time.
@@ -153,6 +162,8 @@ impl MarketplaceView {
     /// Opens a half, from its top and with nothing in the field.
     pub fn show_half(&mut self, half: Half, cx: &mut Context<Self>) {
         self.leave_skill_editor(cx);
+        self.dismiss_import(cx);
+        self.close_sheet(cx);
         self.clear_field(cx);
         self.home.half = Some(half);
         self.home.settle();
@@ -198,6 +209,8 @@ impl MarketplaceView {
         let pasted = written_at_once(&self.words, &words) > 1;
         self.words = words;
         self.problem = None;
+        self.home.said = None;
+        self.drop_add(cx);
         self.home.forget();
         if !self.words.trim().is_empty() {
             self.glance(pasted, window, cx);
@@ -206,7 +219,8 @@ impl MarketplaceView {
     }
 
     /// Looks at `text` as if it had been pasted: a folder picked or dropped, a collection.
-    pub(super) fn look_at(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn look_at(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_add(cx);
         self.home.forget();
         self.problem = None;
         self.words = text.clone();
@@ -215,7 +229,15 @@ impl MarketplaceView {
         cx.notify();
     }
 
-    fn clear_field(&mut self, cx: &mut Context<Self>) {
+    /// What was being added goes with the text it was for, its key too.
+    fn drop_add(&mut self, cx: &mut Context<Self>) {
+        if self.looks() && matches!(self.sheet, Some(Sheet::Add(_))) {
+            self.close_sheet(cx);
+        }
+    }
+
+    pub(super) fn clear_field(&mut self, cx: &mut Context<Self>) {
+        self.drop_add(cx);
         self.words.clear();
         self.search.update(cx, |field, cx| field.set_text("", cx));
         self.home.forget();
@@ -395,9 +417,23 @@ impl MarketplaceView {
             .flex_col()
             .child(head)
             .child(div().pt(space::S4).child(field))
-            .children(self.problem.clone().map(|problem| div().pt(space::S4).child(Notice::said("market-problem", Tone::Warning, problem))))
+            .children(self.problem.clone().map(|problem| div().pt(space::S4).child(notice("market-problem", Tone::Warning, problem))))
+            .children(self.said(cx))
             .child(body);
         (page.into_any_element(), foot)
+    }
+
+    /// How the last thing done ended, till the next.
+    fn said(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (words, undo) = self.home.said.clone()?;
+        let mut note = Notice::inline("market-said", Tone::Success, words);
+        // (Offered once it's in the deleted ones: that's what is brought back.)
+        let deleted = self.skills_area().and_then(|area| area.here.as_ref()).and_then(|here| here.deleted.as_ref());
+        let gone = undo.and_then(|name| deleted?.items.iter().map(|item| item.id.clone()).filter(|id| super::pages::deleted_name(id) == name).max());
+        if let Some(id) = gone {
+            note = note.action("Undo", cx.listener(move |this, _, window, cx| this.restore(id.clone(), window, cx)));
+        }
+        Some(div().pt(space::S4).child(note).into_any_element())
     }
 
     fn home_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -551,7 +587,7 @@ impl MarketplaceView {
             }
             _ => div()
                 .child(ListHeader::new("market-group-header-integrations", "Integrations").meta("What your agents can reach"))
-                .child(LoadingRows::new("market-loading", "Loading what you have", row_shape()).count(6))
+                .child(loading_columns("Loading what you have", 6, !self.narrow()))
                 .into_any_element(),
         };
         div().pt(space::S4).flex().flex_col().child(tabs).child(body).into_any_element()
@@ -561,7 +597,7 @@ impl MarketplaceView {
         if page.is_empty() {
             if page.late.is_some() {
                 // (Nothing known here isn't nothing there: the line over this says who's late.)
-                return div().child(LoadingRows::new("market-loading", "Checking what you have", row_shape()).count(4)).pt(space::S6).into_any_element();
+                return div().child(loading_columns("Checking what you have", 4, !self.narrow())).pt(space::S6).into_any_element();
             }
             let imports = self.client.advertises(kuvo_box::marketplace::SKILL_IMPORT);
             let empty = Empty::new("market-empty", "Nothing here yet.")
@@ -570,11 +606,14 @@ impl MarketplaceView {
                 .when(imports, |empty| {
                     empty.action(Button::new("market-empty-import", "From Your Other Agents…").on_click(cx.listener(|this, _, window, cx| this.open_import(window, cx))))
                 });
-            return div().pt(space::S6).child(empty).children(self.deleted(cx)).into_any_element();
+            return div().pt(space::S6).child(empty).children(self.deleted_link(cx)).into_any_element();
         }
         let mut out = Vec::new();
         for section in &page.yours {
-            let rows = self.page_rows(section.rows.iter().map(|row| (row, false)).collect(), cx);
+            // (What's still looked for comes over the rest, a line of its own each.)
+            let (waits, here): (Vec<&Row>, Vec<&Row>) = section.rows.iter().partition(|row| row.kind == "wait");
+            let waits: Vec<AnyElement> = waits.into_iter().map(|row| self.page_row(row, false, cx)).collect();
+            let rows = self.page_rows(here.into_iter().map(|row| (row, false)).collect(), cx);
             let body = if section.rows.is_empty() {
                 let none = if section.id == "skills" { "No skills yet." } else { "No integrations yet." };
                 Empty::new(SharedString::from(format!("market-none-{}", section.id)), none)
@@ -582,14 +621,14 @@ impl MarketplaceView {
                     .action(Button::new(SharedString::from(format!("market-none-browse-{}", section.id)), "Browse").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.show_half(Half::Browse, cx))))
                     .into_any_element()
             } else {
-                rows
+                div().flex().flex_col().children(waits).child(rows).into_any_element()
             };
             out.push(group(&section.id, &section.title, &section.line, body));
         }
         if let Some(problem) = self.skills_area().and_then(|area| area.here.as_ref()).and_then(|here| here.problem.clone()) {
-            out.push(div().pt(space::S6).child(Notice::said("market-here-problem", Tone::Warning, problem)).into_any_element());
+            out.push(div().pt(space::S6).child(notice("market-here-problem", Tone::Warning, problem)).into_any_element());
         }
-        out.extend(self.deleted(cx));
+        out.extend(self.deleted_link(cx));
         div().flex().flex_col().children(out).into_any_element()
     }
 
@@ -620,24 +659,11 @@ impl MarketplaceView {
         div().flex().flex_col().children(out).into_any_element()
     }
 
-    /// Recently Deleted, at the foot of Yours while there's something in it.
-    fn deleted(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let deleted = self.skills_area()?.here.as_ref()?.deleted.clone().filter(|deleted| !deleted.items.is_empty())?;
-        let rows: Vec<AnyElement> = deleted
-            .items
-            .iter()
-            .map(|item| {
-                let id = item.id.clone();
-                let restore = Button::new(SharedString::from(format!("market-restore-{}", slug(&item.id))), deleted.action.title.clone())
-                    .size(ButtonSize::Small)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let id = id.clone();
-                        this.page_action(move |client| client.restore_skill(&id), window, cx);
-                    }));
-                self.plain_row(format!("market-deleted-{}", slug(&item.id)), item.title.clone(), Some(item.summary.clone()), restore.into_any_element(), cx)
-            })
-            .collect();
-        Some(group("deleted", &deleted.title, &deleted.note, div().flex().flex_col().children(rows).into_any_element()))
+    /// The way to Recently Deleted, at the foot of Yours while there's something in it.
+    fn deleted_link(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.skills_area()?.here.as_ref()?.deleted.as_ref().filter(|deleted| !deleted.items.is_empty())?;
+        let open = Button::new("market-deleted-open", "Recently Deleted").ghost().hanging().opens().on_click(cx.listener(|this, _, window, cx| this.open_deleted(window, cx)));
+        Some(div().pt(space::S6).flex().child(open).into_any_element())
     }
 
     // ---- Search ----
@@ -661,7 +687,7 @@ impl MarketplaceView {
             if self.page().is_none() {
                 return match &self.market {
                     Reading::Failed(why) => div().pt(space::S4).child(CouldntLoad::new("market-failed", "Couldn’t search").then(why.clone()).retrying(self.home.trying).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).like_rows(row_shape())).into_any_element(),
-                    _ => div().pt(space::S4).child(LoadingRows::new("market-loading", "Searching", row_shape()).count(3)).into_any_element(),
+                    _ => div().pt(space::S4).child(loading_columns("Searching", 3, !self.narrow())).into_any_element(),
                 };
             }
             // (Not said before the box has: the text may be a link it knows.)
@@ -718,6 +744,9 @@ impl MarketplaceView {
 
     fn open_row(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.page().and_then(|page| page.row(id)).cloned() else { return };
+        if let Some(look) = row.look {
+            return self.look_at(look, window, cx);
+        }
         match row.kind.as_str() {
             "integration" => self.open_app(id, window, cx),
             _ => self.open_skill(id, window, cx),
@@ -729,7 +758,9 @@ impl MarketplaceView {
         match (row.kind.as_str(), action) {
             ("skill", "update") => self.open_update(&row.id, window, cx),
             ("skill", "add") => self.add_listed(row.id.clone(), cx),
+            ("wait", "stop") => self.stop_looking(Some(row), cx),
             ("integration", "sign-in") => self.open_missing(&row.id, window, cx),
+            ("integration", "add") => self.connect_app(&row.id, window, cx),
             _ => self.open_row(&row.id, window, cx),
         }
     }
@@ -823,7 +854,10 @@ impl MarketplaceView {
                 end.push(self.row_switch(row, on, cx));
             }
         }
-        let line = div().truncate().text_role(TextRole::RowDetail).text_color(if row.needs { c.warning_text } else { c.text_muted }).child(row.line.clone());
+        let line = div().truncate().text_role(TextRole::RowDetail).text_color(if row.needs { c.warning_text } else { c.text_muted }).child(match row.until {
+            Some(until) => row.line.replace("{time}", &crate::time::clock_after(until)),
+            None => row.line.clone(),
+        });
         let cursor = self.home.cursor.as_deref() == Some(id.as_str());
         let fresh = !kept && self.home.just.contains(&id);
         let pressed = id.clone();
@@ -832,8 +866,9 @@ impl MarketplaceView {
             .spacing(RowSpacing::Dense)
             .selected(cursor || fresh)
             .start_slot(tile)
-            .description_element(line)
-            .on_click(cx.listener(move |this, _, window, cx| this.open_row(&pressed, window, cx)));
+            .description_element(line);
+        let open = cx.listener(move |this, _: &ClickEvent, window, cx| this.open_row(&pressed, window, cx));
+        drawn = if row.kind == "collection" { drawn.opens(open) } else { drawn.on_click(open) };
         // (The name comes first: whoever made it takes at most about a third of the row.)
         let room = self.width.get() - SIDES * 2.;
         let maker_room = (if self.narrow() { room } else { room.min(MAX_W) / 2. } * 0.35).min(180.);
@@ -931,6 +966,16 @@ pub(super) fn added(selector: String, words: String, cx: &App) -> AnyElement {
 /// A row with a hairline under it, at the foot of the taller of two side by side.
 pub(super) fn ruled(row: ListRow, over: Option<AnyElement>) -> AnyElement {
     div().relative().h_full().flex().flex_col().child(row).child(div().flex_1()).child(Divider::horizontal()).children(over).into_any_element()
+}
+
+/// Rows still on their way, in as many columns as they'll have.
+fn loading_columns(words: &str, count: usize, two: bool) -> AnyElement {
+    let column = |id: &'static str| LoadingRows::new(id, words.to_owned(), row_shape()).count(count);
+    if !two {
+        return column("market-loading").into_any_element();
+    }
+    let half = |id| div().flex_1().min_w_0().child(column(id));
+    div().flex().gap(space::S6).child(half("market-loading")).child(half("market-loading-beside")).into_any_element()
 }
 
 pub(super) fn in_columns(rows: Vec<AnyElement>, two: bool) -> AnyElement {

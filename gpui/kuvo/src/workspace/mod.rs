@@ -598,7 +598,11 @@ impl Workspace {
         }).detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         let marketplace = cx.new(|cx| crate::marketplace::MarketplaceView::new(client.clone(), live, window, cx));
-        cx.observe(&marketplace, |_, _, cx| cx.notify()).detach();
+        cx.observe(&marketplace, |this: &mut Self, view, cx| {
+            this.market_moved(view.read(cx).place(), cx);
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(&marketplace, window, |this: &mut Self, _, event: &crate::marketplace::MarketEvent, window, cx| match event {
             crate::marketplace::MarketEvent::Draft(words) => this.draft_session(words, window, cx),
         }).detach();

@@ -86,7 +86,7 @@ async fn make_marketplace_box(root: &Path) -> (Dispatcher, ResidentMarketplace, 
     let mp = ResidentMarketplace::start(
         &mut reg, &home, &account, false, "TestBox".into(), None,
         vault.clone(), skills.store.clone(), skills.library.clone(), Arc::new(StandalonePeers),
-        Arc::new(|_| true),
+        Arc::new(|_| true), Arc::new(|_| {}),
     ).await;
     let disp = reg.build(LineTiming::default());
     (disp, mp, skills, vault)
@@ -338,7 +338,7 @@ async fn skill_removal_only_archives_and_restores_kuvo_created_and_folder_skills
     assert!(!box_home.join("config/opencode/skills/created-example").exists());
     let (_, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
     let del_id = listed["areas"][2]["here"]["deleted"]["items"].as_array().unwrap()
-        .iter().find(|i| i["title"] == "created-example").unwrap()["id"].clone();
+        .iter().find(|i| i["title"] == "Created example").unwrap()["id"].clone();
     assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/skills/restore", Some(json!({ "id": del_id }))).await.0, 200);
     assert_eq!(dispatch_json(&disp, Method::GET, "kuvo/marketplace/skills/created-example", None).await.1["origin"], "created");
 
@@ -762,7 +762,7 @@ async fn interrupted_archive_copy_retires_the_source_once_and_recovery_keeps_the
     assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/skills/durable-archive", Some(json!({"was": detail["revision"]}))).await.0, 200);
     let (_, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
     let id = listed["areas"][2]["here"]["deleted"]["items"].as_array().unwrap().iter()
-        .find(|i| i["title"] == "durable-archive").unwrap()["id"].as_str().unwrap();
+        .find(|i| i["title"] == "Durable archive").unwrap()["id"].as_str().unwrap();
     let away = skills.store.trash_dir.join(id);
     let record = skills.store.trash_record_path(id);
     let rec: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
@@ -793,7 +793,7 @@ async fn interrupted_archive_copy_retires_the_source_once_and_recovery_keeps_the
     assert_eq!(serde_json::from_slice::<Value>(&fs::read(&record).unwrap()).unwrap(), rec);
     assert_eq!(fs::read_to_string(away.join("example.txt")).unwrap(), "Keep this file.");
     let (_, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
-    assert_eq!(listed["areas"][2]["here"]["deleted"]["items"].as_array().unwrap().iter().filter(|i| i["title"] == "durable-archive").count(), 1);
+    assert_eq!(listed["areas"][2]["here"]["deleted"]["items"].as_array().unwrap().iter().filter(|i| i["title"] == "Durable archive").count(), 1);
     assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/skills/restore", Some(json!({"id":id}))).await.0, 200);
     assert_eq!(fs::read_to_string(folder.join("example.txt")).unwrap(), "Keep this file.");
 
@@ -893,7 +893,7 @@ async fn an_unowned_archive_stage_is_not_deleted_or_used() {
     assert_eq!(dispatch_json(&disp, Method::DELETE, &format!("kuvo/marketplace/skills/{name}"), Some(json!({"was":detail["revision"]}))).await.0, 200);
     let (_, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
     let id = listed["areas"][2]["here"]["deleted"]["items"].as_array().unwrap().iter()
-        .find(|i| i["title"] == name).unwrap()["id"].as_str().unwrap();
+        .find(|i| i["title"] == "Stage collision").unwrap()["id"].as_str().unwrap();
     let archive = skills.store.trash_dir.join(id);
     let rec: Value = serde_json::from_slice(&fs::read(skills.store.trash_record_path(id)).unwrap()).unwrap();
     let source = std::path::PathBuf::from(rec["folder"].as_str().unwrap());

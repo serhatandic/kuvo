@@ -57,6 +57,7 @@ timers! {
     ArtifactsFollow => "artifacts.follow",
     MarketplaceCatalog => "marketplace.catalog",
     MarketplaceRecovery => "marketplace.recovery",
+    MarketplaceWaits => "marketplace.waits",
     SessionInventoryRecovery => "sessions.inventory-recovery",
     EngineReconnect => "engine.reconnect",
     EngineLifetime => "engine.lifetime",

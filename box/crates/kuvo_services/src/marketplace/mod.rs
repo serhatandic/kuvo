@@ -8,8 +8,10 @@ pub mod installations;
 mod integrations;
 pub mod routes;
 pub mod skill_sources;
+mod waits;
 
 pub use routes::{SkillUpdatesNotice, SkillUpdatesTeller};
+pub use waits::{LookedNotice, LookedTeller};
 
 use kuvo_os::watch::{FileSet, WatchHub};
 use std::{path::Path, sync::Arc, time::Duration};
@@ -35,6 +37,8 @@ pub struct ResidentMarketplace {
     confirming: tokio::task::JoinHandle<()>,
     /// Once a day, checks installed skills for newer versions (only on the computer that owns them).
     skill_updates: tokio::task::JoinHandle<()>,
+    /// Looks again at what GitHub made wait, and tells what it found.
+    waits: tokio::task::JoinHandle<()>,
 }
 
 impl ResidentMarketplace {
@@ -51,6 +55,7 @@ impl ResidentMarketplace {
         skill_library: Arc<SkillLibrary>,
         peers: Arc<dyn routes::MarketplacePeers>,
         tell_skill_updates: routes::SkillUpdatesTeller,
+        tell_looked: LookedTeller,
     ) -> Self {
         let config = ConfigPaths::for_home(home, is_mac);
         let config_path = config.config_file.clone();
@@ -135,6 +140,10 @@ impl ResidentMarketplace {
         let sharing = tokio::spawn(share_older_skills(service.clone()));
         let confirming = tokio::spawn(service.clone().keep_list_confirmed());
         let skill_updates = tokio::spawn(check_skill_updates(service.clone(), setup_for_checks));
+        let looking = service.clone();
+        let waits = tokio::spawn(async move {
+            looking.waits.run(|wait| looking.look_later(wait), |notice| tell_looked(notice)).await;
+        });
         Self {
             service,
             relay,
@@ -143,6 +152,7 @@ impl ResidentMarketplace {
             sharing,
             confirming,
             skill_updates,
+            waits,
         }
     }
 
@@ -153,6 +163,7 @@ impl ResidentMarketplace {
         self.sharing.abort();
         self.confirming.abort();
         self.skill_updates.abort();
+        self.waits.abort();
         if let Some(relay) = self.relay {
             relay.stop().await;
         }

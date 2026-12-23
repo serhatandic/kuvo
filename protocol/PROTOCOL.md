@@ -1489,7 +1489,7 @@ handshake; older receivers ignore it.
 - Words: one short sentence, never a command line, a path or code. Bodies are cut at a word to 100
   characters; titles and box-worded lines to 60.
 - Categories: asks are `permission`, `question`, `ask` and `blocked`; news is `finished`, `failed`,
-  `report`, `message`, `update`, `usage` and `skill-updates`. A category a client doesn't know is
+  `report`, `message`, `update`, `usage`, `skill-updates` and `skill-found`. A category a client doesn't know is
   shown plainly.
 - `data.analyticsKind` is the notice's kind as `docs/telemetry.md` words it; a client clicked
   through sends it, as it is, as `notification_acted`'s `kind` (`POST kuvo/analytics/events`), and
@@ -1503,7 +1503,9 @@ handshake; older receivers ignore it.
   on the shared rail, falling back to the named computer’s Accounts row. The sender can be a
   different computer. `group_chat:<id>:<host key>` opens a group chat, whose own card has the ask.
   `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace, at
-  what the setup has. A `skill-updates` notice has one body naming the skills with new versions; it is told once
+  what the setup has, and `look:<text>` opens it on what that text leads to. A `skill-found` notice
+  comes once from a computer that looked again at a pasted link after GitHub made it wait; nothing
+  is added by it. A `skill-updates` notice has one body naming the skills with new versions; it is told once
   per check that finds versions not told before, and never twice for the same versions.
 - An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or
   `"updated"`; `action: "update"` where a client may offer Update (`POST

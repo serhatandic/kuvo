@@ -41,7 +41,7 @@ pub struct Section {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Row {
     pub id: String,
-    /// `integration`, `skill` or `collection`.
+    /// `integration`, `skill`, `collection`, or `wait`: a link GitHub makes Kuvo wait for.
     #[serde(default)]
     pub kind: String,
     pub title: String,
@@ -65,6 +65,12 @@ pub struct Row {
     pub on: Option<bool>,
     #[serde(default, rename = "onWhy")]
     pub on_why: Option<String>,
+    /// Pressed, this text is looked at, as if it had been pasted.
+    #[serde(default)]
+    pub look: Option<String>,
+    /// When a `wait` is looked at again: goes where its line says `{time}`.
+    #[serde(default)]
+    pub until: Option<f64>,
     /// What typed words are looked for in, in small letters.
     #[serde(default)]
     pub find: String,
@@ -268,6 +274,9 @@ pub struct Offer {
     pub picture: Option<String>,
     #[serde(default)]
     pub inside: Option<String>,
+    /// Whether any of it runs, under what's inside.
+    #[serde(default, rename = "insideNote")]
+    pub inside_note: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
     /// Why it can't be added, where it can't.
@@ -323,6 +332,11 @@ impl BoxClient {
     /// Goes and looks: follows a page or a repository to its skills.
     pub fn market_look(&self, text: &str) -> Result<Look> {
         self.value(&Request::post(format!("{ROOT}/look"), json!({ "text": text })))
+    }
+
+    /// No longer looks again at a link GitHub makes it wait for.
+    pub fn market_stop_looking(&self, text: &str) -> Result<Value> {
+        self.value(&Request::post(format!("{ROOT}/look/stop"), json!({ "text": text })))
     }
 
     /// One of a list's skills in full, its SKILL.md with it.

@@ -10,9 +10,9 @@ use std::path::Path;
 
 use crate::titles::{files, words_argument};
 
-/// Who may keep an × beside its buttons: Marketplace's sheets, until its pages take their place.
+/// Who may keep an × beside its buttons: the skill page's dialogs, until that page goes.
 /// This list only gets shorter.
-const BESIDE: &[&str] = &["kuvo/src/marketplace.rs", "kuvo/src/marketplace/skill_editor.rs", "kuvo/src/marketplace/skill_import.rs"];
+const BESIDE: &[&str] = &["kuvo/src/marketplace/skill_editor.rs"];
 
 /// The line `at` is on, from 1.
 fn line(source: &str, at: usize) -> usize {

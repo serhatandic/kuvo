@@ -8,6 +8,8 @@ updated: 2026-12-23
 
 Open **Marketplace › Browse** (⌃8) to connect the services you use, like your code host, issue tracker, mail or calendar. Pick one and click **Connect**. Once it's connected, your agents and bots can use it as tools. **Marketplace › Yours** has everything you added, and what needs you to sign in comes first.
 
+Click an integration to see its sign-in, its address and which computers have it. **Remove…** is in the **…** menu there.
+
 <!-- picture: Marketplace › Yours with a few integrations and skills -->
 
 ## MCP servers
@@ -20,7 +22,9 @@ For a server that takes a key, open **Advanced** as you add it: a link gets **He
 
 A skill is a set of instructions, and sometimes scripts, that an agent loads when a task calls for it. To add one, copy the link you have and paste it into the field at the top of **Marketplace**: a repository on GitHub, a person's page there, a website that offers a skill, or a line that starts with `npx skills add`. Kuvo shows what it is and what's inside before anything is added. Where there are several, you choose. A folder or a ZIP works too: drop it on the page, or use **Marketplace › Add › Folder or ZIP…**. The skills of your other coding agents are under **Marketplace › Add › From Your Other Agents…**.
 
-Turn a skill off or open it in **Marketplace › Yours**. Kuvo's own are in **Marketplace › Browse**.
+Turn a skill off or open it in **Marketplace › Yours**. Its page shows its files and where it came from, with **Check for Update** and **Remove…** in the **…** menu. A skill you removed stays under **Recently Deleted**, at the foot of **Yours**, for 30 days. Kuvo's own are in **Marketplace › Browse**, and under them collections by others, which Kuvo hasn't checked.
+
+When GitHub takes no more requests from your computer for a while, your link stays at the top of the skills in **Marketplace › Yours** with the time Kuvo looks again. You can leave the page. Kuvo tells you what it found and adds nothing by itself. **Stop** ends it.
 
 ## The built-in browser
 
