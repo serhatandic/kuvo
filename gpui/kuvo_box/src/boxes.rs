@@ -387,6 +387,10 @@ impl Transport for Via {
         self.current().map_or(true, |(route, _)| route.runs())
     }
 
+    fn answers(&self) -> bool {
+        self.current().map_or(true, |(route, _)| route.answers())
+    }
+
     fn here(&self) -> bool {
         self.current().is_ok_and(|(route, _)| route.here())
     }

@@ -169,6 +169,8 @@ struct State {
     down: bool,
     /// Its process is gone: nothing answers, and this computer says it isn't running.
     stopped: bool,
+    /// It runs and gives no answer (`set_hung`).
+    hung: bool,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
@@ -625,12 +627,6 @@ impl StandIn {
         self.state().settings.activity_card = chosen.iter().map(|(id, on)| ((*id).to_owned(), *on)).collect();
     }
 
-    /// It's a rented sandbox's box: its Advanced tab offers Cancel Sandbox, as the box does.
-    pub fn rented_sandbox(&self) {
-        self.state().settings.rented = true;
-    }
-
-
     /// The activity card's sections as its box keeps them now, by id (those chosen).
     pub fn activity_card(&self) -> std::collections::BTreeMap<String, bool> {
         self.state().settings.activity_card.clone()
@@ -838,6 +834,11 @@ impl StandIn {
         self.state().job_edits_unanswered = unanswered;
     }
 
+    /// Its process runs and gives no answer from now on, or answers again.
+    pub fn set_hung(&self, hung: bool) {
+        self.state().hung = hung;
+    }
+
     /// Its server's process ends, or runs again.
     pub fn set_stopped(&self, stopped: bool) {
         self.state().stopped = stopped;
@@ -846,6 +847,16 @@ impl StandIn {
     /// It stops answering (asleep, off, offline), or answers again.
     pub fn set_down(&self, down: bool) {
         self.state().down = down;
+    }
+
+    /// It keeps `count` messages for each computer that's away.
+    pub fn messages_wait(&self, count: usize) {
+        self.state().areas.messages_waiting = count;
+    }
+
+    /// Its computers that are away said they were going to sleep.
+    pub fn away_asleep(&self, asleep: bool) {
+        self.state().areas.asleep = asleep;
     }
 
     /// It lists your computer `key` as away (not heard from for a while), or as it was.
@@ -1278,17 +1289,10 @@ impl StandIn {
 
     /// It's the main computer of a setup with every computer it lists.
     pub fn setup_roles(&self) {
-        self.state().areas.roles = Some(areas::Roles { primary: "key_stand_in".into(), epoch: 3, older_standby: None });
+        self.state().areas.roles = Some(areas::Roles { primary: "key_stand_in".into(), epoch: 3 });
     }
 
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// Its `kuvo/setup` names `key` its standby, as a box from before the relay lease does.
-    pub fn names_a_standby(&self, key: &str) {
-        if let Some(roles) = self.state().areas.roles.as_mut() {
-            roles.older_standby = Some(key.to_owned());
-        }
-    }
-
     /// A machine still joining, listed beside its computers: `state` `starting`, `waiting` or
     /// `trying`, why (`busy` or `failed`), in the box's words.
     pub fn machine_joining(&self, name: &str, state: &str, reason: &str) {
@@ -4233,7 +4237,7 @@ impl StandIn {
             // Your setup, where the stand-in is in one with others.
             if (method, route) == ("GET", "kuvo/setup")
                 && !state.first_run.setup_fails
-                && let Some(((status, value), _)) = areas::setup(&mut state.areas, method, route, &body)
+                && let Some(((status, value), _)) = areas::setup(&mut state.areas, method, route)
             {
                 return answer(status, value);
             }
@@ -4479,7 +4483,7 @@ impl StandIn {
         let code_now = state.made.unwrap_or_else(now_ms);
         let added = areas::adding(&mut state.areas, method, route, &request.body.clone().unwrap_or(Value::Null), code_now);
         let body = request.body.clone().unwrap_or(Value::Null);
-        let setup = areas::setup(&mut state.areas, method, route, &body);
+        let setup = areas::setup(&mut state.areas, method, route);
         let account = state.areas.cloud.as_mut().and_then(|cloud| cloud.answer(method, route, &body));
         if let Some(((status, value), changed)) = setup.or(added).or(account).or_else(|| areas::manage(&mut state.areas, method, route, &body)) {
             // Those following your computers hear the list as it is now.
@@ -5999,6 +6003,10 @@ impl SocketOut for Viewer {
 impl Transport for StandIn {
     fn runs(&self) -> bool {
         !self.state().stopped
+    }
+
+    fn answers(&self) -> bool {
+        !self.state().hung
     }
 
     fn later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {

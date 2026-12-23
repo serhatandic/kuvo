@@ -237,6 +237,19 @@ fn yours(ctx: &Context, sizes: &Sizes) -> Vec<storage::Yours> {
     yours
 }
 
+/// The disk Kuvo's own folder is on, now.
+pub(super) fn disk(ctx: &Context) -> Option<storage::Disk> {
+    let space = kuvo_os::files::disk_space(&ctx.settings.home).ok()?;
+    Some(storage::Disk { free: space.available, total: space.total, almost_full: space.available < almost_full(&space) })
+}
+
+/// What the worktrees you're done with take, where all of them were measured.
+pub(super) async fn done_with(ctx: &Context) -> Option<u64> {
+    let sizes = super::sizes::kept(&ctx.settings.home)?;
+    let (trees, _) = trees(ctx, Some(&sizes)).await.ok()?;
+    trees.trees.iter().filter(|tree| tree.stands == storage::Stands::Done).map(|tree| tree.bytes).sum()
+}
+
 pub async fn read(ctx: &Context) -> Value {
     // (A search reads the sizes last measured, and starts no measuring.)
     let (sizes, mut measuring, problem) = if ctx.searching { (super::sizes::kept(&ctx.settings.home), false, None) } else { ctx.settings.measurement.read(&ctx.settings.home, false) };
@@ -271,7 +284,7 @@ pub async fn read(ctx: &Context) -> Value {
         Some(Ok(kept)) => Some(Ok(kept["older"].as_u64().unwrap_or(0))),
         Some(Err(refusal)) => Some(Err(said(refusal, "They couldn’t be read.").await)),
     };
-    let disk = kuvo_os::files::disk_space(&ctx.settings.home).ok().map(|space| storage::Disk { free: space.available, total: space.total, almost_full: space.available < almost_full(&space) });
+    let disk = disk(ctx);
     stamped(storage::page(&storage::Read {
         computer,
         disk,

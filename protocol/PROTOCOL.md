@@ -928,6 +928,10 @@ refused by the row's revision with the page as it is now (from another computer'
 `message` says where it was updated from). A box without the route: the client keeps its older
 words.
 
+The computer's own page says it in the line's `away`, where the box gives it: `line` under its name
+("Not answering since 14:05. This is how it was then.") and `check`, one card with what to look at
+and its button. Without `check` nothing is wrong there (it's asleep).
+
 For a named sandbox, a Settings line in state `standby` allows editing the last copy.
 State `wake` asks for the missing tab when opened. Use `POST kuvo/computers/:key/connect`
 for that read or a pending edit. Show `retrying` while waiting for that computer to connect,
@@ -1469,15 +1473,23 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
 - A box that an earlier Kuvo Code installed in the app's folder moves itself into `~/.kuvo-code`
   (`box.rehome`, `kuvo-box rehome`). The box decides and does each step, journalled so the move
   can be cut short and resumed. The app only shows it.
-- `kuvo-install status|new|move|update`, which a release carries, is how the app learns what a
+- `kuvo-install status|new|move|update|restart`, which a release carries, is how the app learns what a
   computer holds and puts a box there. It decides nothing itself. `status` says `"switching": true`
-  while a release is put in place or tried: a box that's down then comes back by itself. Windows has no shell for it: the
-  app runs the carried `kuvo-box.exe install-windows status|new|move <release> <root>`, which
+  while a release is put in place or tried: a box that's down then comes back by itself. It
+  says `"moving": true` while the box that runs brings data over to its version and may not answer.
+  `restart` ends a box that runs but doesn't answer (one that answers is left alone: `"result":
+  "nothing"`, with `"moving": true` where it's bringing data over), and what keeps it starts it again;
+  where the next one couldn't write its files it's left too (`"result": "failed"`, with a `message`). Windows has no shell for it: the
+  app runs the carried `kuvo-box.exe install-windows status|new|move|restart <release> <root>`, which
   answers in the same lines and starts the box by its sign-in task. Uninstalling from Windows asks
   the box (`kuvo/removal`), or where it isn't running `kuvo-box.exe uninstall-windows describe|keep|all
   <root>`, whose `describe` is the same sheet, or `{"running": true}`.
   On Linux the app is installed and Kuvo removed from a terminal (`kuvo-box install-app`,
   `kuvo-box uninstall-linux`, which asks the same `kuvo/removal`): both speak to a person, not a client.
+- A box that hangs is started again by what keeps it, or by the updater beside a shell keeper: after
+  two minutes awake without any answer to `GET kuvo/info` (a late one counts), or three at one step of
+  its start, or half an hour while it says it's bringing data over; at most three times an hour, and
+  only where the next one can write its files. Its agents run apart from it and go on.
 - A server that hangs (it doesn't answer, sleeps and uses under 2% of a CPU, at every look for ten
   minutes) is stopped and started again by whatever keeps it, at most three times in six hours.
 - OpenCode writes a session's metadata whole. So every writer reads it, changes only its own keys
@@ -1524,7 +1536,7 @@ What a client must know that the routes don't say.
   again then, and a client that doesn't follow reads it again.
   Where supplied, send `action.was` unchanged.
   <!-- COMPAT (2026-12-10): older clients read individual sections and raw account, model and usage routes; keep until the tab client migration is released. -->
-  A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
+  A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages (a row also by its `keywords`, never drawn); a
   client keeps no index of them. An `open` row with `integration` opens that integration's sheet in
   Integrations (the same on every computer); a row's `logo` is a picture route of the same box,
   drawn before its title.

@@ -230,6 +230,12 @@ pub trait Transport: Send + Sync {
         true
     }
 
+    /// Whether its server gives any answer at all, right or wrong, where it's on this computer: one that
+    /// runs and doesn't hangs. (Another computer's is taken to: whether that's reached is said elsewhere.)
+    fn answers(&self) -> bool {
+        true
+    }
+
     /// The local setup reader if this transport belongs to a collection of boxes.
     fn setup_client(&self) -> Option<crate::BoxClient> {
         None

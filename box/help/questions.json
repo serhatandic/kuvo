@@ -890,41 +890,12 @@
     ]
   },
   {
-    "question": "How do I make another computer the main computer?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "{computer}",
-      "Make Main"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
-    "question": "How do I hand over the main computer after choosing another one?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "{computer}",
-      "Make Main",
-      "Hand Over Main Computer"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
     "question": "Where do I remove a computer from my setup?",
     "path": [
       "Sidebar",
       "Settings",
       "{computer}",
-      "Unlink…"
+      "Remove…"
     ],
     "platforms": [
       "mac",
@@ -936,26 +907,12 @@
     ]
   },
   {
-    "question": "Where is the Remove button on a computer in an older setup?",
-    "path": [
-      "Sidebar",
-      "Settings",
-      "{computer}",
-      "Remove…"
-    ],
-    "platforms": [
-      "mac",
-      "linux",
-      "windows"
-    ]
-  },
-  {
     "question": "Where is Wipe This Computer after selecting my last computer?",
     "path": [
       "Sidebar",
       "Settings",
       "{computer}",
-      "Wipe…",
+      "Remove…",
       "Wipe This Computer"
     ],
     "platforms": [

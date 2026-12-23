@@ -88,6 +88,7 @@ fn migrate_once(root: &Path, starting: bool) -> Result<(), Error> {
     if current(root)? {
         return Ok(());
     }
+    let _said = root.parent().map(kuvo_store::moving::Moving::begins);
     let _labels = StaleLock::acquire(
         &root.join(".labels.lock"),
         STALE,

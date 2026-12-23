@@ -57,7 +57,7 @@ fn this_computer(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> E
     click(cx, "settings-computer-here");
     let view = settings(workspace, cx);
     cx.run_until_parked();
-    assert!(rows(&view, cx).iter().any(|row| row == "row-state"), "its Overview");
+    assert!(rows(&view, cx).iter().any(|row| row == "row-version"), "its Overview");
     view
 }
 

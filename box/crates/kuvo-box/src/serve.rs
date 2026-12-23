@@ -74,6 +74,8 @@ pub async fn run(
         return Ok(());
     };
     owner.0 = resident.keep_lock();
+    let generation = resident.record().generation;
+    kuvo_keeper::note_startup(home, generation, "Settling what an earlier box left");
     // The resident it replaced may have been killed mid-stop: what that one left is settled now,
     // before anything here reads it.
     let home_for_recovery = home.to_owned();
@@ -86,7 +88,6 @@ pub async fn run(
     let analytics = analytics::start(home);
     stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];
-    let generation = resident.record().generation;
     stamp("Tidying saved projects");
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;
@@ -413,6 +414,13 @@ pub async fn run(
     );
     // (Swept once the box answers: it reads every conversation, seconds with thousands of them.)
     let attachments_engine = engine.clone();
+    let messages_waiting: kuvo_peers::routes::WaitingRead = {
+        let engine = engine.clone();
+        std::sync::Arc::new(move || {
+            let engine = engine.clone();
+            Box::pin(async move { engine.waiting_messages().await })
+        })
+    };
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
@@ -1391,6 +1399,7 @@ pub async fn run(
             move || limits.computer_services()
         }, computers_changes)),
         rental_read,
+        Some(messages_waiting),
     );
     peers.register_bell(&mut routes);
     peers.register_moves(&mut routes, engine.clone());
@@ -1639,6 +1648,7 @@ pub async fn run(
     }
     stamp("Serving local health requests");
     kuvo_keeper::note_startup(home, generation, "Serving local health requests");
+    kuvo_keeper::note_serving(home, generation);
     let queue_stop = tokio_util::sync::CancellationToken::new();
     let queue_load = work_queue.load(queue_stop.clone());
     let attachments_swept = tokio::spawn(async move {

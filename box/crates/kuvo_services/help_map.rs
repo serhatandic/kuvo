@@ -477,9 +477,7 @@ impl Navigation {
         };
         let extra: &[&str] = match (file, function) {
             ("computers.rs", "page_items" | "row" | "quiet_actions") => &["{computer}"],
-            ("computers_manage.rs", "lead_sheet") => &["{computer}", "Make Main"],
-            ("computers_manage.rs", "remove_sheet") => &["{computer}", "Unlink…"],
-            ("computers_manage.rs", "remove_last_sheet") => &["{computer}", "Wipe…"],
+            ("computers_manage.rs", "remove_sheet" | "remove_last_sheet" | "unlink_away_sheet") => &["{computer}", "Remove…"],
             ("computers_manage.rs", "head") => &["{computer}"],
             ("computers.rs", "add_form" | "add_page" | "add_items") => &["Add a Computer…"],
             ("computers.rs", _) if section == Some("add") => &["Add a Computer…"],
@@ -600,6 +598,10 @@ impl Scanner<'_> {
         if label.starts_with("New ") {
             keywords.push("create".into());
         }
+        // It's a folder, though its label only says what goes in it.
+        if label == "New worktrees go in" {
+            keywords.push("folder".into());
+        }
         // Add Integration is where an MCP server is added, by its link or its command.
         if label == "Add Integration" {
             keywords.push("mcp server custom tools api key token header".into());
@@ -628,12 +630,6 @@ impl Scanner<'_> {
             platforms.retain(|s| *s == "mac");
         }
         let path = self.path();
-        if self.source.ends_with("/computers_manage.rs") && self.function == "remove_sheet" {
-            // Older setup formats offer Remove… rather than Unlink… for the same sheet.
-            let mut legacy = path.clone();
-            *legacy.last_mut().expect("remove sheet parent") = "Remove…".into();
-            self.emit_at(legacy, label.clone(), kind, span, &platforms, keywords.clone());
-        }
         self.emit_at(path, label, kind, span, &platforms, keywords);
     }
 

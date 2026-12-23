@@ -1,19 +1,11 @@
-//! This computer's page: how Kuvo stands on it, its version, whether your devices connect, keeping
-//! it awake while agents work, its coding agents' updates, and what macOS allows the program its
-//! agents run under.
+//! A computer's page: what needs you there (what macOS doesn't allow), then what it keeps: how much
+//! is free, whether it stays awake while agents work, and whether your other computers may start work
+//! on it. Its version and its coding agents' updates are under them.
 
 use serde_json::{Value, json};
 
-use super::{in_words, page as made, titled};
-
-/// Device settings: unread, a Mac’s saved preference (none if unavailable),
-/// or a computer you added, which always lets them in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Devices {
-    Unread,
-    Mac(Option<bool>),
-    Added,
-}
+use super::storage::{Disk, about, apart};
+use super::{file_size, in_words, page as made, titled};
 
 /// Who is at a Mac's screen, as macOS says (the owner of its console).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,90 +19,144 @@ pub enum AtScreen {
 }
 
 /// What the page is made from: the computer's title as the page names it ("This Mac") and its name,
-/// whether it's a Mac and the page is asked for on it, whether Kuvo runs there (none: not read)
-/// and whether agents are at work (none: not known), its update (`kuvo/update`'s answer; null:
-/// not read) and whether it's the setup's main computer, your devices, whether coding agents
-/// update themselves, how it's kept awake (`kuvo/work/settings`; none: not read) and what macOS
-/// allows its helper (`kuvo/box/permissions`; none: not read). Asked from another computer, who is
-/// at the Mac's screen (none: not known) and the permissions whose System Settings pane was opened
-/// there just now: the Mac opens a pane on its own screen.
+/// whether the page is asked for on it, its update (`kuvo/update`'s answer; null: not read) and
+/// whether it's the setup's main computer, whether coding agents update themselves, its disk (none:
+/// not known) and what the worktrees you're done with take there (none: not measured, or not looked at),
+/// how it's kept awake (`kuvo/work/settings`; none: not read), whether your other computers may start
+/// work there (none: you have no other), and what macOS allows its helper (`kuvo/box/permissions`;
+/// none: not read), with who is at the Mac's screen (none: not known) and the permissions whose
+/// System Settings pane was opened there just now.
 pub struct Computer<'a> {
     pub title: &'a str,
     pub name: &'a str,
-    pub mac: bool,
     pub here: bool,
-    pub running: Option<bool>,
-    pub working: Option<bool>,
     pub update: &'a Value,
     pub main: bool,
-    pub devices: Devices,
     pub agents_update: bool,
+    pub disk: Option<Disk>,
+    pub done_with: Option<u64>,
     pub work: Option<&'a Value>,
+    pub others: Option<Result<bool, ()>>,
     pub permissions: Option<&'a Value>,
     pub screen: Option<AtScreen>,
     pub opened: &'a [String],
+    /// What keeps every coding agent from working there; none where one can, or it isn't certain.
+    pub idle: Option<NoAgent>,
+}
+
+/// No coding agent can work on a computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoAgent {
+    SignedOut,
+    NotInstalled,
+}
+
+/// Whether no agent can work, from its accounts as listed (`kuvo/accounts/catalog?layout=rows`):
+/// only where each of them is known not to. One that couldn't be checked may well be signed in.
+pub fn no_agent(catalog: &Value) -> Option<NoAgent> {
+    let agents = catalog["agents"].as_array().filter(|agents| !agents.is_empty() && catalog["agentsDown"].is_null())?;
+    let cant = |row: &Value| matches!(row["state"].as_str(), Some("signedOut" | "ended" | "problem" | "notInstalled"));
+    let missing = |row: &Value| row["state"] == "notInstalled";
+    let shown = || agents.iter().filter(|row| row["section"] != "addCodingAgent");
+    // (OpenCode works with its providers' sign-ins, read only while it runs.)
+    let opencode = agents.iter().find(|row| row["id"] == "opencode-agent");
+    let providers_known = catalog["engineDown"].is_null() || opencode.is_none_or(missing);
+    let providers = catalog["engine"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if !providers_known || !shown().all(cant) || !providers.iter().filter(|row| row["id"] != "github-work-queue").all(cant) {
+        return None;
+    }
+    Some(if shown().all(missing) { NoAgent::NotInstalled } else { NoAgent::SignedOut })
 }
 
 /// The page.
 pub fn page(computer: &Computer) -> Value {
-    let Computer { title, name, mac, here, running, working, update, main, devices, agents_update, work, permissions, screen, opened } = *computer;
-    let where_ = in_words(title);
-    let stops = match working {
-        Some(true) => format!("Agents are at work on {where_} now: what they’re doing stops."),
-        Some(false) => format!("Nothing is at work on {where_} now."),
-        None => format!("What agents are doing on {where_} now stops."),
-    };
-    let state = match running {
-        None => json!({ "id": "state", "title": "Kuvo’s state couldn’t be read", "kind": "status", "tone": "warning" }),
-        Some(running) => {
-            let line = if !running { "OpenCode isn’t running here. Other coding agents can still work." } else if mac { "Kuvo Helper keeps it running, and starts it at login." } else { "It runs whether or not an app is open." };
-            let mut actions = vec![json!({ "id": "restart", "title": "Restart…", "confirm": { "title": format!("Restart Kuvo on {where_}?"), "body": format!("{stops} Kuvo is back in a moment."), "button": "Restart" } })];
-            // A Mac's Kuvo, run by Kuvo Helper, stops until it next starts; only on the Mac itself.
-            if mac {
-                actions.push(if here {
-                    json!({ "id": "stop", "title": "Stop Kuvo Here…", "style": "destructive", "confirm": {
-                        "title": format!("Stop Kuvo on {where_}?"),
-                        "body": format!("{stops} Your other computers and devices can’t reach {where_} until Kuvo Helper starts it again, at your next login. Your sessions, settings and files stay."),
-                        "button": "Stop Kuvo" } })
-                } else {
-                    json!({ "id": "stop", "title": "Stop Kuvo…", "can": {
-                        "why": format!("Stopping Kuvo disconnects {name}, so you can only stop it there. Click the Kuvo icon in that Mac’s menu bar and choose “Stop Kuvo on this Mac…”.")
-                    } })
-                });
-            }
-            let mut state = json!({ "id": "state", "title": if running { "Running" } else { "Not running" }, "kind": "actions", "value": running, "line": line, "actions": actions });
-            if !running {
-                state["tone"] = json!("warning");
-            }
-            state
-        }
-    };
-    let mut groups = vec![titled("computer", "Kuvo Code", vec![state, version(update, main, &where_), devices_row(devices, here, &where_)])];
-    // A Mac's box keeps its Mac awake while agents work, unless you turn it off.
-    match work {
-        Some(work) => {
-            if let Some(on) = work["keepsAwake"].as_bool() {
-                let line = if work["awakeNow"] == true { "Awake now: agents are at work. The display can still sleep." } else { "Only while agents work. The display can still sleep." };
-                let mut rows = vec![json!({ "id": "keep-awake", "title": format!("Keep {where_} awake while agents work"), "line": line, "kind": "switch", "value": on, "can": true })];
-                // (A laptop's: on battery too, or only while it's plugged in.)
-                if let Some(battery) = work["awakeOnBattery"].as_bool() {
-                    let mut also = json!({ "id": "awake-on-battery", "title": "Also on battery", "line": "Off: only while it’s plugged in.", "kind": "switch", "value": battery, "can": true });
-                    if !on {
-                        also["can"] = json!({ "why": "Keep it awake while agents work first." });
-                    }
-                    rows.push(also);
-                }
-                groups.push(titled("awake", "While Agents Work", rows));
-            }
-        }
-        None => groups.push(titled("awake", "While Agents Work", vec![json!({ "id": "keep-awake", "title": "Couldn’t read in time", "kind": "status", "tone": "warning" })])),
+    let where_ = in_words(computer.title);
+    let mut groups = Vec::new();
+    let blocked = computer.permissions.map(|permissions| blocked(permissions, computer)).unwrap_or_default();
+    if !blocked.is_empty() {
+        groups.push(apart("macos", blocked));
     }
-    groups.push(titled("agents", "Coding Agents", vec![json!({ "id": "agents-update", "title": "Update coding agents automatically", "kind": "switch", "value": agents_update, "can": true,
-        "line": "Off: each agent keeps its version until you update it in Accounts. On: agents update themselves as they run." })]));
-    if let Some(permissions) = permissions.filter(|permissions| permissions["applies"] == true) {
-        groups.push(allows(permissions, name, here, screen, opened));
+    if let Some(idle) = computer.idle {
+        let at = if computer.here { "here" } else { "there" };
+        let (line, button) = match idle {
+            NoAgent::SignedOut => (format!("Sign in to a coding agent {at}."), "Sign In…"),
+            NoAgent::NotInstalled => (format!("Install a coding agent {at}."), "Install…"),
+        };
+        groups.push(apart("agents", vec![json!({ "id": "no-agent", "title": format!("Agents can’t work on {where_} yet"), "line": line,
+            "kind": "open", "section": "accounts", "icon": "key", "plainIcon": true, "actions": [{ "id": "open", "title": button }] })]));
     }
-    made("computer", title, groups)
+    let mut rows = vec![storage(computer)];
+    rows.extend(awake(computer.work));
+    rows.extend(computer.others.map(others));
+    groups.push(apart("computer", rows));
+    groups.push(titled("updates", "Updates", vec![version(computer.update, computer.main, &where_), json!({ "id": "agents-update", "title": "Update coding agents automatically", "kind": "switch",
+        "value": computer.agents_update, "can": true, "line": "Off: each agent keeps its version until you update it in Accounts. On: agents update themselves as they run." })]));
+    made("computer", computer.title, groups)
+}
+
+/// How much is free, opening Storage; almost full, what there is to win by it.
+fn storage(computer: &Computer) -> Value {
+    let mut row = json!({ "id": "storage", "title": "Storage", "kind": "open", "section": "storage" });
+    let Some(disk) = &computer.disk else {
+        row["line"] = json!("Kuvo couldn’t ask how much is free.");
+        return row;
+    };
+    let free = about(disk.free);
+    if disk.almost_full {
+        let win = computer.done_with.filter(|bytes| *bytes > 0).map(|bytes| format!(" Worktrees you’re done with take {}.", file_size(bytes))).unwrap_or_default();
+        row["line"] = json!(format!("Only {free} free.{win}"));
+        row["tone"] = json!("warning");
+        row["actions"] = json!([{ "id": "open", "title": "Make Room" }]);
+    } else {
+        row["line"] = json!(format!("{free} free"));
+    }
+    row
+}
+
+/// The choices of a Mac with a battery, and what each means (`keepsAwake`, `awakeOnBattery`).
+pub const AWAKE: [(&str, &str, bool, bool); 3] = [("never", "Off", false, false), ("plugged-in", "When plugged in", true, false), ("always", "Always", true, true)];
+
+/// A Mac's: a switch, or where it has a battery, a choice. Nothing where Kuvo doesn't keep it awake.
+fn awake(work: Option<&Value>) -> Option<Value> {
+    let mut row = json!({ "id": "keep-awake", "title": "Keep awake while agents work", "keywords": ["sleep", "battery"] });
+    let Some(work) = work else {
+        row["kind"] = json!("status");
+        row["value"] = json!("Couldn’t be read");
+        row["tone"] = json!("warning");
+        return Some(row);
+    };
+    let on = work["keepsAwake"].as_bool()?;
+    row["can"] = json!(true);
+    match work["awakeOnBattery"].as_bool() {
+        None => {
+            row["kind"] = json!("switch");
+            row["value"] = json!(on);
+        }
+        Some(battery) => {
+            let now = AWAKE.iter().find(|(_, _, keeps, also)| *keeps == on && (!on || *also == battery)).expect("one of them").0;
+            row["kind"] = json!("choice");
+            row["value"] = json!(now);
+            row["choices"] = AWAKE.iter().map(|(id, title, ..)| json!({ "id": id, "title": title })).collect();
+        }
+    }
+    Some(row)
+}
+
+fn others(may: Result<bool, ()>) -> Value {
+    let mut row = json!({ "id": "other-computers", "title": "Your other computers can start work here" });
+    match may {
+        Ok(may) => {
+            row["kind"] = json!("switch");
+            row["value"] = json!(may);
+            row["can"] = json!(true);
+        }
+        Err(()) => {
+            row["kind"] = json!("status");
+            row["value"] = json!("Couldn’t be read");
+            row["tone"] = json!("warning");
+        }
+    }
+    row
 }
 
 /// Its version, and whether it's updating or can be updated now (from the main computer).
@@ -138,72 +184,39 @@ fn version(update: &Value, main: bool, where_: &str) -> Value {
     row
 }
 
-fn devices_row(devices: Devices, here: bool, where_: &str) -> Value {
-    let title = "Let my devices connect";
-    let check = if here {
-        "Check Computers to see which computers are connected.".to_owned()
-    } else {
-        format!("Check Computers to see if {where_} is connected.")
-    };
-    match devices {
-        Devices::Unread => json!({ "id": "devices", "title": title, "kind": "status",
-            "value": "Couldn’t be read", "tone": "warning", "line": check }),
-        Devices::Mac(Some(on)) if here => json!({ "id": "devices", "title": title, "kind": "switch",
-            "value": on, "line": format!("This switch shows the last saved setting. {check}"),
-            "can": { "why": "You can’t change this setting here." } }),
-        Devices::Mac(Some(on)) => json!({ "id": "devices", "title": title, "kind": "status",
-            "value": if on { "On when saved" } else { "Off when saved" },
-            "line": format!("You can’t change this setting here. {check}") }),
-        Devices::Mac(None) => json!({ "id": "devices", "title": title, "kind": "status",
-            "value": "Unknown", "line": format!("Kuvo couldn’t read a saved setting. {check}") }),
-        Devices::Added => json!({ "id": "devices", "title": title, "kind": "status", "value": "On",
-            "line": format!("Your other computers reach {where_}, end to end encrypted. A computer you added always lets them in.") }),
-    }
-}
-
-/// What macOS allows the helper, as `kuvo/box/permissions` says it. One not allowed opens its
-/// System Settings pane: the app on the Mac opens it itself; asked from anywhere else, the Mac
-/// opens it on its own screen, and the row says what's left to do there. Where it can't open
-/// (nobody or another account at that screen, or who's there isn't known), the row only says
-/// "Not allowed", as an allowed one says "Allowed".
-fn allows(permissions: &Value, name: &str, here: bool, screen: Option<AtScreen>, opened: &[String]) -> Value {
+/// What macOS doesn't allow the helper, and only that, said by what it stops. Its button opens the
+/// System Settings pane on that Mac's own screen; with nobody there to see it, the line says where it is.
+fn blocked(permissions: &Value, computer: &Computer) -> Vec<Value> {
+    let Computer { name, here, screen, opened, .. } = *computer;
     let helper = permissions["name"].as_str().unwrap_or("Kuvo Helper");
-    let opens = here || screen == Some(AtScreen::You);
-    let rows = permissions["list"].as_array().into_iter().flatten().map(|each| {
-        let id = each["id"].as_str().unwrap_or_default();
-        let line = each["line"].as_str().unwrap_or_default();
-        let mut row = json!({ "id": format!("allows-{id}"), "title": each["name"], "line": line, "kind": "status", "value": "Allowed" });
-        if each["allowed"] == false && !opens {
-            row["value"] = json!("Not allowed");
-        } else if each["allowed"] == false {
-            row["tone"] = json!("warning");
+    let list = permissions["list"].as_array().filter(|_| permissions["applies"] == true);
+    list.into_iter().flatten().filter(|each| each["allowed"] == false).filter_map(|each| {
+        let id = each["id"].as_str()?;
+        let (title, wanted) = match id {
+            "screenRecording" => ("macOS hides the screen from agents", "see the screen"),
+            "accessibility" => ("macOS stops agents from clicking and typing", "click and type in apps"),
+            "fullDiskAccess" => ("macOS keeps some folders from agents", "open every folder"),
+            _ => return None,
+        };
+        let pane = pane_words(id);
+        let there = format!("Do this there or by Screen Sharing: System Settings › Privacy & Security › {pane}.");
+        let is_open = opened.iter().any(|each| each == id);
+        let line = match screen {
+            _ if here && is_open => format!("Turn on {helper} in {pane}. This line goes once you have."),
+            _ if here => format!("Allow it if you want agents to {wanted}."),
+            Some(AtScreen::You) if is_open => format!("Turn on {helper} in {pane}. System Settings is open on {name}’s screen."),
+            Some(AtScreen::You) => format!("Allow it if you want agents to {wanted}."),
+            Some(AtScreen::Nobody) => format!("Nobody is signed in at {name}. {there}"),
+            Some(AtScreen::Someone) => format!("Someone else is signed in at {name}. {there}"),
+            None => there,
+        };
+        let mut row = json!({ "id": format!("allows-{id}"), "title": title, "line": line, "kind": "status", "icon": "hand", "plainIcon": true });
+        if here || screen == Some(AtScreen::You) {
             row["kind"] = json!("actions");
-            row["value"] = json!("Not allowed");
-            let not = match id {
-                "screenRecording" => "Not allowed. Agents can’t look at the screen.",
-                "accessibility" => "Not allowed. Agents can’t click or type in other apps.",
-                "fullDiskAccess" => "Not allowed. Agents may be blocked from opening protected files.",
-                _ => line,
-            };
-            row["line"] = json!(if !here && opened.iter().any(|each| each == id) {
-                format!("System Settings opened on {name}, at Privacy & Security › {}. Turn on {helper} there, on its screen or through Screen Sharing.", pane_words(id))
-            } else {
-                not.to_owned()
-            });
-            row["actions"] = json!([if here {
-                json!({ "id": format!("open-{id}"), "title": "Open System Settings", "opens": each["settings"] })
-            } else {
-                json!({ "id": format!("open-{id}"), "title": "Open System Settings", "busyWords": "Opening System Settings…" })
-            }]);
-        } else if each["allowed"] != true {
-            row["value"] = json!("Not known yet");
-            row["line"] = json!(format!("{} {line}", each["unknownLine"].as_str().unwrap_or_default()).trim());
+            row["actions"] = json!([{ "id": format!("open-{id}"), "title": if is_open { "Open Again" } else { "Allow…" }, "busyWords": "Opening…" }]);
         }
-        row
-    }).collect();
-    let mut card = titled("macos", format!("What macOS Allows {helper}"), rows);
-    card["note"] = json!(format!("{helper} is the program your agents run under. Only you allow these, in System Settings."));
-    card
+        Some(row)
+    }).collect()
 }
 
 /// Nobody is at `name`'s screen to open System Settings on, and how to go on.
@@ -239,11 +252,8 @@ fn pane_words(id: &str) -> &'static str {
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
 pub const MARKS: &[super::marks::Marked] = &[
     super::marks::does("keep-awake", None),
-    super::marks::does("awake-on-battery", None),
-    super::marks::asks("state", Some("restart")),
-    super::marks::never("state", Some("stop"), "Only the person stops Kuvo, as nothing here could start it again: Settings › this computer › Stop Kuvo."),
+    super::marks::asks("other-computers", None),
     super::marks::asks("version", Some("update")),
     super::marks::asks("agents-update", None),
-    super::marks::never("devices", None, "Which devices reach this computer is the person’s to change, in Computers."),
     super::marks::asks("allows-*", Some("open-*")),
 ];

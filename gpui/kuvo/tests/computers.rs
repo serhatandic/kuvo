@@ -55,6 +55,17 @@ fn said(page: &Entity<ComputersView>, cx: &mut VisualTestContext, key: &str) -> 
     page.read_with(cx, |page, _| page.said(key))
 }
 
+/// Picks `label` in the page's "…" menu.
+fn from_menu(cx: &mut VisualTestContext, label: &str) {
+    click(cx, "computer-menu");
+    click(cx, &format!("menu-item-{label}"));
+}
+
+/// What the page's "…" menu offers now, by its labels.
+fn menu(page: &Entity<ComputersView>, cx: &mut VisualTestContext) -> Vec<String> {
+    page.read_with(cx, |page, _| page.head_menu().into_iter().filter(|action| action.offered()).map(|action| action.label).collect())
+}
+
 fn title(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
     workspace.read_with(cx, |workspace, cx| workspace.title(cx).0.map(|title| title.to_string()))
 }
@@ -68,41 +79,14 @@ fn only_this_mac_is_listed_with_a_way_to_add_a_machine(cx: &mut TestAppContext) 
     // Settings lists this Mac alone, and how to add another.
     assert!(shown(cx, "settings-computer-here") && shown(cx, "settings-add-machine"));
     assert!(!shown(cx, "settings-computer-key_devbox"));
-    // This Mac's page: connected, the Mac you're on, its session at work, which opens; its facts
-    // folded under Details.
+    // This Mac's page: what it runs and that something's at work there, which opens your sessions.
     click(cx, "settings-computer-here");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
     assert!(shown(cx, "computer-head-name") && shown(cx, "computer-page") && !shown(cx, "notice-away") && !shown(cx, "notice-older"));
-    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Connected · the Mac you’re on"));
-    assert!(!shown(cx, "fact-system"), "Details is folded");
-    // (Its Kuvo is the one installed, never an older app's version it once said: beta.12 on beta.67.)
-    assert_eq!(said(&page, cx, "computer-version").map(|(title, _)| title), Some(format!("Kuvo {}", kuvo::stand_in::areas::HERE_KUVO)));
-    click(cx, "computer-details");
-    assert_eq!(said(&page, cx, "fact-system").map(|(_, value)| value).as_deref(), Some("macOS 15.1"));
-    assert!(said(&page, cx, "fact-version").is_none() && said(&page, cx, "fact-kind").is_none());
-    assert!(!shown(cx, "action-remove"), "this window's own computer isn't removed from here");
-    assert_eq!(said(&page, cx, "work-ses_limits").map(|(title, _)| title).as_deref(), Some("Plan limits"));
-    click(cx, "work-ses_limits");
+    assert_eq!(said(&page, cx, "computer-head-line"), Some(("macOS 15.1".into(), "1 session at work".into())));
+    assert!(!shown(cx, "computer-menu"), "this window's own computer, offered nothing");
+    click(cx, "computer-head-work");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Sessions);
-}
-
-#[gpui::test]
-fn overview_groups_the_update_with_details_after_running_here(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.setup_update(serde_json::json!({
-        "state": "up-to-date", "version": kuvo::stand_in::areas::HERE_KUVO, "away": [], "behind": []
-    }));
-    let (_, page, cx) = open(cx, stand_in);
-    let update = bounds(cx, "setup-update").unwrap();
-    assert!(bounds(cx, "work-ses_limits").unwrap().bottom() < update.top());
-    assert_eq!(update.bottom(), bounds(cx, "computer-details").unwrap().top());
-    assert_eq!(said(&page, cx, "computer-details").unwrap().1, "macOS 15.1");
-    assert!(!shown(cx, "computer-version"));
-    click(cx, "settings-computer-key_devbox");
-    assert!(!shown(cx, "setup-update"));
-    let version = bounds(cx, "computer-version").unwrap();
-    assert!(bounds(cx, "running-summary").unwrap().bottom() < version.top());
-    assert_eq!(version.bottom(), bounds(cx, "computer-details").unwrap().top());
 }
 
 /// A Linux server's box, asked from this computer: the stand-in, its own row a server's.
@@ -150,7 +134,7 @@ fn another_computers_window_doesnt_call_it_this_mac_or_this_pc(cx: &mut TestAppC
     stand_in.set_elsewhere(true);
     let (_workspace, page, cx) = open(cx, Server(stand_in));
     click(cx, "settings-computer-here");
-    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Connected · the computer you’re on"));
+    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Ubuntu 24.04"));
 }
 
 /// Add a Machine, start to end: reached from the sidebar's row and the page's button; a host the
@@ -200,19 +184,7 @@ fn adding_a_machine_asks_about_its_key_then_shows_each_step_until_its_one_of_you
     assert!(shown(cx, "add-form"), "the form is back for another");
     click(cx, "add-try-show");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_added_mac-mini".into()));
-    assert!(shown(cx, "action-setup") && shown(cx, "action-uninstall"));
-    // Uninstall asks first, in the box's words, and then it's gone from your computers.
-    click(cx, "action-uninstall-button");
-    assert_eq!(page.read_with(cx, |page, _| page.confirm_words()).map(|(title, _, label)| (title, label)), Some(("Uninstall Kuvo Code from mac-mini?".into(), "Uninstall".into())));
-    click(cx, "computers-confirm-go");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_added_mac-mini/uninstall").len(), 1);
-    assert!(shown(cx, "computer-missing"));
-    // What became of it is said on this computer's Overview, where its page no longer is.
-    click(cx, "settings-computer-here");
-    let gone = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the uninstall");
-    assert_eq!((gone.kind.as_str(), gone.title.as_str()), ("uninstall", "mac-mini no longer has Kuvo Code running"));
-    click(cx, "add-try-dismiss");
-    assert!(page.read_with(cx, |page, _| page.tries_drawn()).is_empty());
+    assert!(shown(cx, "computer-page") && !shown(cx, "computer-missing"));
 }
 
 /// What can't be added is said in the box's words, where it's asked: an address that isn't one
@@ -259,35 +231,49 @@ fn a_machine_that_cant_be_added_says_why_and_can_be_tried_again(cx: &mut TestApp
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
 }
 
-/// The setup's one update, in the box's words (`setupUpdate.reason`, `behindReasons`): the header
-/// line says its reason and the behind card its computer's, as given, over what each computer's
+/// Why a computer is behind is said on its page in the box's words (`behindReasons`), over what its
 /// own update would say.
 #[gpui::test]
-fn the_update_says_the_boxs_reasons_in_its_line_and_the_behind_card(cx: &mut TestAppContext) {
+fn a_computer_thats_behind_says_why_in_the_boxs_words(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.setup_update(serde_json::json!({
         "state": "ready", "version": "0.9.0", "away": [], "behind": [{ "key": "key_old", "name": "old-mini" }],
-        "reason": "Waiting for old-mini to finish getting 0.9.0.",
         "behindReasons": { "key_old": "It’s downloading 0.9.0, 40% done." },
     }));
     let (_workspace, page, cx) = open(cx, stand_in);
-    assert_eq!(said(&page, cx, "setup-update").map(|(_, words)| words).as_deref(), Some("Waiting for old-mini to finish getting 0.9.0."));
     click(cx, "settings-computer-key_old");
-    assert_eq!(said(&page, cx, "notice-behind").map(|(_, words)| words).as_deref(), Some("It’s downloading 0.9.0, 40% done."));
+    assert_eq!(said(&page, cx, "notice-behind"), Some(("old-mini has an older Kuvo".into(), "It’s downloading 0.9.0, 40% done.".into())));
 }
 
-/// Without them (an older box) the page words it as before.
+/// One whose update failed says that it couldn't, why, and offers Try Again.
 #[gpui::test]
-fn without_the_boxs_reasons_the_update_is_worded_as_before(cx: &mut TestAppContext) {
+fn a_computer_that_couldnt_update_says_why_and_tries_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let why = "There isn’t enough room there for the new version. It needs 1.2 GB.";
+    stand_in.fleet_update(
+        serde_json::json!({ "target": "0.9.0", "stage": "failed", "phase": "done", "done": 1, "updating": 0, "behind": 1, "failed": 1, "dismissed": false, "failures": [], "shown": false }),
+        vec![("key_devbox", serde_json::json!({ "current": "0.8.0", "target": "0.9.0", "state": "failed", "canRetry": true, "reason": why, "rolledBackTo": null, "nextRetryAt": null, "failedAt": (NOW - 600_000.) as u64, "line": { "words": why, "brief": "Couldn’t update", "tone": "warning" } }))],
+    );
+    stand_in.row_says("key_devbox", serde_json::json!({ "compatibility": { "state": "behind", "missing": ["usage.insights"] } }));
+    stand_in.setup_update(serde_json::json!({ "state": "ready", "version": "0.9.0", "away": [], "behind": [{ "key": "key_devbox", "name": "devbox" }], "behindReasons": { "key_devbox": why } }));
+    let (_workspace, page, cx) = open(cx, stand_in);
+    click(cx, "settings-computer-key_devbox");
+    assert_eq!(said(&page, cx, "notice-behind"), Some(("devbox couldn’t update".into(), why.into())));
+    assert!(shown(cx, "notice-behind-action"));
+}
+
+/// Without them (an older box) the page says that it works, and updates by itself.
+#[gpui::test]
+fn a_computer_thats_behind_without_a_reason_is_said_to_update_by_itself(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.setup_update(serde_json::json!({ "state": "ready", "version": "0.9.0", "away": [], "behind": [{ "key": "key_old", "name": "old-mini" }] }));
     let (_workspace, page, cx) = open(cx, stand_in);
-    let words = said(&page, cx, "setup-update").map(|(_, words)| words).unwrap_or_default();
-    assert!(words.contains("old-mini") && words.contains("older version"), "{words}");
+    click(cx, "settings-computer-key_old");
+    assert_eq!(said(&page, cx, "notice-behind"), Some(("old-mini has an older Kuvo".into(), "It works as before, and updates when its agents are done.".into())));
 }
 
 /// An older box says the setup updates for every computer that's only behind: nothing at work is
-/// drawn for it, in the summary or on the computer's page.
+/// drawn for it on the computer's page.
 #[gpui::test]
 fn an_older_boxs_guess_that_computers_update_isnt_drawn(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -299,23 +285,8 @@ fn an_older_boxs_guess_that_computers_update_isnt_drawn(cx: &mut TestAppContext)
     });
     stand_in.setup_update(update.clone());
     let (_workspace, page, cx) = open(cx, stand_in.clone());
-    let (title, words) = said(&page, cx, "setup-update").expect("it's still said to be behind");
-    assert!(!shown(cx, "setup-update-spin") && title != update["title"] && words.contains("devbox"), "{title}: {words}");
     click(cx, "settings-computer-key_devbox");
     assert_ne!(said(&page, cx, "notice-behind").expect("behind").1, "Getting ready…");
-}
-
-/// A box that names the computers under way is drawn at its word.
-#[gpui::test]
-fn the_summary_spins_only_while_the_box_names_a_computer_updating(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let devbox = serde_json::json!([{ "key": "key_devbox", "name": "devbox" }]);
-    let update = |state: &str, updating: serde_json::Value| serde_json::json!({
-        "state": state, "version": "0.9.0", "away": [], "behind": devbox, "updating": updating, "title": "The update’s title", "words": "The update’s words.",
-    });
-    stand_in.setup_update(update("updating", devbox.clone()));
-    let (_workspace, _page, cx) = open(cx, stand_in);
-    assert!(shown(cx, "setup-update") && shown(cx, "setup-update-spin"));
 }
 
 /// The stand-in as a box that words its rows: `words` goes over what it lists.
@@ -353,7 +324,6 @@ impl Transport for Worded {
 
 /// Words no rule of the app's would come to, so what's drawn can only be the box's.
 fn worded(list: &mut serde_json::Value) {
-    list["setupUpdate"] = serde_json::json!({ "state": "ready", "version": "0.9.0", "away": [], "behind": [{ "key": "key_old", "name": "old-mini" }], "title": "The update’s title", "words": "The update’s words." });
     for row in list["computers"].as_array_mut().into_iter().flatten() {
         let key = row["key"].as_str().unwrap_or_default().to_owned();
         row["status"] = match key.as_str() {
@@ -362,38 +332,16 @@ fn worded(list: &mut serde_json::Value) {
             // (A tone from a newer box: its words, plain.)
             _ => serde_json::json!({ "tone": "glowing", "words": format!("{key} stands") }),
         };
-        row["line"] = format!("{key}’s line").into();
-        if key == "key_old" {
-            row["compatibilityNotice"] = serde_json::json!({ "title": "It’s older", "detail": "What that means." });
-            // (Reached, and by this app's own rule it couldn't be: its Kuvo doesn't list a handover.)
-            row["makeMain"] = serde_json::json!({ "label": "Lead From Here" });
-        }
     }
 }
 
-/// Where the update stands, how each computer stands, what's said of an older one and who can be
-/// made main are drawn as the box says them, over what the app would work out.
+/// How each computer stands is drawn as the box says it, over what the app would work out.
 #[gpui::test]
 fn the_computers_are_drawn_in_the_boxs_words(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.setup_roles();
-    let (workspace, page, cx) = open(cx, Worded(stand_in.clone(), worded));
-    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
-    cx.run_until_parked();
-    assert_eq!(said(&page, cx, "setup-update"), Some(("The update’s title".into(), "The update’s words.".into())));
+    let (_workspace, _page, cx) = open(cx, Worded(StandIn::at(Replies::Never, NOW), worded));
     // Settings' rows: quiet where the box says nothing of it (at work there); else its words.
     assert!(!shown(cx, "settings-computer-key_devbox-standing"));
     assert!(shown(cx, "settings-computer-key_studio-standing") && shown(cx, "settings-computer-key_old-standing"));
-    // devbox answers a handover, but the box doesn't offer it: not offered here either.
-    click(cx, "settings-computer-key_devbox");
-    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("key_devbox’s line"));
-    assert!(!shown(cx, "role-main-button"));
-    // The one it does offer is the one the sheet has, and hands over to as before.
-    click(cx, "settings-computer-key_old");
-    click(cx, "role-main-button");
-    assert!(shown(cx, "sheet-candidate-key_old") && !shown(cx, "sheet-candidate-key_devbox") && !shown(cx, "sheet-candidate-key_studio"));
-    click(cx, "computers-sheet-go");
-    assert_eq!(sent(&stand_in, "POST", "kuvo/setup/handover"), Some(serde_json::json!({ "primary": "key_old", "epoch": 3 })));
 }
 
 /// A window showing another computer's box, a Windows one: neither that computer nor one it lists
@@ -410,10 +358,11 @@ fn a_windows_computer_elsewhere_isnt_called_the_pc_youre_on(cx: &mut TestAppCont
             row["line"] = line.into();
         }
     }));
-    click(cx, "settings-computer-here");
-    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Connected · the computer you’re on"));
-    click(cx, "settings-computer-key_devbox");
-    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Connected"));
+    for row in ["here", "key_devbox"] {
+        click(cx, &format!("settings-computer-{row}"));
+        let (line, _) = said(&page, cx, "computer-head-line").expect("its head");
+        assert!(!line.contains("you’re on"), "{line}");
+    }
 }
 
 /// An older computer's card has the box's words for it.
@@ -607,37 +556,48 @@ fn a_computer_away_and_one_older_say_why_on_their_pages(cx: &mut TestAppContext)
     }
     // Away says so on its row; the others are quiet.
     assert!(shown(cx, "settings-computer-key_studio-standing") && !shown(cx, "settings-computer-key_devbox-standing"));
-    // A machine at work: connected, each session at work a row that opens it, named in the title
-    // bar's one place.
+    // A machine at work: what it runs, and how much is at work there.
     click(cx, "settings-computer-key_devbox");
     assert!(title(&workspace, cx).is_some());
-    assert_eq!(said(&page, cx, "work-ses_dev_1"), Some(("Migrate the billing tables".into(), "Claude Code · 4m".into())));
-    assert!(!shown(cx, "at-work-elsewhere"), "never sent to a menu that isn't there");
-    // (How it's reached isn't said: every app request goes through the relay, #5067.)
-    click(cx, "computer-details");
-    assert!(said(&page, cx, "fact-reached").is_none());
-    assert!(shown(cx, "action-remove") && !shown(cx, "action-reconnect"));
-    // Away: when it was last heard from, why in the box's words once, and what waits for it.
+    assert_eq!(said(&page, cx, "computer-head-line"), Some(("Ubuntu 24.04.1 LTS".into(), "2 sessions at work".into())));
+    assert_eq!(menu(&page, cx), ["Rename…", "Remove…"]);
+    // Away: since when, what to check and that Kuvo goes on trying, once, with the one way to try now.
     click(cx, "settings-computer-key_studio");
-    // (#994: the line under the head says it's offline and since when; the head doesn't again.)
-    assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some(""));
-    // (#994) The box's quiet line under its head, with Try Again, in place of a card.
-    assert!(said(&page, cx, "computer-stale").is_some_and(|(words, _)| words.starts_with("studio-mini is offline · showing data from ") && words.ends_with(" · changes aren’t available while it’s offline")));
-    assert!(!shown(cx, "notice-away"));
-    assert_eq!(said(&page, cx, "work-ses_scout"), Some(("Scout".into(), "Watches CI · waiting 2h".into())));
-    assert!(!shown(cx, "fact-at-work") && !shown(cx, "at-work-none"));
-    // Try Again is the line's own button.
-    assert!(shown(cx, "computer-stale-retry") && !shown(cx, "action-reconnect"));
+    let settings = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).unwrap().read(cx).settings().unwrap().clone());
+    let head = settings.read_with(cx, |view, cx| view.head_said(cx)).expect("its head").words;
+    assert!(head.starts_with("Not answering since ") && !head.contains("This is how it was"), "nothing of it was read: {head}");
+    assert_eq!(said(&page, cx, "notice-away"), Some(("Check that studio-mini is on and online".into(), "Kuvo keeps trying.".into())));
+    assert!(shown(cx, "notice-away-action") && !shown(cx, "settings-stale"), "said once");
     // Older, but with what this app can't do without: used as it is, and says so.
     click(cx, "settings-computer-key_old");
     let (held_title, _) = held_words(Some("old-mini"), false);
     assert_eq!(said(&page, cx, "notice-behind"), Some((held_title, kuvo::workspace::behind_words().to_owned())));
     assert!(!shown(cx, "notice-older"), "never said to wait for its update");
-    assert_eq!(said(&page, cx, "fact-version"), None, "no version said per computer");
-    assert!(!shown(cx, "at-work-none"), "an older computer's count isn't claimed");
+    assert_eq!(said(&page, cx, "computer-head-line").map(|(_, work)| work).as_deref(), Some(""), "an older computer's count isn't claimed");
     // This one again, from the sidebar's first computer.
     click(cx, "settings-computer-here");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
+}
+
+/// Messages kept for a computer that's away are counted where it says that Kuvo goes on trying.
+#[gpui::test]
+fn a_computer_away_says_how_many_messages_wait_for_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.messages_wait(3);
+    let (_workspace, page, cx) = open(cx, stand_in);
+    click(cx, "settings-computer-key_studio");
+    assert_eq!(said(&page, cx, "notice-away").map(|(_, words)| words).as_deref(), Some("Kuvo keeps trying, and 3 messages wait for it."));
+}
+
+/// One that said it goes to sleep is asleep, not missing: nothing to check there.
+#[gpui::test]
+fn a_computer_asleep_asks_for_nothing(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.away_asleep(true);
+    let (_workspace, page, cx) = open(cx, stand_in);
+    click(cx, "settings-computer-key_studio");
+    assert!(said(&page, cx, "computer-head-line").is_some_and(|(line, _)| line.starts_with("Asleep since ")));
+    assert!(!shown(cx, "notice-away") && !shown(cx, "settings-stale"));
 }
 
 /// A computer gone from the list while its page is open says so, rather than what it said before.
@@ -664,8 +624,8 @@ fn a_list_that_cant_be_read_keeps_this_computer(cx: &mut TestAppContext) {
     assert!(shown(cx, "settings-computer-here"));
     click(cx, "settings-computer-here");
     assert!(shown(cx, "computer-head-name") && shown(cx, "computer-page"));
-    // (What it hasn't said isn't drawn as "Not said yet".)
-    assert_eq!(said(&page, cx, "fact-version"), None);
+    // (What it hasn't said isn't claimed, nor said to be asked for.)
+    assert_eq!(said(&page, cx, "computer-head-line").map(|(_, more)| more).as_deref(), Some(""));
 }
 
 /// A long list: every computer is in the sidebar's list, and the page scrolls through them all.
@@ -686,43 +646,41 @@ fn a_long_list_reaches_its_last_computer(cx: &mut TestAppContext) {
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Computer("key_more_39".into()));
 }
 
-/// Manage offers what the box offers for each computer, in its words: Remove… opens its sheet and
-/// has the box remove it; Connect has the box reach one that's away; a computer that offers
-/// nothing has no Manage at all.
+/// The "…" menu has what the box offers for each computer: Remove… opens its sheet and has the box
+/// remove it. Try Now has the box reach one that's away; a computer that offers nothing has no menu.
 #[gpui::test]
 fn manage_does_what_the_box_offers_and_asks_first_where_it_says(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-key_devbox");
-    assert!(shown(cx, "action-rename") && shown(cx, "action-remove") && !shown(cx, "action-reconnect"));
+    assert_eq!(menu(&page, cx), ["Rename…", "Remove…"]);
     // Remove…: its sheet first; Cancel does nothing.
-    click(cx, "action-remove-button");
+    from_menu(cx, "Remove…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove"));
     click(cx, "computers-sheet-cancel");
     assert!(!shown(cx, "computers-sheet") && stand_in.seen_at("POST", "kuvo/computers/key_devbox/unlink").is_empty());
     // Escape closes it too, doing nothing.
-    click(cx, "action-remove-button");
+    from_menu(cx, "Remove…");
     cx.simulate_keystrokes("escape");
     assert!(!shown(cx, "computers-sheet") && stand_in.seen_at("POST", "kuvo/computers/key_devbox/unlink").is_empty());
     // Going ahead, the box removes it, and it's gone from your computers, said over them all.
-    click(cx, "action-remove-button");
+    from_menu(cx, "Remove…");
     click(cx, "computers-sheet-go");
     assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_devbox/unlink").len(), 1);
     assert!(!shown(cx, "settings-computer-key_devbox"));
     assert_eq!(said(&page, cx, "removed").map(|(title, _)| title).as_deref(), Some("devbox was removed from your setup"));
 
-    // Connect, for a Mac that's away: the box reaches it, and it's being connected to.
+    // Try Now, for a Mac that's away: the box reaches for it, and its head says so.
     click(cx, "settings-computer-key_studio");
-    assert!(shown(cx, "computer-stale-retry") && !shown(cx, "action-remove") && !shown(cx, "action-rename"), "a Mac is neither renamed nor removed from here");
-    click(cx, "computer-stale-retry");
+    assert!(!shown(cx, "computer-menu"), "a Mac is neither renamed nor removed from here");
+    click(cx, "notice-away-action");
     assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_studio/connect").len(), 1);
-    assert!(shown(cx, "notice-connecting") && !shown(cx, "action-reconnect"));
+    assert_eq!(said(&page, cx, "computer-head-line").map(|(_, asking)| asking).as_deref(), Some("Asking studio-mini…"));
+    assert!(!shown(cx, "notice-away"));
 
-    // Offered nothing (an older Mac): no Manage; and what it never said of what's at work isn't
-    // drawn.
+    // Offered nothing (an older Mac): no menu.
     click(cx, "settings-computer-key_old");
-    assert!(!shown(cx, "action-rename") && !shown(cx, "action-remove") && !shown(cx, "action-reconnect"));
-    assert!(!shown(cx, "fact-at-work") && !shown(cx, "at-work-none"));
+    assert!(!shown(cx, "computer-menu"));
 }
 
 /// What the box refuses is shown in its words where it was asked (Remove's sheet), and nothing
@@ -733,7 +691,7 @@ fn a_refusal_is_shown_in_the_boxs_words(cx: &mut TestAppContext) {
     stand_in.manage_refused("The Mac that set devbox up isn't answering now (it may be asleep, off or offline), so nothing was changed there. Try again once it's back.");
     let (_workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-key_devbox");
-    click(cx, "action-remove-button");
+    from_menu(cx, "Remove…");
     click(cx, "computers-sheet-go");
     assert_eq!(
         page.read_with(cx, |page, cx| page.sheet_refused(cx).map(str::to_owned)).as_deref(),
@@ -741,7 +699,7 @@ fn a_refusal_is_shown_in_the_boxs_words(cx: &mut TestAppContext) {
     );
     assert!(shown(cx, "sheet-problem") && shown(cx, "computers-sheet-go"), "still there, to try again");
     click(cx, "computers-sheet-cancel");
-    assert!(shown(cx, "action-remove-button"), "still there");
+    assert_eq!(menu(&page, cx), ["Rename…", "Remove…"], "still there");
     // Another page doesn't carry it.
     click(cx, "settings-computer-key_studio");
     assert!(!shown(cx, "manage-problem"));
@@ -755,12 +713,11 @@ fn remove_waits_for_the_old_app_and_says_so(cx: &mut TestAppContext) {
     stand_in.old_app_open();
     let (_workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-key_devbox");
-    assert!(shown(cx, "action-remove"));
-    assert_eq!(
-        said(&page, cx, "manage-why").map(|(words, _)| words).as_deref(),
-        Some("Quit the old Kuvo Code app on Stand-in Mac first: it keeps its own list of machines, and would add devbox back.")
-    );
-    click(cx, "action-remove-button");
+    let remove = page.read_with(cx, |page, _| page.head_menu()).into_iter().find(|action| action.label == "Remove…").expect("it's in the menu");
+    assert_eq!(remove.why.as_deref(), Some("Quit the old Kuvo Code app on Stand-in Mac first: it keeps its own list of machines, and would add devbox back."));
+    click(cx, "computer-menu");
+    assert!(shown(cx, "menu-item-Remove…-description"));
+    click(cx, "menu-item-Remove…");
     assert!(!shown(cx, "computers-sheet") && stand_in.seen_at("POST", "kuvo/computers/key_devbox/unlink").is_empty(), "nothing asked, nothing sent");
 }
 
@@ -774,15 +731,13 @@ fn an_older_computer_being_brought_up_to_date_says_how_and_updates_now_on_your_w
     click(cx, "settings-computer-key_old");
     assert_eq!(said(&page, cx, "notice-update"), Some(("Kuvo on old-mini hasn’t been free for a day".to_owned(), "It updates once nothing’s at work there, or now with Update Now.".to_owned())));
     assert!(!shown(cx, "notice-older"), "one card, the box's");
-    // Update Now is the card's own button, not a row of Manage's too.
-    assert!(!shown(cx, "action-update"));
     click(cx, "notice-update-action");
     assert_eq!(page.read_with(cx, |page, _| page.confirm_words()).map(|(title, _, _)| title).as_deref(), Some("Update Kuvo on old-mini now?"));
     assert!(stand_in.seen_at("POST", "kuvo/computers/key_old/update").is_empty());
     click(cx, "computers-confirm-go");
     assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_old/update").len(), 1);
     assert_eq!(said(&page, cx, "notice-update").map(|(title, _)| title).as_deref(), Some("Updating Kuvo on old-mini…"));
-    assert!(!shown(cx, "notice-update-action") && !shown(cx, "action-update"), "nothing to press while it runs: how it goes is in the same card");
+    assert!(!shown(cx, "notice-update-action"), "nothing to press while it runs: how it goes is in the same card");
 }
 
 /// This computer's Kuvo waiting for the release its app carries (`computers.update.here`): its
@@ -802,7 +757,7 @@ fn this_computers_kuvo_waiting_for_its_release_updates_now_on_your_word(cx: &mut
     click(cx, "computers-confirm-go");
     assert_eq!(stand_in.seen_at("POST", "kuvo/update").len(), 1);
     assert!(said(&page, cx, "notice-update").is_some_and(|(title, _)| title.starts_with("Updating Kuvo on")));
-    assert!(!shown(cx, "notice-update-action") && !shown(cx, "action-update-here"), "nothing to press while it runs");
+    assert!(!shown(cx, "notice-update-action"), "nothing to press while it runs");
 }
 
 /// An older machine this box didn't set up over SSH: its page says so in the box's words, and its
@@ -837,8 +792,8 @@ fn renaming_a_computer_edits_its_name_in_place_and_the_box_names_it(cx: &mut Tes
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-key_devbox");
-    assert!(shown(cx, "action-rename-button") && !shown(cx, "rename-editor"));
-    click(cx, "action-rename-button");
+    assert!(!shown(cx, "rename-editor"));
+    from_menu(cx, "Rename…");
     assert!(shown(cx, "rename-editor") && shown(cx, "rename-save"));
     // The name, picked whole: typing replaces it.
     cx.simulate_input("build-box");
@@ -857,52 +812,11 @@ fn cancelling_a_rename_sends_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, _, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-key_devbox");
-    click(cx, "action-rename-button");
+    from_menu(cx, "Rename…");
     cx.simulate_input("other");
     click(cx, "rename-cancel");
     assert!(!shown(cx, "rename-editor"));
     assert!(stand_in.seen_at("PATCH", "kuvo/computers/key_devbox").is_empty());
-}
-
-/// Who leads your setup, over all your computers; Change… offers only the computers that can
-/// take it (reached, and their Kuvo answers a handover: studio-mini is away, old-mini older), and
-/// hands it to the one picked, at the setup's epoch.
-#[gpui::test]
-fn the_main_computer_is_handed_over_to_one_that_can_take_it(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.setup_roles();
-    let (workspace, page, cx) = open(cx, stand_in.clone());
-    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
-    cx.run_until_parked();
-    // Main is a quiet Make Main on a computer's page, not a block over all of them.
-    assert!(!shown(cx, "setup-roles"));
-    click(cx, "settings-computer-key_devbox");
-    click(cx, "role-main-button");
-    assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("handover"));
-    assert!(shown(cx, "sheet-candidate-key_devbox"));
-    assert!(!shown(cx, "sheet-candidate-key_studio"), "one that's away isn't offered");
-    assert!(!shown(cx, "sheet-candidate-key_old"), "one whose Kuvo doesn't answer a handover isn't offered");
-    click(cx, "computers-sheet-go");
-    assert_eq!(sent(&stand_in, "POST", "kuvo/setup/handover"), Some(serde_json::json!({ "primary": "key_devbox", "epoch": 3 })));
-    assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), None);
-    // devbox leads now: its Details say so, and it's no longer offered.
-    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
-    cx.run_until_parked();
-    click(cx, "settings-computer-key_devbox");
-    click(cx, "computer-details");
-    assert_eq!(said(&page, cx, "fact-main").map(|(_, value)| value).as_deref(), Some("devbox"));
-    assert!(!shown(cx, "role-main-button"));
-}
-
-/// A box that doesn't say who leads (no `kuvo/setup` setup) draws no roles and no way to change
-/// them: nothing that leads nowhere.
-#[gpui::test]
-fn no_roles_are_drawn_where_the_box_isnt_in_a_setup(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_, _, cx) = open(cx, stand_in);
-    assert!(!shown(cx, "setup-roles"));
-    click(cx, "settings-computer-key_devbox");
-    assert!(!shown(cx, "role-main"));
 }
 
 /// Remove…: unlink, or unlink and wipe; the box's answer is said over all your computers.
@@ -914,7 +828,7 @@ fn removing_a_computer_asks_unlink_or_wipe_and_says_what_the_box_did(cx: &mut Te
     // (Tall enough for its Manage under its role.)
     cx.simulate_resize(size(px(1200.), px(2000.)));
     click(cx, "settings-computer-key_devbox");
-    click(cx, "action-remove-button");
+    from_menu(cx, "Remove…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove"));
     assert!(shown(cx, "remove-unlink") && shown(cx, "remove-wipe") && !shown(cx, "remove-offline"));
     click(cx, "remove-wipe");
@@ -936,7 +850,7 @@ fn the_main_of_more_is_never_offered_only_a_wipe_while_the_setup_is_unread(cx: &
     stand_in.set_first_run(|first_run| first_run.setup_fails = true);
     let (_, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-here");
-    click(cx, "action-remove-button");
+    from_menu(cx, "Remove…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove"));
     assert!(shown(cx, "remove-unlink") && shown(cx, "remove-wipe") && shown(cx, "remove-hand-over"));
     click(cx, "computers-sheet-go");
@@ -959,7 +873,7 @@ fn removing_the_last_computer_wipes_it_and_passes_on_the_reinstall_offer(cx: &mu
         }
     }));
     click(cx, "settings-computer-here");
-    click(cx, "action-remove-button");
+    from_menu(cx, "Remove…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove-last"));
     click(cx, "computers-sheet-go");
     assert_eq!(sent(&stand_in, "POST", "kuvo/computers/key_stand_in/unlink-and-wipe"), Some(serde_json::json!({})));
@@ -974,7 +888,7 @@ fn removing_the_main_computer_hands_its_role_over_first(cx: &mut TestAppContext)
     stand_in.setup_roles();
     let (_, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-here");
-    click(cx, "action-remove-button");
+    from_menu(cx, "Remove…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove"));
     assert!(shown(cx, "remove-hand-over") && shown(cx, "remove-unlink"));
     click(cx, "computers-sheet-go");
@@ -993,33 +907,10 @@ fn escape_closes_a_sheet(cx: &mut TestAppContext) {
     // (Tall enough for its Manage under its role.)
     cx.simulate_resize(size(px(1200.), px(2000.)));
     click(cx, "settings-computer-key_devbox");
-    click(cx, "action-remove-button");
+    from_menu(cx, "Remove…");
     cx.simulate_keystrokes("escape");
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), None);
     assert!(stand_in.seen_at("POST", "kuvo/computers/key_devbox/unlink").is_empty());
-}
-
-/// The relay lease picks the main computer, so no computer is a standby: Setup roles shows the
-/// main computer alone, with Change…, and no computer's page shows or offers a standby, even where
-/// an older box still names one.
-#[gpui::test]
-fn no_standby_is_shown_or_chosen(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.setup_roles();
-    stand_in.names_a_standby("key_devbox");
-    stand_in.more_computers(3);
-    let (workspace, page, cx) = open(cx, stand_in.clone());
-    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
-    cx.run_until_parked();
-    assert!(!shown(cx, "roles-standby") && !shown(cx, "roles-standby-button"));
-    // (Tall enough for its role under its head.)
-    cx.simulate_resize(size(px(1200.), px(2000.)));
-    click(cx, "settings-computer-key_devbox");
-    assert!(!shown(cx, "role-standby") && !shown(cx, "role-standby-button") && !shown(cx, "role-chip-standby"));
-    assert!(shown(cx, "role-main-button"), "devbox can be made the main computer");
-    click(cx, "role-main-button");
-    assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("handover"));
-    assert!(stand_in.seen_at("POST", "kuvo/setup/standby").is_empty());
 }
 
 /// A computer's page opens its settings in Settings (the user's pick, 2026-11-29), read from its

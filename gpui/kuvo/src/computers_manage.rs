@@ -1,6 +1,5 @@
 //! What's done with your computers from their pages beyond a button the box offers: a name edited in
-//! place, who leads your setup (its main computer, `kuvo/setup`, changed through
-//! `kuvo/setup/handover`), and removing one (`kuvo/computers/<key>/unlink` or `…/unlink-and-wipe`;
+//! place, and removing one (`kuvo/computers/<key>/unlink` or `…/unlink-and-wipe`;
 //! for the main computer, the box hands its role over first), with what the box says of it after. Every decision is the box's: what
 //! it offers (`actions`, and on `remove` the removals it allows), what its Kuvo answers
 //! (`features`), and how a change went. An action a computer's Kuvo doesn't answer isn't drawn at
@@ -12,22 +11,20 @@ use gpui::{AnyElement, App, AppContext as _, Entity, Context, InteractiveElement
 use kuvo_box::BoxClient;
 use kuvo_box::accounts::said;
 use kuvo_box::areas::{Computer, ComputerRemoval, Removals};
-use kuvo_box::setup::{SetupLeadershipReply, SetupOffer, SetupView};
+use kuvo_box::setup::{SetupOffer, SetupView};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, IconName, StyledType, TypeSize,
     button::Button,
     text_field::{TextField, TextFieldEvent},
     theme::space,
 };
 
-use super::{ComputersEvent, ComputersView, Tone, What, standing};
+use super::{ComputersEvent, ComputersView, Tone};
 use crate::remove_kuvo::{RemoveKuvo, RemoveKuvoEvent, Removes, sheet_parts};
 
 /// A sheet over the page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sheet {
-    /// Change the main computer, `picked` the one chosen.
-    Lead { picked: Option<String> },
     /// Remove a computer from your setup: unlinked, or unlinked and wiped, as the box allows.
     Remove { key: String, wipe: bool },
     /// Remove the only computer of your setup, as the box says it is: it's wiped.
@@ -36,13 +33,6 @@ pub enum Sheet {
     RemoveKuvo { key: String, view: Entity<RemoveKuvo> },
     /// A computer that's away: unlinked now, its files left alone, never wiped later.
     UnlinkAway { key: String },
-}
-
-/// One computer a leadership sheet offers.
-struct Candidate {
-    key: String,
-    name: String,
-    detail: String,
 }
 
 /// What a computer's Kuvo answers (`features`): none where it didn't say.
@@ -112,42 +102,9 @@ impl ComputersView {
         self.listed(key).map(|computer| computer.name).or_else(|| self.led().and_then(|setup| setup.member(key)).map(|member| member.name.clone())).unwrap_or_default()
     }
 
-    /// Whom Change Main Computer offers: your setup's computers the box says can be made main now
-    /// (`makeMain`), as `kuvo/setup` has them, whose epoch the hand-over names. Those that can't be
-    /// chosen now aren't offered.
-    fn candidates(&self) -> Vec<Candidate> {
-        let Some(setup) = self.led() else { return Vec::new() };
-        // (A box that words its rows says it on each that can.)
-        let says = self.this().line.is_some();
-        setup
-            .computers
-            .iter()
-            .filter(|member| Some(member.key.as_str()) != setup.primary_key())
-            .filter_map(|member| {
-                let computer = self.listed(&member.key)?;
-                let offered = if says {
-                    computer.make_main.is_some()
-                } else {
-                    // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-                    // (Reached, and both it and the box this window shows answer the hand-over.)
-                    (computer.here || computer.reach == "connected") && has(&computer, "setup.handover") && has(&self.this(), "setup.handover")
-                };
-                offered.then(|| Candidate { key: member.key.clone(), name: computer.name.clone(), detail: standing(&computer) })
-            })
-            .collect()
-    }
-
     /// What the box says where your main computer can't do its part now.
     pub(super) fn leadership_warning(&self) -> Option<String> {
         self.led()?.leadership_warning.clone()
-    }
-
-    /// The words of the action that makes `key` the main computer, where it can be made that from
-    /// here: the box's, or from one that doesn't say, this app's own.
-    pub(super) fn make_main(&self, key: &str) -> Option<String> {
-        self.candidates().iter().any(|candidate| candidate.key == key).then(|| {
-            self.listed(key).and_then(|computer| computer.make_main).map_or_else(|| "Make Main".into(), |offered| offered.label)
-        })
     }
 
     // MARK: Renaming
@@ -290,8 +247,7 @@ impl ComputersView {
     /// which says why.
     pub fn cancel_sandbox(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(computer) = self.listed(key) else { return };
-        let (quiet, _) = self.quiet_actions(&computer, None);
-        if let Some(Ok(act)) = quiet.into_iter().find(|quiet| quiet.key == What::CancelSandbox.row()).map(|quiet| quiet.act) {
+        if let Some(act) = self.cancels(&computer).and_then(|cancel| cancel.act) {
             self.manage(act, cx);
         }
     }
@@ -299,15 +255,6 @@ impl ComputersView {
     /// The place in the sidebar that shows `key`'s page.
     pub fn place_of(&self, key: &str) -> String {
         if self.this().key == key { "this".into() } else { format!("computer:{key}") }
-    }
-
-    pub(super) fn open_lead(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
-        let Sheet::Lead { picked } = sheet else { return };
-        let candidates = self.candidates();
-        // (Picked: the one asked for, else the first.)
-        let picked = picked.filter(|key| candidates.iter().any(|candidate| &candidate.key == key)).or_else(|| candidates.first().map(|candidate| candidate.key.clone()));
-        self.sheet = Some(Sheet::Lead { picked });
-        self.open_sheet(cx);
     }
 
     fn open_sheet(&mut self, cx: &mut Context<Self>) {
@@ -332,16 +279,6 @@ impl ComputersView {
         let Some(sheet) = self.sheet.clone() else { return };
         let client = self.client.clone();
         match sheet {
-            Sheet::Lead { picked: Some(picked) } => {
-                let Some(epoch) = self.setup.as_ref().and_then(|setup| setup.epoch) else { return };
-                let work = move || client.hand_over_setup(&picked, epoch);
-                self.run_sheet(work, |this, _: SetupLeadershipReply, cx| {
-                    this.close_sheet(cx);
-                    this.read_setup(cx);
-                    cx.emit(ComputersEvent::ReadAgain);
-                }, cx);
-            }
-            Sheet::Lead { picked: None, .. } => {}
             Sheet::RemoveKuvo { view, .. } => view.update(cx, |view, cx| view.go(cx)),
             Sheet::UnlinkAway { key } => {
                 let name = self.setup_name(&key);
@@ -414,7 +351,6 @@ impl ComputersView {
             window.focus(&self.sheet_focus, cx);
         }
         let card = match &sheet {
-            Sheet::Lead { picked } => self.lead_sheet(picked.clone(), cx).into_any_element(),
             Sheet::Remove { key, wipe } => self.remove_sheet(key, *wipe, cx).into_any_element(),
             Sheet::RemoveLast { key } => self.remove_last_sheet(key, cx).into_any_element(),
             Sheet::RemoveKuvo { view, .. } => view.clone().into_any_element(),
@@ -465,33 +401,6 @@ impl ComputersView {
             .button(div().debug_selector(|| "computers-sheet-go".into()).child(go))
     }
 
-    /// Change Main Computer: your computers that can be, one picked.
-    fn lead_sheet(&self, picked: Option<String>, cx: &mut Context<Self>) -> kuvo_ui::Modal {
-        let main = self.led().and_then(|setup| setup.primary_key().map(str::to_owned)).map(|key| self.setup_name(&key)).unwrap_or_default();
-        let candidates = self.candidates();
-        let count = candidates.len();
-        let rows = candidates.into_iter().enumerate().map(|(ix, candidate)| {
-            let selected = picked.as_deref() == Some(candidate.key.as_str());
-            let key = candidate.key.clone();
-            kuvo_ui::OptionCard::row(format!("sheet-candidate-{}", candidate.key), candidate.name.clone(), ix + 1 >= count)
-                .first(ix == 0)
-                .description(candidate.detail)
-                .selected(selected)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(Sheet::Lead { picked, .. }) = &mut this.sheet {
-                        *picked = Some(key.clone());
-                        this.sheet_problem = None;
-                        cx.notify();
-                    }
-                }))
-        });
-        let words = format!("Hand over device approvals, membership, and release coordination from {main} to another connected computer.");
-        let sheet = self.sheet_frame(500., "Change Main Computer".into(), words)
-            .child(kuvo_ui::option_list(cx).children(rows))
-            .children(self.sheet_problem_view(cx));
-        self.sheet_foot(sheet, "Hand Over Main Computer".into(), false, picked.is_some(), cx)
-    }
-
     /// Remove another computer whose Kuvo doesn't describe its removal: unlink it, or unlink and
     /// wipe it (one that's away has its own sheet: it's unlinked, never wiped later).
     fn remove_sheet(&self, key: &str, wipe: bool, cx: &mut Context<Self>) -> kuvo_ui::Modal {
@@ -536,17 +445,17 @@ impl ComputersView {
     /// A computer that's away: unlinked from your setup now, its trust revoked, its files left
     /// alone; it's never left a wipe to do later. In its lister's words (an older one gave none).
     fn unlink_away_sheet(&self, key: &str, cx: &mut Context<Self>) -> kuvo_ui::Modal {
-        let c = cx.theme().colors.clone();
         let name = self.setup_name(key);
         let words = self.removals(key).and_then(|removals| removals.away).unwrap_or_else(|| kuvo_box::areas::AwayRemoval {
-            title: format!("Remove Kuvo from {name}"),
-            line: format!("{name} is offline, so Kuvo can’t be removed from it now. It can leave your setup now: your computers stop trusting it at once, and its files stay as they are."),
-            note: format!("Once {name} is back online, remove Kuvo from it here to delete its files."),
-            button: format!("Unlink {name} Now"),
+            title: format!("Remove {name}?"),
+            line: "Your other computers stop trusting it at once. Its files stay as they are.".into(),
+            note: "Not while it can’t be reached. Once it’s back, remove Kuvo on it to delete them.".into(),
+            button: "Remove".into(),
         });
+        let keep = kuvo_ui::OptionCard::new("unlink-away-keep", "Keep what Kuvo has there").description(words.line.clone()).selected(true);
+        let delete = kuvo_ui::OptionCard::new("unlink-away-delete", "Delete it too").description(words.note.clone()).disabled(true);
         let sheet = self.sheet_frame(560., words.title.clone(), String::new())
-            .child(kuvo_ui::Notice::inline("unlink-away-now", kuvo_ui::Tone::Info, words.line.clone()).leading(Icon::new(IconName::Info).size(IconSize::Nav).color(c.text_muted)).callout())
-            .child(div().debug_selector(|| "unlink-away-files".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(words.note.clone()))
+            .child(div().flex().flex_col().gap(space::S2).child(div().debug_selector(|| "unlink-away-now".into()).child(keep)).child(div().debug_selector(|| "unlink-away-files".into()).child(delete)))
             .children(self.sheet_problem_view(cx));
         self.sheet_foot(sheet, words.button.clone(), true, true, cx)
     }
@@ -558,7 +467,6 @@ impl ComputersView {
     /// The sheet open, if any: its title as drawn.
     pub fn sheet_open(&self) -> Option<&'static str> {
         self.sheet.as_ref().map(|sheet| match sheet {
-            Sheet::Lead { .. } => "handover",
             Sheet::Remove { .. } => "remove",
             Sheet::RemoveLast { .. } => "remove-last",
             Sheet::RemoveKuvo { .. } => "remove-kuvo",
@@ -624,19 +532,6 @@ impl ComputersView {
     pub fn sheet_ready(&self, cx: &App) -> Option<bool> {
         let Some(Sheet::RemoveKuvo { view, .. }) = &self.sheet else { return None };
         view.read(cx).ready()
-    }
-
-    /// Opens Change Main Computer as its button does (shots).
-    #[cfg(feature = "stand-in")]
-    pub fn show_lead(&mut self, picked: Option<&str>, cx: &mut Context<Self>) {
-        self.open_lead(Sheet::Lead { picked: picked.map(str::to_owned) }, cx);
-    }
-
-    /// Opens Details on the page shown, as its row does (shots).
-    #[cfg(feature = "stand-in")]
-    pub fn open_details(&mut self, cx: &mut Context<Self>) {
-        self.details = true;
-        self.rebuild(cx);
     }
 
     /// Starts renaming `key` as its row does (shots).

@@ -574,7 +574,7 @@ test("new sessions: the agent and thinking level kept here, and the mode they st
   assert.ok(!existsSync(path.join(box.home, "box", "new-sessions.json")), "Nothing chosen, nothing kept.");
 });
 
-test("Advanced: recent logs on request, diagnostics to copy, and Reset to Defaults for this computer's own", async t => {
+test("Advanced: recent logs on request, and diagnostics to copy", async t => {
   const { computer } = await bench(t);
   const box = await computer("Advanced");
   const ask = box.connect(await box.start().ready());
@@ -600,20 +600,6 @@ test("Advanced: recent logs on request, diagnostics to copy, and Reset to Defaul
   const diagnostics = row(near, "diagnostics").actions[0].copies;
   assert.match(diagnostics, /^Kuvo .*\nMachine · /);
   assert.ok(!diagnostics.includes(path.basename(path.dirname(box.home))), "No names in what's copied.");
-  // Reset: this computer's own choices go; what you confirmed stays.
-  write(path.join(box.home, "box", "new-sessions.json"), JSON.stringify({ thinking: "high" }));
-  write(path.join(box.home, "box", "conversation-compaction.json"), '"600000"');
-  write(path.join(box.home, "box", "conversation-compaction-bots.json"), '"200000"');
-  write(path.join(box.home, "box", "conversation-compaction-sessions.json"), '"250000"');
-  assert.equal((await ask("PATCH", "kuvo/approval", { fullAccess: true })).status, 200);
-  write(path.join(box.home, "box", "approval.json"), JSON.stringify({ ...JSON.parse(readFileSync(path.join(box.home, "box", "approval.json"), "utf8")), last: "acceptEdits" }));
-  const reset = row(near, "reset");
-  assert.equal(reset.actions[0].confirm.button, "Reset");
-  const done = await ask("POST", `kuvo/settings/advanced/${reset.id}/reset`, { was: reset.revision }, app);
-  assert.equal(done.status, 200, done.text);
-  assert.deepEqual(["new-sessions.json", "conversation-compaction.json", "conversation-compaction-bots.json", "conversation-compaction-sessions.json"].map(file => existsSync(path.join(box.home, "box", file))), [false, false, false, false]);
-  const approval = JSON.parse(readFileSync(path.join(box.home, "box", "approval.json"), "utf8"));
-  assert.deepEqual([approval.last, approval.fullAccess], [undefined, true]);
 });
 
 test("a search finds this computer's sections by their words, and the rows and list items on its pages", async t => {
@@ -1469,24 +1455,24 @@ test("Permissions changes serialize per row, keep unrelated rows and follow the 
   const record=await box.start().ready();
   const ask=box.connect(record);
   const first=(await ask("GET","kuvo/settings/permissions")).json;
-  const shell=row(first,"when-shell"), other=row(first,"other-computers");
+  const shell=row(first,"when-shell"), other=row(first,"default-mode");
   const parallel=await Promise.all(["ask","deny"].map(value=>ask("PATCH","kuvo/settings/permissions",{row:shell.id,was:shell.revision,value})));
   assert.deepEqual(parallel.map(r=>r.status).sort(),[200,409]);
   const current=parallel.find(r=>r.status===200).json;
   assert.equal(row(current,other.id).revision,other.revision);
-  const disabled=await ask("PATCH","kuvo/settings/permissions",{row:other.id,was:other.revision,value:false});
-  assert.equal(disabled.status,200,disabled.text);
-  assert.equal((await ask("GET","kuvo/approval")).json.otherComputers,false);
-  const saved=row(disabled.json,shell.id);
+  const mode=await ask("PATCH","kuvo/settings/permissions",{row:other.id,was:other.revision,value:"acceptEdits"});
+  assert.equal(mode.status,200,mode.text);
+  assert.equal((await ask("GET","kuvo/approval")).json.default,"acceptEdits");
+  const saved=row(mode.json,shell.id);
   const reset=await ask("PATCH","kuvo/settings/permissions",{row:saved.id,was:saved.revision,value:"allow"});
   assert.equal(reset.status,200,reset.text);
   assert.deepEqual((await ask("GET","kuvo/config")).json.permissions,[otherRule]);
   const stream=await openLine(record,"","kuvo/settings/permissions/events");
   try {
     const iter=stream.frames();
-    assert.equal(row((await iter.next()).value,other.id).value,false);
-    assert.equal((await ask("PATCH","kuvo/approval",{otherComputers:true})).status,200);
-    assert.equal(row((await iter.next()).value,other.id).value,true);
+    assert.deepEqual(row((await iter.next()).value,other.id).choices.map(c=>c.id),["askFirst","acceptEdits"]);
+    assert.equal((await ask("PATCH","kuvo/approval",{fullAccess:true})).status,200);
+    assert.deepEqual(row((await iter.next()).value,other.id).choices.map(c=>c.id),["askFirst","acceptEdits","fullAccess"]);
   } finally {stream.close();}
 });
 
@@ -1499,68 +1485,29 @@ test("This Computer keeps a Mac awake while agents work, as you set it there", {
   const ask=box.connect(await box.start().ready());
   const page=async()=>{const r=await ask("GET","kuvo/settings/computer");assert.equal(r.status,200,r.text);return r.json;};
   const awake=row(await page(),"keep-awake");
-  assert.deepEqual([awake.kind,awake.value],["switch",true]);
-  // A laptop's: on battery too, unless you say only while it's plugged in.
+  // A laptop's is a choice: on battery too, or only while it's plugged in.
   const laptop=execFileSync("/usr/bin/pmset",["-g","batt"],{encoding:"utf8"}).includes("InternalBattery");
-  const battery=row(await page(),"awake-on-battery");
-  assert.equal(Boolean(battery),laptop,"Also on battery is for a Mac with a battery");
-  if (battery) {
-    assert.deepEqual([battery.kind,battery.value],["switch",true]);
-    const plugged=await ask("PATCH","kuvo/settings/computer",{row:battery.id,was:battery.revision,value:false});
+  assert.deepEqual([awake.kind,awake.value],laptop?["choice","always"]:["switch",true]);
+  const set=async value=>ask("PATCH","kuvo/settings/computer",{row:awake.id,was:row(await page(),"keep-awake").revision,value});
+  const kept=async()=>{const {keepsAwake,awakeOnBattery}=(await ask("GET","kuvo/work/settings")).json;return [keepsAwake,awakeOnBattery];};
+  if (laptop) {
+    assert.deepEqual(awake.choices.map(c=>c.id),["never","plugged-in","always"]);
+    const plugged=await set("plugged-in");
     assert.equal(plugged.status,200,plugged.text);
-    assert.equal((await ask("GET","kuvo/work/settings")).json.awakeOnBattery,false);
-    assert.equal(row(plugged.json,"keep-awake").value,true);
+    assert.equal(row(plugged.json,"keep-awake").value,"plugged-in");
+    assert.deepEqual(await kept(),[true,false]);
   }
-  const off=await ask("PATCH","kuvo/settings/computer",{row:awake.id,was:row(await page(),"keep-awake").revision,value:false});
+  const off=await set(laptop?"never":false);
   assert.equal(off.status,200,off.text);
-  assert.equal(row(off.json,"keep-awake").value,false);
-  assert.equal((await ask("GET","kuvo/work/settings")).json.keepsAwake,false);
-  if (battery) assert.match(row(off.json,"awake-on-battery").can.why,/first\.$/);
-  assert.equal((await ask("PATCH","kuvo/settings/computer",{row:awake.id,was:row(off.json,"keep-awake").revision,value:"yes"})).status,400);
+  assert.equal(row(off.json,"keep-awake").value,laptop?"never":false);
+  assert.equal((await kept())[0],false);
+  assert.equal((await set("yes")).status,400);
 });
 
-// The user's pick, 2026-11-29: Stop Kuvo Here… on a computer's Overview, as Kuvo Helper stops it.
-test("This Computer offers to stop Kuvo on a Mac, saying what stops and what stays, through Kuvo Helper's stop", {skip:process.platform !== "darwin"}, async t => {
+// Both kinds of installation can run Kuvo Helper without a desktop app. Ask
+// the same routes as its page.
+test("a Mac home is told from a machine with Kuvo Helper", {skip:process.platform !== "darwin"}, async t => {
   const {computer}=await bench(t);
-  const box=await computer("Stops");
-  // (A Mac's home, as Kuvo Code makes it.)
-  write(path.join(box.home,"box","kind"),"mac\n");
-  const ask=box.connect(await box.start().ready());
-  const app={"x-kuvo-from":"app"};
-  assert.equal((await ask("GET","kuvo/info")).json.kind,"mac");
-  // The restart and stop confirmations depend on the at-work snapshot. Read the row
-  // after that snapshot is available so its revision stays current for the POSTs.
-  await queueReady(ask,"kuvo/box/at-work");
-  const stopOf=async headers=>{
-    const page=await ask("GET","kuvo/settings/computer",undefined,headers);
-    assert.equal(page.status,200,page.text);
-    const state=row(page.json,"state");
-    return [state,state.actions.find(action=>action.id==="stop")];
-  };
-  // Asked from elsewhere: Kuvo Helper offers Stop even with no desktop app open.
-  const [elsewhere,far]=await stopOf({});
-  assert.equal(far.title,"Stop Kuvo…");
-  assert.equal(far.confirm,undefined);
-  assert.match(far.can.why,/menu bar and choose “Stop Kuvo on this Mac…”\.$/);
-  const denied=await ask("POST",`kuvo/settings/computer/${elsewhere.id}/stop`,{was:elsewhere.revision});
-  assert.equal(denied.status,403,denied.text);
-  assert.equal(denied.json.message,far.can.why);
-  // From the app on the Mac: what stops and what stays, said before it's done.
-  const [state,stop]=await stopOf(app);
-  assert.equal(stop.can,undefined);
-  assert.equal(stop.confirm.button,"Stop Kuvo");
-  assert.match(stop.confirm.body,/until Kuvo Helper starts it again, at your next login\. Your sessions, settings and files stay\.$/);
-  // (This test's home has no keeper to stop: the box says so, and nothing else stops.)
-  const stopped=await ask("POST",`kuvo/settings/computer/${state.id}/stop`,{was:state.revision},app);
-  assert.equal(stopped.status,500,stopped.text);
-  assert.match(stopped.json.message,/couldn't be stopped: its keeper is missing/);
-  assert.equal((await ask("GET","kuvo/info")).status,200);
-});
-
-// Both kinds of installation can run Kuvo Helper without a desktop app. Only
-// the Mac home has the saved device preference. Ask the same routes as Overview.
-test("Overview distinguishes a Mac home from a machine with Kuvo Helper", {skip:process.platform !== "darwin"}, async t => {
-  const {computer,relay}=await bench(t);
   for (const kind of ["mac","machine"]) {
     const box=await computer(kind);
     if (kind==="mac") write(path.join(box.home,"box/kind"),"mac\n");
@@ -1573,35 +1520,35 @@ test("Overview distinguishes a Mac home from a machine with Kuvo Helper", {skip:
     };
     assert.equal((await get("kuvo/info")).kind,kind);
     assert.equal((await get("kuvo/box/permissions")).name,"Kuvo Helper");
-    const devices=async headers=>row(await get("kuvo/settings/computer",headers),"devices");
-    const missing=await devices();
-    assert.deepEqual([missing.kind,missing.value],["status",kind==="mac"?"Unknown":"On"]);
-
-    write(path.join(box.home,"run/mac-link.json"),JSON.stringify({phones:false,relay:relay.url,own:true}));
-    const remote=await devices();
-    assert.deepEqual([remote.kind,remote.value],["status",kind==="mac"?"Off when saved":"On"]);
-    const local=await devices({"x-kuvo-from":"app"});
-    if (kind==="mac") {
-      assert.deepEqual([local.kind,local.value],["switch",false]);
-      assert.equal(local.can.why,"You can’t change this setting here.");
-    } else {
-      assert.deepEqual([local.kind,local.value],["status","On"]);
-    }
   }
 });
 
-test("This Computer uses the added computer's update and device state", async t => {
-  const {computer}=await bench(t);
-  const box=await computer("Computer Settings");
-  const ask=box.connect(await box.start().ready());
-  const answer=await ask("GET","kuvo/settings/computer");
-  assert.equal(answer.status,200,answer.text);
-  const page=answer.json;
-  assert.equal(row(page,"state").title,"Running");
-  assert.equal(row(page,"devices").value,"On");
-  assert.equal(row(page,"devices").kind,"status");
-  assert.equal(page.groups.some(g=>g.id==="macos"),false);
-  assert.ok(row(page,"version"));
+test("a computer's page says how much is free, whether your others may start work on it once you have one, and its version", {timeout:120000}, async t => {
+  const {computer,leases}=await bench(t);
+  const studio=await computer("PageStudio"), lab=await computer("PageLab");
+  const main=studio.connect(await studio.start().ready());
+  const page=async ask=>{const r=await ask("GET","kuvo/settings/computer");assert.equal(r.status,200,r.text);return r.json;};
+  // Your only one: no other could start work on it.
+  const alone=await page(main);
+  assert.deepEqual([row(alone,"storage").section,row(alone,"other-computers"),alone.groups.some(g=>g.id==="macos")],["storage",undefined,false]);
+  assert.match(row(alone,"storage").line,/ free/);
+  assert.match(row(alone,"version").title,/^Kuvo Code( \d|$)/);
+  const setup=await main("GET","kuvo/setup");
+  const invite=await main("POST","kuvo/computers/add/code",{},{"x-kuvo-from":"mac"});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),"PageStudio did not claim its relay lease");
+  const joined=await lab.join(invite.json.code);
+  assert.equal(joined.code,0,joined.log);
+  const ask=lab.connect(await lab.start().ready());
+  const other=await until(async()=>row(await page(ask),"other-computers"),"PageLab did not hear of its other computer",30000,100);
+  assert.deepEqual([other.kind,other.value],["switch",true]);
+  // The same value through the approval's own route leaves its revision; and what's changed here is kept there.
+  assert.equal((await ask("PATCH","kuvo/approval",{otherComputers:true})).status,200);
+  assert.equal(row(await page(ask),"other-computers").revision,other.revision);
+  const off=await ask("PATCH","kuvo/settings/computer",{row:other.id,was:other.revision,value:false});
+  assert.equal(off.status,200,off.text);
+  assert.equal(row(off.json,"other-computers").value,false);
+  assert.equal((await ask("GET","kuvo/approval")).json.otherComputers,false);
 });
 
 test("reading catalog-backed Settings pages does not start an absent OpenCode", async t => {
@@ -2678,8 +2625,8 @@ const permissionsBox=async(t,name)=>{
   return {box,record,ask,page,change,rules,file,approval,kept};
 };
 
-test("Permissions Full Access can't be turned on here and says why; once confirmed it's a mode new sessions can start in; other computers keep the old route's file", async t => {
-  const {ask,page,change,kept,approval}=await permissionsBox(t,"Full Access");
+test("Permissions Full Access can't be turned on here and says why; once confirmed it's a mode new sessions can start in", async t => {
+  const {ask,page,change}=await permissionsBox(t,"Full Access");
   // (Rust: Full Access is one of the modes new sessions start in, on the first row, once it's confirmed in a conversation.)
   const off=row(await page(),"default-mode");
   assert.equal(row(await page(),"full-access"),undefined);
@@ -2697,22 +2644,6 @@ test("Permissions Full Access can't be turned on here and says why; once confirm
     assert.equal(picked.status,200,picked.text);
     assert.equal((await ask("GET","kuvo/approval")).json.default,"fullAccess");
   }
-  rmSync(approval,{force:true});
-  await ask("PATCH","kuvo/approval",{otherComputers:false});
-  const otherByRoute=kept();
-  rmSync(approval,{force:true});
-  const other=row(await page(),"other-computers");
-  assert.deepEqual([other.kind,other.value],["switch",true]);
-  assert.match(other.line,/^Their bots and agents can start sessions on .+\.$/);
-  // The same value through the old route leaves its revision.
-  await ask("PATCH","kuvo/approval",{otherComputers:true});
-  const same=row(await page(),"other-computers");
-  assert.equal(same.revision,other.revision);
-  rmSync(approval,{force:true});
-  const done=await change(other,false);
-  assert.equal(done.status,200,done.text);
-  assert.equal(row(done.json,"other-computers").value,false);
-  assert.equal(kept(),otherByRoute);
 });
 
 test("Permissions writes each choice as a rule for everything, keeps the others, refuses a stale one, and leaves rules it can't list", async t => {
@@ -2904,19 +2835,6 @@ test("Browser: a site said Never to is offered again by its row's Offer Again, a
   assert.equal(item(after.json, "never-example.com"), undefined);
   assert.ok(item(after.json, "never-other.org"));
   assert.equal((await ask("POST", "kuvo/settings/browser/search-engine/offer-again", { was: item(after.json, "search-engine")?.revision })).status, 404);
-});
-
-test("a computer's own page says Kuvo is running while its engine waits to be needed", async t => {
-  const { computer } = await bench(t);
-  const box = await computer("Running");
-  const ask = box.connect(await box.start().ready());
-  // (As on a computer this release runs: the earlier Kuvo's record of its engine isn't there.)
-  rmSync(path.join(box.home, "run", "engine.json"), { force: true });
-  const page = await ask("GET", "kuvo/settings/computer");
-  assert.equal(page.status, 200, page.text);
-  const state = row(page.json, "state");
-  assert.equal(state.title, "Running", JSON.stringify(state));
-  assert.equal(state.tone, undefined);
 });
 
 test("an unreadable approval file refuses a change without replacing it", async t => {

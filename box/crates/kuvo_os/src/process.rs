@@ -47,6 +47,18 @@ pub enum ProcessState {
     Unknown,
 }
 
+/// Whether someone stopped this process where it stands (a debugger, `kill -STOP`): it can't do anything
+/// until they let it go on. (Windows has no one state for that: never, there.)
+pub fn paused(pid: u32) -> io::Result<bool> {
+    #[cfg(unix)]
+    return sys::paused(pid);
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        Ok(false)
+    }
+}
+
 impl ProcessIdentity {
     /// None means the OS confirmed that the process is gone.
     pub fn read(pid: u32) -> io::Result<Option<Self>> {
