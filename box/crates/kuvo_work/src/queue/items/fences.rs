@@ -186,6 +186,7 @@ impl Writer {
             gone.insert(item.id.clone());
         }
         if gone.is_empty() { return Ok(()); }
+        storage::kill::reached(&self.store.root, "receipts");
         let owners = items.iter().filter(|item| gone.contains(&item.id) || pruned(&item.saved, &gone))
             .map(|item| item.owner.as_str()).collect::<std::collections::BTreeSet<_>>();
         let mut documents = Vec::new();
