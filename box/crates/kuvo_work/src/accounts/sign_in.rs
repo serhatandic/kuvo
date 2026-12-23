@@ -321,25 +321,61 @@ impl SignIn {
         }
     }
 
-    /// Every account Accounts lists here, each side read once: OpenCode's providers (with GitHub
-    /// for Work Queue) and the coding agents'. A side that can't be read is left out, saying why.
+    /// This computer's accounts as your others are told them, OpenCode's providers as they're known
+    /// without starting it. None where the coding agents couldn't be read.
+    pub async fn told(&self, dispatcher: kuvo_server::Dispatcher) -> Option<kuvo_peers::lists::accounts::Accounts> {
+        let asked = kuvo_server::DispatchRequest {
+            method: http::Method::GET,
+            path: "kuvo/accounts/catalog?layout=rows&deferVersions=1".into(),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::Direct, internal: true }),
+        };
+        let mut catalog = self.catalog_as(&asked, dispatcher, Asking::Told).await;
+        if catalog["agentsDown"].is_object() {
+            return None;
+        }
+        let mut rows = |side: &str| match catalog[side].take() {
+            Value::Array(rows) => rows.into_iter().map(told_row).collect(),
+            _ => Vec::new(),
+        };
+        Some(kuvo_peers::lists::accounts::Accounts {
+            rows: rows("agents"),
+            apart: rows("engine"),
+            unread: catalog["engineDown"]["message"].as_str().map(str::to_owned),
+        })
+    }
+
     async fn catalog(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Value {
-        let agents_only = query(&asked.path, "agents").as_deref() == Some("1");
         // Help must not wake OpenCode just to answer a question about the app.
         let passive = query(&asked.path, "passive").as_deref() == Some("1");
+        self.catalog_as(asked, dispatcher, if passive { Asking::Help } else { Asking::Accounts }).await
+    }
+
+    /// Every account Accounts lists here, each side read once: OpenCode's providers (with GitHub
+    /// for Work Queue) and the coding agents'. A side that can't be read is left out, saying why.
+    async fn catalog_as(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher, asking: Asking) -> Value {
+        let agents_only = query(&asked.path, "agents").as_deref() == Some("1");
+        let passive = asking != Asking::Accounts;
         let (mut engine, known, agents, computer) = if passive {
             let (engine, agents) = tokio::join!(
                 async {
                     if agents_only {
                         return Ok(Vec::new());
                     }
-                    match &self.engine {
-                        Some(engine) => engine.live_opencode_accounts().await.ok_or_else(|| json!({
-                            "message": "OpenCode's sign-ins aren't currently known.",
-                            "reason": "notRunning",
-                        })),
-                        None => Ok(Vec::new()),
+                    let Some(engine) = &self.engine else { return Ok(Vec::new()) };
+                    if asking == Asking::Told {
+                        let mut accounts = engine.opencode_accounts_known().await;
+                        let github = self.github.integration().await;
+                        if !github.is_null() {
+                            accounts.push(github);
+                        }
+                        return Ok(accounts);
                     }
+                    engine.live_opencode_accounts().await.ok_or_else(|| json!({
+                        "message": "OpenCode's sign-ins aren't currently known.",
+                        "reason": "notRunning",
+                    }))
                 },
                 agents_accounts(asked, dispatcher),
             );
@@ -649,6 +685,23 @@ async fn said(reply: kuvo_server::Reply) -> (StatusCode, Value) {
 }
 
 /// The coding agents' accounts, as Settings › Accounts lists them (`kuvo/agents/api/integration`).
+/// Who asks for the accounts: what may be started to read them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    Accounts,
+    /// Help, which reads only what's known.
+    Help,
+    /// Your other computers: the agents are read, OpenCode isn't started for it.
+    Told,
+}
+
+/// One of the accounts' rows as another computer is told it: what Accounts draws, nothing else.
+fn told_row(row: Value) -> Value {
+    const SHOWN: [&str; 10] = ["id", "name", "side", "service", "state", "line", "section", "added", "actions", "metadata"];
+    let Value::Object(row) = row else { return Value::Null };
+    Value::Object(row.into_iter().filter(|(key, value)| SHOWN.contains(&key.as_str()) && !value.is_null()).collect())
+}
+
 async fn agents_accounts(asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Result<Vec<Value>, Value> {
     let request = kuvo_server::DispatchRequest {
         method: http::Method::GET,

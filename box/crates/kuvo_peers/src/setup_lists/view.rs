@@ -33,6 +33,8 @@ pub struct View {
     pub(crate) reach: Arc<Reach>,
     pub(crate) announced: Arc<Announcements>,
     pub(crate) lists: BTreeMap<ComputerKey, Arc<Copy<Lists>>>,
+    /// What a computer said of its accounts before it started again and hasn't read them yet.
+    pub(crate) earlier_accounts: BTreeMap<ComputerKey, Arc<lists::accounts::Accounts>>,
     pub(crate) notice_copies: BTreeMap<ComputerKey, Arc<Copy<History>>>,
     pub(super) local_archives: Option<Arc<Archives>>,
     /// The rented computers' plans, where this box holds the account (`RentalPlans`).
@@ -83,7 +85,7 @@ impl View {
                 && now.iter().zip(then).all(|((key, now), (other, then))| key == other && Arc::ptr_eq(now, then))
         }
         let Self {
-            roster, local, queue_waiting, local_lists, reach, announced, lists, notice_copies, local_archives, rental_plans,
+            roster, local, queue_waiting, local_lists, reach, announced, lists, earlier_accounts, notice_copies, local_archives, rental_plans,
             archive_copies, notices, bell_marks, live_requests, awaiting_live_requests, move_notices, move_waiting, activities, relay_connected, bridge,
             update, work_calls, transfers, agent_moves, submission_recovery, conversation_search,
             served, endpoint, system, versions, legacy_macs, reaching,
@@ -92,6 +94,7 @@ impl View {
             && same_maybe(queue_waiting, &before.queue_waiting)
             && same_maybe(local_lists, &before.local_lists) && same(reach, &before.reach)
             && same(announced, &before.announced) && same_each(lists, &before.lists)
+            && same_each(earlier_accounts, &before.earlier_accounts)
             && same_each(notice_copies, &before.notice_copies)
             && same_maybe(local_archives, &before.local_archives)
             && same_maybe(rental_plans, &before.rental_plans)
@@ -625,6 +628,7 @@ impl View {
         features.push(ACTIVITY_REVISIONS);
         features.push(crate::copy_delta::FEATURE);
         features.push(USAGE_FALLBACK_REVISION);
+        features.push(lists::accounts::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);
         // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
         // answer groups elsewhere, in their own conversations: `groups.seats` says so to the

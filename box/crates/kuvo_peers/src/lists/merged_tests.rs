@@ -97,7 +97,7 @@ fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
                 waiting: vec![serde_json::from_value(json!({"session": "ses_there2", "since": 20, "asks": {"kind": "question", "summary": "asks there"}, "actions": []})).unwrap()],
                 queues: vec![],
                 catalog: Catalog::default(),
-                agent_signed_in: None,
+                agent_signed_in: None, accounts: None,
                 bots: None,
                 pull_reason: Some("signed out".into()),
             },
@@ -260,7 +260,7 @@ fn chats_and_pinned_are_cut_across_computers_with_an_older_ones_rows_named() {
             sessions: rows,
             // (One it has no name for, in a folder of its own system.)
             projects: vec![Project { directory: r"C:\work\billing".into(), facts: serde_json::from_value(json!({"asking": 0, "working": 0})).unwrap() }],
-            waiting: vec![], queues: vec![], catalog: Catalog::default(), agent_signed_in: None, bots: None, pull_reason: None,
+            waiting: vec![], queues: vec![], catalog: Catalog::default(), agent_signed_in: None, accounts: None, bots: None, pull_reason: None,
         };
         view.lists.insert(PEER, Arc::new(ListCopy { at: NOW, seen: NOW, value }));
         view.sidebar(NOW).unwrap()
@@ -330,7 +330,7 @@ fn a_sandbox_is_on_standby_only_while_it_said_so_and_its_plan_is_live() {
     view.lists.insert(PEER, Arc::new(ListCopy { at: then, seen: then, value: Lists {
         sessions: vec![there("ses_sandbox", "On the sandbox", json!({}))],
         projects: vec![], waiting: vec![], queues: vec![], catalog: Catalog::default(),
-        agent_signed_in: None, bots: None, pull_reason: None,
+        agent_signed_in: None, accounts: None, bots: None, pull_reason: None,
     } }));
     let away = |view: &View| {
         let (_, origin) = view.list_origins(NOW).next().unwrap();
@@ -398,7 +398,7 @@ fn a_session_lists_everything_it_started_and_says_so_only_when_that_changes() {
         seen: NOW,
         value: Lists {
             sessions: rows, projects: vec![], waiting: vec![], queues: vec![], catalog: Catalog::default(),
-            agent_signed_in: None, bots: None, pull_reason: None,
+            agent_signed_in: None, accounts: None, bots: None, pull_reason: None,
         },
     });
     view.lists.insert(PEER, copy(vec![there("ses_there", "Over there", json!({"line": ["ses_lead"], "created": 9}))]));
