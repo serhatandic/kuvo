@@ -8,7 +8,6 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Cursor is now called Grok Build, with Grok’s logo, everywhere in Kuvo. It’s the same agent: your sign-in, settings, bots and conversations go on as they were, and searching for “cursor” still finds it.
 - Kuvo no longer runs Grok’s separate command line, which Grok Build replaces. Your old Grok conversations stay to read: choose another model to go on with one. Bots and defaults set to Grok ask for another model too. Past Grok usage stays in your totals, and the `grok` program and its sign-in on your computer aren’t touched. Grok models through OpenCode work as before.
-- A session that has sub-sessions shows an arrow when you point at it in the sessions list. Press it, or use → and ←, to see its subagents, side chats, and the sessions and reviews it started, whichever of your computers they’re on. A session it started in the same project no longer has a row of its own beside it, unless you pin it. While it’s folded, its own dot tells you when one of them is working, waiting on you or has a new reply. Chats have it too.
 - Settings lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
 - On Linux, quitting Kuvo now stops the remaining agents even when one exits just as Kuvo asks it to stop.
 - On Linux, background services with extra permissions no longer prevent Kuvo from deleting browser downloads or clearing expired recovery copies.
