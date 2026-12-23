@@ -55,7 +55,7 @@ fn a_job_is_read_until_edit_and_only_save_sends_it(cx: &mut TestAppContext) {
     assert_eq!(field(&page, cx), "# Review **releases**");
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
-    assert_eq!(bodies(&stand_in, "PATCH", MIRA), vec![json!({ "jobDetails": "# Review **releases**" })]);
+    assert_eq!(bodies(&stand_in, "PATCH", MIRA), vec![json!({ "jobDetails": "# Review **releases**", "jobBase": before })]);
     assert!(shown(cx, "bot-job-text") && !shown(cx, "bot-job-details") && !shown(cx, "bot-standing-Unsaved changes"));
 }
 
@@ -142,6 +142,102 @@ fn a_jobs_unsaved_words_are_there_after_a_restart(app: &mut TestAppContext) {
     click(cx, "bot-job-edit");
     assert_eq!(field(&page, cx), "Check the shop each morning.");
     assert!(bodies(&stand_in, "PATCH", MIRA).is_empty());
+}
+
+#[gpui::test]
+fn a_job_changed_meanwhile_is_picked_between_and_neither_is_lost(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, page, cx) = job(cx, &stand_in);
+    let kept = || BoxClient::new(stand_in.clone()).bots_said().unwrap().bots.into_iter().find(|bot| bot.id == "bot_mira").unwrap().job_details;
+    click(cx, "bot-job-edit");
+    write(cx, "Mine");
+    stand_in.bot_changes_job(Some("Chief"), "bot_mira", "Theirs", NOW);
+    click(cx, "bot-job-save");
+    assert!(shown(cx, "bot-job-conflict") && shown(cx, "bot-job-conflict-theirs") && shown(cx, "bot-job-conflict-yours"));
+    assert!(!shown(cx, "bot-job-save") && !shown(cx, "bot-job-cancel") && !shown(cx, "bot-edit-error"), "picked first");
+    assert_eq!((kept(), field(&page, cx)), ("Theirs".to_owned(), "Mine".to_owned()));
+    // Neither the keyboard nor another tab saves over it.
+    cx.simulate_keystrokes("cmd-enter");
+    click(cx, "bot-tab-settings");
+    click(cx, "bot-tab-job");
+    assert!(shown(cx, "bot-job-text") && shown(cx, "bot-standing-Unsaved changes"));
+    click(cx, "bot-job-edit");
+    assert!(shown(cx, "bot-job-conflict"));
+    assert_eq!(kept(), "Theirs");
+
+    // Theirs: mine goes, with a way back to it.
+    click(cx, "bot-job-theirs");
+    assert!(shown(cx, "bot-job-text") && shown(cx, "bot-undo") && !shown(cx, "bot-job-conflict"));
+    assert_eq!(name_and_job(&page, cx).2, "Theirs");
+    click(cx, "bot-undo");
+    assert_eq!((kept(), field(&page, cx)), ("Theirs".to_owned(), "Mine".to_owned()));
+
+    // It's asked again rather than written over; mine is then saved over that version only.
+    click(cx, "bot-job-save");
+    assert!(shown(cx, "bot-job-conflict"));
+    stand_in.bot_changes_job(None, "bot_mira", "Theirs again", NOW);
+    click(cx, "bot-job-mine");
+    assert!(shown(cx, "bot-job-conflict"), "a newer change is asked about too");
+    assert_eq!(kept(), "Theirs again");
+    click(cx, "bot-job-mine");
+    assert!(shown(cx, "bot-job-text") && !shown(cx, "bot-job-conflict"));
+    assert_eq!(kept(), "Mine");
+}
+
+#[gpui::test]
+fn a_job_the_list_says_changed_is_still_asked_about_also_after_a_restart(app: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, page, cx) = job(app, &stand_in);
+    click(cx, "bot-job-edit");
+    write(cx, "Mine");
+    // (By Chief, and the page hears of it while it's written on.)
+    stand_in.bot_changes_job(Some("Chief"), "bot_mira", "Theirs", NOW);
+    let said = BoxClient::new(stand_in.clone()).bots_said().unwrap();
+    page.update(cx, |page, cx| page.set_said(kuvo::areas::Reading::Ready(said), cx));
+    cx.run_until_parked();
+    assert_eq!((name_and_job(&page, cx).2, field(&page, cx)), ("Theirs".to_owned(), "Mine".to_owned()));
+    cx.update(|window, cx| {
+        kuvo::unsent::write_now(cx).unwrap();
+        window.remove_window();
+    });
+    drop(page);
+
+    app.update(|cx| kuvo::unsent::init(folder.path().to_owned(), None, cx));
+    let (_, page, cx) = job(app, &stand_in);
+    click(cx, "bot-job-edit");
+    click(cx, "bot-job-save");
+    assert!(shown(cx, "bot-job-conflict"));
+    assert_eq!((name_and_job(&page, cx).2, field(&page, cx)), ("Theirs".to_owned(), "Mine".to_owned()));
+}
+
+#[gpui::test]
+fn what_else_changed_in_a_job_is_kept_too(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_job("bot_mira", "Ship on Friday.\n\nAsk first.\n\nTell Sam.", NOW);
+    let (_, page, cx) = job(cx, &stand_in);
+    click(cx, "bot-job-edit");
+    write(cx, "Ship on Monday.\n\nAsk first.\n\nTell Sam.");
+    stand_in.bot_changes_job(Some("Chief"), "bot_mira", "Ship on Friday.\n\nAsk first.\n\nTell Lena.", NOW);
+    click(cx, "bot-job-save");
+    assert!(shown(cx, "bot-job-text") && !shown(cx, "bot-job-conflict"));
+    assert_eq!(name_and_job(&page, cx).2, "Ship on Monday.\n\nAsk first.\n\nTell Lena.");
+}
+
+#[gpui::test]
+fn an_older_computers_job_is_compared_before_its_saved(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_lacks(&[kuvo_box::bots::JOB_BASE]);
+    let (_, page, cx) = job(cx, &stand_in);
+    click(cx, "bot-job-edit");
+    write(cx, "Mine");
+    stand_in.set_bot_job("bot_mira", "Theirs", NOW);
+    click(cx, "bot-job-save");
+    assert!(shown(cx, "bot-job-conflict") && bodies(&stand_in, "PATCH", MIRA).is_empty());
+    click(cx, "bot-job-mine");
+    assert_eq!(bodies(&stand_in, "PATCH", MIRA), vec![json!({ "jobDetails": "Mine" })]);
+    assert_eq!(name_and_job(&page, cx).2, "Mine");
 }
 
 #[gpui::test]

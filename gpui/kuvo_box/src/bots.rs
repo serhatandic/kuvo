@@ -13,7 +13,7 @@ use crate::areas::{Bot, DeleteLine, Look, readable};
 use crate::bot_words;
 use crate::client::{BoxClient, decode};
 use crate::error::{Error, Refusal, Result};
-use crate::transport::Request;
+use crate::transport::{Request, Response};
 use crate::typed::ModelRef;
 
 /// A change or a delete a box holds for the computer a bot lives on (`bots.held`).
@@ -469,6 +469,8 @@ pub struct BotChange {
     pub job: Option<(String, String)>,
     pub job_line: Option<String>,
     pub job_details: Option<String>,
+    /// The job its details were written from ([`BoxClient::change_job`]).
+    pub job_base: Option<String>,
     pub memory: Option<MemoryEdit>,
 }
 
@@ -477,6 +479,9 @@ pub const MAKE_JOB: &str = "bots.make.job";
 
 /// A box that takes a bot's job line and details apart says this.
 const JOB_FIELDS: &str = "bots.job-fields";
+
+/// A box that keeps what changed in a bot's job while it was being edited says this.
+pub const JOB_BASE: &str = "bots.job-base";
 
 impl NewBot {
     /// What `POST kuvo/bots` is sent. A box without [`MAKE_JOB`] keeps a template's job over a
@@ -555,8 +560,37 @@ impl BotChange {
         if let Some(details) = &self.job_details {
             body.insert("jobDetails".into(), json!(details));
         }
+        if let Some(base) = &self.job_base {
+            body.insert("jobBase".into(), json!(base));
+        }
         Value::Object(body)
     }
+}
+
+fn outcome_of(request: &Request, response: &Response) -> Result<Outcome> {
+    #[derive(Deserialize)]
+    struct Answer {
+        #[serde(default, deserialize_with = "lenient")]
+        bot: Option<Bot>,
+        #[serde(default, deserialize_with = "lenient")]
+        held: Option<Held>,
+        #[serde(rename = "memorySaved")]
+        memory_saved: Option<String>,
+    }
+    if !response.is_success() {
+        return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
+    }
+    let answer: Answer = decode(response)?;
+    // An older owner can accept a PATCH while ignoring fields it doesn't know.
+    if let Some(file) = request.body.as_ref().and_then(|body| body["memory"]["file"].as_str())
+        && answer.memory_saved.as_deref() != Some(file)
+    {
+        return Err(Error::BadAnswer("This computer didn’t confirm saving the memory file.".into()));
+    }
+    Ok(match (response.status, answer.held) {
+        (202, Some(held)) => Outcome::Held(Box::new(held)),
+        _ => Outcome::Done(answer.bot.map(Box::new)),
+    })
 }
 
 fn look_json(look: &Look) -> Value {
@@ -570,6 +604,26 @@ pub enum Outcome {
     Done(Option<Box<Bot>>),
     /// Taken, and held for the computer it lives on (`202`).
     Held(Box<Held>),
+}
+
+/// What came of saving a job.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobSaved {
+    /// Saved, with what else changed in it meanwhile, or held.
+    Done(Outcome),
+    /// The same lines changed meanwhile, so nothing was saved: both, to pick from.
+    Changed(Box<JobChanged>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct JobChanged {
+    /// The bot that changed it, by name (none: it isn't known).
+    pub by: Option<String>,
+    /// The job as it is now.
+    pub text: String,
+    /// The lines that differ, in it and in yours.
+    pub theirs: String,
+    pub yours: String,
 }
 
 /// How one of a bot's sessions stands, in the box's word. One a newer box names is `Other`.
@@ -759,8 +813,41 @@ impl BoxClient {
 
     /// Changes a bot. Asked of a box it doesn't live on, the box holds it for that computer.
     pub fn change_bot(&self, bot: &str, change: &BotChange) -> Result<Outcome> {
-        let request = Request { method: "PATCH".into(), path: format!("kuvo/bots/{bot}"), headers: Vec::new(), body: Some(change.body()) };
-        match self.bot_outcome(request) {
+        self.said_behind(change, self.bot_outcome(Self::patch(bot, change)))
+    }
+
+    /// Saves a bot's job, on the computer the bot is on. `base`: the job it was written from, so
+    /// that what changed in it since is never written over (none: it isn't known).
+    pub fn change_job(&self, bot: &str, details: &str, base: Option<&str>) -> Result<JobSaved> {
+        let mut change = BotChange { job_details: Some(details.to_owned()), ..BotChange::default() };
+        if let Some(base) = base {
+            if self.has_feature(JOB_BASE)? {
+                change.job_base = Some(base.to_owned());
+            } else if let Some(now) = self.bots_said()?.bots.into_iter().find(|each| each.id == bot) {
+                // COMPAT(2027-06-23): a box from before `bots.job-base` keeps whatever is sent
+                // last, so it's compared here, just before.
+                match kuvo_protocol::bot_memory::over_job(base, details, &now.job_details) {
+                    Ok(both) => change.job_details = Some(both),
+                    Err((theirs, yours)) => return Ok(JobSaved::Changed(Box::new(JobChanged { by: None, text: now.job_details, theirs, yours }))),
+                }
+            }
+        }
+        let request = Self::patch(bot, &change);
+        let response = self.send(&request)?;
+        // (Another refusal, like a bot being moved, is only its words.)
+        if response.status == 409 && let Ok(changed) = serde_json::from_slice(&response.body) {
+            return Ok(JobSaved::Changed(Box::new(changed)));
+        }
+        self.said_behind(&change, outcome_of(&request, &response)).map(JobSaved::Done)
+    }
+
+    fn patch(bot: &str, change: &BotChange) -> Request {
+        Request { method: "PATCH".into(), path: format!("kuvo/bots/{bot}"), headers: Vec::new(), body: Some(change.body()) }
+    }
+
+    /// A computer too old for the job's fields is said to need an update.
+    fn said_behind(&self, change: &BotChange, outcome: Result<Outcome>) -> Result<Outcome> {
+        match outcome {
             // Behind only as the box says: it answered nothing for the job fields, and its features
             // leave them out.
             Err(Error::Refused(refusal)) if refusal.older_box && (change.job_line.is_some() || change.job_details.is_some()) && !self.has_feature(JOB_FIELDS).unwrap_or(true) => {
@@ -783,30 +870,7 @@ impl BoxClient {
     }
 
     fn bot_outcome(&self, request: Request) -> Result<Outcome> {
-        #[derive(Deserialize)]
-        struct Answer {
-            #[serde(default, deserialize_with = "lenient")]
-            bot: Option<Bot>,
-            #[serde(default, deserialize_with = "lenient")]
-            held: Option<Held>,
-            #[serde(rename = "memorySaved")]
-            memory_saved: Option<String>,
-        }
-        let response = self.send(&request)?;
-        if !response.is_success() {
-            return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
-        }
-        let answer: Answer = decode(&response)?;
-        // An older owner can accept a PATCH while ignoring fields it doesn't know.
-        if let Some(file) = request.body.as_ref().and_then(|body| body["memory"]["file"].as_str())
-            && answer.memory_saved.as_deref() != Some(file)
-        {
-            return Err(Error::BadAnswer("This computer didn’t confirm saving the memory file.".into()));
-        }
-        Ok(match (response.status, answer.held) {
-            (202, Some(held)) => Outcome::Held(Box::new(held)),
-            _ => Outcome::Done(answer.bot.map(Box::new)),
-        })
+        outcome_of(&request, &self.send(&request)?)
     }
 
     /// A bot's sessions, the latest first.

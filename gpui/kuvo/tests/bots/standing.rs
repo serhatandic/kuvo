@@ -175,6 +175,31 @@ fn a_page_never_read_wakes_its_sleeping_computer_once(cx: &mut TestAppContext) {
     assert!(shown(cx, "bot-section-sessions"));
 }
 
+/// What isn't there while its computer is away was only so when that was last online.
+#[gpui::test]
+fn an_empty_page_never_says_theres_nothing_while_its_computer_is_away(cx: &mut TestAppContext) {
+    let local = StandIn::at(Replies::Never, NOW);
+    let owner = on_devbox(&local);
+    owner.set_bot_memory("bot_docs", None);
+    owner.set_bot_work("bot_docs", vec![json!({ "session": "ses_guide", "title": "Update the guide", "state": "finished", "started": NOW - 3_600_000. })]);
+    let (workspace, cx) = open(cx, local.clone());
+    let page = docs(&workspace, cx);
+    let none = |page: &Entity<BotsView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.lines_said());
+    click(cx, "bot-tab-work");
+    assert!(none(&page, cx).iter().all(|words| !words.contains("last online")), "{:?}", none(&page, cx));
+    assert!(shown(cx, "work-bots-None") && !none(&page, cx).is_empty());
+
+    local.bot_computer_away("bot_docs", Some(NOW - 60_000.));
+    look_again(&workspace, cx);
+    assert_eq!(none(&page, cx), ["There were none when devbox was last online."]);
+    assert!(shown(cx, "work-bots-None when last online"));
+    // None of the empty pages invites to anything, either.
+    for (tab, empty, action) in [("job", "job-empty", "bot-job-write"), ("memory", "memory-empty", "bot-memory-tell")] {
+        click(cx, &format!("bot-tab-{tab}"));
+        assert!(shown(cx, empty) && !shown(cx, action), "{tab}");
+    }
+}
+
 #[gpui::test]
 fn a_page_never_read_says_on_every_tab_that_its_computer_is_away(cx: &mut TestAppContext) {
     let local = StandIn::at(Replies::Never, NOW);

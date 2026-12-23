@@ -59,7 +59,7 @@ impl BotsView {
         let detail = div().text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::small::status_words(words.clone(), waiting, cx));
         let saving = row.kind == "bots" && self.is_busy("sources");
         // (When it next wakes is that computer's to say, and it isn't there.)
-        let meta = if saving { "Saving…".to_owned() } else if there || row.kind == "bots" { row.meta.clone() } else { String::new() };
+        let meta = if saving { "Saving…".to_owned() } else if row.kind == "bots" && row.meta == "None" && self.last_known().is_some() { "None when last online".to_owned() } else if there || row.kind == "bots" { row.meta.clone() } else { String::new() };
         let meta_id = format!("{id}-{meta}");
         let drawn = drawn(row.title.clone())
             .when(!words.is_empty(), |row| row.description_element(detail))
@@ -117,6 +117,12 @@ impl BotsView {
 
     /// It has nothing under way: what to give it, and where.
     pub(super) fn no_work(&self, name: String, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(computer) = self.last_known() {
+            return Empty::new("work-none", format!("Nothing under way when {computer} was last online"))
+                .then(format!("What {name} does now shows when {computer} is back."))
+                .page()
+                .into_any_element();
+        }
         Empty::new("work-none", "Nothing under way")
             .then(format!("Give {name} a first task, or something to do again and again, like “Every Monday at 9, tell me what happened last week.”"))
             .action(Button::new("work-open-chat", "Open Chat").icon(IconName::Message).size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.act(Act::Chat, cx))))

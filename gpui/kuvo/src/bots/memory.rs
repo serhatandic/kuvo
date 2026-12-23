@@ -316,8 +316,8 @@ pub(super) enum Undone {
     Notes(Vec<String>),
     /// Words let go of: with the note they were for, where the bot removed that.
     Draft { key: FileKey, draft: Box<MemoryDraft>, row: Option<(usize, Note)> },
-    /// What was written of the job.
-    Job(String),
+    /// What was written of the job, and from which.
+    Job { text: String, base: Option<String> },
 }
 
 /// What was just done, over the page's foot.
@@ -1326,7 +1326,7 @@ impl BotsView {
                 self.overview.tab = overview::Tab::Memory;
                 self.start_editing(&key, cx);
             }
-            Undone::Job(text) => self.job_again(text, cx),
+            Undone::Job { text, base } => self.job_again(text, base, cx),
         }
     }
 

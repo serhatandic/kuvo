@@ -546,6 +546,22 @@ fn a_bare_refusal_from_a_computer_with_the_job_fields_never_asks_for_an_update(c
 }
 
 #[gpui::test]
+fn settings_that_couldnt_be_read_say_so_once_and_loading_ones_all_say_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    let held = page(&workspace, cx).update(cx, |page, _| page.hold_offers());
+    let page = bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-settings");
+    assert!(shown(cx, "bot-model-busy") && shown(cx, "bot-personality-busy"));
+    stand_in.bot_offers_fail(true);
+    drop(held);
+    cx.run_until_parked();
+    assert!(shown(cx, "offers-failed") && !shown(cx, "bot-model-detail") && !shown(cx, "bot-personality-detail"));
+    assert_eq!(page.read_with(cx, |page, _| page.lines_said()), ["Couldn’t load models, personalities and avatars."]);
+}
+
+#[gpui::test]
 fn overlong_job_and_instructions_keep_their_drafts_and_name_the_limit(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in);

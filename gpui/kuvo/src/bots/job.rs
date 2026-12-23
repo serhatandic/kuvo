@@ -95,7 +95,7 @@ impl BotsView {
 
     pub fn save_job(&mut self, cx: &mut Context<Self>) {
         self.capture_profile(cx);
-        if self.overview.job.editing && self.job_changed() && !self.job_saving() {
+        if self.overview.job.editing && self.job_changed() && !self.job_saving() && self.job_conflict().is_none() {
             self.queue_profile(&[ProfileField::Instructions], true, cx);
             self.rebuild(cx);
         }
@@ -107,9 +107,9 @@ impl BotsView {
         if !self.overview.job.editing || self.job_saving() {
             return;
         }
-        if self.job_changed() && let Some(text) = self.job_field().map(|field| field.text.clone()) {
+        if self.job_changed() && let Some((text, base)) = self.job_field().map(|field| (field.text.clone(), field.base.clone())) {
             self.field_back(ProfileField::Instructions, cx);
-            self.toast("Changes discarded", Some(memory::Undone::Job(text)), cx);
+            self.toast("Changes discarded", Some(memory::Undone::Job { text, base }), cx);
         }
         self.end_job(cx);
     }
@@ -120,8 +120,46 @@ impl BotsView {
         self.rebuild(cx);
     }
 
+    /// The job changed where it was written on, so it wasn't saved: both, to pick from.
+    pub(super) fn job_conflict(&self) -> Option<&JobChanged> {
+        self.job_field()?.conflict.as_deref()
+    }
+
+    pub(super) fn job_conflicts(&mut self, bot: &str, changed: Box<JobChanged>, cx: &mut Context<Self>) {
+        // (As it is now, also where the list and the page haven't come again yet.)
+        if let Some(key) = self.page_key().filter(|key| key.1 == bot) && let Some((page, _)) = self.overview.cache.get_mut(&key) {
+            page.bot.job_details = changed.text.clone();
+            (page.job_changed, page.job_by) = (None, None);
+        }
+        if let Reading::Ready(said) = &mut self.said && let Some(listed) = said.bots.iter_mut().find(|each| each.id == bot) {
+            listed.job_details = changed.text.clone();
+        }
+        if let Some(field) = self.profiles.get_mut(bot).map(|fields| &mut fields[ProfileField::Instructions as usize]) {
+            field.pending = None;
+            field.saved = Some(changed.text.clone());
+            field.conflict = Some(changed);
+        }
+        self.rebuild(cx);
+        cx.emit(BotsEvent::Changed);
+    }
+
+    /// What was written, over the job as it is now.
+    pub(super) fn save_my_job(&mut self, cx: &mut Context<Self>) {
+        self.capture_profile(cx);
+        let Some(id) = self.profile_shown.clone().filter(|_| !self.read_only()) else { return };
+        let Some(field) = self.profiles.get_mut(&id).map(|fields| &mut fields[ProfileField::Instructions as usize]) else { return };
+        let Some(changed) = field.conflict.take() else { return };
+        // It's written from that now: a change after this one is asked about too.
+        field.base = Some(changed.text);
+        ProfileField::Instructions.keep(&id, Some(&field.text), field.base.as_deref(), cx);
+        self.save_job(cx);
+    }
+
     /// Words let go of, back in the field.
-    pub(super) fn job_again(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn job_again(&mut self, text: String, base: Option<String>, cx: &mut Context<Self>) {
+        if let Some(field) = self.profile_shown.as_ref().and_then(|id| self.profiles.get_mut(id)) {
+            field[ProfileField::Instructions as usize].base = base;
+        }
         self.details.update(cx, |field, cx| field.set_text_at_start(text, cx));
         self.capture_profile(cx);
         self.leave_note(cx);

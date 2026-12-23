@@ -1844,9 +1844,18 @@ impl StandIn {
         self.state().bots.primary.clone()
     }
 
-    /// A bot's job, as it was changed at `at` (ms): by Chief, say.
+    /// A bot's job, as it was changed at `at` (ms), by nobody it knows.
     pub fn set_bot_job(&self, bot: &str, details: &str, at: f64) {
+        self.bot_changes_job(None, bot, details, at);
+    }
+
+    /// The same, by the bot named `by`.
+    pub fn bot_changes_job(&self, by: Option<&str>, bot: &str, details: &str, at: f64) {
         let mut state = self.state();
+        match by {
+            Some(by) => state.bots.job_by.insert(bot.to_owned(), by.to_owned()),
+            None => state.bots.job_by.remove(bot),
+        };
         if let Some(row) = state.bots.bots.iter_mut().find(|each| each["id"] == json!(bot)) {
             row["jobDetails"] = json!(details);
             state.bots.job_changed.insert(bot.to_owned(), at);
@@ -4937,6 +4946,7 @@ impl StandIn {
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
+                features.push(kuvo_box::bots::JOB_BASE);
                 features.push(kuvo_box::vault::RUN);
                 features.push(kuvo_box::vault::REQUEST_KEY);
                 if !state.startable.is_empty() { features.push(kuvo_box::project_place::STARTABLE); }

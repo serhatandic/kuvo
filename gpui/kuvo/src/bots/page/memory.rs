@@ -68,6 +68,12 @@ impl BotsView {
     pub(super) fn no_notes(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(bot) = self.bot() else { return div().into_any_element() };
         let (id, session) = (bot.id.clone(), bot.session.clone());
+        if let Some(computer) = self.last_known() {
+            return Empty::new("memory-empty", format!("No notes when {computer} was last online"))
+                .then(format!("Any it wrote since show when {computer} is back."))
+                .page()
+                .into_any_element();
+        }
         Empty::new("memory-empty", "Nothing yet")
             .then(format!("{} writes down here what it should still know next time: how you like things done, how something is set up, where work stands. You can change or remove any of it.", bot.name))
             .action(Button::new("bot-memory-tell", "Tell It Something").on_click(cx.listener(move |_, _, _, cx| {
@@ -268,6 +274,60 @@ impl BotsView {
         .into_any_element()
     }
 
+    /// What was written changed where it was written on: what differs, and which of the two stays.
+    /// `picks`: theirs, then yours.
+    pub(super) fn pick_between(
+        &self,
+        id: &'static str,
+        title: String,
+        labels: [&str; 2],
+        sides: Option<[(String, String); 2]>,
+        picks: [fn(&mut Self, &mut Context<Self>); 2],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let named = |part: &str| SharedString::from(format!("{id}-{part}"));
+        let [theirs, mine] = picks;
+        let notice = Notice::inline(named("conflict"), NoticeTone::Warning, title)
+            .trailing(
+                div()
+                    .flex()
+                    .gap(space::S2)
+                    .child(Button::new(named("theirs"), labels[0].to_owned()).outlined().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| theirs(this, cx))))
+                    .child(Button::new(named("mine"), labels[1].to_owned()).outlined().size(ButtonSize::Small).disabled(self.read_only()).on_click(cx.listener(move |this, _, _, cx| mine(this, cx)))),
+            )
+            .callout();
+        let side = |part: &str, (who, words): (String, String)| {
+            let id = named(part).to_string();
+            let words = if words.is_empty() { div().text_color(c.text_faint).child("Nothing") } else { div().child(words) };
+            div()
+                .debug_selector(move || id)
+                .flex()
+                .gap(space::S3)
+                .px(space::S3)
+                .py(space::S2)
+                .child(div().w(px(64.)).flex_none().truncate().text_color(c.text_faint).child(who))
+                .child(words.flex_1().min_w_0())
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::S2)
+            .child(notice)
+            .children(sides.map(|[theirs, yours]| {
+                div()
+                    .rounded(radius::NAV)
+                    .border_1()
+                    .border_color(c.border)
+                    .bg(c.sunken)
+                    .text_ui(TypeSize::Small)
+                    .child(side("conflict-theirs", theirs))
+                    .child(div().h(px(1.)).bg(c.border))
+                    .child(side("conflict-yours", yours))
+            }))
+            .into_any_element()
+    }
+
     /// Over the words being edited: that the bot changed them too, that its computer went away, or
     /// why they weren't taken.
     fn edit_notice(&self, draft: &MemoryDraft, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -277,47 +337,8 @@ impl BotsView {
         if let Some(changed) = &draft.conflict {
             let title = if changed.gone { format!("{name} removed this note while you were editing") } else { format!("{name} changed this note while you were editing") };
             let (theirs, mine) = if changed.gone { ("Let It Go".to_owned(), "Save It Again") } else { (format!("Keep {name}’s"), "Save Mine") };
-            let held = self.read_only();
-            let notice = Notice::inline("bot-memory-conflict", NoticeTone::Warning, title)
-                .trailing(
-                    div()
-                        .flex()
-                        .gap(space::S2)
-                        .child(Button::new("bot-memory-theirs", theirs).outlined().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.keep_theirs(cx))))
-                        .child(Button::new("bot-memory-mine", mine).outlined().size(ButtonSize::Small).disabled(held).on_click(cx.listener(|this, _, _, cx| this.save_mine(cx)))),
-                )
-                .callout();
-            let side = |id: &'static str, who: String, words: String| {
-                div()
-                    .debug_selector(move || id.into())
-                    .flex()
-                    .gap(space::S3)
-                    .px(space::S3)
-                    .py(space::S2)
-                    .child(div().w(px(64.)).flex_none().truncate().text_color(c.text_faint).child(who))
-                    .child(div().flex_1().min_w_0().child(words))
-            };
-            return Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S2)
-                    .child(notice)
-                    .when(!changed.gone, |d| {
-                        d.child(
-                            div()
-                                .rounded(radius::NAV)
-                                .border_1()
-                                .border_color(c.border)
-                                .bg(c.sunken)
-                                .text_ui(TypeSize::Small)
-                                .child(side("bot-memory-conflict-theirs", name, changed.theirs.clone()))
-                                .child(div().h(px(1.)).bg(c.border))
-                                .child(side("bot-memory-conflict-yours", "You".into(), changed.yours.clone())),
-                        )
-                    })
-                    .into_any_element(),
-            );
+            let sides = (!changed.gone).then(|| [(name, changed.theirs.clone()), ("You".into(), changed.yours.clone())]);
+            return Some(self.pick_between("bot-memory", title, [&theirs, mine], sides, [Self::keep_theirs, Self::save_mine], cx));
         }
         if draft.lost {
             let computer = computer_name(&self.computer(bot)).to_owned();

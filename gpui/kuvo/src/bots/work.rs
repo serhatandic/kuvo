@@ -50,6 +50,7 @@ impl BotsView {
                 continue;
             }
             if let Some(words) = section.empty.clone() {
+                let words = self.last_known().map_or(words, |computer| format!("There were none when {computer} was last online."));
                 items.push(Item::Note { key: format!("{}-none", section.id), words, busy: false });
             }
             items.extend(section.rows.iter().cloned().map(Item::WorkRow));
@@ -65,6 +66,11 @@ impl BotsView {
 
     fn work_rows(&self) -> impl Iterator<Item = &PageRow> {
         self.items.iter().filter_map(|item| if let Item::WorkRow(row) = item { Some(row) } else { None })
+    }
+
+    /// The lines a page says of itself: where there's nothing to list, or something wasn't read.
+    pub fn lines_said(&self) -> Vec<String> {
+        self.items.iter().filter_map(|item| if let Item::Note { words, .. } | Item::Failed { words, .. } = item { Some(words.clone()) } else { None }).collect()
     }
 
     /// The sessions listed on the Work tab, in order.

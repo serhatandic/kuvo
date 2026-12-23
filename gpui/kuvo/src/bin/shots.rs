@@ -1202,12 +1202,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-job-draft", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-saving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-conflict", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-discarded", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-edit-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-draft-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
+    Screen { slug: "bot-job-conflict-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-discarded-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-none-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
     Screen { slug: "bot-job-away-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
@@ -1239,6 +1241,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-settings-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-on-devbox-work-away-many", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
     Screen { slug: "bot-on-devbox-work-away-many-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-work-away-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-job-away-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
+    Screen { slug: "bot-on-devbox-memory-away-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_on_devbox) },
     // Its Memory: the notes, one read and one written, what the bot changed meanwhile, and what
     // can't be shown or saved now (`bot_memory_states`).
     Screen { slug: "bot-memory", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_memory) },
@@ -2979,7 +2984,7 @@ fn bot_job_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &str
             let said = BoxClient::new(stand_in.clone()).bots_said().expect("the bots");
             page.set_said(kuvo::areas::Reading::Ready(said), cx);
         }
-        if matches!(state, "edit" | "edit-scrolled" | "draft" | "saving" | "refused" | "discarded") {
+        if matches!(state, "edit" | "edit-scrolled" | "draft" | "saving" | "refused" | "discarded" | "conflict") {
             page.edit_job(cx);
         }
         if matches!(state, "edit" | "draft" | "saving" | "refused" | "discarded") {
@@ -2997,6 +3002,12 @@ fn bot_job_states(page: &gpui::Entity<BotsView>, stand_in: &StandIn, state: &str
                 page.save_job(cx);
             }
             "discarded" => page.cancel_job(cx),
+            "conflict" => {
+                let job = page.job_fields().1.read(cx).text().to_owned();
+                page.job_fields().1.clone().update(cx, |field, cx| field.set_text(job.replace("every weekday at 8:00", "every morning at 7:00"), cx));
+                stand_in.bot_changes_job(Some("Chief"), "bot_mira", &job.replace("every weekday at 8:00", "every Monday and Thursday"), NOW);
+                page.save_job(cx);
+            }
             _ => {}
         }
         cx.notify();
@@ -3128,6 +3139,11 @@ fn bot_on_devbox_setup(stand_in: &StandIn, state: &str) {
     ]);
     match state {
         "away-many" => shop_work(&owner, 2_312),
+        "away-empty" => {
+            owner.set_bot_job("bot_mira", "", NOW);
+            owner.set_bot_memory("bot_mira", None);
+            owner.set_bot_work("bot_mira", Vec::new());
+        }
         "failed" => owner.bots_readable(false),
         "away-none" => devbox_away(stand_in, false),
         "waking-none" | "unwoken-none" => devbox_away(stand_in, true),
@@ -3139,7 +3155,7 @@ fn bot_on_devbox_states(workspace: &mut Workspace, stand_in: &StandIn, slug: &st
     let (tab, state) = on_devbox(slug);
     let page = bots_page(workspace, cx);
     page.update(cx, |page, cx| page.show_tab(tab, cx));
-    if matches!(state, "away" | "away-many" | "asleep" | "waking" | "unwoken") {
+    if matches!(state, "away" | "away-many" | "away-empty" | "asleep" | "waking" | "unwoken") {
         devbox_away(stand_in, !state.starts_with("away"));
         workspace.read_bots_at_once(cx);
         workspace.read_at_once(cx);

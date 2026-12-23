@@ -64,6 +64,8 @@ pub struct Bots {
     pub started_job: Option<(String, String)>,
     /// When a bot's job last changed, by its id (`jobChanged`).
     pub job_changed: HashMap<String, f64>,
+    /// The bot that last changed each one's job, by name.
+    pub job_by: HashMap<String, String>,
     /// Chief, the setup's main bot, where it names one (`bots.primary`).
     pub primary: Option<Primary>,
     /// Who New Bot's sentence goes to (`kuvo/bots/describe`); none, a box from before.
@@ -205,6 +207,7 @@ impl Bots {
             keeps_job: true,
             started_job: None,
             job_changed: HashMap::new(),
+            job_by: HashMap::new(),
             primary: None,
             describe: None,
         }
@@ -603,9 +606,10 @@ impl Bots {
     }
 
     fn change(&mut self, id: &str, body: &Value, now: f64) -> (u16, Value) {
-        let Some(change) = body.as_object().filter(|change| !change.is_empty()) else {
+        let Some(mut change) = body.as_object().filter(|change| !change.is_empty()).cloned() else {
             return (400, json!({ "message": "Say what to change." }));
         };
+        let base = change.remove("jobBase");
         if body.get("name").is_some_and(|name| name.as_str().is_none_or(|name| name.trim().is_empty())) {
             return (400, explained(bot_words::NEEDS_NAME));
         }
@@ -635,7 +639,10 @@ impl Bots {
         }
         // One that lives on another computer: held for it, a later change on top.
         if let Some(computer) = self.there(id).map(|there| there["computer"].as_str().unwrap_or_default().to_owned()) {
-            return (202, json!({ "held": self.hold(id, &computer, Some(change), false, now) }));
+            if base.is_some() {
+                return (409, json!({ "message": "Open the bot on its current computer to edit its job." }));
+            }
+            return (202, json!({ "held": self.hold(id, &computer, Some(&change), false, now) }));
         }
         if self.stopped {
             return (503, json!({ "message": "The bot couldn’t be changed: the engine isn’t running." }));
@@ -661,10 +668,25 @@ impl Bots {
         if change.contains_key("model") || change.contains_key("effort") {
             bot.as_object_mut().map(|bot| bot.remove("modelWords"));
         }
+        if let Some(base) = base.as_ref().and_then(Value::as_str) {
+            let job = bot["jobDetails"].as_str().unwrap_or_default().to_owned();
+            match kuvo_protocol::bot_memory::over_job(base, change["jobDetails"].as_str().unwrap_or_default(), &job) {
+                Ok(both) => change["jobDetails"] = json!(both),
+                Err((theirs, yours)) => {
+                    let by = self.job_by.get(id);
+                    let mut changed = json!({ "message": format!("{} changed this job while you were editing.", by.map_or("Someone", String::as_str)), "text": job, "theirs": theirs, "yours": yours });
+                    if let Some(by) = by {
+                        changed["by"] = json!(by);
+                    }
+                    return (409, changed);
+                }
+            }
+        }
         if change.get("jobDetails").is_some_and(|details| *details != bot["jobDetails"]) {
             self.job_changed.insert(id.to_owned(), now);
+            self.job_by.remove(id);
         }
-        for (field, value) in change {
+        for (field, value) in &change {
             match field.as_str() {
                 // (Done above: it's its model's variant.)
                 "effort" => {}

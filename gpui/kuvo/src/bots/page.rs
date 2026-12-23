@@ -285,8 +285,6 @@ impl BotsView {
         match control {
             Control::Delete => unreachable!("drawn above"),
             Control::Text(said) => row(words(said), cx).into_any_element(),
-            // Dependencies can arrive separately: only the first pending one says that we're reading.
-            Control::Busy(said) if said.starts_with("Loading") && self.loading_control.as_deref() != Some(&key) => row(div().h(TypeSize::Body.line_height()).into_any_element(), cx).into_any_element(),
             Control::Busy(said) => row(div().h(TypeSize::Body.line_height()).flex().items_center().child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("{key}-busy")), said).flush()).into_any_element(), cx).into_any_element(),
             Control::MoveTo { bot, computer, source } => {
                 let trigger = row(words(computer.clone()), cx);

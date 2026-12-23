@@ -17,11 +17,24 @@ impl BotsView {
                 .into_any_element(),
             JobBody::Editing => self.job_editor(cx),
         };
-        div().pt(space::S5).flex().flex_col().gap(space::S3).children(error).child(body).into_any_element()
+        let conflict = self.job_conflict().filter(|_| self.overview.job.editing).cloned().map(|changed| {
+            let (title, keep, who) = match changed.by {
+                Some(by) => (format!("{by} changed this job while you were editing"), format!("Keep {by}’s"), by),
+                None => ("This job changed while you were editing".into(), "Keep the New One".into(), "Now".into()),
+            };
+            self.pick_between("bot-job", title, [&keep, "Save Mine"], Some([(who, changed.theirs), ("You".into(), changed.yours)]), [Self::cancel_job, Self::save_my_job], cx)
+        });
+        div().pt(space::S5).flex().flex_col().gap(space::S3).children(error).children(conflict).child(body).into_any_element()
     }
 
     fn no_job(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(bot) = self.bot() else { return div().into_any_element() };
+        if let Some(computer) = self.last_known() {
+            return Empty::new("job-empty", format!("No job when {computer} was last online"))
+                .then(format!("If {} has one now, it shows when {computer} is back.", bot.name))
+                .page()
+                .into_any_element();
+        }
         let empty = Empty::new("job-empty", "No job yet")
             .then(format!("Say what {} takes care of, what it may do by itself, and what it should ask you first. You can also just tell it in chat.", bot.name))
             .page();
@@ -63,6 +76,9 @@ impl BotsView {
     pub(super) fn job_end(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let end = div().min_w_0().flex().items_center().gap(space::S2);
         let standing = self.standing().map(|words| self.standing_words(words, cx));
+        if self.overview.job.editing && self.job_conflict().is_some() {
+            return standing.map(|words| end.child(words).into_any_element());
+        }
         if self.overview.job.editing {
             let saving = self.job_saving();
             let held = self.read_only() || !self.job_changed() || self.bot().is_none_or(|bot| self.change_pending(&bot.id));

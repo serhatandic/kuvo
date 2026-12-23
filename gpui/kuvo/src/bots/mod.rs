@@ -23,7 +23,7 @@ use kuvo_box::{BoxClient, bot_words};
 use kuvo_box::accounts::said;
 use kuvo_box::areas::{Bot, Look};
 use kuvo_box::areas::DeleteLine;
-use kuvo_box::bots::{BotChange, BotsSaid, Elsewhere, Held, NewBot, Outcome, Personality, Refused, Templates, WorkState};
+use kuvo_box::bots::{BotChange, BotsSaid, Elsewhere, Held, JobChanged, JobSaved, NewBot, Outcome, Personality, Refused, Templates, WorkState};
 use kuvo_box::models::Offered;
 use kuvo_box::typed::ModelRef;
 use kuvo_ui::{TextField, TextFieldEvent};
@@ -283,12 +283,27 @@ impl ProfileField {
         }
     }
 
+    /// The job its draft is written from, beside it. (Quoted, so that none is told from not known.)
+    fn base_slot(self, bot: &str) -> SentEdit {
+        SentEdit::new(&format!("bot-base:{bot}:{}", self.key()))
+    }
+
+    /// What's written goes to its slot, or its slot goes.
+    fn keep(self, bot: &str, words: Option<&str>, base: Option<&str>, cx: &mut App) {
+        let written = |words: String| Written { words, ..Default::default() };
+        self.slot(bot).keep(words.map(|words| written(words.to_owned())), cx);
+        if self == Self::Instructions {
+            self.base_slot(bot).keep(words.and(base).map(|base| written(serde_json::json!(base).to_string())), cx);
+        }
+    }
+
     fn restore(self, bot: &str, cx: &App) -> FieldDraft {
         let Some(edit) = self.slot(bot).read(cx) else { return FieldDraft::default() };
         let held = crate::unsent::draft_under(&self.held_prefix(bot), cx)
             .map(|(peer, edit)| ProfileHold { peer, text: edit.words, status: PeerStatus::Unknown });
         let waiting = held.as_ref().is_some_and(|hold| hold.text == edit.words);
         FieldDraft {
+            base: self.base_slot(bot).read(cx).and_then(|base| serde_json::from_str(&base.words).ok()),
             text: edit.words, held, generation: 1, clean_generation: u64::from(waiting),
             // (The job says so in its own place.)
             error: (!waiting && self != Self::Instructions).then(|| self.unsaved(1)),
@@ -309,7 +324,7 @@ impl ProfileField {
     fn forget(self, bot: &str, text: &str, cx: &mut App) {
         let slot = self.slot(bot);
         if slot.read(cx).is_some_and(|stored| stored.words == text) {
-            slot.keep(None, cx);
+            self.keep(bot, None, None, cx);
         }
     }
 }
@@ -338,6 +353,10 @@ enum PeerStatus {
 #[derive(Default)]
 struct FieldDraft {
     saved: Option<String>,
+    /// What was saved as the draft was begun (none: a draft from before this was kept).
+    base: Option<String>,
+    /// The job changed where it was written on: both, to pick from.
+    conflict: Option<Box<JobChanged>>,
     /// What a box holds for the bot's computer: from a Held (202) answer, then as the box
     /// lists it. Its words stay in the field's unsent slot until that computer has them, so a
     /// refusal later (even after a restart) never loses them, and they're never sent again
@@ -374,6 +393,9 @@ impl FieldDraft {
 }
 
 type ProfileDraft = [FieldDraft; 3];
+
+/// What a setting is, where that couldn't be read. (The line under them says so, with Try Again.)
+const NOT_LOADED: &str = "Not loaded";
 
 /// The Bots area's main view.
 pub struct BotsView {
@@ -441,7 +463,6 @@ pub struct BotsView {
     this_box: String,
     now: Option<f64>,
     items: Vec<Item>,
-    loading_control: Option<String>,
     list: ListState,
     focus: FocusHandle,
     #[cfg(feature = "stand-in")]
@@ -570,7 +591,6 @@ impl BotsView {
             this_box: crate::launch::HERE.into(),
             now: None,
             items: Vec::new(),
-            loading_control: None,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
             #[cfg(feature = "stand-in")]
@@ -1095,14 +1115,6 @@ impl BotsView {
             Shown::Elsewhere(id) => self.elsewhere_items(&id, cx),
             Shown::New => self.new_items(),
         };
-        self.loading_control = if items.iter().any(|item| matches!(item, Item::Note { busy: true, .. })) {
-            None
-        } else {
-            items.iter().find_map(|item| match item {
-                Item::Row(row) if matches!(&row.control, Control::Busy(words) if words.starts_with("Loading")) => Some(row.key.clone()),
-                _ => None,
-            })
-        };
         // Only the items that changed are laid out again; the rest keep their places and the
         // page keeps its scroll.
         if items != self.items {
@@ -1217,15 +1229,11 @@ impl BotsView {
             (_, None) => (OWN_WAY.into(), OWN_WAY_DESCRIPTION.into()),
             (Reading::NotYet, Some(_)) if self.unreached() => (String::new(), format!("Its name shows when {} is back.", computer_name(&self.computer(bot)))),
             (Reading::NotYet, Some(_)) => Default::default(),
-            (Reading::Failed(_), Some(_)) => ("Personality unavailable".into(), String::new()),
+            (Reading::Failed(_), Some(_)) => (NOT_LOADED.into(), String::new()),
             (Reading::Ready(templates), Some(id)) => templates.personalities.iter()
                 .find(|each| &each.id == id)
                 .map(|each| (each.name.clone(), each.description.clone()))
                 .unwrap_or_else(|| ("Personality unavailable".into(), "Choose another personality.".into())),
-        };
-        let description = match self.templates {
-            Reading::Failed(_) => "Couldn’t load personalities.".into(),
-            _ => description,
         };
         let control = if self.is_busy("bot-personality") {
             Control::Busy("Saving…".into())
@@ -1269,16 +1277,12 @@ impl BotsView {
             (Reading::NotYet, _) => Control::Busy("Loading…".into()),
             (Reading::Ready(_), _) if locked => Control::Text(model_label),
             (Reading::Ready(_), model) => Control::Model { shown: model_label, current: model.clone() },
-            (Reading::Failed(_), _) => Control::Text(bot.model_words.clone().unwrap_or_default()),
-        };
-        let model_line = match &self.offered {
-            Reading::Failed(_) => "Couldn’t load models.".into(),
-            _ => String::new(),
+            (Reading::Failed(_), _) => Control::Text(bot.model_words.clone().unwrap_or_else(|| NOT_LOADED.into())),
         };
         let source = self.move_source(&bot.id);
         let can_move = !self.read_only() && (self.owner().is_none() || source.is_some());
         let mut rows = vec![
-            Row { key: "bot-model".into(), title: "Model".into(), detail: model_line, control: busy_or("bot-model", model) },
+            Row { key: "bot-model".into(), title: "Model".into(), detail: String::new(), control: busy_or("bot-model", model) },
             self.personality_row(bot),
             Self::computer_row(&bot.id, &self.computer(bot), source, can_move),
         ];
@@ -1664,7 +1668,7 @@ impl BotsView {
                 field.text = text;
                 field.generation += 1;
                 let changed = field.pending.is_some() || field.held.is_some() || field.saved.as_ref() != Some(&field.text);
-                key.slot(id).keep(changed.then(|| Written { words: field.text.clone(), ..Default::default() }), cx);
+                key.keep(id, changed.then_some(field.text.as_str()), field.base.as_deref(), cx);
             }
         }
     }
@@ -1772,10 +1776,12 @@ impl BotsView {
                 key.forget(&id, &field.text, cx);
                 field.clean_generation = field.generation;
                 field.error = None;
+                field.conflict = None;
             }
             // A refresh can change the baseline but only replaces a field without a draft.
             if idle && field.error.is_none() && field.generation == field.clean_generation {
                 field.text = field.baseline().unwrap_or_default().to_owned();
+                field.base = field.saved.clone();
             }
         }
         self.profile_shown = Some(id);
@@ -1835,9 +1841,11 @@ impl BotsView {
         draft.text = baseline;
         draft.queued = None;
         draft.error = None;
+        draft.conflict = None;
+        draft.base = draft.saved.clone();
         // Words on their way or held for the bot's computer keep their slot.
         let keep = draft.pending.is_some() || draft.held.is_some();
-        field.slot(&id).keep(keep.then(|| Written { words: draft.text.clone(), ..Default::default() }), cx);
+        field.keep(&id, keep.then_some(draft.text.as_str()), draft.base.as_deref(), cx);
         self.draw_profile_fields(cx);
         cx.notify();
     }
@@ -1937,12 +1945,7 @@ impl BotsView {
             }
             Some((field, state, save))
         }) else { return };
-        let mut change = BotChange::default();
-        match field {
-            ProfileField::Name => change.name = Some(save.text.clone()),
-            ProfileField::Job => change.job_line = Some(save.text.clone()),
-            ProfileField::Instructions => change.job_details = Some(save.text.clone()),
-        }
+        let (text, base) = (save.text.clone(), state.base.clone());
         state.error = None;
         state.pending = Some(save);
         let id = id.to_owned();
@@ -1953,9 +1956,19 @@ impl BotsView {
             Some(owner) => (self.client.peer_for_owner(&owner.computer_key, &owner.computer), owner.computer_key.clone()),
             None => (self.client.clone(), String::new()),
         };
-        self.run_awake(&id.clone(), client, key.clone(), move |client| client.change_bot(&target, &change), move |this, outcome, cx| {
+        let send = move |client: &BoxClient| match field {
+            ProfileField::Name => client.change_bot(&target, &BotChange { name: Some(text), ..BotChange::default() }).map(JobSaved::Done),
+            ProfileField::Job => client.change_bot(&target, &BotChange { job_line: Some(text), ..BotChange::default() }).map(JobSaved::Done),
+            ProfileField::Instructions => client.change_job(&target, &text, base.as_deref()),
+        };
+        self.run_awake(&id.clone(), client, key.clone(), send, move |this, came, cx| {
             this.done(&key);
             this.capture_profile(cx);
+            let outcome = match came {
+                Ok(JobSaved::Done(outcome)) => Ok(outcome),
+                Ok(JobSaved::Changed(changed)) => return this.job_conflicts(&id, changed, cx),
+                Err(error) => Err(error),
+            };
             if let Some(state) = this.profiles.get_mut(&id).map(|draft| &mut draft[field as usize])
                 && let Some(sent) = state.pending.take()
             {
@@ -1993,6 +2006,7 @@ impl BotsView {
                             state.text = saved.clone();
                             state.clean_generation = state.generation;
                         }
+                        state.base = Some(saved.clone());
                         state.saved = Some(saved);
                     }
                     Err(error) if state.error.is_none() => {

@@ -468,6 +468,32 @@ fn a_bots_notes_on_b_are_read_from_a_and_a_save_never_replaces_what_b_wrote_sinc
     assert_eq!(on_disk(), format!("{head}One on A\nTwo\nThree on B\n"));
 }
 
+/// B's own app changes the bot's job while it's being edited on A.
+#[test]
+fn a_bots_job_on_b_saved_from_a_never_replaces_what_changed_there_since() {
+    use kuvo_box::bots::{JobSaved, Outcome};
+    let two = TwoComputers::start();
+    let id = "bot_vpsmanager1";
+    a_bot_on_b(&two, id, "ses_botvpsmanager1");
+    let (remote, there) = (two.b_from_a(), two.on_b());
+    let job = || there.bots_said().unwrap().bots.into_iter().find(|bot| bot.id == id).unwrap().job_details;
+    let save = |client: &BoxClient, text: &str, base: &str| client.change_job(id, text, Some(base)).unwrap();
+    let start = job();
+    let base = "Ship on Friday.\n\nAsk first.\n\nTell Sam.";
+    assert!(matches!(save(&remote, base, &start), JobSaved::Done(Outcome::Done(Some(ref bot))) if bot.job_details == base));
+
+    // Elsewhere in it: both. The same line: asked, and what B has stays.
+    assert!(matches!(save(&there, "Ship on Friday.\n\nAsk first.\n\nTell Lena.", base), JobSaved::Done(_)));
+    let both = "Ship on Monday.\n\nAsk first.\n\nTell Lena.";
+    assert!(matches!(save(&remote, "Ship on Monday.\n\nAsk first.\n\nTell Sam.", base), JobSaved::Done(_)));
+    assert_eq!(job(), both);
+    let JobSaved::Changed(changed) = save(&remote, "Ship on Friday.\n\nAsk first.\n\nTell Kim.", base) else { panic!("B's words were replaced") };
+    assert_eq!((changed.text.as_str(), changed.theirs.contains("Tell Lena."), changed.yours.contains("Tell Kim.")), (both, true, true));
+    assert_eq!(job(), both);
+    assert!(matches!(save(&remote, "Tell Kim.", &changed.text), JobSaved::Done(_)));
+    assert_eq!(job(), "Tell Kim.");
+}
+
 /// The relay carries less for a bot's page than it did when each note's words came with the page
 /// again, and next to nothing for one that hasn't changed.
 #[test]

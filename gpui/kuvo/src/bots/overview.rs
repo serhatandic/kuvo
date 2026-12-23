@@ -149,6 +149,12 @@ impl BotsView {
         self.reach() != Reach::There
     }
 
+    /// Its computer's name while what's shown of the bot is only what was so when that was last
+    /// online. (One that sleeps does nothing meanwhile.)
+    pub(super) fn last_known(&self) -> Option<&str> {
+        matches!(self.reach(), Reach::Away | Reach::Updating).then(|| self.owner().map(|owner| computer_name(&owner.computer)))?
+    }
+
     /// The computer it lives on, as it's named where a sentence starts.
     fn its_computer(&self) -> String {
         // (A computer's own name stays as it's written.)
@@ -496,12 +502,13 @@ impl BotsView {
             Tab::Settings => {
                 items.push(Item::Profile);
                 items.extend(self.setting_rows(bot).into_iter().map(|row| Item::Row(Box::new(row))));
-                if matches!(self.templates, Reading::Failed(_)) || matches!(self.offered, Reading::Failed(_)) {
-                    items.push(Item::Failed {
-                        key: "offers-failed".into(),
-                        words: "Couldn’t load models, personalities and avatars.".into(),
-                    });
-                }
+                let failed = match (&self.offered, &self.templates) {
+                    (Reading::Failed(_), Reading::Failed(_)) => Some("models, personalities and avatars"),
+                    (Reading::Failed(_), _) => Some("models"),
+                    (_, Reading::Failed(_)) => Some("personalities and avatars"),
+                    _ => None,
+                };
+                items.extend(failed.map(|what| Item::Failed { key: "offers-failed".into(), words: format!("Couldn’t load {what}.") }));
                 items.push(Item::Row(Box::new(delete_row(&bot.name))));
             }
             Tab::Job => items.push(Item::Job(self.job_body())),
