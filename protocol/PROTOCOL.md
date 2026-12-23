@@ -590,7 +590,9 @@ sent to the box that lists `to`.
   `asks` is what the chat asks the person, in the shape of a conversation’s asks: the questions its
   results leave to them (`question:<result>:<n>`), then who does what (`split:<result>`).
   `POST kuvo/group_chats/:id/answer` answers one, from any computer. A question’s answer is also a
-  message of the person, with the question as `answers`. `waiting` says who the chat waits for
+  message of the person, with the question as `answers`. The host tells each once as a notice
+  (`question` or `permission`, `data.requestSession` the chat’s ID, no `session`), which leaves
+  every bell with the ask. `waiting` says who the chat waits for
   before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
   `limit` with `until`).
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
@@ -1453,7 +1455,8 @@ handshake; older receivers ignore it.
 - Offer Open only for a session or a supported `data.open` destination. Both the bell and a
   system notification use `usage:<limits row>|<computer key>|<Accounts row>` to select that plan
   on the shared rail, falling back to the named computer’s Accounts row. The sender can be a
-  different computer. `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace ›
+  different computer. `group_chat:<id>:<host key>` opens a group chat, whose own card has the ask.
+  `item:<id>` opens a Work Queue item. `marketplace-skills` opens Marketplace ›
   Skills. A `skill-updates` notice has one body naming the skills with new versions; it is told once
   per check that finds versions not told before, and never twice for the same versions.
 - An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or

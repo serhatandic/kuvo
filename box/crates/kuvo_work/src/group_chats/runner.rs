@@ -397,6 +397,8 @@ mod tests {
     #[derive(Default)]
     struct Directory {
         moved: AtomicBool,
+        /// `far`, on another computer, has joined.
+        joined: AtomicBool,
     }
     impl Host for Directory {
         fn member(&self, _: &GroupChatRef, spec: &MemberSpec, op: &str) -> Reply<Member> {
@@ -411,7 +413,7 @@ mod tests {
                 } else {
                     "A"
                 };
-            let pending = matches!(spec, MemberSpec::Fresh(_));
+            let pending = matches!(spec, MemberSpec::Fresh(_)) || name == "far" && !self.joined.load(Ordering::SeqCst);
             Ok(Member {
                 spec: spec.clone(),
                 name: name.clone(),
@@ -814,8 +816,10 @@ mod tests {
         );
         s.send(first.clone()).await;
         s.send(first).await;
-        assert_eq!(s.grant().kind, GrantKind::Plan);
         assert_eq!(s.group_chat().messages.len(), 1);
+        assert_eq!((s.grant().kind, s.grant().key.member), (GrantKind::Mention, MemberId::Session("builder".into())));
+        s.act("group_chat_pass", json!({})).await;
+        assert_eq!(s.grant().kind, GrantKind::Plan);
         s.plan(sources()).await;
         s.ask("builder", &need("a")).await;
         let speaking = s.grant();
@@ -1122,6 +1126,10 @@ mod tests {
         s.act("group_chat_say", json!({"text":"Then the switch."})).await;
         s.settle(Settlement::NoReply).await;
         assert_eq!(asked(&s), ["Hand out the work?"]);
+        // It stays while you talk of something else.
+        s.say_as_user("else", "Is it raining?", json!([])).await;
+        assert_eq!(asked(&s), ["Hand out the work?"]);
+        s.act("group_chat_pass", json!({})).await;
         let id = asks::cards(&s.group_chat())[0]["id"].clone();
         s.send(s.client("answer", json!({"operation":"go","ask":id,"yes":true}))).await;
         assert!(asked(&s).is_empty());
@@ -1171,6 +1179,49 @@ mod tests {
         assert_eq!(s.grant().since, 1000);
         s.act("group_chat_say", json!({"text":"It holds."})).await;
         s.finish().await;
+    }
+
+    // Mentioned at once: a member that's there, one still on its way into the chat, and the leader.
+    #[tokio::test(start_paused = true)]
+    async fn whoever_the_first_message_mentions_answers_before_the_leader_plans() {
+        let begin = async || {
+            let s = Script::new();
+            s.send(s.client("create", json!({"operation":"new","host":"A","leader":"lead","members":[{"session":"far"},{"session":"review"}]}))).await;
+            s.say_as_user("first", "Which index?", json!([{"session":"far"},{"bot":"lead"},{"session":"review"}])).await;
+            let grant = s.grant();
+            assert_eq!((grant.kind, grant.key.member, grant.question.as_str()), (GrantKind::Mention, MemberId::Session("review".into()), "Which index?"));
+            s.act("group_chat_say", json!({"text":"Titles."})).await;
+            // The leader waits for the other one, and so do you.
+            let chat = s.group_chat();
+            assert!(chat.grant.is_none() && chat.rest.is_none(), "{chat:?}");
+            let waiting = s.waiting("", false).unwrap();
+            assert!(waiting.go_on && waiting.kind == kuvo_protocol::routes::types::GetKuvoGroupChatsIdStatus200WaitingKind::Joining);
+            (s, chat.members.iter().find(|m| m.name == "far").unwrap().admission.clone(), waiting.id)
+        };
+        let plans = |s: &Script, last: &str| {
+            let (chat, grant) = (s.group_chat(), s.grant());
+            assert_eq!((grant.kind, grant.key.member), (GrantKind::Plan, MemberId::Bot("lead".into())));
+            assert_eq!(grant.question, "Which index?");
+            assert_eq!(chat.messages.last().unwrap().text, last);
+            assert!(chat.asked.is_empty());
+        };
+        let (mut s, invited, _) = begin().await;
+        s.restart().await;
+        s.directory.joined.store(true, Ordering::SeqCst);
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Joined, ..invited })).await;
+        assert_eq!((s.grant().kind, s.grant().key.member), (GrantKind::Mention, MemberId::Session("far".into())));
+        s.act("group_chat_say", json!({"text":"Tags too."})).await;
+        plans(&s, "Tags too.");
+        let (s, invited, _) = begin().await;
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Failed, reason: Some("It’s gone.".into()), ..invited })).await;
+        plans(&s, "far couldn’t join. It’s gone.");
+        let (s, _, waiting) = begin().await;
+        s.send(s.client("go-on", json!({"operation":"on","waiting":waiting}))).await;
+        plans(&s, "You went on without far.");
+        let (s, ..) = begin().await;
+        s.send(s.client("stop", json!({"operation":"stop"}))).await;
+        s.rests(RestReason::Stopped);
+        assert_eq!(s.group_chat().messages.last().unwrap().text, "You stopped the chat before far answered.");
     }
 
     #[tokio::test(start_paused = true)]

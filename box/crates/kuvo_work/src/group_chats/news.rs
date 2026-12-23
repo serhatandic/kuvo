@@ -70,6 +70,9 @@ fn directory(list: GroupChatList) -> MailKind {
 impl GroupChats {
     pub(super) fn observe(&self, mut rx: watch::Receiver<Arc<GroupChat>>) {
         let publish = |group_chats: &GroupChats, group_chat: &GroupChat| {
+            if let Some(native) = &group_chats.0.native {
+                native.work.group_chat_asks().follow(group_chat);
+            }
             let summary =
                 view::summary(group_chat, group_chats.0.reader.view().roster.local().name, group_chats.now());
             let news = &group_chats.0.news;

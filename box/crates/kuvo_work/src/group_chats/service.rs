@@ -220,7 +220,11 @@ impl GroupChats {
         if group_chat.host != self.here() || call.computer != sender {
             return Err(GroupChatError::Conflict);
         }
-        self.require_owner(&call.member, sender)?;
+        // A turn is the computer's it was given to until it ends, wherever its member is by then.
+        // The actor knows whether it's still that turn.
+        if call.grant.as_ref().is_none_or(|key| key.computer != sender) {
+            self.require_owner(&call.member, sender)?;
+        }
         if !matches!(call.tool, GroupChatTool::GroupChatOpen(_)) {
             let snapshot = self.0.actor.watch(&group_chat)?.borrow().clone();
             if !snapshot.members.iter().any(|m| {
@@ -341,9 +345,12 @@ impl GroupChats {
             Effect::Prompt(grant) => {
                 if self.destination(&grant.key.member).await? != grant.key.computer {
                     if delivery.status == DeliveryStatus::Accepted {
-                        // It moved after its turn began: nobody there tells how that ended.
-                        let settled = Command::Settled { key: grant.key, outcome: Settlement::Unavailable };
-                        self.submit(group_chat.group_chat.clone(), settled).await?;
+                        // It moved after its turn began. The computer that had it says how that
+                        // ended, after what it posted. From this one, or one that left, nobody does.
+                        if grant.key.computer == self.here() || matches!(self.computer(&grant.key.computer), Err(GroupChatError::Missing)) {
+                            let settled = Command::Settled { key: grant.key, outcome: Settlement::Unavailable };
+                            self.submit(group_chat.group_chat.clone(), settled).await?;
+                        }
                         return Ok(());
                     }
                     return Err(GroupChatError::Conflict);
@@ -555,6 +562,7 @@ impl GroupChatService for GroupChats {
                 return self.hosted_tool(&here, call).await;
             }
             self.require_owner(&call.member, &here)?;
+            let reads = matches!(call.tool, GroupChatTool::GroupChatRead(_));
             let id = digest(&("action", &call.conversation, &call.operation))?;
             self.enqueue(group_chat.host.clone(), id.clone(), MailKind::Action { call })?;
             match self
@@ -563,8 +571,10 @@ impl GroupChatService for GroupChats {
             {
                 Some(MailKind::Receipt { receipt, .. }) => Ok(receipt),
                 Some(MailKind::Refused { reason, .. }) => Err(GroupChatError::Refused(reason)),
+                _ if reads => Err(GroupChatError::Unavailable("The group chat’s computer can’t be reached now.".into())),
+                // It stays in this computer's outbox, whatever the turn does next.
                 _ => Err(GroupChatError::Unavailable(
-                    "Waiting for the group chat’s computer.".into(),
+                    "The group chat’s computer can’t be reached now. This is kept and goes there once it’s back, so don’t send it again.".into(),
                 )),
             }
         })

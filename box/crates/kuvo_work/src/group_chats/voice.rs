@@ -135,66 +135,86 @@ impl GroupChatVoice {
 
     async fn settle(&self, key: GrantKey) -> Reply<Settlement> {
         self.check(&key).await?;
-        let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
-        let mut changed = source.message_changes().ok_or(GroupChatError::Unsupported)?;
-        let session = &key.conversation;
-        let mut cursor = key.prompt.clone();
-        // It stopped at a usage limit, and Kuvo goes on with it by itself.
-        let mut held = false;
-        'read: loop {
-            // The prompt is saved before the agent starts, including during
-            // recovery. Only the transcript can tell us how this turn ended.
-            changed.borrow_and_update();
-            let page = source.after(session, &cursor, 128).await?;
-            if page.is_empty() && !source.has_message(session, &cursor).await? {
-                return Ok(Settlement::Unavailable);
-            }
-            for (i, row) in page.iter().enumerate() {
-                match row["type"].as_str() {
-                    Some("idle") if row["outcome"] == "failed" && kuvo_protocol::usage_limit::scope(&row["error"]).is_some() => {
-                        // What came after it says whether it went on.
-                        if page[i + 1..].iter().any(|row| row["type"] == "user") {
-                            held = true;
-                            continue;
-                        }
-                        let bots = self.engine.work_engine();
-                        held = tokio::select! {
-                            resume = bots.limit_resume(session, &row["error"]) => resume.is_some(),
-                            _ = changed.changed() => continue 'read,
-                        };
-                        if !held {
-                            return Ok(Settlement::Failed);
-                        }
-                    }
-                    Some("user") if held => {
-                        if !kuvo_engine::group_turn::goes_on(row) {
-                            return Ok(Settlement::Failed);
-                        }
-                        held = false;
-                    }
-                    Some("idle") => {
-                        return Ok(match row["outcome"].as_str() {
-                            Some("failed") => Settlement::Failed,
-                            Some("interrupted") => Settlement::Cancelled,
-                            _ => Settlement::NoReply,
-                        });
-                    }
-                    // Someone else's words make it another turn, but not the one that
-                    // opened the chat: that was theirs all along.
-                    Some("user") if row["delivery"] != "queue" && !key.opens() => {
-                        return Ok(Settlement::Cancelled);
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(id) = page.last().and_then(|row| row["id"].as_str()) {
-                cursor = id.to_owned();
-            }
-            if page.len() == 128 {
-                continue;
-            }
-            changed.changed().await.map_err(unavailable)?;
+        // Someone else's words make it another turn, but not the one that
+        // opened the chat: that was theirs all along.
+        turn_end(&self.engine, &key.conversation, &key.prompt, key.opens()).await
+    }
+}
+
+/// How the turn that `prompt` began in `session` ended, once it has. One Kuvo goes on with by
+/// itself after a usage limit is still the same turn, whichever agent has it. `shared`: other
+/// words in it don't make it another turn.
+pub(super) async fn turn_end(engine: &Engine, session: &str, prompt: &str, shared: bool) -> Reply<Settlement> {
+    let source = engine.agent_source().ok_or(GroupChatError::Unsupported)?;
+    let mut changed = source.message_changes().ok_or(GroupChatError::Unsupported)?;
+    let mut cursor = prompt.to_owned();
+    // It stopped at a usage limit, and Kuvo goes on with it by itself.
+    let mut held = false;
+    'read: loop {
+        // The prompt is saved before the agent starts, including during
+        // recovery. Only the transcript can tell us how this turn ended.
+        changed.borrow_and_update();
+        let page = source.after(session, &cursor, 128).await?;
+        if page.is_empty() && !source.has_message(session, &cursor).await? {
+            return Ok(Settlement::Unavailable);
         }
+        for row in &page {
+            match row["type"].as_str() {
+                Some("idle") if row["outcome"] == "failed" && kuvo_protocol::usage_limit::scope(&row["error"]).is_some() => {
+                    let limited = row["id"].as_str().unwrap_or_default();
+                    let bots = engine.work_engine();
+                    let mut limits = bots.limit_changes();
+                    loop {
+                        changed.borrow_and_update();
+                        limits.borrow_and_update();
+                        // What came after it says whether it went on.
+                        if source.after(session, limited, 128).await?.iter().any(|row| row["type"] == "user") {
+                            cursor = limited.to_owned();
+                            held = true;
+                            continue 'read;
+                        }
+                        // Stopped as it waited, or waiting for you by now, it's over all the same.
+                        tokio::select! {
+                            resume = bots.limit_resume(session, &row["error"]) => if resume.is_none() {
+                                return Ok(Settlement::Failed);
+                            },
+                            told = changed.changed() => {
+                                told.map_err(unavailable)?;
+                                continue;
+                            }
+                        }
+                        tokio::select! {
+                            told = limits.changed() => told.map_err(unavailable)?,
+                            told = changed.changed() => told.map_err(unavailable)?,
+                        }
+                    }
+                }
+                Some("user") if held => {
+                    if !kuvo_engine::group_turn::goes_on(row) {
+                        return Ok(Settlement::Failed);
+                    }
+                    held = false;
+                }
+                Some("idle") => {
+                    return Ok(match row["outcome"].as_str() {
+                        Some("failed") => Settlement::Failed,
+                        Some("interrupted") => Settlement::Cancelled,
+                        _ => Settlement::NoReply,
+                    });
+                }
+                Some("user") if row["delivery"] != "queue" && !shared => {
+                    return Ok(Settlement::Cancelled);
+                }
+                _ => {}
+            }
+        }
+        if let Some(id) = page.last().and_then(|row| row["id"].as_str()) {
+            cursor = id.to_owned();
+        }
+        if page.len() == 128 {
+            continue;
+        }
+        changed.changed().await.map_err(unavailable)?;
     }
 }
 
@@ -246,9 +266,12 @@ impl Voice for GroupChatVoice {
 
     fn cancel(&self, key: GrantKey) -> Pending<'_, ()> {
         Box::pin(async move {
-            self.check(&key).await?;
-            // The host already fenced the grant. Never interrupt a conversation
+            // The host already fenced the grant, so only a prompt still in line is taken back,
+            // wherever its member is by now. Never interrupt a conversation
             // which may since have accepted independent work.
+            if key.computer != self.work.group_chat_computer()? {
+                return Err(GroupChatError::Conflict);
+            }
             let agents = self
                 .engine
                 .agents_wake_engine()
@@ -662,6 +685,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn taking_a_turn_back_is_confirmed_when_its_member_is_gone() {
+        let (root, _peers, work, _agent, _store) = setup().await;
+        let voice = work.group_chat_voice();
+        let computer = work.group_chat_computer().unwrap();
+        let key = |member: MemberId, conversation: &str| GrantKey {
+            group_chat: GroupChatRef { host: "Atlas".into(), id: "group_chat_test".parse().unwrap() },
+            revision: 1, grant: "speak".into(), member, computer: computer.clone(), conversation: conversation.into(), prompt: "msg_speak".into(),
+        };
+        std::fs::remove_dir_all(root.path().join("bots/bot_lead")).unwrap();
+        voice.cancel(key(MemberId::Bot("bot_lead".into()), "ses_lead")).await.unwrap();
+        voice.cancel(key(MemberId::Session("ses_deleted".into()), "ses_deleted")).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_turn_that_goes_on_after_a_limit_is_still_the_groups_turn() {
         let (_root, _peers, work, _agent, store) = setup().await;
         let voice = work.group_chat_voice();
@@ -703,6 +740,25 @@ mod tests {
             json!({"type":"idle","id":"idl_you","outcome":"succeeded","time":{"created":10}}),
         ]).await.unwrap();
         assert_eq!(follow(other).await.unwrap().unwrap(), Settlement::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_turn_you_stop_as_it_waits_for_a_limit_is_over() {
+        let (root, _peers, work, _agent, store) = setup().await;
+        let engine = work.group_chat_voice().engine;
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        std::fs::write(root.path().join("run/queues.json"), json!({"ses_existing":{"formatVersion":1,"heldBy":"limit",
+            "limitStop":{"message":"Limit reached","resetsAt":at + 3_600_000,"stoppedAt":at}}}).to_string()).unwrap();
+        store.write_messages("ses_existing", vec![
+            json!({"type":"user","id":"msg_task","text":"Build it","time":{"created":at - 1}}),
+            json!({"type":"idle","id":"idl_limit","outcome":"failed","time":{"created":at},"error":{"type":"provider.usage-limit","message":"Limit reached"}}),
+        ]).await.unwrap();
+        let end = turn_end(&engine, "ses_existing", "msg_task", false);
+        tokio::pin!(end);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(300), &mut end).await.is_err());
+        assert!(engine.pause_for_user("ses_existing", false).await.is_ok());
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), end).await.unwrap();
+        assert_eq!(ended.unwrap(), Settlement::Failed);
     }
 
     #[tokio::test]

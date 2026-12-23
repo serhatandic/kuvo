@@ -3,6 +3,7 @@
 //! settles them everywhere, and a chat at rest asks without anyone's turn standing still.
 use super::{rules::require, runner::Host, *};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 pub(super) enum Waits<'a> {
     Question(&'a Recorded, usize),
@@ -55,9 +56,12 @@ pub(super) fn waiting(chat: &GroupChat) -> Vec<Waits<'_>> {
     {
         let first = r.result.open.iter().enumerate().filter(|(_, o)| o.for_you && o.before_work);
         let held = first.clone().any(|(n, _)| all.iter().any(|w| matches!(w, Waits::Question(q, m) if q.result.id == r.result.id && *m == n)));
-        // The answer went to the leader, who may still change who does what.
-        let hears = first.clone().any(|(n, _)| r.answers.iter().any(|a| a.question == n && a.text.is_some()))
-            && chat.state != GroupChatState::Resting;
+        // The answer went to the leader, who may still change who does what: until it has dealt
+        // with it, or with the points it made of it.
+        let answers = |m: &Message| first.clone().any(|(n, o)| m.answers.as_ref() == Some(&o.question) && r.answers.iter().any(|a| a.question == n));
+        let hears = chat.state != GroupChatState::Resting
+            && (chat.asked.iter().any(|a| chat.messages.iter().any(|m| m.sequence == a.message && answers(m)))
+                || chat.messages.iter().any(answers) && chat.agenda.iter().any(|p| p.recorded.is_none()));
         if !held && !hears {
             all.push(Waits::Work(r));
         }
@@ -129,6 +133,66 @@ pub(super) fn cards(chat: &GroupChat) -> Vec<Value> {
             card
         })
         .collect()
+}
+
+/// An ask as the bell tells of it. It opens the chat, where its card answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenAsk {
+    pub group_chat: GroupChatRef,
+    pub id: String,
+    pub at: u64,
+    pub chat: String,
+    pub words: String,
+    /// Handing out work, which it doesn't do without you. Otherwise a question.
+    pub work: bool,
+}
+
+/// What the chats kept on this computer ask the person now. The box's one list of open asks reads
+/// it, so an answer given anywhere takes it off every bell.
+#[derive(Clone)]
+pub struct OpenAsks(Arc<watch::Sender<Arc<BTreeMap<GroupChatRef, Vec<OpenAsk>>>>>);
+
+impl Default for OpenAsks {
+    fn default() -> Self {
+        Self(Arc::new(watch::channel(Arc::default()).0))
+    }
+}
+
+impl OpenAsks {
+    pub fn waiting(&self) -> watch::Receiver<Arc<BTreeMap<GroupChatRef, Vec<OpenAsk>>>> {
+        self.0.subscribe()
+    }
+
+    /// `chat` as it is now.
+    pub fn follow(&self, chat: &GroupChat) {
+        let open: Vec<_> = waiting(chat).iter().map(|ask| {
+            let (Waits::Question(r, _) | Waits::Work(r)) = ask;
+            let leader = chat.member(&MemberId::Bot(r.leader.clone())).map_or("A member", |m| &m.name);
+            OpenAsk {
+                group_chat: chat.group_chat.clone(),
+                id: ask.id(),
+                at: r.at,
+                chat: chat.name.clone(),
+                words: match ask {
+                    Waits::Question(r, n) => format!("{leader} asks: {}", r.result.open[*n].question),
+                    Waits::Work(_) => format!("{leader} asks to hand out the work."),
+                },
+                work: matches!(ask, Waits::Work(_)),
+            }
+        }).collect();
+        self.0.send_if_modified(|all| {
+            if all.get(&chat.group_chat).map_or(open.is_empty(), |old| *old == open) {
+                return false;
+            }
+            let all = Arc::make_mut(all);
+            if open.is_empty() {
+                all.remove(&chat.group_chat);
+            } else {
+                all.insert(chat.group_chat.clone(), open);
+            }
+            true
+        });
+    }
 }
 
 impl GroupChat {

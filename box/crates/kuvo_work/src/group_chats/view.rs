@@ -250,9 +250,12 @@ fn limit<'a>(group_chat: &'a GroupChat, grant: &Grant) -> Option<&'a Limit> {
     group_chat.limited.as_ref().filter(|l| l.grant == grant.key.grant)?.limit.as_ref()
 }
 
-/// Nobody works: whoever has the turn hasn't begun, or stopped at a usage limit.
+/// Nobody works: whoever has the turn hasn't begun, or stopped at a usage limit, or is still joining.
 fn waits(group_chat: &GroupChat) -> bool {
-    group_chat.grant.as_ref().is_some_and(|grant| !delivered(group_chat, grant) || limit(group_chat, grant).is_some())
+    match &group_chat.grant {
+        Some(grant) => !delivered(group_chat, grant) || limit(group_chat, grant).is_some(),
+        None => group_chat.joining().next().is_some(),
+    }
 }
 
 pub(super) const AFTER_ITS_TASK: &str = "it answers after its current task";
@@ -293,9 +296,7 @@ pub(super) fn waiting_for(group_chat: &GroupChat, lookup: impl Fn(&str, Option<&
             leaders: if leads { group_chat.leaders().map(pick).collect() } else { vec![] },
         });
     }
-    let (m, since) = group_chat.reserved.iter()
-        .filter_map(|r| group_chat.member(&r.member))
-        .find_map(|m| Some((m, m.invited_at?)))?;
+    let (m, since) = group_chat.joining().find_map(|m| Some((m, m.invited_at?)))?;
     let computer = place(m);
     let (why, words) = if away(&computer) {
         (Why::Offline, format!("{} is offline", computer.name))

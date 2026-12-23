@@ -362,9 +362,10 @@ impl GroupChats {
                     let b = group_chats.0.network.book.lock().unwrap();
                     let done = b.sent.get(&key).is_none_or(|j| j.acknowledged);
                     let blocked = !priority(&mail.body)
-                        && b.sent
-                            .values()
-                            .any(|j| !j.acknowledged && j.peer == peer && priority(&j.mail.body));
+                        && b.sent.values().any(|j| {
+                            !j.acknowledged && j.peer == peer
+                                && (priority(&j.mail.body) || goes_before(&j.mail.body, &mail.body))
+                        });
                     (done, blocked)
                 };
                 if done {
@@ -552,6 +553,13 @@ impl GroupChats {
         let key = &grant.key;
         key.computer == self.here() || self.0.network.book.lock().unwrap().sent.values().any(|j| {
             j.acknowledged && j.peer == key.computer && matches!(&j.mail.body, MailKind::Grant { grant, .. } if &grant.key == key)
+        })
+    }
+
+    /// Whether that task was handed to the computer `peer`.
+    pub(super) fn handed(&self, peer: &str, group_chat: &GroupChatRef, task: &str) -> bool {
+        self.0.network.book.lock().unwrap().sent.values().any(|j| {
+            j.peer == peer && matches!(&j.mail.body, MailKind::StartTask { part } if part.group_chat == *group_chat && part.task == task)
         })
     }
 
@@ -968,41 +976,23 @@ impl GroupChats {
             }
             CheckTask { part } | StartTask { part } => {
                 // Work must refer to the exact immutable result already
-                // committed by this host and delivered to this member.
-                let known = {
-                    let book = self.0.network.book.lock().unwrap();
-                    let received = || book.received.values().filter(|j| j.peer == sender);
-                    let invited = received().any(|j| match &j.mail.body {
-                        Invite { invitation } | Start { invitation, .. } => {
-                            invitation.group_chat == part.group_chat
-                                && invitation.leader == part.leader
-                                && invitation.member == part.assignment.member
-                        }
-                        _ => false,
-                    });
-                    if !invited {
-                        return Err(GroupChatError::Conflict);
-                    }
-                    received().any(|j| {
-                        let Result {
-                            group_chat,
-                            member,
-                            result,
-                            ..
-                        } = &j.mail.body
-                        else {
-                            return false;
-                        };
-                        group_chat == &part.group_chat
+                // committed by this host and delivered to this member. That
+                // says all there is to know of the chat: who leads it, and
+                // who was invited where, can have changed since it joined.
+                if part.group_chat.host != sender {
+                    return Err(GroupChatError::Conflict);
+                }
+                let known = self.0.network.book.lock().unwrap().received.values().any(|j| {
+                    j.peer == sender && matches!(&j.mail.body, Result { group_chat, member, result, .. }
+                        if group_chat == &part.group_chat
                             && member == &part.assignment.member
                             && result.id == part.result
                             && !result.fallback
                             && result.assignments.iter().enumerate().any(|(i, a)| {
                                 a == &part.assignment
                                     && part.task == format!("{}_task_{i}", result.id)
-                            })
-                    })
-                };
+                            }))
+                });
                 if !known {
                     return Err(GroupChatError::Unavailable(
                         "Waiting for the saved result.".into(),
@@ -1078,6 +1068,10 @@ fn cancelled(b: &Book, key: &GrantKey) -> bool {
     b.received
         .values()
         .any(|j| matches!(&j.mail.body,MailKind::Cancel{key:k} if k==key && j.peer==key.group_chat.host))
+}
+/// What a turn posted arrives before the word that it ended, which would close it to the post.
+fn goes_before(post: &MailKind, end: &MailKind) -> bool {
+    matches!((post, end), (MailKind::Action { call }, MailKind::Settle { key, .. }) if call.grant.as_ref() == Some(key))
 }
 fn priority(body: &MailKind) -> bool {
     matches!(

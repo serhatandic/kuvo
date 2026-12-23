@@ -194,6 +194,20 @@ impl GroupChat {
             rules::miss(self, &r.needs, member, how);
             self.leader_due = true;
         }
+        self.asked.retain_mut(|a| {
+            let before = a.to.len();
+            a.to.retain(|id| id != member);
+            self.leader_due |= a.to.len() != before;
+            before == 0 || !a.to.is_empty()
+        });
+    }
+
+    /// Asked by you or the leader, and still on its way into the chat: it's waited for.
+    pub(super) fn joining(&self) -> impl Iterator<Item = &Member> {
+        self.asked.iter().flat_map(|a| &a.to)
+            .chain(self.reserved.iter().map(|r| &r.member))
+            .filter_map(|id| self.member(id))
+            .filter(|m| m.invited_at.is_some())
     }
 
     fn cancel_grant(&mut self) -> Option<Grant> {
@@ -211,6 +225,7 @@ impl GroupChat {
             return;
         }
         let waited = self.grant.as_ref().map(|g| g.key.member.clone())
+            .or_else(|| self.joining().next().and_then(|m| m.admission.member.clone()))
             .or_else(|| self.reserved.first().map(|r| r.member.clone()));
         self.cancel_grant();
         for r in std::mem::take(&mut self.reserved) {
@@ -263,10 +278,10 @@ impl GroupChat {
             require(g.key.member != self.leader_id(), "Choose who leads instead.")?;
             return self.settle(&g.key.clone(), Settlement::Skipped);
         }
-        let joining = self.members.iter()
-            .find(|m| m.invited_at.is_some() && m.admission.operation == waiting)
+        let joining = self.joining()
+            .find(|m| m.admission.operation == waiting)
             .and_then(|m| Some((m.name.clone(), m.admission.member.clone()?)));
-        if let Some((name, member)) = joining && self.reserved.iter().any(|r| r.member == member) {
+        if let Some((name, member)) = joining {
             // It can still join and be asked later.
             self.post(MessageKind::Notice, Some(member.clone()), format!("You went on without {name}."));
             self.release(&member, Settlement::Skipped);
@@ -326,6 +341,11 @@ impl GroupChat {
             self.purpose = Some(text);
             self.leader_due = true;
             self.state = GroupChatState::Planning;
+            // The leader plans anyway.
+            targets.retain(|id| *id != self.leader_id());
+            if !targets.is_empty() {
+                self.asked.push(Asked { message: seq, to: targets });
+            }
             // No deferred admissions run in an empty draft.
             let deferred = std::mem::take(&mut self.members);
             for m in deferred {
@@ -445,8 +465,12 @@ impl GroupChat {
         if self.grant.is_some() || self.state == GroupChatState::AwaitingPurpose {
             return;
         }
-        while let Some(i) = self.asked.iter().position(|a| !a.to.is_empty()) {
-            let (id, message) = (self.asked[i].to.remove(0), self.asked[i].message);
+        let next = |chat: &Self| chat.asked.iter().enumerate().find_map(|(i, a)| {
+            let n = a.to.iter().position(|id| chat.member(id).is_none_or(|m| m.invited_at.is_none()))?;
+            Some((i, n))
+        });
+        while let Some((i, n)) = next(self) {
+            let (id, message) = (self.asked[i].to.remove(n), self.asked[i].message);
             if self.asked[i].to.is_empty() {
                 self.asked.remove(i);
                 self.leader_due = true;
@@ -470,7 +494,9 @@ impl GroupChat {
             rules::miss(self, &r.needs, &r.member, Settlement::Unavailable);
             self.leader_due = true;
         }
-        if self.leader_due || !self.asked.is_empty() {
+        // Whoever you asked answers before the leader goes on, also when they're still joining.
+        let first = self.asked.iter().any(|a| !a.to.is_empty());
+        if !first && (self.leader_due || !self.asked.is_empty()) {
             let choices = rules::eligible(self);
             let settled = self.agenda.iter().all(|p| p.recorded.is_some());
             let kind = if self.agenda.is_empty() || settled {
@@ -500,7 +526,7 @@ impl GroupChat {
         if self.checks.iter().any(|c| c.outcome.is_none()) {
             self.rest = None;
             self.state = GroupChatState::WaitingForEvidence;
-        } else if !self.reserved.is_empty() {
+        } else if first || !self.reserved.is_empty() {
             self.rest = None;
             self.state = GroupChatState::Discussing;
         } else if self.state != GroupChatState::Resting {

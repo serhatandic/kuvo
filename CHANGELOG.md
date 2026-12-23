@@ -20,7 +20,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A group chat’s leader can’t write a result anymore while someone it needs wasn’t asked, a check still runs, or an objection has no answer. If someone doesn’t answer, the result says who is missing.
 - What a group chat’s result leaves to you is now asked over the message box, like any question: with what the bots suggest, or in your own words. Then it asks whether to hand out the work. Answer whenever you like. The result shows your answer, and the group hears it.
 - A group chat says who it waits for, since when and why, like a computer that’s offline or a usage limit. **Go On Without It** goes on without them. If the leader is missing, you choose who leads from here. In the list, a chat that only waits has no green dot.
-- A group chat says who it waits for, since when and why, like a computer that’s offline or a usage limit. In the list, a chat that only waits has no green dot.
+- What a group chat asks you is in the bell too, on every computer, also after you’ve left the chat. It opens the chat, and goes from every bell once it’s answered.
+- Whoever you mention in a group chat’s first message now answers first, before the leader plans.
+- A group chat hears how work went that stopped at a usage limit, once Kuvo has gone on with it. It used to call it failed right away and drop the work after it.
 - In a bot’s own chat, a group chat’s turn now says which group chat it’s for and gives no unread dot. The bot you asked tells you the group’s result there, once.
 - On a computer with many sessions, Kuvo no longer reads all of them again and again for Usage Insights. That kept one to two cores busy all day and slowed the whole computer. Each session is now read once after it changes. After this update, many of them are read one more time.
 - Kuvo connects sooner after it starts on a Mac whose disk is busy. It used to wait for macOS to start watching each of its folders, 20 seconds and more at times.

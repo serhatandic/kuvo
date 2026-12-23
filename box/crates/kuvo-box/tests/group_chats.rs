@@ -1119,6 +1119,53 @@ async fn a_turn_ends_even_when_its_member_moved_to_another_computer_meanwhile() 
     .unwrap();
 }
 
+// Atlas was cut off as its member answered and ended its turn, and the member has moved since.
+#[tokio::test]
+async fn an_answer_kept_while_its_host_was_away_arrives_before_the_end_of_its_turn() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, b, relay) = pair(true).await;
+        let (studio, atlas) = (a.group_chats.here(), b.group_chats.here());
+        let neon = MemberId::Session("ses_neon".into());
+        let grant = a.asks(neon.clone(), atlas.clone()).await;
+        let mut chat = a.script.store.load(&grant.key.group_chat.id).unwrap();
+        chat.members.push(Member {
+            spec: MemberSpec::Session("ses_neon".into()), name: "Neon".into(), computer_name: Some("Atlas".into()), model: None,
+            admission: AdmissionReceipt { operation: "admit".into(), member: Some(neon.clone()), status: Admission::Joined, computer: Some(atlas.clone()), conversation: Some("ses_neon".into()), reason: None },
+            invited_at: None, unavailable: None, read_through: 0,
+        });
+        chat.revision += 1;
+        a.script.commit(&chat).unwrap();
+        // The word that it ended is the first to be sent again.
+        let call = ToolCall {
+            operation: "say".into(), member: neon, computer: atlas, conversation: "ses_neon".into(), prompt: grant.key.prompt.clone(), grant: Some(grant.key.clone()),
+            work_source: None, tool: serde_json::from_value(json!({"name":"group_chat_say","arguments":{"text":"It’s ready."}})).unwrap(),
+        };
+        for (delivery, body) in [("1_end", MailKind::Settle { key: grant.key.clone(), outcome: Settlement::NoReply }), ("2_say", MailKind::Action { call })] {
+            let mail = GroupChatMail { kuvo: 1, delivery: delivery.into(), body };
+            b.script.store.save_journal(&PeerJournal { kuvo: 2, peer: studio.clone(), direction: Direction::Outgoing, mail, digest: delivery.into(), acknowledged: false }).unwrap();
+        }
+        a.holds(RecordScope::Session, "ses_neon").await;
+        b.holds(RecordScope::Bot, "bot_gone").await;
+        let mut reader = a.resident.reader();
+        while !reader.view().owner_of(RecordScope::Session, "ses_neon", reader.now()).is_some_and(|owner| owner.local) {
+            reader.changed().await.unwrap();
+        }
+        // Studio starts again before Atlas is back: it doesn't end the turn by itself.
+        let snapshot = Arc::new(a.script.store.load(&grant.key.group_chat.id).unwrap());
+        let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
+        let begun = Delivery { id: "turn".into(), effect: Effect::Prompt(grant.clone()), status: DeliveryStatus::Accepted, reason: None };
+        dispatch.deliver(snapshot, begun).await.unwrap();
+        let mut saved = a.script.watch(&grant.key.group_chat).unwrap();
+        assert!(saved.borrow().grant.is_some());
+        let _b = b.reopen().await;
+        let chat = saved.wait_for(|chat| chat.grant.is_none()).await.unwrap().clone();
+        assert_eq!(chat.messages.last().unwrap().text, "It’s ready.");
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
 // The version before kept no start and no last message with a turn it had yet to send.
 #[tokio::test]
 async fn a_turn_still_on_its_way_at_the_update_is_sent_all_the_same() {

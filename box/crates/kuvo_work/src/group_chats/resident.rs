@@ -192,32 +192,15 @@ impl Native {
         let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
         let mut changes = source.message_changes().ok_or(GroupChatError::Unsupported)?;
         let prompt = task_prompt(part)?;
-        let mut cursor = prompt.clone();
-        loop {
-            changes.borrow_and_update();
-            if source.has_message(session, &prompt).await? {
-                let page = source.after(session, &cursor, 128).await?;
-                for row in &page {
-                    if row["type"] == "idle" {
-                        return Ok(match row["outcome"].as_str() {
-                            Some("failed") => TaskStatus::Failed,
-                            Some("interrupted") => TaskStatus::Cancelled,
-                            _ => TaskStatus::Completed,
-                        });
-                    }
-                    if row["type"] == "user" && row["delivery"] != "queue" {
-                        return Ok(TaskStatus::Cancelled);
-                    }
-                }
-                if let Some(id) = page.last().and_then(|r| r["id"].as_str()) {
-                    cursor = id.into();
-                    if page.len() == 128 {
-                        continue;
-                    }
-                }
-            }
+        // Its conversation can have other work first.
+        while !source.has_message(session, &prompt).await? {
             changes.changed().await.map_err(|_| GroupChatError::Missing)?;
         }
+        Ok(match voice::turn_end(&self.engine, session, &prompt, false).await? {
+            Settlement::NoReply => TaskStatus::Completed,
+            Settlement::Cancelled => TaskStatus::Cancelled,
+            Settlement::Failed | Settlement::Unavailable | Settlement::Skipped => TaskStatus::Failed,
+        })
     }
 }
 
@@ -471,7 +454,8 @@ impl GroupChats {
         }
         let snapshot = self.0.actor.watch(group_chat)?.borrow().clone();
         let mut task = snapshot.task(id).ok_or(GroupChatError::Missing)?.1.clone();
-        if self.native()?.owner(&snapshot, &task.assignment)? != sender {
+        // Whoever it was handed to says how it went, wherever that member is by now.
+        if sender != self.here() && !self.handed(sender, group_chat, id) {
             return Err(GroupChatError::Conflict);
         }
         task.status = status;

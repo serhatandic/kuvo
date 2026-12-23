@@ -1259,7 +1259,113 @@ async fn a_remote_specialist_joins_once_on_the_requested_model_without_a_starter
 }
 
 #[tokio::test]
-async fn a_remote_directory_delay_does_not_lose_the_task_report() {
+async fn a_stop_reaches_a_computer_whose_member_is_gone_and_so_does_the_next_question() {
+    timeout(LIMIT, async {
+        let (mut a, mut b, relay) = machines().await;
+        let r = a.open("Is it live?", json!([{"session":NEON},{"bot":"bot_manager"}])).await;
+        a.plan(json!([{"id":"a","role":"Witness"}])).await;
+        a.ask(json!({"bot":"bot_manager"}), need("a")).await;
+        b.take(MANAGER).await;
+        std::fs::remove_dir_all(b.home.path().join("bots/bot_manager")).unwrap();
+        let body = json!({"operation":"stop","groupChat":r});
+        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/stop", r.id), Some(body), 200).await;
+        a.send(&r, "And the archive?", json!([{"session":NEON}])).await;
+        assert!(b.take(NEON).await["text"].as_str().unwrap().contains("And the archive?"));
+        a.wait_saved(&r, |chat| chat.outbox.iter().all(|d| !matches!(d.effect, Effect::Cancel(_)) || d.status == DeliveryStatus::Accepted)).await;
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_new_leader_hands_work_to_a_member_on_another_computer() {
+    timeout(LIMIT, async {
+        let (mut a, mut b, relay) = machines().await;
+        let r = a.open("Who checks the archive?", json!([{"bot":"bot_expert"},{"session":NEON}])).await;
+        a.take(LEAD).await;
+        let post = async |what: &str, body: Value| request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/{what}", r.id), Some(body), 200).await;
+        post("lead", json!({"operation":"lead","groupChat":r,"leader":"bot_expert"})).await;
+        a.take(EXPERT).await;
+        let receipt = a.call(EXPERT, "group_chat_finish", json!({"summary":"Neon does.","decided":[],"open":[],
+            "assignments":[{"member":{"session":NEON},"task":"Check the archive"}]})).await;
+        let ToolOutcome::Finished { result } = receipt.outcome else { panic!("{receipt:?}") };
+        a.delivered(&r).await;
+        let post = async |what: &str, body: Value| request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/{what}", r.id), Some(body), 200).await;
+        post("answer", json!({"groupChat":r,"ask":format!("split:{}", result.id),"yes":true,"operation":"start"})).await;
+        assert!(b.take(NEON).await["text"].as_str().unwrap().contains("Check the archive"));
+        b.complete(NEON).await;
+        a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Completed)).await;
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn work_that_goes_on_after_a_limit_still_releases_what_waits_for_it() {
+    timeout(LIMIT, async {
+        let mut a = Machine::single().await;
+        let r = a.open("Plan the handoff", json!([{"session":BUILD},{"session":UNUSED}])).await;
+        a.take(LEAD).await;
+        let result = a.finish_now(json!({"summary":"Build then review","decided":[],"open":[],
+            "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":UNUSED},"task":"Review","dependsOn":[{"session":BUILD}]}]})).await;
+        let body = json!({"groupChat":r,"ask":format!("split:{}", result.id),"yes":true,"operation":"start"});
+        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
+        a.take(BUILD).await;
+        let (n, on) = (a.agent.tick(), a.agent.tick());
+        a.agent.store.write_messages(BUILD, vec![
+            json!({"id":format!("idl_{n}"),"type":"idle","outcome":"failed","time":{"created":n},"error":{"type":"provider.usage-limit","message":"Limit reached"}}),
+            json!({"id":format!("msg_{on}"),"type":"user","text":"[Continue]","time":{"created":on},"metadata":{"kuvo":{"note":{"from":"Kuvo","line":""},"goesOn":true}}}),
+        ]).await.unwrap();
+        a.complete(BUILD).await;
+        a.take(UNUSED).await;
+        a.complete(UNUSED).await;
+        a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Completed)).await;
+    })
+    .await
+    .unwrap()
+}
+
+// Everything the chat asks is told once, opens the chat, and goes with its answer.
+#[tokio::test]
+async fn what_a_chat_asks_is_in_the_bell_until_you_answer_it() {
+    timeout(LIMIT, async {
+        let mut a = Machine::single().await;
+        let _news = a.work.follow_group_chat_asks();
+        let r = a.open("Which clip first?", json!([{"session":BUILD}])).await;
+        a.take(LEAD).await;
+        let result = a.finish_now(json!({"summary":"Two ways","decided":[],"open":[{"point":"first","question":"Which clip first?","forYou":true,"beforeWork":true,"cites":{}}],
+            "assignments":[{"member":{"session":BUILD},"task":"Record it"}]})).await;
+        let told = async |work: &Work, request: Option<&str>| loop {
+            let rows: Vec<_> = work.notices.read().into_iter().filter(|row| row.notice.data.contains_key("request")).collect();
+            if rows.iter().map(|row| row.notice.data["request"].as_str().unwrap()).eq(request) {
+                break rows.into_iter().next();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let post = async |ask: &str, operation: &str| {
+            let body = json!({"groupChat":r,"ask":ask,"yes":false,"operation":operation});
+            request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await
+        };
+        let (question, work) = (format!("question:{}:0", result.id), format!("split:{}", result.id));
+        let row = told(&a.work, Some(&question)).await.unwrap().notice;
+        assert_eq!((row.title.as_str(), row.body.as_deref(), row.category.as_str()), ("Review", Some("Ivy asks: Which clip first?"), "question"));
+        assert_eq!(row.data["open"], format!("group_chat:{}:{}", r.id, a.here()));
+        assert_eq!(row.data["requestSession"], json!(r.id));
+        assert!(!row.data.contains_key("session"));
+        post(&question, "skip").await;
+        let row = told(&a.work, Some(&work)).await.unwrap().notice;
+        assert_eq!((row.body.as_deref(), row.category.as_str()), (Some("Ivy asks to hand out the work."), "permission"));
+        post(&work, "later").await;
+        told(&a.work, None).await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn work_reports_back_while_nobody_knows_where_its_member_is() {
     timeout(LIMIT, async {
         let (mut a, mut b, relay) = machines().await;
         let r = a.open("Review", json!([{"session":NEON}])).await;
@@ -1285,8 +1391,7 @@ async fn a_remote_directory_delay_does_not_lose_the_task_report() {
         b.take(NEON).await;
         a.wait_saved(&r, |group_chat| group_chat.results[0].tasks[0].status == TaskStatus::Started)
             .await;
-        let original = (*b.peers.reader().view().local).clone();
-        let mut away = original.clone();
+        let mut away = (*b.peers.reader().view().local).clone();
         away.ownership
             .held
             .remove(&(RecordScope::Session, NEON.into()));
@@ -1300,17 +1405,9 @@ async fn a_remote_directory_delay_does_not_lose_the_task_report() {
         {
             reader.changed().await.unwrap();
         }
-        let mut replies = group_chat_frames(&b.peers);
         b.complete(NEON).await;
-        let queued = replies.recv().await.unwrap();
-        assert_eq!(queued["body"]["kind"], "queued");
-        assert_eq!(a.saved(&r).results[0].tasks[0].status, TaskStatus::Started);
-        b.peers.local(original).await;
         a.wait_saved(&r, |group_chat| group_chat.results[0].tasks[0].status == TaskStatus::Completed)
             .await;
-        let done = replies.recv().await.unwrap();
-        assert_eq!(done["body"]["kind"], "ack");
-        assert_eq!(done["body"]["delivery"], queued["body"]["delivery"]);
         relay.abort();
     })
     .await
